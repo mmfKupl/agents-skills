@@ -183,7 +183,10 @@ agent-run-manifest chat --workspace /absolute/repository --model <postflight mod
   for Claude Code, `$review-task <PR or branch>` for Codex, then the ticket. The second
   review adds the path of the first report.
 - `--workspace` is the repository's main folder, so that `--worktree` makes a fresh
-  working copy beside it at the review's head; `<n>` is 1 or 2.
+  working copy beside it at the review's head; `<n>` is 1 or 2. Under `cross-agent`
+  start two such commands in parallel, one per vendor, as Final Review says: the names
+  end in `-claude` and `-codex`, and `--model` is the postflight model for one and its
+  peer for the other.
 - The answer prints the chat's folder, its status, and `report`: the review report.
   `status: failed` or `timed_out` means no report: see Final Review for what follows.
   A review that Fable's usage limit stopped has already run again on Opus by itself, and

@@ -508,3 +508,8 @@ where long detail is linked. So the whole scope is the ticket's Linear document
 тикета правильно подгонялось"), the description is fitted to Problem, Solution, Scope
 and decisions with a link to it. develop-task reads that document as part of the
 requirements.
+
+With `cross-agent` and `develop-task`, the Final Review runs as two reviews, one per
+vendor: "чтобы в конце ревью которое шло отдельно — оно шло не от 1го агента а от двух
+от разных вендоров". Their findings are merged into one fix round, and the second
+review is two again.

@@ -626,6 +626,23 @@ session that knows nothing of this run:
 - Model: the profile's postflight model and effort, under the run's ceiling.
 - Add its usage to the Agent Usage table as a row of its own.
 
+**Two reviewers under `cross-agent`.** When the request names the `cross-agent` skill,
+each final review is two reviews from different vendors, started in parallel on the
+same target: one chat on Claude and one on Codex, each with the postflight model mapped
+to its peer and a working copy of its own (`<ticket>-final-review-<n>-claude` and
+`-codex`). Each prompt is the plain `review-task` command and target, without
+`cross-agent`, so that each review is wholly one vendor's. Then:
+
+- merge their findings and items into one list: a problem both raise is one finding
+  that names both, the higher priority of the two; a problem one alone raises stays,
+  with its reviewer named;
+- sort and fix that list as below, in one fix round;
+- the second review is two reviews again, each given the merged first report;
+- when one of them cannot run, go on with the other's report and say which one ran and
+  why the other did not;
+- each review is a row of its own in the Agent Usage table, and the report says per
+  finding which reviewer raised it.
+
 **Up to date with the base.** Right before each final review, whoever owns commits and
 push fetches the base and checks whether the branch is behind it
 (`git merge-base --is-ancestor origin/<base> HEAD` fails). When it is, they merge the

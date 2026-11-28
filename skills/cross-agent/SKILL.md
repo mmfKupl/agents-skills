@@ -25,7 +25,7 @@ here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section; and the fresh plan of Two Plans, named with `--vendor` |
+| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section; the fresh plan of Two Plans, named with `--vendor`; and the Final Review becomes two reviews in parallel, one on each vendor, whose findings are merged |
 | `review-task` | the two specialists of its step 6, `$diff-review`'s fresh pass, and the finding verifiers |
 | `develop-draft` | the final `draft-review` |
 | `trim-diff` | the `code-simplicity-review` job |

@@ -1,0 +1,104 @@
+---
+name: post-scope
+description: "Post the scope that brainstorm-task made to its ticket, so that the team and develop-task read it there, and fit the ticket's description to it. Use only when the user writes `$post-scope` (or `/post-scope` in Claude Code) or asks to post a scope to a ticket."
+---
+
+# Post Scope
+
+`brainstorm-task` leaves its scope in a file on the machine. The team and a later
+`develop-task` read the ticket. This skill puts the scope there, so that the developer
+does not have to say where and how each time.
+
+The command is the developer's permission to write this scope to this ticket: its
+scope and its description, nothing else. No status change, no assignee change, no
+title change, no comment, no new ticket.
+
+## What to post
+
+Take the scope in this order and say which one you took:
+
+1. the scope or the file the developer names;
+2. the last scope `brainstorm-task` returned in this chat: its file under
+   `.agent-reports/`;
+3. in a project chat, the last brainstorm report of the ticket the developer names:
+   `agent-projects board <project> <ticket>` prints its path.
+
+Post the whole canonical scope, with its Technical approach: never a summary of it.
+When the scope is the agent's conclusion in autopilot and the developer has not
+approved it, its Assumptions stay as they are, marked so. If there is no scope, say
+so and post nothing. Run no brainstorm of your own and add no requirement.
+
+## Where
+
+The ticket the developer names wins; otherwise the scope's own ticket. When a place
+other than a ticket is named, such as a file in the repository, post there and fit
+nothing else. With no ticket known, ask where to post. Never create a ticket.
+
+Read the ticket first: its description, its documents, and its comments. A newer
+decision of the developer in a comment that the scope does not have is a conflict:
+say so and post nothing until the developer decides.
+
+## In a tracker by default
+
+The description holds one section of the scope, under the heading `Scope`. Replace
+only that section, or add it at the end when there is none, and keep the rest of the
+description as it is. Write in the language of the ticket.
+
+## In UI Bakery
+
+All Linear text is in English, as `$develop-please`'s `references/linear.md` and the
+repository's `.codex/skills/linear-issue-writing/SKILL.md` say. Read both before
+writing, with `git show origin/dev:<path>` when the checkout is older than the files.
+Translate the scope; keep code, names, values, and quoted output as they are.
+
+**The scope** is a document of the ticket, titled `Scope`: `save_document` with the
+ticket as its `issue`. It holds the whole canonical scope, each section a heading, and
+first a line with the date, the source, and whether the developer approved it. On a
+later post, update the same document: its first section is then the revision summary
+from the scope, `Changes from previous version`. Never make a second one.
+
+**The description** is fitted to the team's issue format, from the scope:
+
+- **Problem**: what happens today and why it matters, from the scope's goal and the
+  problem behind it;
+- **Solution**: the intended change and how someone can tell it worked, in a few
+  sentences; the Technical approach in one or two lines when it shapes the work, such
+  as a migration;
+- **Scope and decisions**: the developer's decisions and what is out of scope, only
+  what affects the work; then a line `Full scope: [Scope](<document link>)`.
+
+Keep from the current description, in place: the line `🤖 Agent status: …`, images
+and videos (the before screenshot under Problem, the rest under Solution), the
+`Open Claude chat` link, links to other tickets and pull requests, and any block that
+automation added. Drop the old scope text that the document now holds, such as old
+`Agent notes` with requirements and tests.
+
+Before replacing a description that someone other than the developer wrote, such as a
+ticket created by a teammate, show what will change in it and ask. A description that
+the developer or an agent wrote is fitted without asking.
+
+## Posting
+
+Post once. Then read the ticket back and check: the document is attached to the
+ticket and opens, the description holds the link to it, the status line and the media
+are still there, and the folds are folds. Fix what is off in place and say so. When
+posting fails, say what failed and do not try another place on your own.
+
+## Output
+
+Report in the developer's language, in two lines and nothing else:
+
+1. What was posted and where: the ticket as a link, the document as a link, what
+   changed from the previous version of the scope in a few words or that it is the
+   first, and whether the description was fitted.
+2. `Suggestions:` what this run showed could be better in this skill, the
+   repository's instructions, or its checks, as
+   [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)
+   says, or `none`.
+
+For example:
+
+```markdown
+**Posted** the scope to [UIB-6767](https://linear.app/uibakery/issue/UIB-6767) as [Scope](https://linear.app/uibakery/document/…): first version, 10 requirements, 6 checks; the description now follows Problem, Solution, Scope and decisions.
+Suggestions: none.
+```

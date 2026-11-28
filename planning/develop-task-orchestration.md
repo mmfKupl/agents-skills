@@ -495,3 +495,16 @@ The Technical approach was meant for the chat, not only the file: "я хотел
 техникал апроач в каком-то простом виде писался ответом в чат... файл я очень редко
 хочу открывать". How it will be done in the chat report now opens with its five
 points, one plain line each.
+
+## post-scope (2026-11-28)
+
+The developer wanted a command that puts a scope into its ticket without saying where
+and how each time ("нужен еще скилл /post-scope... чтобы я не писал куда и как скоуп
+агенту записать"), posting to the ticket, or elsewhere only when named. For UI Bakery
+they preferred a file over the description ("мне кажется что лучше файлом все таки"),
+within develop-please's rules: all Linear text in English, and the team's issue format,
+where long detail is linked. So the whole scope is the ticket's Linear document
+`Scope`, and, as the developer added ("мб стоит еще сделать в нем чтобы описание
+тикета правильно подгонялось"), the description is fitted to Problem, Solution, Scope
+and decisions with a link to it. develop-task reads that document as part of the
+requirements.

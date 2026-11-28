@@ -32,7 +32,8 @@ repository, so read-only work allows it.
 
 Read-only: do not edit product code, tests, configuration, tickets, or
 external systems, implement, write an implementation plan, or invoke an
-implementation workflow. Write a scope document only if asked after scoping.
+implementation workflow. Write a scope document only if asked after scoping;
+`$post-scope` posts the scope to its ticket.
 Invocation authorizes read-only delegation to `repo-practice-review`,
 `best-practice-review`, `test-review`, and the `code-simplicity-review` cost check. Never
 delegate to a writer.

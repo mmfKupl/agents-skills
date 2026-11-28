@@ -1,0 +1,4 @@
+interface:
+  display_name: "Post Scope"
+  short_description: "Post a brainstorm scope to its ticket, and fit the ticket's description to it."
+  default_prompt: "Use $post-scope to post the scope of this brainstorm to its ticket."

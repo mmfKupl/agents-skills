@@ -41,7 +41,12 @@ decides the sections; these rules decide the text inside them.
 
 - Say first what happened or what the answer is, then what you need from me, if anything.
 - Use the words of my request, the ticket, and the UI. Coin no terms, labels, or
-  abbreviations. A workflow's internal words, such as the names of its steps, jobs, and
+  abbreviations.
+- Write in my language, but keep the names of the product's and the repository's
+  things as the code, the UI, and the ticket call them, such as datasource, automation,
+  workflow, or action, instead of translating them. Not "анонимный доступ к источникам
+  данных", but "анонимный доступ к datasource". A translation is a word I have to map
+  back to the code before I can act on it. A workflow's internal words, such as the names of its steps, jobs, and
   gates, stay out of text for me, except where a skill tells you to report them or in its
   details section.
 - Show a change with an example: how it was and how it is now, with real values.

@@ -406,7 +406,13 @@ this order, in English as written, whatever language the text is in, and write
 <the problem or request behind it, and who ran into it>
 
 ### How it will be done
-<first the parts of the system that change, such as the backend, a service, or the frontend, and in one line whether a migration is needed and why; then the approach in order: what starts it, what changes at each step, and where the result ends up; at most the three or four places in the code that matter, each with what it does before its name>
+- **Parts that change:** <each part of the system, such as the backend, a service, or the frontend, with what changes in it in a few words>
+- **Migration:** <which one and why, or none and why not>
+- **Configuration:** <new settings or environment variables with their default, or none>
+- **Contracts:** <what changes for other code or clients, or none>
+- **Rollout:** <the order of steps and the way back, or nothing special>
+
+<then the approach in order: what starts it, what changes at each step, and where the result ends up; at most the three or four places in the code that matter, each with what it does before its name>
 
 **Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off, what the research found that changes the plan; or none>
 
@@ -431,6 +437,9 @@ Rules for it:
 - Every section speaks about the same task in the same words: a thing named in
   What the task is keeps that name in How it will be done, in the questions,
   and in the scope file.
+- How it will be done is the scope's Technical approach, said simply: the developer
+  reads the plan here and rarely opens the file. One line per point, in plain words;
+  the detail stays in the file.
 - Put no requirement list, no validation list, and no file list into the chat.
   They are in the file. A requirement appears in the chat only inside a
   question about it.

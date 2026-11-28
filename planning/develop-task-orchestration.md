@@ -490,3 +490,8 @@ to the developer before preflight; code-level ones are taken and listed. It runs
 whenever the requirements carry a Technical approach, also from a scope saved in the
 ticket by an earlier brainstorm: "задача может быть без брейншторма, но в тикете
 может лежать скоуп который сделал брейншторм". Fast skips it.
+
+The Technical approach was meant for the chat, not only the file: "я хотел чтобы этот
+техникал апроач в каком-то простом виде писался ответом в чат... файл я очень редко
+хочу открывать". How it will be done in the chat report now opens with its five
+points, one plain line each.

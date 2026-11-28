@@ -67,7 +67,8 @@ flags (and `--ceiling`) and prints the route without running anything.
 
 - `--role`: `preflight-review`, `implementation-worker`, `postflight-review`,
   `repo-practice-review`, `best-practice-review`, `test-review`, `code-simplicity-review`,
-  `diagnosis-review`, `visual-review`, or `finding-verifier`. Composed discovery uses these
+  `diagnosis-review`, `visual-review`, `finding-verifier`, or `approach-planner` (Two
+  Plans). Composed discovery uses these
   roles too, with no approving preflight.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
   and probes to check a review finding. It therefore runs only with `--no-manifest` and a

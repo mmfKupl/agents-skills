@@ -471,3 +471,22 @@ reviews go to the other agent. `develop-task` maps it to `--vendor cross`;
 develop-draft's matrix; `trim-diff` its `code-simplicity-review`. In the Claude app a
 message holds a second command when text comes first ("работает если я пишу сначала
 что-то а потом скилы"): `UIB-123 /develop-task /cross-agent`.
+
+## A technical plan in the scope, and two plans before preflight (2026-11-28)
+
+The developer found the UIB-6767 scope weak on how the task would be built: "мне не
+хватает чтобы агент описывал какие части системы должны быть изменены (но не прям
+дотошно), нужна ли миграция и какая и зачем". The canonical scope left mechanisms and
+subsystems out on purpose, and migrations were one line under Out of scope. Now the
+scope has a Technical approach: parts that change, data and migrations,
+configuration, contracts, rollout ("вроде ок").
+
+Asked why brainstorm is needed if develop-task invents its own plan anyway ("кажется
+что с этим могут получиться разногласия"), the developer chose two agents over taking
+the scope's plan as is: "одного на придумать план по требованиям а другого на анализ
+апроуча. и потом сравнивает их", because "если придумать заново то найдутся новые
+места которые могли бы быть лучше/важнее". A difference on one of the five points goes
+to the developer before preflight; code-level ones are taken and listed. It runs
+whenever the requirements carry a Technical approach, also from a scope saved in the
+ticket by an earlier brainstorm: "задача может быть без брейншторма, но в тикете
+может лежать скоуп который сделал брейншторм". Fast skips it.

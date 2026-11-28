@@ -69,6 +69,42 @@ only about a costly requirement, a requirement conflict, a size overrun past 1.5
 the budget after simplification, or a blocker. Before such a question, explain any new
 event it depends on, such as a merge from the base branch, in plain words.
 
+## Two Plans
+
+A scope that `brainstorm-task` wrote holds a Technical approach: the parts of the
+system that change, data and migrations, configuration, contracts, and rollout. It
+comes with the requirements wherever they are: from brainstorm discovery in this run,
+from a scope file, or from the ticket's description or a comment, where a scope was
+saved earlier. The developer saw that plan, but a plan made again from the
+requirements alone sometimes finds a better or more important place to change, and
+the code may have moved since the plan was written.
+
+So when the requirements come with a Technical approach and the profile is Standard or
+higher, before preflight start two read-only `approach-planner` jobs in parallel, on
+the preflight model and effort of the profile (`dispatch` routes them so):
+
+- `Mode: fresh`: the goal, requirements, validation, and the developer's decisions,
+  without the Technical approach. It plans the task anew.
+- `Mode: check`: the same, with the Technical approach. It checks each point against
+  the code as it is today.
+
+Under `cross-agent` the fresh plan runs on the other agent, named with `--vendor`.
+
+Compare them point by point and decide:
+
+- They agree on the five points, or the fresh plan only differs in code-level detail:
+  keep the scope's plan and take the better detail. Each such change is one line in
+  the report's Details: "plan: before -> after, why".
+- The fresh plan is better on one of the five points, or the check found a point that
+  does not hold: stop before preflight and ask the developer under Needs from you,
+  with both plans for that point, a real example, and a recommendation. Go on with the
+  answer.
+- A conflict with a requirement goes to the developer as any requirement conflict.
+
+Give preflight the chosen plan as the hypothesis, with both reports and the
+comparison. Without a Technical approach, or on Fast, main builds the hypothesis as
+before. Add both jobs to the Agent Usage table.
+
 ## Explicit workflow composition
 
 When the user explicitly invokes `$brainstorm-task` alongside `$develop-task` for the
@@ -382,7 +418,9 @@ Pass, so a gate requests it there only for a new question).
    hook lints whole files, run that exact lint on the files the task will likely touch and
    give preflight the pre-existing errors, so the plan and budget include fixing them.
 4. Build the preliminary profile and, only for a multi-area Deep or higher task, an
-   ordered slice plan. Complete explicitly selected brainstorm discovery first.
+   ordered slice plan. Complete explicitly selected brainstorm discovery first. When
+   the requirements come with a Technical approach, run Two Plans and take the plan it
+   chose as the hypothesis.
 5. Dispatch `preflight-review` with the request, profile, current model/effort, task
    boundary, dirty-tree notes, likely files, constraints, expected behavior, backend,
    slices or a single-job choice, and hypothesis, plus the requirements revision,

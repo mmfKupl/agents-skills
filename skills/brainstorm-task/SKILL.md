@@ -406,7 +406,7 @@ this order, in English as written, whatever language the text is in, and write
 <the problem or request behind it, and who ran into it>
 
 ### How it will be done
-<the approach in order: what starts it, what changes at each step, and where the result ends up; at most the three or four places in the code that matter, each with what it does before its name>
+<first the parts of the system that change, such as the backend, a service, or the frontend, and in one line whether a migration is needed and why; then the approach in order: what starts it, what changes at each step, and where the result ends up; at most the three or four places in the code that matter, each with what it does before its name>
 
 **Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off, what the research found that changes the plan; or none>
 
@@ -475,6 +475,7 @@ when their condition applies:
 Goal:
 Requirements:
 Validation:
+Technical approach:
 Output contract:            [only for a substantial exact artifact or contract]
 Implementation constraints: [only for approved constraints that prevent a wrong implementation]
 Delivery slices:            [only for one coherent task with separable dependent responsibilities]
@@ -499,6 +500,27 @@ user explicitly asks for them now.
   permission matrices, and edge cases, not "add tests"; include stories or
   fixtures for a new supported variant, but no coverage table or
   justification of excluded test levels.
+- Technical approach: how the task will be built, at the level of the system's
+  parts, not of files. It is the plan `develop-task` starts from: there a fresh plan
+  from the requirements and a check of this one against the code are compared with
+  it, and an important difference goes to the developer before any code. Unlike
+  Implementation constraints it binds nothing by itself. Always these five points,
+  each `none` with the reason when nothing changes:
+  - **Parts that change**: the backend, a service, the frontend, a build, a job, a
+    library, each with what changes in it in one line; and a part a reader would
+    expect to change but that does not;
+  - **Data and migrations**: whether the schema or stored data changes; when it does,
+    which migration, schema or data, why it is needed, whether it can be undone, and
+    how long it runs on a large table; when it does not, why not;
+  - **Configuration**: new or changed settings, environment variables, and feature
+    flags, with the default and what it does when unset;
+  - **Contracts**: what changes in an API, an event, a stored format, or a type that
+    other code or clients use, and how old callers keep working;
+  - **Rollout**: the order of deploys and steps, what works while old and new
+    versions run together, and how to roll back.
+
+  At most the three or four places in the code that matter, as in How it will be
+  done. Not a file list and not code.
 - Implementation constraints: only approved technical rules whose omission
   could cause a materially wrong solution. An owner, file, class, helper, or
   test location only when the user required it or it is part of the approved
@@ -507,6 +529,7 @@ user explicitly asks for them now.
   during the brainstorm.
 
 Leave out repository evidence, practice commentary, rejected approaches,
-generic risks, and untouched files or subsystems. State each decision once, in
+generic risks, and untouched files or subsystems, apart from what Technical
+approach says. State each decision once, in
 the most specific section, apart from assumptions. The scope must be
 reviewable without the discovery conversation.

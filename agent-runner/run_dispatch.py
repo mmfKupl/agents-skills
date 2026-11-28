@@ -35,6 +35,7 @@ ROLES = (
     "finding-verifier",
     "project-check",
     "draft-review",
+    "approach-planner",
 )
 SLUGS = {
     "preflight-review": "preflight",
@@ -49,6 +50,7 @@ SLUGS = {
     "finding-verifier": "verifier",
     "project-check": "check",
     "draft-review": "draft-review",
+    "approach-planner": "approach",
 }
 # The default matrix in GPT names; the other vendor maps through its peer.
 PREFLIGHT = {
@@ -154,6 +156,9 @@ def route(
         # develop-draft has a matrix of its own and sends this role to the other agent
         # only under cross-agent, always with the model that matrix gives.
         raise manifest.ManifestError("draft-review takes develop-draft's model: pass --model, --effort, and --reason")
+    if role == "approach-planner":
+        # Both plans before preflight are judged as preflight would judge one.
+        return (*PREFLIGHT[profile], f"{profile} plan before preflight")
     if role == "project-check":
         # It only picks one outcome for a trigger, so the profile does not raise its
         # model; a trigger that wants another one passes --model.

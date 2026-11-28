@@ -70,6 +70,8 @@ class RouteTests(unittest.TestCase):
             ("visual-review", "critical"): ("gpt-6.2-sol", "xhigh"),
             ("finding-verifier", "standard"): ("gpt-6.2-sol", "medium"),
             ("finding-verifier", "deep"): ("gpt-6.2-sol", "high"),
+            ("approach-planner", "standard"): ("gpt-6.2-sol", "medium"),
+            ("approach-planner", "critical"): ("gpt-6.2-sol", "xhigh"),
             ("project-check", "fast"): ("gpt-6-luna", "low"),
             ("project-check", "critical"): ("gpt-6-luna", "low"),
         }

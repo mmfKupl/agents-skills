@@ -110,6 +110,7 @@ Custom agents:
 - `implementation-worker` - single-writer product-code and test implementation agent selected after preflight.
 - `draft-review` - read-only plan and final code gate for prototypes, without importing the full workflow's test requirements.
 - `preflight-review` - read-only pre-implementation gate.
+- `approach-planner` - read-only planner for `develop-task`'s Two Plans: when the scope has a Technical approach from `brainstorm-task`, one job plans the task anew from the requirements and another checks the scope's plan against the current code, before preflight.
 - `postflight-review` - read-only post-implementation gate.
 - `repo-practice-review` - repository practice and local pattern review.
 - `best-practice-review` - general engineering best-practice review.

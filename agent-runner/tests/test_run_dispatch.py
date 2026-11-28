@@ -275,6 +275,19 @@ class DispatchTests(unittest.TestCase):
                           unrestricted=True)
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
 
+    def test_draft_review_runs_on_the_other_agent_only_with_the_model_of_its_matrix(self) -> None:
+        code, summary = self.dispatch(
+            role="draft-review", profile="standard", workspace=str(self.workspace), vendor="claude",
+            model="gpt-6.2-sol", effort="medium", reason="develop-draft matrix",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual((summary["job"], summary["vendor"], summary["model"]),
+                         ("draft-review", "claude", "claude-opus-5-5"))
+        task = yaml.safe_load(Path(summary["task"]).read_text())
+        self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "pass --model"):
+            self.dispatch(role="draft-review", profile="standard", workspace=str(self.workspace))
+
     def test_project_check_is_read_only_cheap_and_reports_its_outcome(self) -> None:
         report = "outcome: review_feedback\nreason: the author asked for changes on the PR"
         with patch.dict(os.environ, {"FAKE_REPORT": report}):

@@ -33,7 +33,9 @@ skill for work outside that workflow.
    conversation history. Give it only the requirements, the base revision, the
    full diff, and the paths of related existing tests. Do not give it the
    reasoning behind the implementation. Use a capable model (Terra/`sonnet` or
-   higher). If the role is unavailable, run its checklist yourself and say so.
+   higher). When the request names the `cross-agent` skill, run it on the other agent,
+   as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. If the role is
+   unavailable, run its checklist yourself and say so.
 4. Check each cut against the code before applying it. Apply the ones that are
    behavior-preserving. Skip a cut when the code shows it would change required
    behavior or break a check, and record why.

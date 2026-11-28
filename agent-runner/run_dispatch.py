@@ -34,6 +34,7 @@ ROLES = (
     "visual-review",
     "finding-verifier",
     "project-check",
+    "draft-review",
 )
 SLUGS = {
     "preflight-review": "preflight",
@@ -47,6 +48,7 @@ SLUGS = {
     "visual-review": "visual",
     "finding-verifier": "verifier",
     "project-check": "check",
+    "draft-review": "draft-review",
 }
 # The default matrix in GPT names; the other vendor maps through its peer.
 PREFLIGHT = {
@@ -148,6 +150,10 @@ def route(
         if lookup not in ("low", "medium", "high"):
             raise manifest.ManifestError(f"unsupported lookup effort: {lookup!r}")
         return "gpt-6-luna", lookup, "bounded factual lookup"
+    if role == "draft-review":
+        # develop-draft has a matrix of its own and sends this role to the other agent
+        # only under cross-agent, always with the model that matrix gives.
+        raise manifest.ManifestError("draft-review takes develop-draft's model: pass --model, --effort, and --reason")
     if role == "project-check":
         # It only picks one outcome for a trigger, so the profile does not raise its
         # model; a trigger that wants another one passes --model.

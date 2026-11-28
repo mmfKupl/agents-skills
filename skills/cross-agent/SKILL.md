@@ -1,0 +1,92 @@
+---
+name: cross-agent
+description: "Let this chat call the other agent, Codex from Claude Code or Claude from Codex: alone, for a second opinion or an independent review; with a skill that has a model matrix, such as develop-task or review-task, its reviews run on the other agent while the code is written here. Use only when the user writes `$cross-agent` or `/cross-agent`, or names it in a request, such as \"с cross-agent\"."
+---
+
+# Cross Agent
+
+A reviewer from another family of models does not share the blind spots of the one
+that wrote the code. The developer works with one agent and wants the other at hand
+without naming it every time.
+
+The other agent is Codex for a chat in Claude Code and Claude for a chat in Codex.
+Models pair as in
+[`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
+Luna and Haiku, Terra and Sonnet, Sol and Opus, Astra and Fable, at the same effort.
+
+The command permits read-only jobs on the other agent for this request. It permits no
+writer there: the code is written by this chat or its own workers.
+
+## With a skill that has a model matrix
+
+When the request also names a workflow skill, that skill keeps its gates and its
+matrix, and its reviews run on the other agent. The writer and the preflight stay
+here.
+
+| Skill | What runs on the other agent |
+|---|---|
+| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section |
+| `review-task` | the two specialists of its step 6, `$diff-review`'s fresh pass, and the finding verifiers |
+| `develop-draft` | the final `draft-review` |
+| `trim-diff` | the `code-simplicity-review` job |
+
+Each of these jobs keeps the model and effort its skill's matrix gives, mapped to the
+other agent's peer.
+
+## Alone
+
+Without a workflow skill, call the other agent when a second view can change what you
+do: a decision between two approaches, a diagnosis that did not hold, a claim about
+code you are not sure of, or a diff before you call it done. Do not hand it the whole
+task, and do not wait on it for what you can check yourself in a minute.
+
+Give it a packet that stands on its own: the question, the files or the diff, and what
+you found, without your conclusion when you want an independent view. Weigh its answer
+against the code; it is evidence, not a verdict.
+
+## How to call it
+
+A job with a role, read-only and one-shot, through `agent-runner`
+([`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)):
+
+```bash
+agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
+  --no-manifest --workspace /absolute/repository --vendor <codex|claude>
+```
+
+- Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
+  that skill says.
+- Anywhere else, name the other agent with `--vendor codex` or `--vendor claude`.
+  `cross` moves only postflight and diagnosis jobs, and a `review-task` specialist is
+  neither.
+- A skill whose matrix fixes the model, such as `develop-draft`, passes it with
+  `--model <model> --effort <effort> --reason "<skill> matrix"`.
+- A skill run by the other agent, such as `review-task`'s fresh diff pass, and a
+  question that fits no role go to a chat: `agent-run-manifest chat --workspace
+  /absolute/folder --model <the other agent's model> --effort <effort> --prompt-file
+  /absolute/prompt.md`. The workspace is the folder that holds the change. The prompt of
+  a skill is its command and target alone, `$diff-review <target>` for Codex and
+  `/diff-review <target>` for Claude Code; a question says that it changes no file.
+
+Before the first job, check that the other agent's command line answers
+(`codex --version` or `claude --version`). When it is missing or not logged in, stop
+and ask; never move a job back here silently. A usage limit is the one exception: run
+that job here, as `develop-task`'s Vendor section says, and say so.
+
+## Starting it
+
+In Codex, name both skills: `$develop-task $cross-agent UIB-123`. In the Claude app a
+message that starts with a command holds no second one, but text first works:
+`UIB-123 /develop-task /cross-agent`.
+
+## Output
+
+Add to the report of the workflow, or give alone, in the developer's language:
+
+1. Which jobs ran on the other agent, with the model and effort, and what each of them
+   changed: a finding it alone raised, a finding it disproved, or nothing new.
+2. A job that could not run there and why, and where it ran instead; or none.
+3. `Suggestions:` what this run showed could be better in this skill, the
+   repository's instructions, or its checks, as
+   [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)
+   says, or `none`.

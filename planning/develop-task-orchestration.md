@@ -457,3 +457,17 @@ From the same Suggestions the developer took two more ("делай 1 и 3"):
   лишний раз запустить ревью которое ничего нового не найдет а юзедж и время потратит".
   So a merge after a review repeats it only when a conflict was resolved or the merge
   changed a file of the pull request; otherwise only the checks run again.
+
+## A skill to call the other agent (2026-11-28)
+
+The developer asked for one skill that tells an agent it may use the other one, Codex
+from Claude or Claude from Codex, and that makes the skills with a model matrix use it
+too ("лучше это одним скиллом"). The name `cross-agent` was accepted ("название ок").
+Of what it means in a matrix, reviews on the other agent or the agent's own choice per
+job, the developer took the first ("да. давай так"): the code is written here, the
+reviews go to the other agent. `develop-task` maps it to `--vendor cross`;
+`review-task` sends its two specialists, the fresh diff pass, and the verifiers;
+`develop-draft` its final `draft-review`, which `dispatch` now accepts with the model of
+develop-draft's matrix; `trim-diff` its `code-simplicity-review`. In the Claude app a
+message holds a second command when text comes first ("работает если я пишу сначала
+что-то а потом скилы"): `UIB-123 /develop-task /cross-agent`.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cross Agent"
+  short_description: "Call the other agent, Claude or Codex, for reviews and second opinions."
+  default_prompt: "Use $cross-agent so that the reviews of this task run on the other agent."

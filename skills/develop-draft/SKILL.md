@@ -12,7 +12,9 @@ administration. This is a separate workflow, not `develop-task`'s Fast profile.
 ## Runtime and ownership
 
 Use direct subagents in both Codex and Claude Code. Do not invoke `agent-runner`
-or create its manifests. In Claude Code, read
+or create its manifests, except for the final review when the request names the
+`cross-agent` skill: that one job goes through `agent-run-manifest dispatch
+--no-manifest` to the other agent. In Claude Code, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
 before anything else, including the entry task title, for tool, model, effort,
 ceiling, and task-title mappings. This skill defines the workflow;
@@ -87,7 +89,9 @@ a finding. Source review does not verify runtime behavior.
 
 In Deep or higher, a visual (UI on an established component pattern) or prose
 (documentation, user-facing copy) responsibility may use Terra high. Final
-review stays on the home vendor, never cross-vendor.
+review stays on the home vendor, unless the request names the `cross-agent` skill:
+then the final `draft-review` runs on the other agent with this matrix's model, as
+[`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says.
 
 Main routes Fast after checking its plan against repository evidence;
 preflight routes the rest. Fix the exact writer and final-review model/effort

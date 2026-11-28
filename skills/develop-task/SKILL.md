@@ -255,7 +255,8 @@ Only the user's words change the vendor, and the choice holds for the whole run:
 
 - another vendor's matrix ("матрица Codex", "run on Claude"): every job runs there,
   passed as `--vendor codex` or `--vendor claude`;
-- cross-vendor review ("с кросс-ревью", "cross-review"): every `postflight-review`,
+- cross-vendor review ("с кросс-ревью", "cross-review", or the `cross-agent` skill
+  named in the request, [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)): every `postflight-review`,
   `diagnosis-review`, and Reduction Pass job, and every specialist that postflight or
   diagnosis requests, runs on the other vendor, passed as `--vendor cross`. A reviewer
   from another family does not share the writer's blind spots; this never raises the

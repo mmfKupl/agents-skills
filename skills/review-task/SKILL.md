@@ -71,6 +71,11 @@ bounded history with a self-contained packet.
   inspector (the `visual-review` role) judge defects, so they use the depth's
   model and effort.
 
+When the request names the `cross-agent` skill, the two specialists of step 6, the
+fresh diff pass, and the finding verifiers run on the other agent with these models
+mapped to its peers, as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says.
+Everything else stays here.
+
 Raise the route when repository evidence is riskier than the depth word. If a
 route is unavailable, use an equivalent-or-stronger one or check manually and
 report the delegation gap; never silently downgrade.

@@ -461,11 +461,14 @@ kept all the same, and `agent-projects news <project>` prints it.
 ## The board
 
 `agent-projects board <project>` prints what the project covers, the triggers that are
-on, and one table of the tickets in work, each once: those whose last report waits for
-the developer's answer, those under a trigger that is on, and any other with a run that
-is not over, each with where it stands and its trigger. The triggers that are off are not on it: `agent-projects trigger list
---project <project>` shows them when the developer asks which there are. Show it in the first answer of this chat and whenever the developer
-asks where things stand.
+on, and the tickets in work, each once, in the layout of the news: those whose last
+report waits for the developer's answer, those under a trigger that is on, and any other
+with a run that is not over. A ticket with questions that is closed in the tracker is
+left out: its questions are over. One that is no longer the developer's, such as a
+review that went back to its author, takes one word in the last line, `With authors:`.
+The triggers that are off are not on it: `agent-projects trigger list --project
+<project>` shows them when the developer asks which there are. Show it in the first
+answer of this chat and whenever the developer asks where things stand.
 
 The developer's other tickets do not belong on it. A ticket that is under no trigger
 of the project is shown only after the developer sends it or asks about it, whatever

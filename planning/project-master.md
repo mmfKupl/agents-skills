@@ -1122,3 +1122,14 @@ or that it found nothing ("я не понимаю это готово ревью
 Of three variants they chose B ("давай б вариант"): the line says what the review found
 by priority and what to do with the change: `review: 2 P2, fix first`, `review: 1 P3,
 can merge`, `review: 1 P1, do not merge`, `review: nothing found`, `review: no verdict`.
+
+## A shorter board (2026-11-28)
+
+The board of `my-reviews` listed 13 tickets with questions ("мне кажется тут лишнее
+отображается... чтобы не писалась такая стена текста"), and none of them was under the
+trigger: 6 were Done, 5 were back with their authors, 2 were the developer's. A
+question stayed on the board until answered, whatever happened to the ticket. Now
+each reading asks the tracker where the tickets with questions stand: a closed one
+drops off, with "closed in the tracker" in its history, and one that is not the
+developer's goes into one line, `With authors: UIB-…`, which the developer chose over
+hiding them ("Одной строкой").

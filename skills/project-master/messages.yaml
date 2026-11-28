@@ -77,6 +77,9 @@ board_unwatched: "Ни один триггер не включён, поэтом
 work_none: "Тикетов в работе нет."
 where_asks: "**ждёт твоего ответа:** {step}, вопросов {count}, [отчёт]({link})"
 board_read: "---\n\n_Трекер прочитан {time}; слежение {watching}._"
+# Тикеты с открытыми вопросами, которые вернулись к авторам: одной строкой.
+# Как статусы, не переводится.
+board_theirs: "With authors: {tickets}"
 board_never: "---\n\n_Трекер ещё не читался; слежение {watching}._"
 watching_running: "работает"
 watching_stopped: "не работает"

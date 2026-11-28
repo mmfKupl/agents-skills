@@ -122,6 +122,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.issues: list[dict] = []
         self.closed: set[str] = set()
+        self.theirs: set[str] = set()     # tickets the tracker gives to someone else
         self.commented: list[dict] = []
         self.comment_queries: list[list[int]] = []
         self.queries: list[dict] = []
@@ -156,7 +157,7 @@ class ProjectWatchTests(unittest.TestCase):
             numbers = variables["filter"]["number"]["in"]
             return {"issues": {"nodes": [
                 {"identifier": f"UIB-{number}", "title": f"Title of UIB-{number}", "url": f"https://linear.app/x/UIB-{number}/words",
-                 "assignee": {"name": "Other"},
+                 "assignee": {"id": "other" if f"UIB-{number}" in self.theirs else "me", "name": "Other"},
                  "state": {"type": "completed", "name": "Done"} if f"UIB-{number}" in self.closed
                  else {"type": "started", "name": "In Progress"}}
                 for number in numbers], "pageInfo": {"hasNextPage": False, "endCursor": None}}}
@@ -1396,6 +1397,24 @@ run:
         ])
         self.assertEqual(shown[5], f"[`UIB-2`](https://linear.app/x/UIB-2) _urgent_ — [review: 1 P3, can merge](.agent-reports/{day}-UIB-2-review.md)"
                                    " — _Parallel chat requests spend more…_")
+
+    def test_board_drops_closed_tickets_and_gives_those_back_with_authors_one_line(self) -> None:
+        self.watched_project()
+        written = "### Verdict\nnot ready: it breaks.\n\n### Needs from you\n1. One?\n"
+        for ticket in ("UIB-1", "UIB-2", "UIB-3"):
+            with patch.object(sys, "stdin", io.StringIO(written)):
+                self.ok("report", "add", "--project", "billing", "--ticket", ticket, "--kind", "review")
+        self.closed, self.theirs = {"UIB-2"}, {"UIB-3"}
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle()
+        shown = project_watch.board("billing")
+        # The tracker's title and address stand in for those this machine never saw.
+        self.assertIn("**[`UIB-1`](https://linear.app/x/UIB-1)** — **review: do not merge**", shown)
+        self.assertIn("_Title of UIB-1_", shown)
+        self.assertNotIn("UIB-2", shown)                     # closed: its questions are over
+        self.assertIn("With authors: [`UIB-3`](https://linear.app/x/UIB-3)", shown)
+        self.assertNotIn("**[`UIB-3`]", shown)
+        self.assertIn("closed in the tracker: Done", (self.home / "tickets" / "UIB-2.md").read_text())
 
     def test_ticket_that_leaves_a_trigger_is_told_once_with_what_stays_under_it(self) -> None:
         self.watched_project()

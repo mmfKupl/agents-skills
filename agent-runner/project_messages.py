@@ -76,6 +76,8 @@ DEFAULTS: dict[str, Any] = {
     "work_none": "No tickets in work.",
     "where_asks": "waits for your answer: {step}, {count} questions in the [report]({link})",
     "board_read": "The tracker was read at {time}; watching is {watching}.",
+    # Tickets with open questions that are back with their authors: one line.
+    "board_theirs": "With authors: {tickets}",
     "board_never": "The tracker has not been read yet; watching is {watching}.",
     "watching_running": "running",
     "watching_stopped": "not running",

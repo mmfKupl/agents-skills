@@ -8,6 +8,7 @@ the chat ends, the script passes one line on to the project chat.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -93,7 +94,7 @@ PULL_PEOPLE = ("OWNER", "MEMBER", "COLLABORATOR")
 CLOSED_QUERY = """
 query($filter: IssueFilter, $after: String) {
   issues(filter: $filter, first: 100, after: $after) {
-    nodes { identifier title url priority state { name type } assignee { name } }
+    nodes { identifier title url priority state { name type } assignee { id name } }
     pageInfo { hasNextPage endCursor }
   }
 }
@@ -915,6 +916,25 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
             problems.append(f"comments: {error}")
             unread.update(plans)
 
+        # Where each ticket with open questions stands now: once closed, its questions are
+        # over; once it is not the developer's, the board gives it one line with the others.
+        try:
+            asking = sorted({row[0] for name in watched for row in _asks(state, root, name, copy=False)})
+            me = _current_user(state) if asking else ""
+            places: dict[str, dict[str, Any]] = {}
+            for node in [node for ticket_filter in _ticket_filters(asking) for node in _pages(CLOSED_QUERY, ticket_filter)]:
+                ticket, status = node["identifier"].upper(), _name((node.get("state") or {}).get("name"), "another status")
+                closed = (node.get("state") or {}).get("type") in CLOSED_TYPES
+                places[ticket] = {"status": status, "closed": closed, "title": _title(node.get("title")),
+                                  "url": _link(node.get("url"), ticket),
+                                  "mine": (node.get("assignee") or {}).get("id") == me}
+                if closed:
+                    with contextlib.suppress(ProjectsError, OSError):
+                        projects.ticket_note(ticket, f"closed in the tracker: {status}")
+            state["ask_places"] = places
+        except ProjectsError as error:
+            problems.append(f"questions: {error}")
+
         # A pair stops being new only after a reading that reached everything it needs.
         state["baseline"].update({pair: conditions[pair] for pair in hold if pair.split("|", 1)[0] not in unread})
         state["polled"], state["problems"] = _stamp(now), problems
@@ -1727,8 +1747,16 @@ def board(project: str, ticket: str | None = None) -> str:
     newest = {event["ticket"]: event for event in state["events"] if event["project"] == project}
     under = {item["ticket"]: item for item in state["board"].get(project, []) if item["trigger"] in on}
     asked, rest, events = [], [], []
+    # Where the tickets with questions stand in the tracker: a closed one is over, and one
+    # back with its author waits for their move, so it takes one word in one line.
+    places = state.get("ask_places") or {}
+    asks = [row for row in asks if not places.get(row[0], {}).get("closed")]
+    theirs = [_code(row[0], row[2] or places[row[0]].get("url")) for row in asks
+              if places.get(row[0], {}).get("mine") is False]
+    asks = [row for row in asks if places.get(row[0], {}).get("mine") is not False]
     for ticket, title, url, _, path, kind, count in asks:
         known = under.get(ticket) or newest.get(ticket) or {}
+        title, url = title or places.get(ticket, {}).get("title"), url or places.get(ticket, {}).get("url")
         asked.append((bool(known.get("urgent")), _ask_line(ticket, url, bool(known.get("urgent")),
                       _verdict(path, kind, None, triggers), count, _copy(path), title)))
     shown = {row[0] for row in asks}
@@ -1740,9 +1768,10 @@ def board(project: str, ticket: str | None = None) -> str:
         events += [event] if event else []
         urgent = bool(item.get("urgent") or (event or {}).get("urgent"))
         rest.append((urgent, _rest_line(item["ticket"], item.get("url"), urgent, status, item.get("title"))))
-    if asked or rest:
+    if asked or rest or theirs:
         lines += ["", _layout([line for _, line in sorted(asked, key=lambda pair: not pair[0])],
-                              [line for _, line in sorted(rest, key=lambda pair: not pair[0])])]
+                              [line for _, line in sorted(rest, key=lambda pair: not pair[0])]
+                              + ([("\n" if rest else "") + say("board_theirs", tickets=", ".join(theirs))] if theirs else []))]
     elif listed_on:
         lines += ["", say("work_none")]
     lines += ["", say("board_read", time=_clock(state["polled"]), watching=_watching_words(state)) if state.get("polled")

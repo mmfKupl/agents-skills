@@ -23,6 +23,10 @@ import agent_projects as projects
 from agent_projects import ProjectsError
 
 STANDS_FILE = "stands.yaml"
+# The most each service of a stand was seen to take lately, measured by the watching
+# service; it replaces the estimate below once a stand has run that service.
+SIZES_FILE = "stand-sizes.yaml"
+SIZES_KEPT = timedelta(days=7)
 # The script that starts a stand, relative to the root of its worktree.
 SCRIPT = Path(".codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh")
 # What each service takes, in gigabytes, once it has run for a while: measured on the
@@ -82,8 +86,26 @@ def _available_gb() -> float | None:
     return None
 
 
+def _sizes() -> dict[str, dict[str, Any]]:
+    path = projects.home() / SIZES_FILE
+    try:
+        return dict(projects._load_mapping(path).get("services") or {}) if path.is_file() else {}
+    except ProjectsError:
+        return {}
+
+
+def _service_gb(name: str, sizes: dict[str, dict[str, Any]] | None = None) -> float:
+    """What a service takes: the most it was seen to take lately, a tenth more for what
+    the sampling missed, else the estimate."""
+    seen = (sizes if sizes is not None else _sizes()).get(name) or {}
+    if seen.get("gb"):
+        return round(float(seen["gb"]) * 1.1, 1)
+    return SERVICE_GB.get(name, 1.0)
+
+
 def _need_gb(services: list[str]) -> float:
-    return sum(SERVICE_GB.get(name, 1.0) for name in services) + DATABASES_GB
+    sizes = _sizes()
+    return sum(_service_gb(name, sizes) for name in services) + DATABASES_GB
 
 
 def _owner() -> dict[str, Any]:
@@ -149,6 +171,11 @@ def _docker(*words: str) -> list[str]:
     return done.stdout.split() if done.returncode == 0 else []
 
 
+def _docker_lines(*words: str) -> list[str]:
+    done = subprocess.run(["docker", *words], capture_output=True, text=True)
+    return done.stdout.splitlines() if done.returncode == 0 else []
+
+
 def _running() -> dict[str, str]:
     """The stands that run now, by project name, with the worktree each serves; also
     those that no chat recorded."""
@@ -205,13 +232,21 @@ def stand_list() -> dict[str, Any]:
     stands = _load(path)
     known = {stand["name"] for stand in stands}
     free = _available_gb()
+    sizes = _sizes()
     return {"memory_free_gb": round(free, 1) if free is not None else "unknown",
+            "service_gb": {name: _service_gb(name, sizes) for name in sorted(set(SERVICE_GB) | set(sizes))},
             "stands": [_view(stand, now) for stand in stands],
             "not_recorded": [{"name": name, "worktree": folder} for name, folder in _running().items() if name not in known]}
 
 
-def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: datetime) -> str:
+def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: datetime,
+                  services: list[str] | None = None) -> str:
     lines = [f"waiting for memory: the stand needs {need:.1f} GB with {RESERVE_GB:.0f} GB left over, {free:.1f} GB is free"]
+    if services and len(services) > 1:
+        sizes = _sizes()
+        parts = ", ".join(f"{service} {_service_gb(service, sizes):.1f} GB" for service in services)
+        lines.append(f"or run the checks in parts: start the services one check needs now ({parts}), then "
+                     "`agent-projects stand drop <service>` and `stand take <next service>` for the next check")
     for stand in stands:
         lines.append(f"- {stand['name']}: {stand.get('why') or 'no reason given'}, {', '.join(stand['services'])}, "
                      f"{stand.get('state')}, until {stand['until']}")
@@ -225,7 +260,6 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
     root = _worktree(cwd)
     name = _name(root)
     path = _path()
-    need = _need_gb(services)
     deadline = time.monotonic() + wait * 60
     told = 0.0
     while True:
@@ -235,9 +269,16 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             mine = next((stand for stand in stands if stand["name"] == name), None)
             others = [stand for stand in stands if stand["name"] != name]
             free = _free(others, now)
-            # A stand already up for this worktree takes its memory already.
+            # A stand already up for this worktree takes the memory of its services
+            # already; only the services it adds need room.
             running_here = mine is not None and mine.get("state") == "running"
-            if running_here or free is None or free - need >= RESERVE_GB:
+            adding = [service for service in services if not running_here or service not in mine["services"]]
+            need = _need_gb(adding) - (DATABASES_GB if running_here else 0)
+            # Alone on the machine a stand always starts: the check keeps stands from
+            # crowding each other, and one stand that is larger than the free memory ran
+            # before, with swap, while it was the only one.
+            alone = not any(stand.get("state") == "running" for stand in others)
+            if not adding or alone or free is None or free - need >= RESERVE_GB:
                 entry = {"name": name, "worktree": str(root), "services": sorted(set(services) | set((mine or {}).get("services") or [])),
                          "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                          "started": (mine or {}).get("started") if running_here else _stamp(now),
@@ -245,13 +286,15 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                 _save(path, [*others, entry])
                 break
         if time.monotonic() >= deadline:
-            raise ProjectsError(_waiting_text(others, need, free, now) + f"\nstill not enough after {wait} minutes: "
-                                "run the same command again, or `agent-projects stand list` to see who holds the memory")
+            parts = "run the checks in parts as above, " if len(adding) > 1 else ""
+            raise ProjectsError(_waiting_text(others, need, free, now, adding) + f"\nstill not enough after {wait} minutes: "
+                                f"run the same command again, {parts}"
+                                "or `agent-projects stand list` to see who holds the memory")
         if time.monotonic() - told >= 300 or not told:
-            print(_waiting_text(others, need, free, now), file=sys.stderr, flush=True)
+            print(_waiting_text(others, need, free, now, adding), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
-    done = _script(root, "up", *services)
+    done = _script(root, "up", *entry["services"])
     if done.returncode != 0:
         raise ProjectsError(f"the stand's script failed to start {', '.join(services)} (exit {done.returncode}); "
                             "the stand stays recorded: `agent-projects stand done` removes it")
@@ -276,6 +319,28 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
             kept += [{**stand, "state": "stopped", "stopped": _stamp(_now())} for stand in stands if stand["name"] == name]
         _save(path, kept)
     return {"stand": name, "state": "stopped, its databases kept" if keep else "removed"}
+
+
+def stand_drop(services: list[str], cwd: str | None) -> dict[str, Any]:
+    """Stop some services of this worktree's stand, so that the next part of the checks
+    has their memory; the databases and the other services keep running."""
+    root = _worktree(cwd)
+    name = _name(root)
+    path = _path()
+    for service in services:
+        containers = _docker("ps", "-q", "--filter", f"label=com.docker.compose.project={name}",
+                             "--filter", f"label=com.docker.compose.service={service}")
+        if containers:
+            _docker("stop", *containers)
+    with projects._locked(path):
+        stands = _load(path)
+        found = next((stand for stand in stands if stand["name"] == name), None)
+        if found is None:
+            raise ProjectsError(f"{name} is not recorded; start it with `agent-projects stand take`")
+        found["services"] = [service for service in found["services"] if service not in services]
+        _save(path, stands)
+    return {"stand": name, "services": found["services"],
+            "next": "`agent-projects stand take <services>` starts the next part"}
 
 
 def stand_extend(minutes: int, cwd: str | None) -> dict[str, Any]:
@@ -316,6 +381,8 @@ def sweep(now: datetime | None = None) -> list[str]:
             kept.append(stand)
         if kept != stands:
             _save(path, kept)
+    _measure([stand for stand in kept if stand.get("state") == "running"
+              and now - _time(stand["started"]) >= GROWING], now)
     # A stand that no chat recorded is left alone while its worktree exists.
     recorded = {stand["name"] for stand in stands}
     for name, folder in _running().items():
@@ -323,6 +390,47 @@ def sweep(now: datetime | None = None) -> list[str]:
             _remove(name, keep=False)
             done.append(f"removed the stand {name}, which no chat recorded: its worktree is gone")
     return done
+
+
+def _gigabytes(text: str) -> float:
+    """A size as `docker stats` prints it, such as `1.5GiB` or `812MiB`, in gigabytes."""
+    number = text.strip().rstrip("iBb")
+    units = {"K": 1 / 1024 / 1024, "M": 1 / 1024, "G": 1.0, "T": 1024.0}
+    try:
+        return float(number[:-1]) * units[number[-1]] if number and number[-1] in units else float(number) / 1024 ** 3
+    except ValueError:
+        return 0.0
+
+
+def _measure(stands: list[dict[str, Any]], now: datetime) -> None:
+    """Note the most each service of the grown stands takes now, so that `stand take`
+    counts what the services really take rather than the estimate."""
+    names = {stand["name"] for stand in stands}
+    if not names:
+        return
+    services: dict[str, str] = {}
+    for line in _docker_lines("ps", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t'
+                              '{{.Label "com.docker.compose.service"}}'):
+        container, project, service = (line.split("\t") + ["", ""])[:3]
+        if project in names and service:
+            services[container] = service
+    if not services:
+        return
+    taken: dict[str, float] = {}
+    for line in _docker_lines("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}", *services):
+        container, _, usage = line.partition("\t")
+        if container in services:
+            service = services[container]
+            taken[service] = max(taken.get(service, 0.0), _gigabytes(usage.split("/")[0]))
+    path = projects.home() / SIZES_FILE
+    with projects._locked(path):
+        sizes = _sizes()
+        for service, gb in taken.items():
+            seen = sizes.get(service) or {}
+            fresh = seen.get("at") and now - _time(seen["at"]) < SIZES_KEPT
+            if gb > 0 and (not fresh or gb > float(seen.get("gb") or 0)):
+                sizes[service] = {"gb": round(gb, 2), "at": _stamp(now)}
+        projects._atomic_write(path, projects._dump({"services": sizes}))
 
 
 def add_commands(commands: Any) -> None:
@@ -339,6 +447,9 @@ def add_commands(commands: Any) -> None:
     done.add_argument("--keep", action="store_true", help="stop the containers and keep the databases")
     done.add_argument("--cwd")
     done.add_argument("--name", help="a stand by its name, such as one whose worktree is gone")
+    drop = stand.add_parser("drop", help="stop some services of the stand, to run the next part of the checks")
+    drop.add_argument("services", nargs="+")
+    drop.add_argument("--cwd")
     extend = stand.add_parser("extend", help="say that the stand is needed for longer")
     extend.add_argument("--minutes", type=int, required=True)
     extend.add_argument("--cwd")
@@ -350,6 +461,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         return stand_take(args.services, args.why, args.minutes, args.ticket, args.wait, args.cwd)
     if args.action == "done":
         return stand_done(args.keep, args.cwd, args.name)
+    if args.action == "drop":
+        return stand_drop(args.services, args.cwd)
     if args.action == "extend":
         return stand_extend(args.minutes, args.cwd)
     return stand_list()

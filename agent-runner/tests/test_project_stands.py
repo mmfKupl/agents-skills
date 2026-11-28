@@ -48,7 +48,7 @@ class StandTests(unittest.TestCase):
 
     def docker(self, *words: str) -> list[str]:
         self.docker_calls.append(words)
-        return ["c1"] if words[:2] == ("ps", "-aq") else []
+        return ["c1"] if words[:2] in (("ps", "-aq"), ("ps", "-q")) else []
 
     def worktree(self, name: str) -> Path:
         root = self.folder / name
@@ -70,7 +70,7 @@ class StandTests(unittest.TestCase):
         answer = project_stands.stand_take(["bakery", "back"], "UIB-1: video of the editor", 20, "UIB-1", 0, str(root))
 
         self.assertEqual((answer["stand"], answer["url"]), ("uibakery-one", "http://127.0.0.1:4321"))
-        self.assertIn(f"up bakery back heap={project_stands.HEAP_MB}", self.calls(root))
+        self.assertIn(f"up back bakery heap={project_stands.HEAP_MB}", self.calls(root))
         [stand] = self.stands()
         self.assertEqual((stand["why"], stand["ticket"], stand["services"], stand["state"]),
                          ("UIB-1: video of the editor", "UIB-1", ["back", "bakery"], "running"))
@@ -91,6 +91,43 @@ class StandTests(unittest.TestCase):
         project_stands._save(self.home / project_stands.STANDS_FILE, [stand])
         project_stands.stand_take(["bakery"], "UIB-2: screenshot", 30, None, 0, str(second))
         self.assertEqual([item["name"] for item in self.stands()], ["uibakery-one", "uibakery-two"])
+
+    def test_a_stand_alone_starts_even_when_it_is_larger_than_the_free_memory(self) -> None:
+        root = self.worktree("one")
+        self.free = 5.0        # the four services take 11.5 GB by the estimate
+        project_stands.stand_take(["bakery", "workbench", "back", "datasource"], "UIB-1: e2e", 30, None, 0, str(root))
+        self.assertIn(f"up back bakery datasource workbench heap={project_stands.HEAP_MB}", self.calls(root))
+
+    def test_checks_in_parts_add_only_what_they_need_and_drop_the_rest(self) -> None:
+        first, second = self.worktree("one"), self.worktree("two")
+        project_stands.stand_take(["back"], "UIB-1: API", 30, None, 0, str(first))
+        project_stands.stand_take(["back", "datasource"], "UIB-2: API", 30, None, 0, str(second))
+        self.free = 4.0
+        # Adding bakery to a stand that runs needs room for bakery alone, and there is none.
+        with self.assertRaises(ProjectsError) as raised:
+            project_stands.stand_take(["back", "bakery", "workbench"], "UIB-2: UI", 30, None, 0, str(second))
+        self.assertIn("needs 9.0 GB", str(raised.exception))
+        self.assertIn("or run the checks in parts: start the services one check needs now (bakery 4.5 GB, "
+                      "workbench 4.5 GB)", str(raised.exception))
+        self.free = 9.0        # 2 GB of it the first stand, still growing, will take
+        project_stands.stand_take(["bakery"], "UIB-2: UI", 30, None, 0, str(second))
+        self.assertEqual(self.stands()[1]["services"], ["back", "bakery", "datasource"])
+        project_stands.stand_drop(["bakery"], str(second))
+        self.assertEqual(self.stands()[1]["services"], ["back", "datasource"])
+        self.assertIn(("stop", "c1"), self.docker_calls)
+
+    def test_measured_sizes_replace_the_estimate(self) -> None:
+        root = self.worktree("one")
+        project_stands.stand_take(["bakery", "back"], "UIB-1: video", 30, None, 0, str(root))
+        lines = {"ps": ["uibakery-one-bakery-1\tuibakery-one\tbakery", "uibakery-one-back-1\tuibakery-one\tback"],
+                 "stats": ["uibakery-one-bakery-1\t2.5GiB / 15.24GiB", "uibakery-one-back-1\t900MiB / 15.24GiB"]}
+        later = project_stands._now() + project_stands.GROWING + timedelta(minutes=1)
+        with patch.object(project_stands, "_docker_lines", side_effect=lambda *words: lines[words[0]]):
+            project_stands.sweep(later)
+        self.assertEqual(project_stands._service_gb("bakery"), 2.8)          # 2.5 and a tenth
+        self.assertEqual(project_stands._service_gb("back"), 1.0)
+        self.assertEqual(project_stands._service_gb("workbench"), project_stands.SERVICE_GB["workbench"])
+        self.assertEqual(project_stands.stand_list()["service_gb"]["bakery"], 2.8)
 
     def test_done_removes_the_stand_and_keep_only_stops_it(self) -> None:
         root = self.worktree("one")

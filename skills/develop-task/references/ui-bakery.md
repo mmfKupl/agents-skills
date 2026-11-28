@@ -181,6 +181,14 @@ agent-projects stand take bakery workbench back datasource \
   and until when, records who took the stand, why, and for how long, and starts it with
   a smaller heap for the Angular servers. It gives up after eight minutes with the list
   of stands: run it again, in the background if the chat can, or say so in the report.
+  A stand alone on the machine always starts, whatever its size: the wait is only for
+  other stands to finish. What each service takes is measured on the running stands and
+  shown by `stand list` under `service_gb`.
+- When the whole set does not fit, run the checks in parts instead of waiting: start
+  what the first check needs, such as `bakery back datasource` for the app, run it,
+  then `agent-projects stand drop bakery` and `agent-projects stand take workbench` for
+  the builder. The databases and the other services keep running between the parts, and
+  adding a service to a running stand needs room for that service only.
 - Name the fewest services the check needs: `back datasource` for an API check,
   `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need

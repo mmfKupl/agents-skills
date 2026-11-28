@@ -1138,3 +1138,16 @@ The videos of a review on the VM reached nobody: `review-task` only sends files 
 chat, and a Remote Control chat cannot. The developer took the private page again
 ("Да, делай"): on request, the chat publishes the report with its videos, each with a
 player, and screenshots as one page; a file over 15 MB is left out with a note.
+
+## Stands that never started (2026-11-29)
+
+Three chats waited for hours for a stand ("почему-то им нужно по 12 гигов минимум.
+раньше работало по 3-4 чата"). Each asked for `bakery workbench back datasource`: 11.5
+GB by the estimate, plus 2 GB left over, while the idle VM had at most 13.2 GB
+available. The stand could never start, even alone. Now a stand alone always starts;
+the wait is only for other stands. The watching service measures what each service of
+a grown stand takes with `docker stats` and keeps the most of the last week in
+`stand-sizes.yaml`, which replaces the estimate. And, as the developer asked ("если
+памяти не хватает то давай опцию поднимать сначала одну часть и тестировать её, потом
+другую"), `stand drop` stops some services so that the checks run in parts, and adding
+a service to a running stand needs room for that service only.

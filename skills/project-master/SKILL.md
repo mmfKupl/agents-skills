@@ -334,7 +334,9 @@ A link to a report is a path on this machine: it opens on the computer, not on t
 phone. When the developer asks to see a report, for example "покажи отчёт UIB-123" or
 "не открывается на телефоне", publish that report file as it is as a private page and
 give its link, as [`references/hosts.md`](references/hosts.md) says under "Show a file
-on the phone". Only when asked: never on your own, and never paste the report into
+on the phone". When the report names videos or screenshots, in the project's
+`files/<ticket>/`, they go on the same page, each video with a player: "покажи видео
+UIB-123" asks for the same page. Only when asked: never on your own, and never paste the report into
 the chat instead. `agent-projects board <project> <ticket>` gives the report's path.
 
 ## Results

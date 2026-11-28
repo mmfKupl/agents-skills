@@ -1133,3 +1133,8 @@ each reading asks the tracker where the tickets with questions stand: a closed o
 drops off, with "closed in the tracker" in its history, and one that is not the
 developer's goes into one line, `With authors: UIB-…`, which the developer chose over
 hiding them ("Одной строкой").
+
+The videos of a review on the VM reached nobody: `review-task` only sends files to the
+chat, and a Remote Control chat cannot. The developer took the private page again
+("Да, делай"): on request, the chat publishes the report with its videos, each with a
+player, and screenshots as one page; a file over 15 MB is left out with a note.

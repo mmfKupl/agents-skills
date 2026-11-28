@@ -127,7 +127,12 @@ found and how that was resolved, or that it found nothing.
   next to the screenshot of its final state. Never hide a video link inside a sentence or
   a collapsible block.
 - Link the same comment from the PR when the outer workflow owns a PR.
-- In a chat app that can show files, also send the files to the developer.
+- In a chat app that can show files, also send the files to the developer. A chat
+  reached through Remote Control cannot send a file: there, keep the files where the
+  report names them, say so in one line, and when the developer asks to see them,
+  publish the report with its videos and screenshots as one private page, as
+  [`../project-master/references/hosts.md`](../project-master/references/hosts.md)
+  says under "Show a file on the phone".
 - Ask before posting on a ticket or PR that another person owns, unless the active
   workflow already authorizes its comments.
 

@@ -159,13 +159,7 @@ DEFAULTS: dict[str, Any] = {
     "changed_moved_one": "1 left",
     "changed_moved": "{count} left",
     # The daily summary starts with what it is and whether the developer is needed.
-    "summary_head": "{project} · daily summary · wait for your answer: {asks}",
-    "summary_finished": "- finished: {ticket} ({step})",
-    "summary_failed": "- failed: {ticket} ({step}): {note}",
-    "summary_held": "- wait for your word: {tickets}",
-    "summary_going": "- running now: {running}; in the queue: {queued}",
-    "summary_skipped": "- skipped or sorted as noise: {count}",
-    "summary_cost": "- cost of the runs that ended: ${cost}",
+    "summary_cost": "_The runs of the day cost ${cost}._",
 
     # The line a command answers with under `say`.
     "asked": "{line}, on {model}, {effort}. The outcome will come here.",

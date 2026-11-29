@@ -33,7 +33,10 @@ if mode == "crash":
     sys.stderr.write("boom: no credentials\\n")
     sys.exit(3)
 # As Claude Code ends a turn that the usage limit stopped: an error, though `subtype` says success.
-limited = "You've hit your " + ("Fable" if mode == "fable" else "weekly") + " limit \u00b7 resets Nov 29, 6am (UTC)"
+import datetime as _dt
+_reset = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=1)  # always ahead of the clock
+limited = ("You've hit your " + ("Fable" if mode == "fable" else "weekly") + " limit \u00b7 resets "
+           + _reset.strftime("%b ") + str(_reset.day) + ", 6am (UTC)")
 print(json.dumps({{
     "type": "result", "subtype": "error_during_execution" if mode == "error" else "success",
     "is_error": mode in ("error", "limit", "fable"),

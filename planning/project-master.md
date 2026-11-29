@@ -1156,3 +1156,22 @@ A run then reported that a lone stand started while a full Maven run of another 
 held 6 GB: "stand take стоит смотреть на доступную память, а не только на чужие
 стенды". A lone stand now waits until 60% of all the memory is free (9.4 GB on the
 15.6 GB VM), not for all it will take, and the waiting line says that threshold.
+
+## The daily summary is the board; a ready review is only its status (2026-11-29)
+
+The developer, about the Bakery Review chat: "ежедневная сводка должна быть такой же как
+и при инициализации или вызове мастер скила", and "ответ по ревью что оно готово должен
+просто писать что ревью готово и мне сообщение присылать и мы вроде об этом
+договаривались, я не понял почему там опять куча текста пишется".
+
+- The summary at 09:00 was a list of 21 "Готово: UIB-…, ревью (…)" lines, one per run,
+  with counts of skipped events. It is now the state of the project, the text of
+  `board <project>`, and one line with the cost of the day's runs. It goes out when a
+  run ended or goes, or a ticket waits for an answer.
+- After the second of two reviews of UIB-6787 the project chat read both reports and
+  wrote a comparison, the gaps in the tests, and both questions under the news line.
+  The skill had no rule against it, and the chat had promised the comparison itself
+  when it queued the reviews. The skill now says to show the news as it is, and the
+  part for the chat says the same after each report. The notification was sent both
+  times ("Mobile push requested"); that part already worked.
+

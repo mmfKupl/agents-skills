@@ -1376,37 +1376,24 @@ def _flush(root: Path, state: dict[str, Any], live: dict[str, str] | None) -> No
 
 
 def _summary(state: dict[str, Any], project_name: str, since: str, triggers: dict[str, dict[str, Any]]) -> str | None:
-    """What happened in a project since `since`, as text for the developer; None when nothing did."""
+    """The daily summary: the state of the project, as `board` prints it, and what the
+    runs since `since` cost. None when nothing happened and nothing waits."""
     mine = [event for event in state["events"] if event["project"] == project_name]
-    finished = [event for event in mine if event["state"] == "finished" and event.get("finished", "") >= since]
-    failed = [event for event in mine if event["state"] == "failed" and event.get("finished", event["found"]) >= since]
-    held = [event for event in mine if event["state"] == "held"]
-    queued = [event for event in mine if event["state"] in ("waiting", "checking")]
-    running = [event for event in mine if event["state"] == "started"]
-    quiet = [event for event in mine if event["state"] == "skipped" and event["found"] >= since]
-    if not (finished or failed or held or queued or running or state["undelivered"].get(project_name)):
+    ended = [event for event in mine if event["state"] in ("finished", "failed")
+             and event.get("finished", event["found"]) >= since]
+    going = [event for event in mine if event["state"] in ("held", "waiting", "checking", "started")]
+    root = projects.home()
+    if not (ended or going or state["undelivered"].get(project_name) or _asks(state, root, project_name, copy=False)):
         return None
     cost = 0.0
-    for event in finished + failed:
+    for event in ended:
         try:
             record = projects._load_mapping(Path(event.get("run_dir", "")) / "chat.yaml")
             cost += sum(float(turn.get("cost_usd") or 0) for turn in record.get("turns") or [])
         except (ProjectsError, OSError, TypeError, ValueError):
             continue
-    lines = [say("summary_head", project=project_name,
-                 asks=len(_asks(state, projects.home(), project_name, copy=False)))]
-    lines += [say("summary_finished", ticket=event["ticket"], step=_step(event, triggers)) for event in finished]
-    lines += [say("summary_failed", ticket=event["ticket"], step=_step(event, triggers), note=event.get("note"))
-              for event in failed]
-    if held:
-        lines.append(say("summary_held", tickets=", ".join(sorted({event["ticket"] for event in held}))))
-    if queued or running:
-        lines.append(say("summary_going", running=len(running), queued=len(queued)))
-    if quiet:
-        lines.append(say("summary_skipped", count=len(quiet)))
-    if cost:
-        lines.append(say("summary_cost", cost=f"{cost:.2f}"))
-    return "\n".join(lines)
+    text, _ = _project_board(state, root, project_name, triggers)
+    return text + ("\n\n" + say("summary_cost", cost=f"{cost:.2f}") if cost else "")
 
 
 # Text for the developer. A project chat shows it as it is, so it holds no event numbers
@@ -1723,12 +1710,19 @@ def board(project: str, ticket: str | None = None) -> str:
     """The state of a project, or of one of its tickets, as text that its chat shows as it
     is. It is made here, with no model, so that it reads the same every time."""
     root = projects._require_home()
-    _, document = projects._load_project(root, project)
     triggers, _ = load_triggers()
     state = _read_state(root)
     if ticket:
         text, chat = _card(state, root, project, projects._ticket_id(ticket), triggers)
         return _dated(text, state) + _for_chat(chat)
+    text, chat = _project_board(state, root, project, triggers)
+    return _dated(text, state) + _for_chat(chat)
+
+
+def _project_board(state: dict[str, Any], root: Path, project: str,
+                   triggers: dict[str, dict[str, Any]]) -> tuple[str, list[str]]:
+    """The state of a project without its date: the text and the part for the chat."""
+    _, document = projects._load_project(root, project)
     scope, on = document.get("scope") or {}, document.get("triggers") or []
     known = state["links"].get(project) or {}
     covered = scope.get("linear_project")
@@ -1776,9 +1770,15 @@ def board(project: str, ticket: str | None = None) -> str:
         lines += ["", say("work_none")]
     lines += ["", say("board_read", time=_clock(state["polled"]), watching=_watching_words(state)) if state.get("polled")
               else say("board_never", watching=_watching_words(state))]
-    return _dated(_tidy(lines).lstrip("\n"), state) + _for_chat([*_showing(events), *(
+    return _tidy(lines).lstrip("\n"), [*_showing(events), *(
         f"to show the questions of {row[0]} again: agent-projects board {project} {row[0]}; once the developer has "
-        f"answered them: agent-projects ticket note {row[0]} \"decision: <what they decided>\"" for row in asks)])
+        f"answered them: agent-projects ticket note {row[0]} \"decision: <what they decided>\"" for row in asks)]
+
+
+# What the chat adds to the news of a report: nothing. The developer asked for the status
+# only, and a second review of the same ticket is no reason for a comparison.
+REPORT_AS_IS = ("show the news above as it is and add nothing from the report: no summary, no comparison "
+                "with another review of the ticket, no list of its questions; the developer asks when they want more")
 
 
 # The verdicts of a review report, the longest first: `ready` is the start of another.
@@ -1962,7 +1962,7 @@ def news(project: str) -> str:
                 else:
                     add(entry, say("status_report", status=status, link=_copy(path)))
                 _, todo = _card(state, root, project, item["ticket"], triggers, report=path)
-                chat += todo
+                chat += todo + [REPORT_AS_IS]
             elif kind in ("failed", "no_report") and event is not None:
                 add(row(event["ticket"], event), _status(event, triggers))
                 _, todo = _card(state, root, project, event["ticket"], triggers)

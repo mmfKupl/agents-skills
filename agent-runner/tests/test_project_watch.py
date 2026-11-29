@@ -771,9 +771,10 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(self.states(), {"UIB-1": "waiting", "UIB-2": "waiting"})
         self.assertFalse(any("success" in line for line in lines))
         until = yaml.safe_load((self.home / "watch.yaml").read_text())["limited"]["claude"]["until"]
-        self.assertTrue(until.endswith("-11-29T06:00:00Z"))
+        tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+        self.assertEqual(until, tomorrow.strftime("%Y-%m-%dT06:00:00Z"))
         news = self.news()
-        self.assertEqual(sum("usage limit is reached until 29.11" in line for line in news), 1)
+        self.assertEqual(sum(f"usage limit is reached until {tomorrow:%d.%m}" in line for line in news), 1)
         self.assertFalse(any("failed" in line for line in news))
 
         os.environ["FAKE_MODE"] = "ok"
@@ -1033,10 +1034,13 @@ run:
             project_watch.cycle(read_tracker=False)
 
         texts = [call.args[3] for call in tell.call_args_list]
-        summaries = [text for text in texts if text.startswith("billing · daily summary · wait for your answer: 0")]
+        summaries = [text for text in texts if "The runs of the day cost" in text]
         self.assertEqual(len(summaries), 1)
-        self.assertIn("- finished: UIB-1 (review)", summaries[0])
-        self.assertIn("- cost of the runs that ended: $0.25", summaries[0])
+        # The same text as the state of the project, without its date, and the cost.
+        board = project_watch.board("billing").split("\n\n" + project_watch.CHAT_PART)[0]
+        body, cost = summaries[0].rsplit("\n\n", 1)
+        self.assertTrue(body.startswith("Project billing:") and board.endswith(body), summaries[0])
+        self.assertEqual(cost, "_The runs of the day cost $0.25._")
         self.assertEqual(self.ok("watch", "digest", "--off"), {"daily_summary": "off"})
         self.assertIn("must look like 09:00", self.command("watch", "digest", "--at", "9")[2])
 
@@ -1526,7 +1530,8 @@ run:
             project_watch.CHAT_PART,
             "- stop the background command that shows UIB-7, if this chat runs one",
             "- notify: UIB-7: review-task report is ready, your answer is needed",
-            opening])
+            opening,
+            "- " + project_watch.REPORT_AS_IS])
         self.assertTrue((self.cwd / ".agent-reports" / name).is_file())  # where the developer can open it
         self.assertEqual(self.news(), ["Nothing new."])
         self.assertEqual(self.command("board", "billing", "UIB-7")[1].rstrip("\n").splitlines(), [*card, opening])

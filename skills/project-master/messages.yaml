@@ -173,14 +173,8 @@ changed_closed_one: "1 закрыт"
 changed_closed: "{count} закрыто"
 changed_moved_one: "1 ушёл"
 changed_moved: "{count} ушло"
-# Сводка за день начинается с того, что это и нужен ли ты.
-summary_head: "**{project} · сводка за день · ждут твоего ответа: {asks}**"
-summary_finished: "- **Готово:** {ticket}, {step}"
-summary_failed: "- **Ошибка:** {ticket}, {step}: {note}"
-summary_held: "- **Ждут твоего слова:** {tickets}"
-summary_going: "- идёт сейчас: {running}; в очереди: {queued}"
-summary_skipped: "- пропущено или разобрано как шум: {count}"
-summary_cost: "- стоимость законченных запусков: ${cost}"
+# Сводка за день — это доска проекта, как в `board`, и строка о том, сколько стоили запуски.
+summary_cost: "_Запуски за день стоили ${cost}._"
 
 # Строка, которой команда отвечает в поле say.
 asked: "{line}, на {model}, {effort}. Итог придёт сюда."

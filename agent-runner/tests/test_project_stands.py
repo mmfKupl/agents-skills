@@ -92,10 +92,15 @@ class StandTests(unittest.TestCase):
         project_stands.stand_take(["bakery"], "UIB-2: screenshot", 30, None, 0, str(second))
         self.assertEqual([item["name"] for item in self.stands()], ["uibakery-one", "uibakery-two"])
 
-    def test_a_stand_alone_starts_even_when_it_is_larger_than_the_free_memory(self) -> None:
+    def test_a_stand_alone_waits_for_most_of_the_memory_not_for_all_it_takes(self) -> None:
         root = self.worktree("one")
-        self.free = 5.0        # the four services take 11.5 GB by the estimate
-        project_stands.stand_take(["bakery", "workbench", "back", "datasource"], "UIB-1: e2e", 30, None, 0, str(root))
+        services = ["bakery", "workbench", "back", "datasource"]     # 11.5 GB by the estimate
+        with patch.object(project_stands, "_total_gb", return_value=15.6):
+            self.free = 6.0    # a Maven run of another chat holds the rest
+            with self.assertRaises(ProjectsError):
+                project_stands.stand_take(services, "UIB-1: e2e", 30, None, 0, str(root))
+            self.free = 10.0   # more than 60% of 15.6 GB, less than 13.5 GB
+            project_stands.stand_take(services, "UIB-1: e2e", 30, None, 0, str(root))
         self.assertIn(f"up back bakery datasource workbench heap={project_stands.HEAP_MB}", self.calls(root))
 
     def test_checks_in_parts_add_only_what_they_need_and_drop_the_rest(self) -> None:
@@ -106,7 +111,7 @@ class StandTests(unittest.TestCase):
         # Adding bakery to a stand that runs needs room for bakery alone, and there is none.
         with self.assertRaises(ProjectsError) as raised:
             project_stands.stand_take(["back", "bakery", "workbench"], "UIB-2: UI", 30, None, 0, str(second))
-        self.assertIn("needs 9.0 GB", str(raised.exception))
+        self.assertIn("starts once 11.0 GB is free", str(raised.exception))     # 9 GB and 2 left over
         self.assertIn("or run the checks in parts: start the services one check needs now (bakery 4.5 GB, "
                       "workbench 4.5 GB)", str(raised.exception))
         self.free = 9.0        # 2 GB of it the first stand, still growing, will take

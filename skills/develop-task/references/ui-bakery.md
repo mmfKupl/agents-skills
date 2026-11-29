@@ -181,8 +181,9 @@ agent-projects stand take bakery workbench back datasource \
   and until when, records who took the stand, why, and for how long, and starts it with
   a smaller heap for the Angular servers. It gives up after eight minutes with the list
   of stands: run it again, in the background if the chat can, or say so in the report.
-  A stand alone on the machine always starts, whatever its size: the wait is only for
-  other stands to finish. What each service takes is measured on the running stands and
+  A stand alone on the machine may be larger than the memory ever free there: it starts
+  once 60% of all the memory is free, and swap takes the rest. So it still waits while
+  something else, such as a full Maven run, holds gigabytes. What each service takes is measured on the running stands and
   shown by `stand list` under `service_gb`.
 - When the whole set does not fit, run the checks in parts instead of waiting: start
   what the first check needs, such as `bakery back datasource` for the app, run it,

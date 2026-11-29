@@ -36,6 +36,10 @@ SERVICE_GB = {"bakery": 4.5, "workbench": 4.5, "back": 1.5, "datasource": 0.5, "
 DATABASES_GB = 0.5
 # Memory left free after a stand starts, for the chats, tests, and the system.
 RESERVE_GB = 2.0
+# A stand alone on the machine may be larger than the memory ever free there; it starts
+# once this share of all the memory is free, and swap takes the rest. The share keeps it
+# from starting while something else, such as a full Maven run, holds gigabytes.
+ALONE_SHARE = 0.6
 # How much memory an Angular dev server of a stand may use, passed to the stand's script:
 # half of the repository's 8096. The script reads it once uibakery/uibakery#7711 is in.
 HEAP_MB = 4096
@@ -73,6 +77,17 @@ def _load(path: Path) -> list[dict[str, Any]]:
 
 def _save(path: Path, stands: list[dict[str, Any]]) -> None:
     projects._atomic_write(path, projects._dump({"stands": stands}))
+
+
+def _total_gb() -> float | None:
+    """All the memory of the machine; None where the machine does not say."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) / 1024 / 1024
+    except OSError:
+        return None
+    return None
 
 
 def _available_gb() -> float | None:
@@ -241,7 +256,7 @@ def stand_list() -> dict[str, Any]:
 
 def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: datetime,
                   services: list[str] | None = None) -> str:
-    lines = [f"waiting for memory: the stand needs {need:.1f} GB with {RESERVE_GB:.0f} GB left over, {free:.1f} GB is free"]
+    lines = [f"waiting for memory: the stand starts once {need:.1f} GB is free, {free:.1f} GB is free now"]
     if services and len(services) > 1:
         sizes = _sizes()
         parts = ", ".join(f"{service} {_service_gb(service, sizes):.1f} GB" for service in services)
@@ -274,11 +289,13 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             running_here = mine is not None and mine.get("state") == "running"
             adding = [service for service in services if not running_here or service not in mine["services"]]
             need = _need_gb(adding) - (DATABASES_GB if running_here else 0)
-            # Alone on the machine a stand always starts: the check keeps stands from
-            # crowding each other, and one stand that is larger than the free memory ran
-            # before, with swap, while it was the only one.
+            # A stand larger than the memory ever free on the machine ran before, with
+            # swap, while it was the only one. So alone it waits only until most of the
+            # memory is free, not for all it will take.
             alone = not any(stand.get("state") == "running" for stand in others)
-            if not adding or alone or free is None or free - need >= RESERVE_GB:
+            total = _total_gb()
+            enough = need + RESERVE_GB if not alone or total is None else min(need + RESERVE_GB, total * ALONE_SHARE)
+            if not adding or free is None or free >= enough:
                 entry = {"name": name, "worktree": str(root), "services": sorted(set(services) | set((mine or {}).get("services") or [])),
                          "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                          "started": (mine or {}).get("started") if running_here else _stamp(now),
@@ -287,11 +304,11 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                 break
         if time.monotonic() >= deadline:
             parts = "run the checks in parts as above, " if len(adding) > 1 else ""
-            raise ProjectsError(_waiting_text(others, need, free, now, adding) + f"\nstill not enough after {wait} minutes: "
+            raise ProjectsError(_waiting_text(others, enough, free, now, adding) + f"\nstill not enough after {wait} minutes: "
                                 f"run the same command again, {parts}"
                                 "or `agent-projects stand list` to see who holds the memory")
         if time.monotonic() - told >= 300 or not told:
-            print(_waiting_text(others, need, free, now, adding), file=sys.stderr, flush=True)
+            print(_waiting_text(others, enough, free, now, adding), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
     done = _script(root, "up", *entry["services"])

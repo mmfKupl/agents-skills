@@ -1151,3 +1151,8 @@ a grown stand takes with `docker stats` and keeps the most of the last week in
 памяти не хватает то давай опцию поднимать сначала одну часть и тестировать её, потом
 другую"), `stand drop` stops some services so that the checks run in parts, and adding
 a service to a running stand needs room for that service only.
+
+A run then reported that a lone stand started while a full Maven run of another chat
+held 6 GB: "stand take стоит смотреть на доступную память, а не только на чужие
+стенды". A lone stand now waits until 60% of all the memory is free (9.4 GB on the
+15.6 GB VM), not for all it will take, and the waiting line says that threshold.

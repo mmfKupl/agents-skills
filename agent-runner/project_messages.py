@@ -24,7 +24,8 @@ DEFAULTS: dict[str, Any] = {
     # How a step is called in a status line of the news, by its skill or the kind of its report.
     "status_steps": {"review-task": "review", "review": "review", "brainstorm-task": "brainstorm",
                      "brainstorm": "brainstorm", "develop-task": "develop", "develop-please": "develop",
-                     "develop": "develop", "develop-draft": "draft", "draft": "draft", "note": "check"},
+                     "develop": "develop", "develop-draft": "draft", "draft": "draft", "note": "check",
+                     "cross-review": "analysis", "analysis": "analysis"},
     # The section of a report that says how the step ended; the first one found is shown.
     "outcome_sections": ["Verdict"],
 
@@ -122,12 +123,13 @@ DEFAULTS: dict[str, Any] = {
     "news_questions": "[{count} questions]({link})",
     # The two reviews of a pair: a line each, its verdict and its questions, the worse first.
     "pair_join": " · ",
-    "news_ask_pair": "**{ticket}**{urgent} — {reviews}\n_{title}_",
+    "news_ask_pair": "**{ticket}**{urgent} — _{title}_\n{reviews}",
+    "news_pair": "{ticket}{urgent} — _{title}_\n{runs}",
     "news_review": "**{verdict}** — {questions}",
     "news_review_going": "{verdict}",
     "news_report": "[report]({link})",
-    "news_line_more": "{ticket} — {status}",
     "step_who": "{step} {who} ({model}, {effort})",
+    "step_model": "{step} ({model}, {effort})",
     "status_join": ", ",
     "status_step_unknown": "step",
     "status_held": "{step} waits for your word",

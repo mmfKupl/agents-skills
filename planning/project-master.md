@@ -1264,3 +1264,16 @@ Changed the same day, after the developer read the result: "мне кажетс�
 - Outside a project, `/cross-review` starts two runner chats with `--access no_writes`,
   the level a project gives its reviews. A trial on 30.11 without a project, on haiku
   and gpt-6-luna over commit 6734d1a, is the check that this path runs.
+
+Changed again the same evening: "давай в таком случае уже сначала тогда номер тикета потом
+название фичи а потом двумя строками ревью от кого", and, about the project chat reading
+the two reports, "можно сделать чтобы не он читал а какойнибудь другой агент".
+
+- A pair now reads: the ticket and its title, then a line for each review, then a line
+  for the analysis.
+- The analysis is a run of its own: when both reviews of a pair have finished with
+  reports, the watching script queues `$cross-review analyze <ticket>` with the two
+  report paths, on `sonnet` at `medium`, with `no_writes`. It files an `analysis` report
+  with a verdict, where the reviews agree, where they part and who is right. The pair
+  is news with a notification once that report is in; the project chat reads no report.
+  Outside a project, the chat where the developer asked still writes the analysis.

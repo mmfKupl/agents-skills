@@ -254,8 +254,10 @@ When the developer asks for a review by both agents, such as `/cross-review UIB-
 `$review-task`, as [`../cross-review/SKILL.md`](../cross-review/SKILL.md) says. Both
 reviews start at once, Claude and Codex, on the model a review usually gets and its
 peer, each with a report of its own that names its run, so that neither reads the
-other. The board and the news give each review a line with its model and its questions,
-the worse verdict first, and the phone hears of the pair once both are in. Never start
+other. Once both are in, a third run compares them. The board and the news give the
+ticket and its title, then each review a line with its model and its questions, the
+worse verdict first, then the analysis, and the phone hears of the pair once the
+analysis is in. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
 
@@ -362,10 +364,10 @@ Show the news as it is and add nothing of your own to it: no summary of a report
 list of its questions, no comparison when the second of two reviews of a ticket is
 ready. Do not read the report for that. The developer asked for the status only; they
 ask when they want more. A step of theirs that the news unblocks takes one line of its
-own. While one review of a pair goes, the news has the verdict of the other and no
-notification. When both are in, the developer asked for this chat's view of them: give
-the analysis that [`../cross-review/SKILL.md`](../cross-review/SKILL.md) describes,
-under the news. It is the one case where you read the reports.
+own. While a pair is not done, the news has a line for each of its runs and no
+notification. When both reviews are in, the watching script starts a run that compares
+them and files an `analysis` report; the phone hears of the pair once that is in. Do
+not read the reports of a pair either: the analysis did.
 
 - The news of one reading is one message, each ticket once. A ticket whose report asks
   the developer something stands first, in two lines: its number, its status with the

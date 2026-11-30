@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Codex, as two independent reviews, and then give this chat's analysis of the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
+description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Codex, as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
 ---
 
 # Cross Review
@@ -8,7 +8,8 @@ description: "Review a ticket, a pull request, or a diff twice at once, by Claud
 Two families of models miss different things, so the developer often wants both to
 review a change. Two reviews help only when neither saw the other: both start at once,
 and neither prompt names the other review. Each files its own report. When both are in,
-this chat, the one where the developer asked, reads both and gives its own view.
+an analysis reads both and gives its own view: in a project, a run of its own, so that
+the project chat stays short; anywhere else, the chat where the developer asked.
 
 The pair is the model a review usually gets and its peer on the other agent, at the
 same effort: `claude-opus-5-5` and `gpt-6.2-sol` at `high`, unless a trigger on this
@@ -35,9 +36,11 @@ has two events and two lines under `say`, one for each review: show both, and st
 the background command for each, as `$project-master` says under "Showing work that is
 going".
 
-The news shows the pair as a line for each review, the worse verdict first, each with
-the model that ran it and its own questions. The phone hears of it once, when both are
-in. Then the part for the chat asks for the analysis below.
+Nothing else is yours to do, and do not read the reports. When both reviews are in, the
+watching script starts the analysis as a run of its own, on `sonnet` at `medium`. The
+news shows the ticket and its title, then a line for each review, the worse verdict
+first, each with the model that ran it and its own questions, then a line for the
+analysis. The phone hears of it once, when the analysis is in.
 
 ## In any other chat
 
@@ -69,16 +72,34 @@ review here instead.
 
 ## Analysis
 
-Once both reports are in, read both, and check against the code each point where they
+Outside a project, this chat writes it once both answers are in. In a project, the
+analysis run writes it: its prompt is `$cross-review analyze <ticket>` with the paths of
+the two reports. That run checks out the change the reports reviewed in its working
+copy, such as the ticket's pull request, writes the analysis as a report with the
+headings below, and files it with the kind `analysis`, as `$project-scope` says.
+
+Read both reports, and check against the code each point where they
 part: a finding that only one raised, a finding that one disproved, or verdicts that
 differ. Run a check yourself when a few minutes settle it; otherwise say what would.
-Then write, in the developer's language and at most about fifteen lines:
+Then write, in the developer's language and at most about fifteen lines, under these
+headings, kept in English:
 
-1. **Where they agree:** in one or two lines.
-2. **Where they part:** each point, who is right and why, with the file and line or the
-   check you ran. When neither is right, say so.
-3. **What I would do:** your verdict on the change and the next step, such as "fix the
-   P2 from the Codex review, then merge".
+```markdown
+### Verdict
+<ready | ready after fixes | not ready | cannot tell>: <what you would do with the change, such as "fix the P2 from the Codex review, then merge">
+
+### Where they agree
+<one or two lines>
+
+### Where they part
+<each point: who is right and why, with the file and line or the check you ran; when neither is right, say so>
+
+### Needs from you
+<nothing, or a decision neither review asks and the developer must make, as a numbered question with a recommendation>
+
+### Suggestions
+<what this run showed could be better in this skill or the reviews; or none>
+```
 
 Do not retell the reports, and do not repeat their questions: the developer opens a
 report for them.

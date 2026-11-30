@@ -22,6 +22,8 @@ steps:
   develop: разработка
   develop-draft: прототип
   draft: прототип
+  cross-review: разбор двух ревью
+  analysis: разбор двух ревью
 
 # Раздел отчёта, в котором сказано, чем кончился шаг. Показывается первый найденный.
 outcome_sections:
@@ -123,12 +125,13 @@ news_questions_one: "[1 question]({link})"
 news_questions: "[{count} questions]({link})"
 # Два ревью одной пары: по строке на каждое, его вердикт и его вопросы, худший первым.
 pair_join: " · "
-news_ask_pair: "**{ticket}**{urgent} — {reviews}\n_{title}_"
+news_ask_pair: "**{ticket}**{urgent} — _{title}_\n{reviews}"
+news_pair: "{ticket}{urgent} — _{title}_\n{runs}"
 news_review: "**{verdict}** — {questions}"
 news_review_going: "{verdict}"
 news_report: "[report]({link})"
-news_line_more: "{ticket} — {status}"
 step_who: "{step} {who} ({model}, {effort})"
+step_model: "{step} ({model}, {effort})"
 status_join: ", "
 # Как называется шаг в статусе: по скиллу или по виду отчёта. У шага без скилла — поле
 # status в его триггере.
@@ -143,6 +146,8 @@ status_steps:
   develop-draft: draft
   draft: draft
   note: check
+  cross-review: analysis
+  analysis: analysis
 status_step_unknown: "step"
 status_held: "{step} waits for your word"
 status_queued: "{step} queued"

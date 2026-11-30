@@ -86,7 +86,10 @@ NO_RUN = ("skip", "line")
 # What a run of a trigger may do, as `run_chat.ACCESS` says; `no_writes` when a run says nothing.
 RUN_ACCESS = ("notes", "no_writes", "full")
 # Skills whose runs, asked for in the project chat, write nowhere but in reports.
-READING_SKILLS = ("review-task", "brainstorm-task")
+READING_SKILLS = ("review-task", "brainstorm-task", "cross-review")
+# The run that compares the two reviews of a pair once both are in, so that the project
+# chat does not read the reports itself.
+ANALYSIS_RUN = ("sonnet", "medium")
 # A trigger's own words for the developer: what it does in one line, and the heading over
 # the tickets that are under it. A run's `label` is how its step is called; its `status`
 # is the same in English, for the status lines of the news.
@@ -1880,9 +1883,6 @@ def _project_board(state: dict[str, Any], root: Path, project: str,
 # only, and a second review of the same ticket is no reason for a comparison.
 REPORT_AS_IS = ("show the news above as it is and add nothing from the report: no summary, no comparison "
                 "with another review of the ticket, no list of its questions; the developer asks when they want more")
-# The one exception: both reviews of a pair are in, and the developer asked for this chat's view of them.
-PAIR_ANALYSIS = ("show the news above as it is; both reviews of the pair are in, so under it give your analysis "
-                 "of the two, as `$cross-review` says under Analysis: read both reports for it")
 
 
 # The verdicts of a review report, the longest first: `ready` is the start of another.
@@ -1906,6 +1906,8 @@ def _status_step(event: dict[str, Any] | None, triggers: dict[str, dict[str, Any
     # "review Codex (gpt-6.2-sol, high)".
     if event and event.get("who") and isinstance(run, dict):
         return say("step_who", step=step, who=event["who"], model=run.get("model"), effort=run.get("effort"))
+    if event and event.get("analysis") and isinstance(run, dict):
+        return say("step_model", step=step, model=run.get("model"), effort=run.get("effort"))
     return step
 
 
@@ -1998,19 +2000,59 @@ def _round(state: dict[str, Any], root: Path, project: str, event: dict[str, Any
     parts = []
     for partner in _partners(state, event):
         filed = [item for item in _filed_by(reports, partner) if Path(str(item.get("path"))).is_file()]
+        last = len(VERDICT_ORDER) + (3 if partner.get("analysis") else 1)
         if not filed:
-            parts.append({"event": partner, "status": _status(partner, triggers), "path": None, "count": 0,
-                          "rank": len(VERDICT_ORDER) + 1})
+            parts.append({"event": partner, "status": _status(partner, triggers), "path": None, "count": 0, "rank": last})
             continue
         path = str(filed[-1]["path"])
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         needs = _section(text, "Needs from you")
         word = _verdict_word(text)
-        parts.append({"event": partner, "status": _verdict(path, str(filed[-1].get("kind") or ""), partner, triggers),
+        status = _verdict(path, str(filed[-1].get("kind") or ""), partner, triggers)
+        if partner.get("analysis"):
+            # What the analysis would do with the change, not what it found.
+            status = say("verdict_line", step=_status_step(partner, triggers),
+                         verdict=say(f"verdict_{word.replace(' ', '_')}")) if word else status
+        parts.append({"event": partner, "status": status,
                       "path": path, "at": str(filed[-1].get("at", "")),
                       "count": max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs))) if _says_something(needs) else 0,
-                      "rank": VERDICT_ORDER.index(word) if word in VERDICT_ORDER else len(VERDICT_ORDER)})
+                      "rank": last if partner.get("analysis") else
+                      VERDICT_ORDER.index(word) if word in VERDICT_ORDER else len(VERDICT_ORDER)})
     return sorted(parts, key=lambda part: part["rank"])
+
+
+def _queue_analyses(state: dict[str, Any], root: Path) -> None:
+    """Once both reviews of a pair have filed their reports, queue the run that reads the
+    two and gives its view, unless the pair has one. The developer hears of the pair
+    when that run is in."""
+    pairs: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for event in state["events"]:
+        if event.get("pair"):
+            pairs.setdefault((event["project"], event["pair"]), []).append(event)
+    for (project, pair), events in pairs.items():
+        reviews = [event for event in events if not event.get("analysis")]
+        if len(reviews) < 2 or len(reviews) < len(events) or any(
+                event["state"] != "finished" or event.get("note") for event in reviews):
+            continue
+        ticket = reviews[0]["ticket"]
+        try:
+            reports = projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]["reports"]
+        except (ProjectsError, KeyError):
+            continue
+        filed = [_filed_by(reports, event) for event in reviews]
+        if not all(filed):
+            continue
+        lines = [f"- {event['who']} ({event['asked']['model']}, {event['asked']['effort']}): {found[-1]['path']}"
+                 for event, found in zip(reviews, filed)]
+        state["next_id"] = state.get("next_id", 0) + 1
+        model, effort = ANALYSIS_RUN
+        state["events"].append({
+            "id": state["next_id"], "key": f"analysis|{ticket}|{state['next_id']}", "project": project, "ticket": ticket,
+            "found": _stamp(), "trigger": None, "run": "cross-review", "title": reviews[0].get("title"),
+            "url": reviews[0].get("url"), "what": "both reviews of a pair are in", "state": "waiting",
+            "asked": {"command": "\n".join([f"$cross-review analyze {ticket}", "The two reports:", *lines]),
+                      "model": model, "effort": effort},
+            "pair": pair, "analysis": True, "known": True})
 
 
 def _round_status(parts: list[dict[str, Any]], link: bool = True) -> list[str]:
@@ -2067,18 +2109,18 @@ def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]
                    questions=questions(verdicts[0]), title=_title(title))
     reviews = [say("news_review" if part["path"] else "news_review_going", verdict=part["status"], questions=questions(part))
                for part in verdicts]
-    reviews[0] = say("status_join").join([*(parts or []), reviews[0]])
-    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, reviews="\n".join(reviews),
-               title=_title(title))
+    head = _title(title) if not parts else f"{say('status_join').join(parts)} — {_title(title)}"
+    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, title=head, reviews="\n".join(reviews))
 
 
 def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any) -> str:
-    """Any other ticket: one line, with the first words of its title. The two runs of a
-    pair take a line each, the second with the ticket's number only."""
-    first, *more = [status] if isinstance(status, str) else status
-    return "\n".join([say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
-                           status=first, title=_short(title)),
-                       *(say("news_line_more", ticket=_code(ticket, url), status=line) for line in more)])
+    """Any other ticket: one line, with the first words of its title. A pair takes the
+    ticket and its title first, then a line for each of its runs."""
+    if isinstance(status, str):
+        return say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
+                   status=status, title=_short(title))
+    return say("news_pair", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
+               title=_short(title), runs="\n".join(status))
 
 
 def _layout(asks: list[str], rest: list[str]) -> str:
@@ -2147,8 +2189,10 @@ def news(project: str) -> str:
                         continue  # the other review of the pair already gave the news of both
                     parts = _round(state, root, project, run, triggers)
                     entry = row(item["ticket"], run)
-                    if any(part["path"] is None for part in parts):
-                        # Half a pair: a line each, and the phone waits for the other review.
+                    if any(part["path"] is None for part in parts) or not any(
+                            part["event"].get("analysis") for part in parts):
+                        # A pair not yet done: a line each, and the phone waits for the other
+                        # review and the analysis of the two.
                         entry["pair"] = _round_status(parts)
                         chat.append(REPORT_AS_IS)
                         continue
@@ -2160,7 +2204,7 @@ def news(project: str) -> str:
                     line = say("notify_ticket", ticket=item["ticket"],
                                where=say("pair_join").join(_round_status(parts, link=False)))
                     chat += [f"stop the background command that shows {item['ticket']}, if this chat runs one",
-                             "notify: " + (say("notify_needs", line=line) if entry["asks"] else line), PAIR_ANALYSIS]
+                             "notify: " + (say("notify_needs", line=line) if entry["asks"] else line), REPORT_AS_IS]
                     continue
                 path = str(item["report"])
                 text = Path(path).read_text(encoding="utf-8")
@@ -2217,8 +2261,8 @@ def news(project: str) -> str:
     order = sorted(rows.items(), key=lambda pair: not pair[1]["urgent"])
     asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"])
             for ticket, entry in order if entry["asks"] is not None]
-    rest = [_rest_line(ticket, entry["url"], entry["urgent"], [say("status_join").join([*entry["parts"], entry["pair"][0]]),
-                                                               *entry["pair"][1:]]
+    rest = [_rest_line(ticket, entry["url"], entry["urgent"], [*([say("status_join").join(entry["parts"])] if entry["parts"]
+                                                                 else []), *entry["pair"]]
                        if entry.get("pair") else say("status_join").join(entry["parts"]), entry["title"])
             for ticket, entry in order if entry["asks"] is None and (entry["parts"] or entry.get("pair"))]
     shown = _layout(asks, rest)
@@ -2403,6 +2447,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 lines.append(f"the usage limit of {vendor} has ended; its queue goes again")
         was_limited = {vendor: dict(held) for vendor, held in state["limited"].items()}
         checking = sum(event["state"] == "checking" and bool(event.get("check_pid")) for event in state["events"])
+        _queue_analyses(state, root)
         for event in state["events"]:
             before = event["state"]
             try:

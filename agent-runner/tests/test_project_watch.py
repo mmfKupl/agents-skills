@@ -1670,34 +1670,57 @@ run:
 
         day = project_watch._stamp()[:10]
         review(2, "### Verdict\nready after fixes: UTF-16.\n\n### Needs from you\n1. Fix it?\n\n### Findings\n#### P2 — UTF-16\n- x\n")
-        # Half a pair: a line each, and no notification until the other review is in.
+        # Half a pair: the ticket and its title, then a line for each review, and no notification.
+        url = "https://linear.app/x/issue/UIB-7"
+        first, second, third = (f".agent-reports/{day}-UIB-7-review.md", f".agent-reports/{day}-UIB-7-review-2.md",
+                                f".agent-reports/{day}-UIB-7-analysis.md")
         shown = self.command("news", "billing")[1]
-        self.assertIn(f"[`UIB-7`](https://linear.app/x/issue/UIB-7) — [review Codex (gpt-6.2-sol, high): 1 P2, fix first]"
-                      f"(.agent-reports/{day}-UIB-7-review.md) — _Limits_\n"
-                      "[`UIB-7`](https://linear.app/x/issue/UIB-7) — review Claude (claude-opus-5-5, high) running", shown)
+        self.assertIn(f"[`UIB-7`]({url}) — _Limits_\n[review Codex (gpt-6.2-sol, high): 1 P2, fix first]({first})\n"
+                      "review Claude (claude-opus-5-5, high) running", shown)
         self.assertNotIn("notify", shown)
         review(1, "### Verdict\nready: nothing found.\n\n### Needs from you\n1. Accept UTF-16?\n2. Docs?\n")
         with project_watch._state() as state:
             for event in state["events"]:
                 if event["ticket"] == "UIB-7":
                     event.update(state="finished", finished=project_watch._stamp())
-        first, second = f".agent-reports/{day}-UIB-7-review.md", f".agent-reports/{day}-UIB-7-review-2.md"
-        # A line each, the worse verdict first with its own questions, then the title.
-        both = [f"**[`UIB-7`](https://linear.app/x/issue/UIB-7)** — **review Codex (gpt-6.2-sol, high): 1 P2, fix first** — "
-                f"[1 question]({first})",
+            # Both are in: another run reads the two, so that the project chat does not.
+            project_watch._queue_analyses(state, self.home)
+            project_watch._queue_analyses(state, self.home)                # once
+        analysis = [event for event in self.by_id().values() if event.get("analysis")]
+        self.assertEqual([(event["id"], event["pair"], event["asked"]["model"], event["asked"]["effort"]) for event in analysis],
+                         [(5, 1, "sonnet", "medium")])
+        self.assertEqual(analysis[0]["asked"]["command"].splitlines(), [
+            "$cross-review analyze UIB-7", "The two reports:",
+            f"- Claude (claude-opus-5-5, high): {self.home}/project-billing/reports/{day}-UIB-7-review-2.md",
+            f"- Codex (gpt-6.2-sol, high): {self.home}/project-billing/reports/{day}-UIB-7-review.md"])
+        self.assertEqual(project_watch._access(analysis[0], analysis[0]["asked"]), "no_writes")
+        shown = self.command("news", "billing")[1]
+        self.assertIn("analysis (sonnet, medium) queued", shown)
+        self.assertNotIn("notify", shown)                               # the phone waits for the analysis
+        with project_watch._state() as state:
+            state["events"][-1].update(state="started", started=project_watch._stamp())
+        with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: "5"}), \
+                patch.object(sys, "stdin", io.StringIO("### Verdict\nready after fixes: fix the P2 first.\n")):
+            self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", "analysis")
+        with project_watch._state() as state:
+            state["events"][-1].update(state="finished", finished=project_watch._stamp())
+        # Done: a line for each review, the worse verdict first with its own questions, then the analysis.
+        both = [f"**[`UIB-7`]({url})** — _Limits_",
+                f"**review Codex (gpt-6.2-sol, high): 1 P2, fix first** — [1 question]({first})",
                 f"**review Claude (claude-opus-5-5, high): nothing found** — [2 questions]({second})",
-                "_Limits_"]
+                f"**analysis (sonnet, medium): fix first** — [report]({third})"]
         news = self.news()
-        self.assertEqual(news[:3], both)
+        self.assertEqual(news[:4], both)
         self.assertIn("- notify: UIB-7: review Codex (gpt-6.2-sol, high): 1 P2, fix first · review Claude (claude-opus-5-5, "
-                      "high): nothing found, your answer is needed", news)
-        self.assertIn("- " + project_watch.PAIR_ANALYSIS, news)    # the chat that asked gives its view of the two
+                      "high): nothing found · analysis (sonnet, medium): fix first, your answer is needed", news)
+        self.assertIn("- " + project_watch.REPORT_AS_IS, news)
         self.assertIn("\n".join(both), self.command("board", "billing")[1])
         card = self.command("board", "billing", "UIB-7")[1]
         self.assertIn("waits for your answers: 3", card.splitlines()[0])
         self.assertLess(card.index("**review Codex (gpt-6.2-sol, high)**"), card.index("1. Fix it?"))
         self.assertLess(card.index("1. Fix it?"), card.index("**review Claude (claude-opus-5-5, high)**"))
         self.assertLess(card.index("**review Claude"), card.index("1. Accept UTF-16?"))
+        self.assertLess(card.index("1. Accept UTF-16?"), card.index("**analysis (sonnet, medium)**"))
         # One decision answers both.
         time.sleep(1.1)
         self.ok("ticket", "note", "UIB-7", "decision: fix UTF-16")

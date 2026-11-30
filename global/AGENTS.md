@@ -49,6 +49,11 @@ decides the sections; these rules decide the text inside them.
   back to the code before I can act on it. A workflow's internal words, such as the names of its steps, jobs, and
   gates, stay out of text for me, except where a skill tells you to report them or in its
   details section.
+- Write text that only agents read in English: a prompt, a packet or task for another
+  agent, a message to another chat, a role file. Quote my words, a ticket, a comment, or
+  a report in it unchanged, in its own language, and never translate them. Anything I
+  read stays in my language, also when an agent writes it for me: a report, a line of
+  news, a ticket's history, an answer.
 - Show a change with an example: how it was and how it is now, with real values.
 - Say what is not obvious: why it is done this way, what it depends on, what would
   surprise me.

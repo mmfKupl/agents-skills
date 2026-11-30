@@ -394,7 +394,7 @@ text under them is in. Before sending, check that no heading or field is missing
 ### Details
 - **Dropped claims:** <each rejected claim and what rejected it: a verifier and its reason, or your own check with the command and its output; one item each>
 - **Older problems:** <each confirmed problem that was there before this PR and where, one line each; follow-ups only>
-- **How the review ran:** <agents used with model and effort, or the manual fallback>
+- **How the review ran:** <the model and effort of this chat, as its runtime names them, then the agents used with model and effort, or the manual fallback>
 
 ### Suggestions
 <each thing this review showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>

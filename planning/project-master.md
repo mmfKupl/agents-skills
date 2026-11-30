@@ -1243,3 +1243,24 @@ The developer, after the board showed UIB-6767 as "review: nothing found": "я �
   other chat it starts two background chats, one on each agent, and gives both verdicts
   without merging them. The trigger review on In Review stays single: the developer
   asked only about reviews they request.
+
+Changed the same day, after the developer read the result: "мне кажется можно тут в две
+строки это сделать… надо типо review codex 1 ps questions а потом review claude", "стоит
+писать какая модель делала ревью", "стоит в /cross-review чтобы было правило чтобы агент
+где я это вызвал еще провел анализ этих двух ревью и дал своё мнение", and "не, не надо
+такие модели по умолчанию делать. я сам буду просить если мне нужна сильная модель".
+
+- Each review of a pair has a line of its own, with its questions right after its
+  verdict, and the title under both:
+  `UIB-6767 — review Codex (gpt-6.2-sol, high): 1 P2, fix first — 1 question`, then
+  `review Claude (claude-opus-5-5, high): nothing found — 4 questions`.
+- The model and effort stand in the lines of a pair, on the ticket card of any report,
+  and in review-task's own report, under "How the review ran".
+- The pair runs on the model a review usually gets and its peer: `claude-opus-5-5` and
+  `gpt-6.2-sol` at `high` under `my review`.
+- When both reviews are in, the chat that asked gives its analysis: where they agree,
+  where they part and who is right, checked against the code, and what it would do. In
+  a project chat this is the one case where the chat reads the reports.
+- Outside a project, `/cross-review` starts two runner chats with `--access no_writes`,
+  the level a project gives its reviews. A trial on 30.11 without a project, on haiku
+  and gpt-6-luna over commit 6734d1a, is the check that this path runs.

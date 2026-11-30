@@ -46,9 +46,6 @@ TICK_SECONDS = 60.0
 RUN_LIMIT = 3
 # What a step the developer asked for runs on, when no trigger says it for that skill.
 DEFAULT_RUN = ("opus", "high")
-# The two reviews of a pair, when the developer names no model: the strongest of each agent,
-# as the developer asked on 28.11.2026 ("ревью и от кодекса (выбери максимальную модель) и от клода").
-PAIR_RUN = ("claude-fable-5-2", "xhigh")
 # An event that is over, with its folders, is forgotten after this many days.
 KEEP_DAYS = 30
 # When the project chat is closed, a new one is started at most this often.
@@ -1704,7 +1701,7 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
                                             or (paired is not None and event.get("pair") == paired.get("pair"))):
         links = projects.ticket_links(root)
         # The reviews of a pair are read together: each under the agent that wrote it.
-        shown = ([(part["path"], part["event"].get("who")) for part in _round(state, root, project, paired, triggers)
+        shown = ([(part["path"], _status_step(part["event"], triggers)) for part in _round(state, root, project, paired, triggers)
                   if part["path"]] if paired is not None else [(path, None)])
         for number, (each, who) in enumerate(shown):
             text = Path(each).read_text(encoding="utf-8")
@@ -1726,6 +1723,9 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
             count = max(1, len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s+\S", suggestions))) if _says_something(suggestions) else 0
             tail.append(say("card_report", name=Path(each).name, link=_copy(each)))
             tail += [say("card_suggestions", count=count)] if count else []
+            # Which model wrote the report; a pair names it next to each agent already.
+            run = _run(event, triggers) if event and who is None else None
+            tail += [say("card_model", model=run["model"], effort=run.get("effort"))] if isinstance(run, dict) and run.get("model") else []
             try:
                 files += projects.report_copy(each, None).get("files") or []
             except (ProjectsError, OSError, subprocess.SubprocessError):
@@ -1880,6 +1880,9 @@ def _project_board(state: dict[str, Any], root: Path, project: str,
 # only, and a second review of the same ticket is no reason for a comparison.
 REPORT_AS_IS = ("show the news above as it is and add nothing from the report: no summary, no comparison "
                 "with another review of the ticket, no list of its questions; the developer asks when they want more")
+# The one exception: both reviews of a pair are in, and the developer asked for this chat's view of them.
+PAIR_ANALYSIS = ("show the news above as it is; both reviews of the pair are in, so under it give your analysis "
+                 "of the two, as `$cross-review` says under Analysis: read both reports for it")
 
 
 # The verdicts of a review report, the longest first: `ready` is the start of another.
@@ -1899,8 +1902,11 @@ def _status_step(event: dict[str, Any] | None, triggers: dict[str, dict[str, Any
     step = ((run.get("status") if isinstance(run, dict) else None) or names.get(skill[0] if skill else "")
             or names.get(kind) or (str(event["run"]).replace("_", " ") if event and event.get("run") else "")
             or say("status_step_unknown"))
-    # The two runs of a pair are told apart by the agent that ran each: "review Codex".
-    return f"{step} {event['who']}" if event and event.get("who") else step
+    # The two runs of a pair are told apart by the agent and the model that ran each:
+    # "review Codex (gpt-6.2-sol, high)".
+    if event and event.get("who") and isinstance(run, dict):
+        return say("step_who", step=step, who=event["who"], model=run.get("model"), effort=run.get("effort"))
+    return step
 
 
 def _status(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str:
@@ -2007,16 +2013,17 @@ def _round(state: dict[str, Any], root: Path, project: str, event: dict[str, Any
     return sorted(parts, key=lambda part: part["rank"])
 
 
-def _round_status(parts: list[dict[str, Any]], link: bool = True) -> str:
-    """The runs of a pair in one status line: each verdict, as a link to its report."""
-    return say("pair_join").join(say("status_report", status=part["status"], link=_copy(part["path"]))
-                                 if link and part["path"] else part["status"] for part in parts)
+def _round_status(parts: list[dict[str, Any]], link: bool = True) -> list[str]:
+    """The runs of a pair, a status line each: its verdict, as a link to its report."""
+    return [say("status_report", status=part["status"], link=_copy(part["path"])) if link and part["path"]
+            else part["status"] for part in parts]
 
 
 def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
-              triggers: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+              triggers: dict[str, dict[str, Any]]) -> tuple[str | list[str], dict[str, Any] | None]:
     """Where a ticket stands on this machine, as a status line, and the event that says so;
-    a report that is ready is its verdict, as a link to it."""
+    a report that is ready is its verdict, as a link to it. The two runs of a pair have a
+    line each."""
     events = [event for event in state["events"] if event["project"] == name and event["ticket"] == ticket
               and event["state"] not in ("skipped", "dismissed")
               and not (event["state"] == "finished" and _quiet(event, triggers))]
@@ -2029,7 +2036,7 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
     event = max(events, key=lambda item: item["id"])
     status = _status(event, triggers)
     if event.get("pair"):
-        status = _round_status(_round(state, root, name, event, triggers))
+        return _round_status(_round(state, root, name, event, triggers)), event
     elif event["state"] == "finished" and not event.get("note"):
         try:
             filed = _filed_by(projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]["reports"], event, name)
@@ -2045,22 +2052,33 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
 def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]], title: Any,
               parts: list[str] | None = None) -> str:
     """A ticket whose report asks the developer something: two lines. `verdicts` are its
-    reports, two for the reviews of a pair: the status of each, its report, and how many
-    questions it asks."""
-    pair = len(verdicts) > 1
-    questions = [say(("news_questions_who" if pair else "news_questions") + ("_one" if part["count"] == 1 else ""),
-                     count=part["count"], link=_copy(part["path"]), who=(part.get("event") or {}).get("who") or "")
-                 for part in verdicts if part["count"]]
-    return say("news_ask", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
-               status=say("status_join").join([*(parts or []), say("pair_join").join(
-                   say("news_verdict", verdict=part["status"]) for part in verdicts)]),
-               questions=say("pair_join").join(questions), title=_title(title))
+    reports: the status of each, its report, and how many questions it asks. The reviews of
+    a pair take a line each, each with its own questions, and the title stands under them."""
+    def questions(part: dict[str, Any]) -> str:
+        if part["count"]:
+            return say("news_questions_one" if part["count"] == 1 else "news_questions",
+                       count=part["count"], link=_copy(part["path"]))
+        return say("news_report", link=_copy(part["path"])) if part["path"] else ""
+
+    urgent_words = say("news_urgent") if urgent else ""
+    if len(verdicts) == 1:
+        return say("news_ask", ticket=_code(ticket, url), urgent=urgent_words,
+                   status=say("status_join").join([*(parts or []), say("news_verdict", verdict=verdicts[0]["status"])]),
+                   questions=questions(verdicts[0]), title=_title(title))
+    reviews = [say("news_review" if part["path"] else "news_review_going", verdict=part["status"], questions=questions(part))
+               for part in verdicts]
+    reviews[0] = say("status_join").join([*(parts or []), reviews[0]])
+    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, reviews="\n".join(reviews),
+               title=_title(title))
 
 
-def _rest_line(ticket: str, url: Any, urgent: bool, status: str, title: Any) -> str:
-    """Any other ticket: one line, with the first words of its title."""
-    return say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
-               status=status, title=_short(title))
+def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any) -> str:
+    """Any other ticket: one line, with the first words of its title. The two runs of a
+    pair take a line each, the second with the ticket's number only."""
+    first, *more = [status] if isinstance(status, str) else status
+    return "\n".join([say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
+                           status=first, title=_short(title)),
+                       *(say("news_line_more", ticket=_code(ticket, url), status=line) for line in more)])
 
 
 def _layout(asks: list[str], rest: list[str]) -> str:
@@ -2130,18 +2148,19 @@ def news(project: str) -> str:
                     parts = _round(state, root, project, run, triggers)
                     entry = row(item["ticket"], run)
                     if any(part["path"] is None for part in parts):
-                        # Half a pair: one line, and the phone waits for the other review.
-                        add(entry, _round_status(parts))
+                        # Half a pair: a line each, and the phone waits for the other review.
+                        entry["pair"] = _round_status(parts)
                         chat.append(REPORT_AS_IS)
                         continue
                     pairs.add(run["pair"])
                     if any(part["count"] for part in parts):
-                        entry["asks"] = parts
+                        entry["asks"], entry["pair"] = parts, None
                     else:
-                        add(entry, _round_status(parts))
-                    line = say("notify_ticket", ticket=item["ticket"], where=_round_status(parts, link=False))
+                        entry["pair"] = _round_status(parts)
+                    line = say("notify_ticket", ticket=item["ticket"],
+                               where=say("pair_join").join(_round_status(parts, link=False)))
                     chat += [f"stop the background command that shows {item['ticket']}, if this chat runs one",
-                             "notify: " + (say("notify_needs", line=line) if entry["asks"] else line), REPORT_AS_IS]
+                             "notify: " + (say("notify_needs", line=line) if entry["asks"] else line), PAIR_ANALYSIS]
                     continue
                 path = str(item["report"])
                 text = Path(path).read_text(encoding="utf-8")
@@ -2198,8 +2217,10 @@ def news(project: str) -> str:
     order = sorted(rows.items(), key=lambda pair: not pair[1]["urgent"])
     asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"])
             for ticket, entry in order if entry["asks"] is not None]
-    rest = [_rest_line(ticket, entry["url"], entry["urgent"], say("status_join").join(entry["parts"]), entry["title"])
-            for ticket, entry in order if entry["asks"] is None and entry["parts"]]
+    rest = [_rest_line(ticket, entry["url"], entry["urgent"], [say("status_join").join([*entry["parts"], entry["pair"][0]]),
+                                                               *entry["pair"][1:]]
+                       if entry.get("pair") else say("status_join").join(entry["parts"]), entry["title"])
+            for ticket, entry in order if entry["asks"] is None and (entry["parts"] or entry.get("pair"))]
     shown = _layout(asks, rest)
     shown = "\n\n".join(part for part in [shown, *extra] if part)
     if not shown:
@@ -2761,15 +2782,14 @@ def add_sorted(project: str, ticket: str, words: str, trigger: str, title: str |
     return {**answer, "say": say("asked_sorting", line=_line(ticket, event["title"], event["url"], say("where_sorting")))}
 
 
-def _pair_models(model: str | None, effort: str | None) -> list[tuple[str, str, str]]:
+def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
     """The two runs of a pair, Claude first: each agent's model and effort, and its name.
-    A model the developer named runs with its peer of the other agent, at the same effort."""
-    chosen = manifest._model_id(model or PAIR_RUN[0])
+    The model runs with its peer of the other agent, at the same effort."""
+    chosen = manifest._model_id(model)
     peers = manifest.CLAUDE_MODEL_PEERS
     claude = chosen if chosen in peers else next((name for name, peer in peers.items() if peer == chosen), None)
     if claude is None:
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or its GPT peer")
-    effort = effort or PAIR_RUN[1]
     return [(claude, effort, "Claude"), (peers[claude], effort, "Codex")]
 
 
@@ -2797,7 +2817,8 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                   if isinstance(run, dict) and run.get("command", "").lstrip("/$").split()[:1] == [skill.group(1)]),
                  DEFAULT_RUN)
     if pair:
-        runs = _pair_models(model, effort)
+        # What a review usually gets, and its peer: the developer names a stronger model when they want one.
+        runs = _pair_models(model or usual[0], effort or usual[1])
         for each, level, _ in runs:
             problem = _model_problem(each, level)
             if problem:
@@ -3058,8 +3079,8 @@ def add_commands(commands: Any, project: Any) -> None:
                                         "before or the run does a part of the ticket; shown with the step")
     adding.add_argument("--pair", action="store_true",
                         help="run the step twice at once, on Claude and on Codex, each with a report of its own that the "
-                             f"board shows next to the other; by default {PAIR_RUN[0]} and its GPT peer at {PAIR_RUN[1]}, "
-                             "and a --model given runs with its peer")
+                             "board shows next to the other; the model, given or the usual one, runs with its peer "
+                             "on the other agent at the same effort")
     adding.add_argument("--title", help="the ticket's title, for the board")
     adding.add_argument("--url", help="the ticket's address in the tracker, for the board")
     watch.add_parser("start", help="let the watching loop start held, failed, or skipped events").add_argument(

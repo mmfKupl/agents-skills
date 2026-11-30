@@ -252,11 +252,12 @@ must stay short, and only a run of its own can be opened later as a chat.
 When the developer asks for a review by both agents, such as `/cross-review UIB-123`,
 «двойное ревью» or «ревью от кодекса и от клода», add `--pair` to `watch add` for
 `$review-task`, as [`../cross-review/SKILL.md`](../cross-review/SKILL.md) says. Both
-reviews start at once, Claude and Codex, each with a report of its own that names its
-run, so that neither reads the other. The board and the news show the two verdicts in
-one line, the worse first, and the phone hears of the pair once both are in. Never
-start the second review of a pair after the first: that one would read the first
-report, and it is no longer a second opinion.
+reviews start at once, Claude and Codex, on the model a review usually gets and its
+peer, each with a report of its own that names its run, so that neither reads the
+other. The board and the news give each review a line with its model and its questions,
+the worse verdict first, and the phone hears of the pair once both are in. Never start
+the second review of a pair after the first: that one would read the first report, and
+it is no longer a second opinion.
 
 ### Through a trigger's check
 
@@ -361,8 +362,10 @@ Show the news as it is and add nothing of your own to it: no summary of a report
 list of its questions, no comparison when the second of two reviews of a ticket is
 ready. Do not read the report for that. The developer asked for the status only; they
 ask when they want more. A step of theirs that the news unblocks takes one line of its
-own. The two reviews of a pair are one line: while one goes, the line has the verdict
-of the other and no notification.
+own. While one review of a pair goes, the news has the verdict of the other and no
+notification. When both are in, the developer asked for this chat's view of them: give
+the analysis that [`../cross-review/SKILL.md`](../cross-review/SKILL.md) describes,
+under the news. It is the one case where you read the reports.
 
 - The news of one reading is one message, each ticket once. A ticket whose report asks
   the developer something stands first, in two lines: its number, its status with the

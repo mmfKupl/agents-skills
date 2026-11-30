@@ -1596,7 +1596,8 @@ run:
                 "Needs from you:",
                 "1. Publish the review? Recommended: yes.",
                 "",
-                f'Report: [{name}](.agent-reports/{name}) · suggestions: 2 · say "open UIB-7" to talk to its agent',
+                # Which model wrote the report.
+                f'Report: [{name}](.agent-reports/{name}) · suggestions: 2 · model: opus, high · say "open UIB-7" to talk to its agent',
                 "",
                 project_watch.CHAT_PART]
         opening = '- to open the chat of UIB-7 when the developer asks: agent-projects watch open 1 --title "<title>"'
@@ -1635,20 +1636,21 @@ run:
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
             added = self.ok("watch", "add", "billing", "UIB-7", "--pair", "--title", "Limits",
                             "--url", "https://linear.app/x/issue/UIB-7/limits")
-        # Both are queued at once, each on the strongest model of its agent, as one pair.
+        # Both are queued at once, on the model a review usually gets and its peer, as one pair.
         self.assertEqual([(event["id"], event["asked"]["model"], event["asked"]["effort"], event["who"], event["pair"])
                           for event in added["events"]],
-                         [(1, "claude-fable-5-2", "xhigh", "Claude", 1), (2, "gpt-6.2-astra", "xhigh", "Codex", 1)])
+                         [(1, "claude-opus-5-5", "high", "Claude", 1), (2, "gpt-6.2-sol", "high", "Codex", 1)])
         self.assertEqual(added["say"].splitlines(), [
-            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Claude) is starting, on claude-fable-5-2, '
-            "xhigh. The outcome will come here.",
-            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Codex) is starting, on gpt-6.2-astra, '
-            "xhigh. The outcome will come here."])
+            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Claude) is starting, on claude-opus-5-5, '
+            "high. The outcome will come here.",
+            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Codex) is starting, on gpt-6.2-sol, '
+            "high. The outcome will come here."])
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-8\n")):
             self.assertIn("has no peer", self.command("watch", "add", "billing", "UIB-8", "--pair", "--model", "nope")[2])
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-9\n")):
-            named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "gpt-6.2-sol", "--effort", "high")
-        self.assertEqual([event["asked"]["model"] for event in named["events"]], ["claude-opus-5-5", "gpt-6.2-sol"])
+            named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "astra", "--effort", "xhigh")
+        self.assertEqual([(event["asked"]["model"], event["asked"]["effort"]) for event in named["events"]],
+                         [("claude-fable-5-2", "xhigh"), ("gpt-6.2-astra", "xhigh")])
 
         # Each run knows its event, and a report filed there names it.
         seen = {}
@@ -1668,10 +1670,11 @@ run:
 
         day = project_watch._stamp()[:10]
         review(2, "### Verdict\nready after fixes: UTF-16.\n\n### Needs from you\n1. Fix it?\n\n### Findings\n#### P2 — UTF-16\n- x\n")
-        # Half a pair: one line, and no notification until the other review is in.
+        # Half a pair: a line each, and no notification until the other review is in.
         shown = self.command("news", "billing")[1]
-        self.assertIn(f"[`UIB-7`](https://linear.app/x/issue/UIB-7) — [review Codex: 1 P2, fix first](.agent-reports/{day}-UIB-7-review.md)"
-                      " · review Claude running — _Limits_", shown)
+        self.assertIn(f"[`UIB-7`](https://linear.app/x/issue/UIB-7) — [review Codex (gpt-6.2-sol, high): 1 P2, fix first]"
+                      f"(.agent-reports/{day}-UIB-7-review.md) — _Limits_\n"
+                      "[`UIB-7`](https://linear.app/x/issue/UIB-7) — review Claude (claude-opus-5-5, high) running", shown)
         self.assertNotIn("notify", shown)
         review(1, "### Verdict\nready: nothing found.\n\n### Needs from you\n1. Accept UTF-16?\n2. Docs?\n")
         with project_watch._state() as state:
@@ -1679,22 +1682,26 @@ run:
                 if event["ticket"] == "UIB-7":
                     event.update(state="finished", finished=project_watch._stamp())
         first, second = f".agent-reports/{day}-UIB-7-review.md", f".agent-reports/{day}-UIB-7-review-2.md"
-        both = (f"**[`UIB-7`](https://linear.app/x/issue/UIB-7)** — **review Codex: 1 P2, fix first** · **review Claude: "
-                f"nothing found** — [Codex: 1 question]({first}) · [Claude: 2 questions]({second})")
+        # A line each, the worse verdict first with its own questions, then the title.
+        both = [f"**[`UIB-7`](https://linear.app/x/issue/UIB-7)** — **review Codex (gpt-6.2-sol, high): 1 P2, fix first** — "
+                f"[1 question]({first})",
+                f"**review Claude (claude-opus-5-5, high): nothing found** — [2 questions]({second})",
+                "_Limits_"]
         news = self.news()
-        self.assertEqual(news[:2], [both, "_Limits_"])               # the worse verdict first, though it came first too
-        self.assertIn("- notify: UIB-7: review Codex: 1 P2, fix first · review Claude: nothing found, your answer is needed",
-                      news)
-        self.assertIn(both + "\n_Limits_", self.command("board", "billing")[1])
+        self.assertEqual(news[:3], both)
+        self.assertIn("- notify: UIB-7: review Codex (gpt-6.2-sol, high): 1 P2, fix first · review Claude (claude-opus-5-5, "
+                      "high): nothing found, your answer is needed", news)
+        self.assertIn("- " + project_watch.PAIR_ANALYSIS, news)    # the chat that asked gives its view of the two
+        self.assertIn("\n".join(both), self.command("board", "billing")[1])
         card = self.command("board", "billing", "UIB-7")[1]
         self.assertIn("waits for your answers: 3", card.splitlines()[0])
-        self.assertLess(card.index("**Codex**"), card.index("1. Fix it?"))
-        self.assertLess(card.index("1. Fix it?"), card.index("**Claude**"))
-        self.assertLess(card.index("**Claude**"), card.index("1. Accept UTF-16?"))
+        self.assertLess(card.index("**review Codex (gpt-6.2-sol, high)**"), card.index("1. Fix it?"))
+        self.assertLess(card.index("1. Fix it?"), card.index("**review Claude (claude-opus-5-5, high)**"))
+        self.assertLess(card.index("**review Claude"), card.index("1. Accept UTF-16?"))
         # One decision answers both.
         time.sleep(1.1)
         self.ok("ticket", "note", "UIB-7", "decision: fix UTF-16")
-        self.assertNotIn("Codex: 1 question", self.command("board", "billing")[1])
+        self.assertNotIn("1 question", self.command("board", "billing")[1])
 
     def test_ticket_numbers_become_links_in_the_copy_of_a_report_and_nowhere_they_would_break(self) -> None:
         links = {"UIB": "https://linear.app/x/issue/"}

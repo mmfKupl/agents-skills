@@ -8,8 +8,10 @@ and skip every other `agent-run-manifest` step.
 The run manifest belongs to a `develop-task` run: `init` needs the develop-task call in
 the user's messages and refuses without it. Any other skill that runs alone, such as
 `brainstorm-task`, `review-task`, `diff-review`, `trim-diff`, or `develop-draft`,
-dispatches each job with `--no-manifest` and skips Initialize The Run And Model Policy,
-also with the runner backend. Inside a develop-task run it uses that run's manifest.
+dispatches each job with `--no-manifest`, also with the runner backend: it reads only
+the sections named above for a run without one, and skips every other
+`agent-run-manifest` step, such as `init`, `usage`, `reconcile`, and `finish`. Inside a
+develop-task run it uses that run's manifest.
 
 ## Resolve The Command
 

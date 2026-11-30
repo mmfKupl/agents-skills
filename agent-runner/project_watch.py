@@ -775,6 +775,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
         conditions = {f"{name}|{trigger['name']}": _mark(trigger["on_any"]) for name, active in plans.items()
                       for trigger in active}
         hold = {pair for pair in pairs if state["baseline"].get(pair) != conditions[pair]}
+        edited = {pair for pair in hold if state["baseline"].get(pair) is not None}
         for pair in pairs:
             state["since"].setdefault(pair, _stamp(now))
         unread: set[str] = set()
@@ -924,6 +925,11 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                         if entry["event"] == STATUS or not local[ticket][entry["ticket"]]:
                             continue
                         mark = f"{trigger['name']}|{_mark(entry)}|{ticket}"
+                        if mark not in state["read_until"] and f"{name}|{trigger['name']}" in edited:
+                            # An entry that is new or was just edited reads from now on: the
+                            # comments before it were read by the entry it replaced.
+                            state["read_until"][mark] = _stamp(now)
+                            continue
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
                         url = next((node["url"] for node in issue["attachments"]["nodes"]

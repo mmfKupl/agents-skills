@@ -879,6 +879,21 @@ class ProjectWatchTests(unittest.TestCase):
         self.write_trigger(mine, text.replace("to: In Review", "to: In QA"), "my-review.yaml")
         self.assertEqual([(event["ticket"], event["state"]) for event in project_watch.poll(NOW)["new"]], [("UIB-2", "held")])
 
+    def test_edited_comment_entry_does_not_read_old_comments_again(self) -> None:
+        mine = self.root / "mine"
+        text = (READY_TRIGGERS / "my-review.yaml").read_text()
+        self.write_trigger(mine, text, "my-review.yaml")
+        self.watched_project()
+        self.reviewed("UIB-1")
+        self.commented = [commented("UIB-1", [comment("c1", 5, "Fixed both points")])]
+        self.assertEqual(len(project_watch.poll(NOW + timedelta(minutes=10))["new"]), 1)
+
+        # Seen on the VM on 2026-11-30: after an edit, comments of days before came back.
+        self.write_trigger(mine, text.replace("    author: not_current_user\n", ""), "my-review.yaml")
+        self.assertEqual(project_watch.poll(NOW + timedelta(minutes=20))["new"], [])
+        self.commented[0]["comments"]["nodes"].append(comment("c2", 25, "and the test too"))
+        self.assertEqual(len(project_watch.poll(NOW + timedelta(minutes=30))["new"]), 1)
+
     def test_refused_trigger_does_not_fall_back_to_an_older_file_of_the_same_name(self) -> None:
         mine = self.root / "mine"
         self.write_trigger(mine, (READY_TRIGGERS / "my-review.yaml").read_text().replace("assignee:", "assigne:"), "my-review.yaml")

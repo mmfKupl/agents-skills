@@ -39,24 +39,39 @@ on_any:
   - source: linear
     event: comment_added
     ticket: reviewed_in_current_env
+    author: current_user
+    prefix: "my-review:"
+    then: own_request
+  - source: linear
+    event: comment_added
+    ticket: reviewed_in_current_env
+    author: not_current_user
     skip: agent_comment
 check:
   model: haiku
   effort: low
   prompt: |
     Read the comment and the last review report. Answer with exactly one outcome:
-    - author_answered: the author replied to review points;
+    - author_fixed: the author says the points are fixed, or new commits came;
+    - author_replied: the author answers the points, and no new commits came;
     - noise: thanks, status chatter, bots, agent reports.
 run:
   review:
     command: /review-task {ticket}
     model: opus
     effort: high
-  author_answered:
+  own_request:
+    prompt: Do what the developer's request asks, within what this chat can do.
+    model: sonnet
+    effort: medium
+    access: notes
+  author_fixed:
     prompt: Report which review points the author closed. Start nothing.
     label: the author's answer
     model: sonnet
     effort: medium
+    access: notes
+  author_replied: line
   noise: skip
 ```
 
@@ -87,7 +102,10 @@ them as they are, so write them in the developer's language:
 
   The two comment kinds need `ticket`: `reviewed_in_current_env` (a review of the
   ticket is on record on this machine) or `worked_on_in_current_env` (a chat here
-  planned or developed it). Optional: `skip: agent_comment`, which leaves out what no
+  planned or developed it). Optional: `author`, `current_user` or `not_current_user`,
+  whose comments count; `prefix`, such as `"my-review:"`: only a comment that starts
+  with it counts, whatever its case and the spaces around it, and the text after it
+  goes to the run as the developer's request. Optional: `skip: agent_comment`, which leaves out what no
   person wrote for a reviewer: a comment that starts with the name of an agent's
   skill, such as `$develop-please:`, a command for a bot, such as `/e2e-preview`, and
   anything a bot posted.
@@ -95,21 +113,39 @@ them as they are, so write them in the developer's language:
   goes to `check`. A comment entry with `then` ignores comments written from the
   current user's own account: with no check, nothing tells the developer from an
   agent that posts under the same account, and a run that comments would start
-  itself again.
+  itself again. The exception is an entry with `author: current_user` and a
+  `prefix`: no agent writes the prefix, so it is the developer's request. Such an
+  entry needs the prefix.
 - `check` is a short job on a cheap model. It gets the event, the ticket, its status
   history, the ticket's record on this machine, and the last report, and answers with
   exactly one outcome. The outcomes are the entries of `run` that no `then` names;
   the prompt says what each means.
 - `run` holds one entry per outcome. `command` is a skill call and `prompt` is plain
   instructions; `{ticket}` becomes the ticket's id. `model` and `effort` are separate
-  fields. `skip` means: record one line and start nothing.
+  fields. `skip` means: record one line and start nothing. `line` also starts nothing,
+  and shows one line in the news with no notification, for an event the developer
+  should know of but need not act on.
+- `access` in a run is what it may do. Nobody approves a tool call in a run, so each
+  level is a hard limit of Claude Code:
+  - `no_writes`, the default: anything on the machine, such as tests and stands, but
+    no `git push` or `commit`, no `gh` command that writes, no `gh api`, and no
+    Linear tool that writes;
+  - `notes`: read the code, the ticket, and the pull request, and write only in its
+    working copy and the project files. The tools that change files are not there,
+    and Bash runs in Claude's sandbox. It needs a Claude model;
+  - `full`: everything, for a run that must push or comment.
+
+  On Codex only `full` holds: it has no rules that forbid a command, so `no_writes`
+  is the prompt's word there. A run the developer asks for in the project chat gets
+  `no_writes` for `review-task` and `brainstorm-task`, and `full` otherwise.
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,
   `terra`, `sol`, `astra`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
 - Write `Start nothing.` in a prompt whose run must not open a pull request or move a
-  status. A run works with approvals off, because nobody is there to approve.
+  status. A run works with approvals off, because nobody is there to approve; its
+  `access` is what limits it.
 - The script refuses a whole file that has anything it does not read, so that a
   misspelled condition never widens what a trigger starts.
 

@@ -76,11 +76,17 @@ HAND = "sent_by_hand"
 # The fields an entry of each kind may hold, besides `source` and `event`.
 ENTRY_FIELDS = {
     ("linear", STATUS): {"to", "from", "assignee", "actor", "skip", "then"},
-    ("linear", COMMENT): {"ticket", "skip", "then"},
-    ("github", PULL): {"ticket", "skip", "then"},
+    ("linear", COMMENT): {"ticket", "skip", "then", "author", "prefix"},
+    ("github", PULL): {"ticket", "skip", "then", "author", "prefix"},
 }
 TICKET_RULES = {"reviewed_in_current_env": "was reviewed", "worked_on_in_current_env": "was worked on"}
-RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status"}
+RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access"}
+# A run that starts nothing: `skip` records one line, `line` also shows one in the news.
+NO_RUN = ("skip", "line")
+# What a run of a trigger may do, as `run_chat.ACCESS` says; `no_writes` when a run says nothing.
+RUN_ACCESS = ("notes", "no_writes", "full")
+# Skills whose runs, asked for in the project chat, write nowhere but in reports.
+READING_SKILLS = ("review-task", "brainstorm-task")
 # A trigger's own words for the developer: what it does in one line, and the heading over
 # the tickets that are under it. A run's `label` is how its step is called; its `status`
 # is the same in English, for the status lines of the news.
@@ -130,6 +136,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       comments(last: 30) { nodes { id body createdAt url authorAssociation author { login __typename } } }
+      commits(last: 1) { nodes { commit { oid committedDate } } }
     }
   }
 }
@@ -243,10 +250,10 @@ def _read_trigger(path: Path) -> dict[str, Any]:
     if not isinstance(runs, dict) or not runs:
         raise bad("`run` must hold at least one entry")
     for key, run in runs.items():
-        if run == "skip":
+        if run in NO_RUN:
             continue
         if not isinstance(run, dict) or set(run) - RUN_FIELDS or ("command" in run) == ("prompt" in run):
-            raise bad(f"run `{key}` must be `skip`, or hold `command` or `prompt`, with `model` and `effort`")
+            raise bad(f"run `{key}` must be `skip` or `line`, or hold `command` or `prompt`, with `model` and `effort`")
         if not isinstance(run.get("command", run.get("prompt")), str):
             raise bad(f"run `{key}`: the command or prompt must be text")
         if not isinstance(run.get("quiet", False), bool):
@@ -255,6 +262,10 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             if not isinstance(run.get(field, ""), str):
                 raise bad(f"run `{key}`: `{field}` must be text")
         model_and_effort(run, f"run `{key}`")
+        if run.get("access", "no_writes") not in RUN_ACCESS:
+            raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
+        if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
+            raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
     if check is not None:
         if not isinstance(check, dict) or set(check) != {"model", "effort", "prompt"} or not isinstance(check["prompt"], str):
             raise bad("`check` must hold `model`, `effort`, and `prompt`")
@@ -283,6 +294,13 @@ def _read_trigger(path: Path) -> dict[str, Any]:
                 raise bad(f"a {kind[1]} entry needs `ticket`: {' or '.join(TICKET_RULES)}")
             if entry.get("skip", "agent_comment") != "agent_comment":
                 raise bad(f"`skip` of a {kind[1]} entry must be agent_comment")
+            if entry.get("author", WHO[0]) not in WHO:
+                raise bad(f"`author` must be {' or '.join(WHO)}")
+            if "prefix" in entry and (not isinstance(entry["prefix"], str) or not entry["prefix"].strip()):
+                raise bad("`prefix` must be text")
+            if "then" in entry and entry.get("author") == WHO[0] and "prefix" not in entry:
+                # An agent may post under the same account; only a prefix tells the developer's request.
+                raise bad("an entry with `then` and `author: current_user` needs a `prefix`")
         if "then" in entry and (not isinstance(entry["then"], str) or entry["then"] not in runs):
             raise bad("`then` must name an entry of `run`")
         if "then" not in entry and check is None:
@@ -304,6 +322,10 @@ def _when(entry: dict[str, Any]) -> str:
     else:
         where = "in Linear" if entry["event"] == COMMENT else "on the pull request, as a review or a comment,"
         parts = [f"a comment appears {where} for a ticket that {TICKET_RULES[entry['ticket']]} on this machine"]
+        if "author" in entry:
+            parts.append("written by " + ("the current user" if entry["author"] == WHO[0] else "someone else"))
+        if "prefix" in entry:
+            parts.append(f"it starts with `{entry['prefix'].strip()}`")
         if entry.get("skip"):
             parts.append("agent reports and bot commands do not count")
     return "; ".join(parts) + (f" -> starts `{entry['then']}`" if "then" in entry else " -> the check decides")
@@ -312,9 +334,12 @@ def _when(entry: dict[str, Any]) -> str:
 def _starts(run: Any) -> str:
     if run == "skip":
         return "nothing; one line is recorded"
+    if run == "line":
+        return "nothing; one line in the news, with no notification"
     text = run.get("command") or "a prompt: " + " ".join(run["prompt"].split())
     quiet = "; the project chat is not told" if run.get("quiet") else ""
-    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{quiet})"
+    access = f"; {run['access']}" if run.get("access") else ""
+    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet})"
 
 
 def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, Any]:
@@ -518,9 +543,9 @@ def _comment_items(issue: dict[str, Any], me: str) -> list[dict[str, Any]]:
     return items
 
 
-def _pull_items(url: str) -> list[dict[str, Any]]:
-    """The reviews and comments of a pull request, from people of the repository only.
-    A review carries its line comments."""
+def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The reviews and comments of a pull request, from people of the repository only, and
+    its newest commit. A review carries its line comments."""
     owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
     data = github(PULL_QUERY, owner=owner, name=name, number=int(number))
     me = (data.get("viewer") or {}).get("login")
@@ -544,7 +569,18 @@ def _pull_items(url: str) -> list[dict[str, Any]]:
              or f"({verdict}, no text)", f"reviewed on its pull request ({verdict}) by {{who}} at {{when}}")
     for node in (pull.get("comments") or {}).get("nodes") or []:
         item(node, node["createdAt"], node.get("body") or "", "commented on, on its pull request, by {who} at {when}")
-    return items
+    newest = ([node.get("commit") or {} for node in (pull.get("commits") or {}).get("nodes") or []] or [{}])[-1]
+    head = {"oid": str(newest.get("oid") or "")[:10], "time": _stamp(_time(newest["committedDate"]))} \
+        if newest.get("committedDate") else {}
+    return items, head
+
+
+def _asking(text: str, prefix: str) -> str | None:
+    """What a comment asks an agent for, when it starts with the prefix; the case and the
+    spaces around the prefix do not matter."""
+    words = re.escape(prefix.strip().rstrip(":").strip()).replace(r"\ ", r"\s*").replace(r"\-", r"[\s-]*")
+    found = re.match(rf"\s*{words}\s*:\s*", text, re.IGNORECASE)
+    return text[found.end():].strip() if found else None
 
 
 def _local_tickets(root: Path) -> dict[str, dict[str, Any]]:
@@ -590,7 +626,7 @@ def _owner(ticket: str, issue: dict[str, Any], facts: dict[str, Any], trigger_na
 
 
 def _packet(trigger: dict[str, Any], event: dict[str, Any], issue: dict[str, Any], items: list[dict[str, Any]],
-            root: Path) -> str:
+            root: Path, head: dict[str, str] | None = None) -> str:
     """Everything the check may read: it has no tracker and no network."""
     thens = {entry.get("then") for entry in trigger["on_any"]}
     outcomes = [key for key in trigger["run"] if key not in thens]
@@ -599,11 +635,12 @@ def _packet(trigger: dict[str, Any], event: dict[str, Any], issue: dict[str, Any
              f"{_name((node.get('actor') or node.get('botActor') or {}).get('name'), 'an integration')}"
              for node in (issue.get("history") or {}).get("nodes") or [] if node.get("toState")]
     path = projects._ticket_path(root, event["ticket"])
-    record, report = "none", "none"
+    record, report, reviewed = "none", "none", ""
     try:
         if path.is_file():
             record = path.read_text(encoding="utf-8")[-6000:]
             reports = projects._load_ticket(path, event["ticket"])[0]["reports"]
+            reviewed = max((str(item.get("at") or "") for item in reports if item.get("kind") == "review"), default="")
             if reports and Path(str(reports[-1].get("path"))).is_file():
                 report = (f"{reports[-1]['path']}\n\n"
                           f"{Path(reports[-1]['path']).read_text(encoding='utf-8', errors='replace')[:8000]}")
@@ -634,6 +671,12 @@ def _packet(trigger: dict[str, Any], event: dict[str, Any], issue: dict[str, Any
                                      f"{(issue.get('description') or 'no description')[:4000]}"),
               "## Status history of the ticket in the tracker, newest first", "\n".join(moves) or "none",
               "## The ticket's record on this machine", record, "## The last report on this machine", report]
+    if head:
+        # A fact the script knows, so that the check need not guess whether fixes came.
+        newer = "unknown: no review on record" if not reviewed else "yes" if head["time"] > reviewed else "no"
+        parts += ["## Code since the last review",
+                  f"The pull request's newest commit is {head['oid']}, from {head['time']}. The last review report on "
+                  f"this machine is from {reviewed or 'nowhere'}. New commits since that review: {newer}."]
     return "\n\n".join(parts) + "\n"
 
 
@@ -738,7 +781,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
         left: dict[str, list[dict[str, Any]]] = {}
 
         def add(name: str, trigger: dict[str, Any], index: int, unique: str, issue: dict[str, Any], what: str,
-                items: list[dict[str, Any]]) -> None:
+                items: list[dict[str, Any]], words: str | None = None, head: dict[str, str] | None = None) -> None:
             entry = trigger["on_any"][index]
             # By what the entry says, not by its place: reordering a file repeats nothing.
             key = f"{trigger['name']}|{_mark(entry)}|{unique}"
@@ -752,7 +795,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                 holders = []
                 problems.append(f"{ticket}: its record on this machine cannot be read: {error}")
             held = f"{name}|{trigger['name']}" in hold
-            if "then" in entry and trigger["run"][entry["then"]] == "skip":
+            if "then" in entry and trigger["run"][entry["then"]] in NO_RUN:
                 verdict, note = "skipped", "the trigger says skip"
             elif entry.get("skip") == "ticket_taken_in_current_env" and holders:
                 verdict, note = "skipped", f"a chat here already works on it: {', '.join(holders)}"
@@ -767,14 +810,14 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                 "id": state["next_id"], "key": key, "project": name, "trigger": trigger["name"],
                 "run": entry.get("then"), "ticket": ticket, "title": issue.get("title"), "url": issue.get("url"),
                 **({"urgent": True} if issue.get("priority") == URGENT else {}), "what": what, "found": _stamp(now), "state": verdict, **({"note": note} if note else {}),
-                "entry": entry["event"],
+                "entry": entry["event"], **({"words": words} if words else {}),
             }
             if "then" not in entry:
                 # Also for a skipped event: the developer may still send it to the check.
                 stem = re.sub(r"[^a-z0-9-]+", "-", f"{ticket}-check-{event['id']}".lower())
                 folder = _fresh(projects._project_dir(root, name) / "runs" / f"{_stamp(now)[:10]}-{stem}")
                 folder.mkdir(parents=True)
-                (folder / "packet.md").write_text(_packet(trigger, event, issue, items, root), encoding="utf-8")
+                (folder / "packet.md").write_text(_packet(trigger, event, issue, items, root, head), encoding="utf-8")
                 event.update(check_dir=str(folder), **({"hold": True} if held and verdict == "checking" else {}))
             state["events"].append(event)
             known.add(key)
@@ -883,22 +926,28 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                         mark = f"{trigger['name']}|{_mark(entry)}|{ticket}"
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
+                        url = next((node["url"] for node in issue["attachments"]["nodes"]
+                                    if PULL_URL.fullmatch(node.get("url") or "")), None)
+                        if url and url not in pulls and (entry["event"] == PULL or "then" not in entry):
+                            try:
+                                pulls[url] = _pull_items(url)
+                            except ProjectsError as error:
+                                # One unreadable pull request must not stop the other tickets.
+                                pulls[url] = ([], {})
+                                problems.append(f"{ticket}: {error}")
+                        items, head = pulls.get(url, ([], {})) if url else ([], {})
                         if entry["event"] == COMMENT:
                             items = _comment_items(issue, me)
-                        else:
-                            url = next((node["url"] for node in issue["attachments"]["nodes"]
-                                        if PULL_URL.fullmatch(node.get("url") or "")), None)
-                            if url is None:
-                                continue
-                            if url not in pulls:
-                                try:
-                                    pulls[url] = _pull_items(url)
-                                except ProjectsError as error:
-                                    # One unreadable pull request must not stop the other tickets.
-                                    pulls[url] = []
-                                    problems.append(f"{ticket}: {error}")
-                            items = pulls[url]
-                        if "then" in entry:
+                        elif url is None:
+                            continue
+                        if "author" in entry:
+                            items = [item for item in items if item["mine"] == (entry["author"] == WHO[0])]
+                        if "prefix" in entry:
+                            # The developer's request to an agent: the prefix is how it is told
+                            # from their words to people and from an agent under their account.
+                            items = [{**item, "asks": asked} for item in items
+                                     if (asked := _asking(item["text"], entry["prefix"]))]
+                        elif "then" in entry:
                             # With no check, nothing tells the developer from an agent that
                             # posts under the same account, and a run that comments would
                             # start itself again. So the account's own comments do not count.
@@ -910,7 +959,10 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                             key=lambda item: item["time"])
                         if fresh:
                             more = f" (and {len(fresh) - 1} more before it)" if len(fresh) > 1 else ""
-                            add(name, trigger, index, fresh[-1]["id"], issue, fresh[-1]["what"] + more, fresh)
+                            words = "\n\n".join(item["asks"] for item in fresh if item.get("asks")) or None
+                            add(name, trigger, index, fresh[-1]["id"], issue, fresh[-1]["what"] + more, fresh,
+                                words=("The developer's request, from their comment:\n" + words) if words else None,
+                                head=head or None)
                             state["read_until"][mark] = fresh[-1]["time"]
         except ProjectsError as error:
             problems.append(f"comments: {error}")
@@ -974,15 +1026,15 @@ def _by(event: dict[str, Any]) -> str:
 
 
 def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: Path,
-                name: str | None = None, worktree: str | None = None) -> int:
+                name: str | None = None, worktree: str | None = None, access: str = "no_writes") -> int:
     """Start a full chat that outlives this process, and return its process id."""
     run_dir.mkdir(parents=True)
     prompt_file = run_dir / "trigger-prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
     command = [sys.executable, "-m", "run_manifest", "chat", "--workspace", repository, "--model", model,
                "--effort", effort, "--prompt-file", str(prompt_file), "--run-dir", str(run_dir),
-               # Nobody is there to approve a tool call.
-               "--unrestricted"]
+               # Nobody is there to approve a tool call, so the level is a hard limit instead.
+               "--access", access]
     command += ["--name", name] if name else []
     command += ["--worktree", worktree] if worktree else []
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
@@ -1113,7 +1165,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                                           f"{str(outcome)[:60]!r}); its files are in {folder}")
         return
     event["run"] = outcome
-    if runs[outcome] == "skip":
+    if runs[outcome] in NO_RUN:
         event.update(state="skipped", note=f"the check sorted it as {outcome}")
     else:
         event["state"] = "held" if event.pop("hold", False) else "waiting"
@@ -1143,7 +1195,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
         pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
-                          name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:])
+                          name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run))
     except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
@@ -1153,6 +1205,16 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
     # A new run has a working copy of its own, which is to be cleaned like the first.
     for key in ("note", "copy_removed", "copy_kept"):
         event.pop(key, None)
+
+
+def _access(event: dict[str, Any], run: dict[str, Any]) -> str:
+    """What a run may do: what its trigger says, else `no_writes`. A run the developer asked
+    for in the project chat may write to GitHub and Linear, as a develop step must, unless
+    its skill only reads."""
+    if "asked" not in event:
+        return str(run.get("access") or "no_writes")
+    skill = (str(run.get("command") or "").lstrip("/$").split() or [""])[0]
+    return "no_writes" if skill in READING_SKILLS else "full"
 
 
 def _quiet(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
@@ -1227,7 +1289,9 @@ def _tell(root: Path, project_name: str, project: dict[str, Any], text: str) -> 
         f"what it prints.)\n---\n"
     )
     run_dir = _fresh(projects._project_dir(root, project_name) / "runs" / f"{_stamp()[:10]}-message")
-    return {"pid": _spawn_chat(project["repository"], "haiku", "low", prompt, run_dir), "run_dir": str(run_dir)}
+    # The same permission mode as the project chat, or the message is held, but no other tool.
+    return {"pid": _spawn_chat(project["repository"], "haiku", "low", prompt, run_dir, access="message"),
+            "run_dir": str(run_dir)}
 
 
 def _send(root: Path, state: dict[str, Any], project_name: str, project: dict[str, Any], name: str | None,
@@ -1939,6 +2003,8 @@ def news(project: str) -> str:
             if kind == "started" and event is not None and event["state"] in MOVING_STATES:
                 add(row(event["ticket"], event), _status(event, triggers))
                 chat += _showing([event])
+            elif kind == "line" and event is not None:
+                add(row(event["ticket"], event), _status_step(event, triggers))
             elif kind == "nothing" and event is not None:
                 add(row(event["ticket"], event), say("status_nothing", outcome=_status_step(event, triggers)))
                 chat.append(f"stop the background command that shows {event['ticket']}, if this chat runs one")
@@ -2227,7 +2293,11 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 lines.append(f"{event['ticket']}: stopped by the usage limit of {reached['vendor']}, back in the queue "
                              f"until {reached['until']}")
                 continue
-            if before == "checking" and event.get("entry") == HAND and event["state"] in ("skipped", "failed"):
+            if before == "checking" and event["state"] == "skipped" and _run(event, triggers) == "line":
+                # Worth a word, not a report: the developer has nothing to act on yet.
+                to_tell.append((event["project"], f"{event['ticket']}: {_status_step(event, triggers)}."))
+                fresh_news.append((event["project"], {"kind": "line", "event": event["id"]}))
+            elif before == "checking" and event.get("entry") == HAND and event["state"] in ("skipped", "failed"):
                 # The developer asked and nothing will start: they are told why.
                 to_tell.append((event["project"], f"{event['ticket']}: the check of the trigger \"{event['trigger']}\" "
                                 + (f"sorted it as {event.get('run')}, which starts nothing." if event["state"] == "skipped"
@@ -2692,7 +2762,7 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             if event["state"] not in allowed:
                 raise ProjectsError(f"event {number} is {event['state']}; only {', '.join(allowed)} can change")
             run = _run(event, triggers)
-            if target == "waiting" and run == "skip":
+            if target == "waiting" and run in NO_RUN:
                 raise ProjectsError(f"event {number} has nothing to start: its outcome `{event['run']}` only records a line")
             if target == "waiting" and not event.get("run") and not event.get("check_dir"):
                 raise ProjectsError(f"event {number} has neither a run nor a packet for the check; dismiss it")

@@ -3,7 +3,7 @@
 name: my review
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: запускает ревью. Новые комментарии к таким тикетам разбирает проверка: запуск только на ответ автора или на твою явную просьбу"
+about: "Тикет перевели в In Review на тебя, и это сделал не ты: запускает ревью. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -12,46 +12,65 @@ on_any:
     actor: not_current_user
     skip: ticket_taken_in_current_env   # a chat here already works on it
     then: review
+  # The developer's request to an agent. The prefix tells it from their words to people.
+  - source: linear
+    event: comment_added
+    ticket: reviewed_in_current_env
+    author: current_user
+    prefix: "my-review:"
+    then: own_request
+  - source: github
+    event: pr_review_or_comment
+    ticket: reviewed_in_current_env
+    author: current_user
+    prefix: "my-review:"
+    then: own_request
+  # What other people write: the check sorts it.
   - source: linear
     event: comment_added
     ticket: reviewed_in_current_env     # a review of it is on record here
+    author: not_current_user
     skip: agent_comment
   - source: github
     event: pr_review_or_comment
     ticket: reviewed_in_current_env
+    author: not_current_user
     skip: agent_comment
 check:
   model: haiku
   effort: low
   prompt: |
-    Read the comment, the ticket's record on this machine, and the last review
-    report. Answer with exactly one outcome:
-    - own_request: the comment is from the current user's own account and
-      plainly asks an agent to do something on this ticket, such as "review it
-      again" or "check the migration too";
-    - author_answered: someone else replied to review points, or says the
-      fixes are pushed;
-    - noise: everything else. That includes the current user's own review
-      remarks, answers to the author, and notes that ask an agent for nothing,
-      also when the project chat posted them; thanks, status chatter, bots,
-      agent reports.
+    Read the comment, the ticket's record on this machine, the last review
+    report, and "Code since the last review". Answer with exactly one outcome:
+    - author_fixed: the author says the review points are fixed or the fixes
+      are pushed, or answers review points while "New commits since that
+      review" is yes;
+    - author_replied: the author answers review points, asks about them, or
+      argues with them, and no new commits came since the review;
+    - noise: everything else: thanks, approvals with no text, status chatter,
+      bots, agent reports, and talk that is not about the review.
 run:
   review:
     command: /review-task {ticket}
     model: opus
     effort: high
+    access: no_writes
   own_request:
     prompt: |
-      The current user asked for something in their own comment on the ticket.
-      Do what the comment asks and report the result. Change no code. Write to
-      the tracker or the pull request only what the comment asks for. When it
-      asks for a whole new review, report the command that starts one and
-      start nothing.
+      The current user asked an agent for something in their own comment on
+      the ticket; the request follows. Do what it asks within what this chat
+      can do and report the result. This chat can read the code, the ticket,
+      and the pull request, and write only its report and the ticket's record
+      on this machine: it cannot change code, push, comment, or move a status.
+      When the request needs any of that, write in the report what to do and
+      the command that does it. When it asks for a whole new review, report
+      the command that starts one.
     label: твоя просьба из комментария
     status: comment request
     model: sonnet
     effort: medium
-  author_answered:
+    access: notes
+  author_fixed:
     prompt: |
       Report which review points the author closed, which stay open, and the
       command that reviews the change again. Start nothing.
@@ -59,4 +78,6 @@ run:
     status: author reply check
     model: sonnet
     effort: medium
+    access: notes
+  author_replied: line
   noise: skip

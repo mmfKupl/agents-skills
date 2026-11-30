@@ -112,6 +112,17 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(run_chat.chat_route("opus", "codex"), ("codex", "gpt-6.2-sol"))
         self.assertEqual(run_chat.chat_route("terra", "claude"), ("claude", "claude-sonnet-5-5"))
 
+    def test_access_levels_are_limits_of_the_application_and_hold_on_the_next_turn(self) -> None:
+        self.start(access="no_writes")
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertIn("Bash(git push:*)", argv)
+        self.assertNotIn("--tools", argv)
+        run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "next.md"))
+        self.assertIn("Bash(git push:*)", self.calls()[1]["argv"])     # a later turn keeps the level
+        with self.assertRaisesRegex(run_manifest.ManifestError, "access notes needs a Claude model"):
+            self.start(model="sol", access="notes", run_dir=str(self.root / "other"))
+
     def test_claude_chat_starts_records_and_continues(self) -> None:
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")
         self.assertEqual(code, 0)

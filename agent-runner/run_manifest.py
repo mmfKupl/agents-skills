@@ -1199,7 +1199,9 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--name", help="a display name for the chat")
     chat.add_argument("--worktree", help="run in a working copy of its own with this name")
     chat.add_argument("--unrestricted", action="store_true",
-                      help="no approvals and no sandbox, only when the user allowed it")
+                      help="no approvals and no sandbox, only when the user allowed it; the same as --access full")
+    chat.add_argument("--access", choices=("full", "no_writes", "notes", "message"),
+                      help="what a chat that nobody approves may do; see run_chat.ACCESS")
     chat.add_argument("--timeout-minutes", type=float, default=180.0)
     chat_resume = commands.add_parser("chat-resume", help="send the next message to a recorded chat")
     chat_resume.add_argument("run_dir", help="the folder a chat command printed")
@@ -1279,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
                     workspace=args.workspace, model=args.model, effort=args.effort,
                     prompt_file=args.prompt_file, vendor=args.vendor, run_dir=args.run_dir,
                     name=args.name, worktree=args.worktree, unrestricted=args.unrestricted,
-                    timeout_minutes=args.timeout_minutes,
+                    access=args.access, timeout_minutes=args.timeout_minutes,
                 )
             else:
                 code, output = run_chat.resume(

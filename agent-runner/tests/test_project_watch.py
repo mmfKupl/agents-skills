@@ -512,49 +512,86 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual([(event["ticket"], event["state"], event["run"]) for event in found], [("UIB-1", "checking", None)])
         self.assertIn("commented on by Other at", found[0]["what"])
         packet = Path(found[0]["check_dir"], "packet.md").read_text()
-        self.assertIn("Outcomes, answer with exactly one: own_request, author_answered, noise", packet)
+        self.assertIn("Outcomes, answer with exactly one: author_fixed, author_replied, noise", packet)
         self.assertRegex(packet, r"<<<([0-9a-f]{12})\nFixed both points, please look again\n\1>>>")
         self.assertIn("Written from the current user's own account: no", packet)
         self.assertIn("review report text", packet)
         self.assertIn("In Progress -> In Review by Other", packet)
         self.assertEqual(project_watch.poll(NOW + timedelta(minutes=20))["new"], [])
 
-        check, lines = self.run_check("author_answered")
+        check, lines = self.run_check("author_fixed")
 
         command = check.commands[0]
         self.assertEqual([command[command.index(flag) + 1] for flag in ("--role", "--model", "--effort", "--vendor")],
                          ["project-check", "haiku", "low", "claude"])
-        self.assertEqual(lines, ["UIB-1: check picked author_answered, now waiting"])
+        self.assertEqual(lines, ["UIB-1: check picked author_fixed, now waiting"])
 
         project_watch.cycle(read_tracker=False)
         self.wait_for_runs()
         call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
         self.assertTrue(call["prompt"].startswith("/project-scope billing Report which review points the author closed"))
         # No ticket came under the trigger, so the project chat hears of this run by a line of its own.
-        self.assertTrue(any('UIB-1: the author_answered run of the trigger "my review" has started, as event 1.' in item["prompt"]
+        self.assertTrue(any('UIB-1: the author_fixed run of the trigger "my review" has started, as event 1.' in item["prompt"]
                             for item in map(json.loads, self.log.read_text().splitlines())))
-        self.assertIn("A check sorted this event as `author_answered`.", call["prompt"])
+        self.assertIn("A check sorted this event as `author_fixed`.", call["prompt"])
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-5")
+        # It only reads and writes its report: the tools that change files are not there.
+        self.assertEqual(call["argv"][call["argv"].index("--tools") + 1], "Read,Grep,Glob,Bash,ToolSearch,Skill")
+        self.assertIn("Bash(gh pr comment:*)", call["argv"])
+        self.assertIn("mcp__linear__save_*", call["argv"])
+        # The small chat that passes the line on has only the tools to send it.
+        messenger = next(item for item in map(json.loads, self.log.read_text().splitlines())
+                         if item["prompt"].startswith("Send one message"))
+        self.assertEqual(messenger["argv"][messenger["argv"].index("--tools") + 1], "ToolSearch,SendMessage,ListAgents")
+        self.assertIn("--strict-mcp-config", messenger["argv"])
 
-    def test_own_comments_of_one_reading_are_one_event_that_the_check_may_sort_as_noise(self) -> None:
+    def test_own_comment_is_a_request_to_an_agent_only_with_the_prefix(self) -> None:
         self.watched_project()
         self.reviewed("UIB-1")
-        self.commented = [commented("UIB-1", [comment("c2", 6, "and the test is missing", user="me"),
-                                              comment("c1", 5, "I would rename this", user="me")])]
+        self.commented = [commented("UIB-1", [comment("c1", 5, "approved, fix the conflicts only", user="me"),
+                                              comment("c2", 6, "the test is missing", user="me")])]
 
-        found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
+        # The developer's words to people: no event, and no check is asked.
+        self.assertEqual(project_watch.poll(NOW + timedelta(minutes=10))["new"], [])
 
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0]["what"].endswith("#c2 (and 1 more before it)"))
+        self.commented[0]["comments"]["nodes"].append(comment("c3", 7, "My-Review : check the migration too", user="me"))
+        found = project_watch.poll(NOW + timedelta(minutes=20))["new"]
+
+        self.assertEqual([(event["state"], event["run"]) for event in found], [("waiting", "own_request")])
+        self.assertNotIn("check_dir", found[0])
+        project_watch.cycle(read_tracker=False)
+        self.wait_for_runs()
+        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
+        self.assertIn("The developer's request, from their comment:\ncheck the migration too", call["prompt"])
+        self.assertEqual(call["argv"][call["argv"].index("--tools") + 1], "Read,Grep,Glob,Bash,ToolSearch,Skill")
+        settings = json.loads(call["argv"][call["argv"].index("--settings") + 1])
+        self.assertEqual(settings["sandbox"]["filesystem"]["allowWrite"], [str(self.home)])
+
+    def test_reply_with_no_new_commits_is_one_line_in_the_news_with_no_notification(self) -> None:
+        self.watched_project()
+        self.reviewed("UIB-1")
+        self.commented = [commented("UIB-1", [], pull="https://github.com/acme/app/pull/7")]
+        answer = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
+            "reviews": {"nodes": []},
+            "comments": {"nodes": [
+                {"id": "i1", "body": "why is this a problem?", "createdAt": at(5), "url": "https://github.com/acme/app/pull/7#i1",
+                 "authorAssociation": "MEMBER", "author": {"login": "adam", "__typename": "User"}}]},
+            "commits": {"nodes": [{"commit": {"oid": "abcdef1234567", "committedDate": at(-600)}}]},
+        }}}
+        with patch.object(project_watch, "github", return_value=answer):
+            found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
+
         packet = Path(found[0]["check_dir"], "packet.md").read_text()
-        self.assertIn("Comment 1 of 2", packet)
-        self.assertRegex(packet, r"<<<([0-9a-f]{12})\nI would rename this\n\1>>>")
-        self.assertIn("Written from the current user's own account: yes", packet)
-
-        # The check is told whose comment it is, and remarks that ask an agent for nothing start no run.
-        self.assertIn("own_request: the comment is from the current user's own account", packet)
-        self.run_check("noise")
+        self.assertIn("The pull request's newest commit is abcdef1234, from", packet)
+        self.assertIn("New commits since that review: no.", packet)
+        with patch.object(project_watch, "_tell", return_value=None) as tell:
+            self.run_check("author_replied")
         self.assertEqual(self.by_id()[1]["state"], "skipped")
+        self.assertIn("UIB-1: author replied.", [call.args[3] for call in tell.call_args_list])
+        news = self.news()
+        self.assertIn("author replied", "\n".join(news))
+        # The review filed before is news of its own; the reply asks for no notification.
+        self.assertEqual([line for line in news if line.startswith("- notify:")], ["- notify: UIB-1: review report is ready"])
 
     def test_check_that_says_noise_or_nothing_usable_starts_no_run(self) -> None:
         self.watched_project()
@@ -582,7 +619,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.commented = [commented("UIB-1", [comment("c1", 5, "I would rename this, and the test is missing")], )]
 
         self.assertEqual([event["state"] for event in self.ok("resume")["new"]], ["checking"])
-        self.run_check("own_request")
+        self.run_check("author_fixed")
 
         self.assertEqual(self.by_id()[1]["state"], "held")
         self.assertEqual(self.ok("watch", "start", "1")["events"][0]["state"], "waiting")
@@ -661,10 +698,36 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(row["when"][0], "a ticket is moved to In Review; it is assigned to the current user; someone else "
                                          "moved it; not when a chat on this machine already works on the ticket -> starts `review`")
         self.assertIn("a comment appears in Linear for a ticket that was reviewed on this machine", row["when"][1])
-        self.assertEqual(row["starts_directly"], {"review": "/review-task {ticket} (opus, high)"})
+        self.assertIn("written by the current user; it starts with `my-review:`", row["when"][1])
+        self.assertEqual(list(row["starts_directly"]), ["review", "own_request"])
+        self.assertEqual(row["starts_directly"]["review"], "/review-task {ticket} (opus, high; no_writes)")
         self.assertEqual(row["check"]["runs_on"], "haiku, low")
-        self.assertEqual(list(row["check"]["outcomes"]), ["own_request", "author_answered", "noise"])
+        self.assertEqual(list(row["check"]["outcomes"]), ["author_fixed", "author_replied", "noise"])
+        self.assertEqual(row["check"]["outcomes"]["author_replied"], "nothing; one line in the news, with no notification")
         self.assertEqual(row["check"]["outcomes"]["noise"], "nothing; one line is recorded")
+
+    def test_prefix_is_read_whatever_the_case_and_spaces_and_runs_get_their_level(self) -> None:
+        for text in ("my-review: check it", "  My-Review : check it", "MY REVIEW:check it", "my - review:  check it"):
+            self.assertEqual(project_watch._asking(text, "my-review:"), "check it", text)
+        for text in ("approved, my-review: check it", "my-reviewer: check it", "my-review check it"):
+            self.assertIsNone(project_watch._asking(text, "my-review:"), text)
+        asked = {"asked": {}}
+        self.assertEqual(project_watch._access(asked, {"command": "$review-task UIB-1"}), "no_writes")
+        self.assertEqual(project_watch._access(asked, {"command": "/develop-task UIB-1"}), "full")
+        self.assertEqual(project_watch._access({}, {"prompt": "x"}), "no_writes")
+        self.assertEqual(project_watch._access({}, {"prompt": "x", "access": "notes"}), "notes")
+
+    def test_own_comment_needs_a_prefix_to_start_a_run_by_itself(self) -> None:
+        broken = self.root / "own.yaml"
+        broken.write_text((READY_TRIGGERS / "my-review.yaml").read_text().replace('    prefix: "my-review:"\n', "", 1))
+        code, _, stderr = self.command("trigger", "check", str(broken))
+        self.assertEqual(code, 2)
+        self.assertIn("an entry with `then` and `author: current_user` needs a `prefix`", stderr)
+        codex = self.root / "codex.yaml"
+        codex.write_text((READY_TRIGGERS / "my-review.yaml").read_text().replace("model: sonnet", "model: sol", 1))
+        code, _, stderr = self.command("trigger", "check", str(codex))
+        self.assertEqual(code, 2)
+        self.assertIn("`access: notes` needs a Claude model", stderr)
 
     def test_trigger_file_is_checked_before_it_is_saved(self) -> None:
         self.assertTrue(self.ok("trigger", "check", str(READY_TRIGGERS / "my-progress.yaml"))["ok"])
@@ -705,7 +768,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.by_id()[1]["state"], "failed")
         self.ok("watch", "start", "1")
-        self.run_check("author_answered")
+        self.run_check("author_fixed")
         self.assertEqual(self.by_id()[1]["state"], "waiting")
 
     def test_round_that_meets_a_broken_record_keeps_what_it_started(self) -> None:

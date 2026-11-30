@@ -434,6 +434,14 @@ for example into "the author answered" or "noise", and only then something start
 Such an event shows as `checking`, then with the outcome the check picked as its
 `run`. Noise starts nothing and needs no word from you.
 
+The developer's own comments go to no check. A run starts from one only when it
+begins with the trigger's prefix, such as `my-review: check the migration too`; the
+text after the prefix is the request. When the developer asks how to give an agent a
+task from a comment, tell them the prefix from `agent-projects trigger list`. Each run
+is limited by its `access` in the trigger: a request from a comment can read and write
+only its report and the ticket's record, never code, GitHub, or Linear. When the
+developer asks for more than that, the run reports the command; they start it here.
+
 `$project-master pause` stops reading the tracker and starting runs on the whole
 machine: run `agent-projects pause` and show its `say`. `$project-master resume`: run
 `agent-projects resume` and show its `say`, which lists what came in meanwhile and

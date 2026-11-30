@@ -326,7 +326,13 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
   ignores the name, and does not print its path: the command takes the working copy
   that appeared during the first turn. Later turns run in that copy.
 - Permissions are the application's own defaults on that machine. `--unrestricted`
-  turns approvals and the sandbox off, only when the user allowed it.
+  turns approvals and the sandbox off, only when the user allowed it. `--access` sets
+  what a chat that nobody approves may do, as hard limits of Claude Code: `full`;
+  `no_writes`, which forbids `git push` and `commit`, `gh` commands that write,
+  `gh api`, and Linear tools that write; `notes`, which also leaves out the tools that
+  change files and runs Bash in Claude's sandbox, writing only in the working copy and
+  the project files; and `message`, which has only the tools to message another chat.
+  On Codex `notes` and `message` are refused, and the others turn everything off.
 - The prompt goes to standard input. A chat started this way does not appear in the
   Claude sidebar.
 - `--run-dir` holds `chat.yaml` and, for every turn, the prompt, the final message,

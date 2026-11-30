@@ -55,6 +55,47 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
     return vendor, run_dispatch.vendor_model(model_id, vendor)
 
 
+# How much a chat may do. Nobody approves a tool call in a chat that runs by itself, so
+# each level is a hard limit of Claude Code, not words in the prompt:
+# - full: everything (bypassPermissions);
+# - no_writes: everything on the machine, but nothing that writes to GitHub or Linear,
+#   and no git push or commit (deny rules hold in bypassPermissions, checked 2026-11-30);
+# - notes: read the code, the tracker, and the pull request, and write only in its own
+#   working copy and the project files: Bash runs in Claude's sandbox, and the tools that
+#   change files are not there;
+# - message: send one message to another chat, and nothing else.
+# Codex has no deny rules, so there only `full` and `no_writes` run, both unlimited.
+ACCESS = ("full", "no_writes", "notes", "message")
+LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
+LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
+                 "restore", "retire", "prepare")
+SHELL_WRITES = (
+    "git push", "git commit",
+    "gh api", "gh auth", "gh issue", "gh release", "gh repo", "gh secret", "gh variable", "gh label",
+    "gh workflow run", "gh run rerun", "gh run cancel",
+    *(f"gh pr {verb}" for verb in ("create", "edit", "comment", "review", "merge", "close", "reopen", "ready", "lock", "unlock")),
+)
+# `git -C x push` and `git --no-pager push` too: a `*` in the middle matches them (checked
+# on Claude Code 2.1.332; `Bash(git -C * push:*)` did not).
+DENIED = [*(f"Bash({command}:*)" for command in SHELL_WRITES),
+          *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *")),
+          *(f"{server}__{verb}_*" for server in LINEAR_SERVERS for verb in LINEAR_WRITES)]
+NOTES_TOOLS = "Read,Grep,Glob,Bash,ToolSearch,Skill"
+MESSAGE_TOOLS = "ToolSearch,SendMessage,ListAgents"
+
+
+def _notes_settings() -> str:
+    """Bash in the sandbox: it writes only in the working copy and the project files."""
+    home = os.environ.get("AGENT_PROJECTS_HOME") or str(Path.home() / "agent-projects")
+    return json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                                   "autoAllowBashIfSandboxed": True, "filesystem": {"allowWrite": [home]}}})
+
+
+def access_of(record: dict[str, Any]) -> str:
+    """The level of a chat; a record from before levels says only whether it was unlimited."""
+    return str(record.get("access") or ("full" if record.get("unrestricted") else "default"))
+
+
 def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
     model, effort, session = record["model"], record["effort"], record["session"]
     if record["vendor"] == "claude":
@@ -67,8 +108,15 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         else:
             command += ["--resume", session]
         command += ["--output-format", "json", "--model", model, "--effort", effort]
-        if record["unrestricted"]:
+        access = access_of(record)
+        if access != "default":
             command += ["--permission-mode", "bypassPermissions"]
+        if access in ("no_writes", "notes"):
+            command += ["--disallowedTools", *DENIED]
+        if access == "notes":
+            command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
+        if access == "message":
+            command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config"]
         return command
     command = [binary, "exec"] if first else [binary, "exec", "resume", session]
     command += ["--json", "--skip-git-repo-check", "-m", model, "-c", f'model_reasoning_effort="{effort}"']
@@ -76,7 +124,7 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         command += ["-C", record["workspace"]]
         if record["worktree"]:
             command.append("--worktree")
-    if record["unrestricted"]:
+    if access_of(record) != "default":
         command.append("--dangerously-bypass-approvals-and-sandbox")
     # Both applications read the prompt from standard input, so its length and quoting do not matter.
     return [*command, "-"] if record["vendor"] == "codex" else command
@@ -273,9 +321,12 @@ def _turn_on_opus_past_fable_limit(run_dir: Path, record: dict[str, Any], prompt
 def start(
     *, workspace: str, model: str, effort: str, prompt_file: str, vendor: str = "auto",
     run_dir: str | None = None, name: str | None = None, worktree: str | None = None,
-    unrestricted: bool = False, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
+    unrestricted: bool = False, access: str | None = None, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
+    access = access or ("full" if unrestricted else "default")
+    if access not in (*ACCESS, "default"):
+        raise manifest.ManifestError(f"unsupported access: {access!r}; use one of {', '.join(ACCESS)}")
     if not prompt.strip():
         raise manifest.ManifestError("the prompt is empty")
     if effort not in EFFORTS:
@@ -284,6 +335,8 @@ def start(
     if not folder.is_dir():
         raise manifest.ManifestError(f"workspace is not a folder: {folder}")
     chosen_vendor, chosen_model = chat_route(model, vendor)
+    if chosen_vendor == "codex" and access in ("notes", "message"):
+        raise manifest.ManifestError(f"access {access} needs a Claude model: Codex cannot hold a chat to it")
     target = Path(run_dir).expanduser().resolve() if run_dir else Path(tempfile.mkdtemp(prefix="agent-chat-"))
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
@@ -291,7 +344,7 @@ def start(
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
         "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
-        "name": name, "unrestricted": unrestricted, "session": None, "status": "running",
+        "name": name, "access": access, "session": None, "status": "running",
         "created": _now(), "turns": [],
     }
     return _turn_on_opus_past_fable_limit(target, record, prompt, timeout_minutes)

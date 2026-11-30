@@ -1175,3 +1175,41 @@ The developer, about the Bakery Review chat: "ежедневная сводка 
   part for the chat says the same after each report. The notification was sent both
   times ("Mobile push requested"); that part already worked.
 
+## Requests from a comment, author replies, and limits of runs (2026-11-30)
+
+A trigger run started from the developer's own comment to a colleague: "апрувнул,
+поправь конфликты только" on UIB-6755. The haiku check sorted it as a request to an
+agent. The developer: "давай сделаем что если я что-то прошу агента то я буду писать в
+самом начале что-то тип "my-review comment" и после этого текст который промптом для
+агента. и обязхательно так, что этот агент сам ничего никогда менять не будет", and
+for author replies variant B; then, after the list of places that ran in bypass mode,
+"Да, делай всё".
+
+- The developer's comments reach no check. A comment that starts with `my-review:`
+  (any case, spaces allowed) starts `own_request` directly, with the text after the
+  prefix as the request. The script reads the prefix, no model guesses.
+- Runs have an `access` level, a hard limit of Claude Code instead of words in the
+  prompt. Checked on the VM with Claude Code 2.1.332: deny rules hold in
+  bypassPermissions; `Bash(git * push *)` catches `git -C . push` and
+  `git --no-pager push`, `Bash(git -C * push:*)` did not; Bash in the sandbox wrote in
+  `~/agent-projects` and the working copy and got "Read-only file system" in the home
+  folder; `gh pr view` worked and `gh pr comment` and `gh api` were refused;
+  `mcp__linear__get_*` removed those tools. `dontAsk` with an allow list was not a limit
+  on the Mac: `touch` ran, so the levels use `--tools` and the sandbox instead. The
+  sandbox does not limit the network, so writes to GitHub are closed by deny rules
+  only, and `curl` with a token would pass them.
+  - `notes` for a request from a comment and the author reply report;
+  - `no_writes` for every other trigger run and for `review-task` and
+    `brainstorm-task` asked in the project chat; `full` for the rest asked there;
+  - `message`, only `ToolSearch`, `SendMessage`, `ListAgents`, for the small chat that
+    passes a line. It stays in bypassPermissions: a message between chats of different
+    modes is held.
+  - Codex has no deny rules: `notes` needs a Claude model, and a Codex run is unlimited
+    as before.
+- An author reply: the script adds the pull request's newest commit and the time of
+  the last review to the check's packet. `author_fixed` (says fixed, or new commits)
+  gives a report and a notification; `author_replied` gives one line in the news,
+  `UIB-…: author replied`, and no notification.
+- Not changed: the developer's own chats on the VM stay in bypassPermissions, their
+  own setting.
+

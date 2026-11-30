@@ -74,6 +74,8 @@ class RouteTests(unittest.TestCase):
             ("approach-planner", "critical"): ("gpt-6.2-sol", "xhigh"),
             ("project-check", "fast"): ("gpt-6-luna", "low"),
             ("project-check", "critical"): ("gpt-6-luna", "low"),
+            ("first-read-check", "fast"): ("gpt-6.1-terra", "medium"),
+            ("first-read-check", "critical"): ("gpt-6.1-terra", "medium"),
         }
         for (role, profile), expected in cases.items():
             self.assertEqual(run_dispatch.route(role, profile)[:2], expected, (role, profile))

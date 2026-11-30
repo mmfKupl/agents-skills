@@ -36,6 +36,7 @@ ROLES = (
     "project-check",
     "draft-review",
     "approach-planner",
+    "first-read-check",
 )
 SLUGS = {
     "preflight-review": "preflight",
@@ -51,6 +52,7 @@ SLUGS = {
     "project-check": "check",
     "draft-review": "draft-review",
     "approach-planner": "approach",
+    "first-read-check": "first-read",
 }
 # The default matrix in GPT names; the other vendor maps through its peer.
 PREFLIGHT = {
@@ -163,6 +165,11 @@ def route(
         # It only picks one outcome for a trigger, so the profile does not raise its
         # model; a trigger that wants another one passes --model.
         return "gpt-6-luna", "low", "trigger check"
+    if role == "first-read-check":
+        # It reads one report as the developer will, with nothing else to go on. A
+        # stronger model guesses what the text leaves out, so the profile does not
+        # raise it.
+        return "gpt-6.1-terra", "medium", "first read of a report"
     if slice_kind is not None:
         if slice_kind not in SLICES:
             raise manifest.ManifestError(f"unsupported slice: {slice_kind!r}")

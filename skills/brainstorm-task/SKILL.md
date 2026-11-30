@@ -30,13 +30,24 @@ repository, so read-only work allows it.
 
 ## Outcome and boundary
 
+The skill has two results, the first more important than the second:
+
+1. An explanation the developer understands on the first read: how it works
+   today, what is wrong, how it will work, what has to be done, and why this
+   way. It is the report in the chat, and Explaining says how to write it.
+2. A scope that `$develop-task` builds from: requirements, validation, and the
+   technical approach, in a file.
+
+A scope the developer did not understand is not a result: they can neither
+approve it nor answer its questions.
+
 Read-only: do not edit product code, tests, configuration, tickets, or
 external systems, implement, write an implementation plan, or invoke an
 implementation workflow. Write a scope document only if asked after scoping;
 `$post-scope` posts the scope to its ticket.
 Invocation authorizes read-only delegation to `repo-practice-review`,
-`best-practice-review`, `test-review`, and the `code-simplicity-review` cost check. Never
-delegate to a writer.
+`best-practice-review`, `test-review`, the `code-simplicity-review` cost check, and
+`first-read-check`. Never delegate to a writer.
 
 ## Embedded discovery
 
@@ -75,6 +86,60 @@ Once the initial understanding is confirmed (internally in autopilot), classify 
 Upgrade the path, saying why, when evidence exposes hidden complexity; never
 pick a heavier one for ceremony.
 
+## Explaining
+
+Every text the developer reads here, an interview message, a checkpoint, or the
+report, is an explanation, not a list of conclusions. By the time you write it
+you have spent a long time in the code and the ticket, and words such as "the
+pass" or "#7721" mean something to you. The developer has seen none of it: they
+know the product, do not remember the ticket, and read once, between other
+tasks.
+
+- Carry one example with real values through the whole text: how it is today,
+  what goes wrong with it, and how it will be. Not "the stored format changes",
+  but `base64(ciphertext + tag)` today and
+  `base64(mark + vector + ciphertext + tag)` after.
+- Say how a thing works, not only that it will. For each new thing the task
+  adds, such as a value, a field, a mark, a job, or a setting, say who makes it
+  and when, where it is kept, and who reads it and how. "Every value gets its
+  own random vector" left the developer asking where the vector comes from and
+  how decryption finds it. "On every write the backend generates 12 random
+  bytes and puts them at the start of the stored value; to decrypt, it takes
+  them from there" answers both.
+- Before a sentence leans on something built elsewhere, such as another ticket,
+  a pull request, a job that already runs, or a variable, say what it is and
+  what it does today. A number or a name alone says nothing. "The pass from
+  #7721 must also run without `_OLD`" was three unknowns in one line: first
+  say what that pass is and when it runs today, and what `_OLD` holds.
+- Bring one new thing per sentence.
+- Give a conclusion with its reason, and the reason as a concrete case: what
+  would happen, where, and to whom. "A done mark would go stale after a restore
+  from a backup" told the developer nothing. Say what the mark is, what a
+  restore does to it, and what breaks then; if you cannot, cut the line.
+- Length follows from what has to be explained. Never shorten a line until it
+  stops explaining, and never keep a line that helps neither to understand the
+  task nor to decide. Cut the second kind first.
+- Write nothing about the text itself or about how you worked: no "the facts
+  are only from the ticket", "I added nothing", or "both checks agree". Say
+  what was found, not which step or reviewer of this skill found it.
+- Use the developer's vocabulary and established names; coin no terms,
+  abbreviations, or labels. Describe what an identifier does before naming it.
+- Explain in prose, not formulas, arrow chains, pseudocode, or shorthand. The
+  layout of a value, a table, or a diagram may follow a plain explanation,
+  never replace it.
+- Show a change as a short "today / after" example with real values, not as
+  internal IDs or requirement codes.
+- Name files where they help the developer see the problem: the file to change
+  and the chain of files that leads to it, each by its path from the repository
+  root, with a few words on what it does. Put them together in one place after
+  the explanation, not scattered through its sentences.
+- Answer the developer's own question in the first sentence, then explain.
+- Add no headings or numbering of your own, such as "Part 1", and do not list
+  settled decisions again outside a checkpoint.
+- If the developer asks for context or does not understand, do not advance or
+  open another fork: explain that thing by these rules, then restate the same
+  question more simply.
+
 ## Shared rules
 
 - Accept unstructured notes and voice transcripts; separate confirmed intent
@@ -83,34 +148,15 @@ pick a heavier one for ceremony.
   (where code lives, who owns behavior, how logic works). Ask only about
   intent or a choice: behavior, user outcome, boundary, constraint, priority,
   risk tolerance, or completion evidence.
-- Give the context a decision needs and nothing else: one mechanism, concept, or
-  decision per message. Never drop what the user needs in order to be shorter,
-  and never add what does not change their answer. Raise a speculative
-  technical subproblem only when it can change the boundary, user-visible
-  behavior, or approach.
-- Answer the user's own question in the first sentence, then explain.
-- Add no headings or numbering of your own, such as "Part 1", and do not list
-  settled decisions again outside a checkpoint.
-- Say what was found, not which step or reviewer of this skill found it: "both
-  checks finished" tells the user nothing.
+- In the interview, give the context a decision needs and nothing else: one
+  mechanism, concept, or decision per message. Raise a speculative technical
+  subproblem only when it can change the boundary, user-visible behavior, or
+  approach.
 - Do not ask again about something the user decided earlier in this
   conversation.
-- Name files where they help the user see the problem: the file to change and
-  the chain of files that leads to it, each by its path from the repository
-  root, with a few words on what it does. Put them together in one place after
-  the explanation, not scattered through its sentences.
-- Use the user's vocabulary and established names; coin no terms,
-  abbreviations, or labels. Describe an identifier's behavior before naming it.
-- Explain in prose, not formulas, arrow chains, pseudocode, or shorthand; a
-  diagram may follow, never replace, a plain explanation.
 - Surface only facts that affect the decision, never raw notes or reports.
 - When the user corrects a premise, discard unapproved conclusions that depend
   on it and resume from the earliest affected stage.
-- Show a change as a short "today / after" example with real values, not as
-  internal IDs or requirement codes.
-- If the user asks for context or does not understand, do not advance or open
-  another fork: explain the concept plainly with a concrete example, then
-  restate the same question more simply.
 
 Keep a decision ledger of confirmed, assumed, open, rejected, and later-work
 items; show it only at checkpoints or on request.
@@ -315,6 +361,11 @@ alternatives:
 A direction the user already confirmed after seeing its evidence is chosen;
 ask again only when that can still change it.
 
+Keep, for the report, each way you dropped that the developer would ask about,
+with what would go wrong with it: the way the ticket or the developer
+suggested, the simplest obvious way, and the way a neighboring feature does it.
+They are never offered as choices, but the report's Why this way names them.
+
 When the choice is about how something looks or behaves on screen, show it: make a
 mockup of the leading approaches under Mockups before code in
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) and put the screenshots
@@ -368,6 +419,10 @@ messages. Answer interview questions from, in order, the user's words,
 repository evidence, and explicit assumptions; re-run research when an answer
 changes the boundary.
 
+Nobody saw the research here, so the report carries all of the explanation:
+the developer meets the task, the approach, and the ways you dropped for the
+first time in it.
+
 Between equally plausible interpretations, choose the smaller independently
 useful scope. Best-practice guidance never invents product requirements. Mark
 every answer the user or repository does not support as an assumption.
@@ -377,12 +432,12 @@ not user approval: say so in the Verdict.
 
 ## Report
 
-The answer that returns the result, which is the approved scope, the autopilot
-result, or the Spike findings, has two parts: the scope in a file, and a short
-report in the chat that links to it. The developer reads the report between
-other tasks and opens the file when they need the detail. A scope pasted into
-the chat after a few paragraphs of findings read as two unrelated texts, and
-the developer could not follow it.
+The answer that returns the result, in both modes, has two parts: the report in
+the chat, and the scope in a file. The result is the approved scope, the
+autopilot result, or the Spike findings. The report is where the developer
+understands the task: they read it between other tasks and rarely open the
+file. So the report explains, as Explaining says, and the file holds the lists:
+the requirements, the validation, and the full technical approach.
 
 **The scope file.** Write the canonical scope, and before it the revision
 summary when a baseline exists, to
@@ -395,25 +450,21 @@ is saved to the ticket or to the repository as well, the same text goes there:
 the file is a copy for reading, not a second source. A Spike with no scope has
 no file.
 
-**The report in the chat.** Write it from this template. Keep every heading in
-this order, in English as written, whatever language the text is in, and write
-`none` where a section has nothing.
+**The report in the chat.** Write it from this template, which follows the
+report of `$review-task`. Keep every heading and field in this order, in English
+as written, whatever language the text is in, and write `none` where a section
+has nothing. A field marked `only when` is left out when it does not apply.
+Before you send it, run the First-read check below.
 
 ```markdown
 ### What the task is
-<what a user or a caller gets today and what they will get, with one real example>
+<how it works today, on one example with real values, and what a user, an operator, or a caller will get after the task>
 
 ### Why it is needed
-<the problem or request behind it, and who ran into it>
+<what is wrong today, on the same example: who is harmed or blocked, and how it happens, step by step; then who ran into it or asked>
 
-### How it will be done
-- **Parts that change:** <each part of the system, such as the backend, a service, or the frontend, with what changes in it in a few words>
-- **Migration:** <which one and why, or none and why not>
-- **Configuration:** <new settings or environment variables with their default, or none>
-- **Contracts:** <what changes for other code or clients, or none>
-- **Rollout:** <the order of steps and the way back, or nothing special>
-
-<then the approach in order: what starts it, what changes at each step, and where the result ends up; at most the three or four places in the code that matter, each with what it does before its name>
+### How it will work
+<the path in order, on the same example: what starts it, what happens at each step, and where the result ends up. For each new thing the task adds: who makes it and when, where it is kept, and who reads it and how. Then what happens to the data and the installs that exist today>
 
 **Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off, what the research found that changes the plan; or none>
 
@@ -423,11 +474,27 @@ this order, in English as written, whatever language the text is in, and write
 ### Needs from you
 <nothing, or each decision as a numbered question written from the interview template (Question, I suggest, Example, Why, Otherwise). Every assumption that is the developer's to decide is a question here, not a line in the file only>
 
-### Scope
-<a link to the scope file, then one line: how many requirements and validation scenarios it has, the delivery slices if any, and what is out of scope; for a revision, what changed from the previous version in one or two lines>
+### What has to be done
+1. **<a change, in plain words>.** <what this part of the system does today, when the developer may not know it; then what it will do; then the place in the code>
+2. <the next change, the same way>
+
+- **Migration:** <which one and why, or none and why not>
+- **Configuration:** <only when a setting, an environment variable, or a feature flag is added or changed: its name, its default, and what it does when unset>
+- **Contracts:** <only when something changes for other code or clients: what, and how old callers keep working>
+- **Rollout:** <only when the order of steps or the way back matters: the steps, and what going back does>
+
+### Why this way
+- **Not <another way, in plain words>.** <what it would be, in one sentence; then what goes wrong with it, as a concrete case>
+
+**Does not solve:** <what stays as it is after the task, and what can break during or after the rollout, each as a concrete case; or none>
 
 ### Checked and not checked
-<what was read or run to ground the scope, and what could not be checked and why>
+- **Checked:** <what the plan and the questions rest on: what was read or run, in two or three lines>
+- **Not checked:** <what, why, and what would check it; or none>
+
+### Details
+- **Scope:** <a link to the scope file, then one line: how many requirements and validation scenarios it has, the delivery slices if any, and what is out of scope; for a revision, what changed from the previous version in one or two lines>
+- **How the brainstorm ran:** <the model and effort of this chat, as its runtime names them, then the agents used with model and effort>
 
 ### Suggestions
 <as the Suggestions section says, or none>
@@ -435,19 +502,35 @@ this order, in English as written, whatever language the text is in, and write
 
 Rules for it:
 
-- Every section speaks about the same task in the same words: a thing named in
-  What the task is keeps that name in How it will be done, in the questions,
-  and in the scope file.
-- How it will be done is the scope's Technical approach, said simply: the developer
-  reads the plan here and rarely opens the file. One line per point, in plain words;
-  the detail stays in the file.
-- Put no requirement list, no validation list, and no file list into the chat.
-  They are in the file. A requirement appears in the chat only inside a
-  question about it.
-- A finding of the research goes where it is used: into How it will be done
-  when it shapes the approach, into Not obvious when it would surprise, into a
-  question when the developer must decide. A finding that is used nowhere
-  stays out.
+- The first three sections are what the developer reads to understand the task.
+  Write them for someone who knows the product but has not seen this code and
+  does not remember the ticket. They take as many lines as the explanation
+  needs.
+- Every section speaks about the same task in the same words and on the same
+  example: a thing named in What the task is keeps that name in How it will
+  work, in the questions, and in the scope file.
+- How it will work is the mechanism, not the work list. A developer who reads
+  only it can retell how the feature behaves after the task: what makes each
+  new thing, where it lives, and how it is read back.
+- What has to be done is the scope's Technical approach, said simply. Each
+  change says what its part does today before what changes in it, so that no
+  line rests on a name alone. Name at most the three or four places in the code
+  that matter; the rest stays in the file.
+- Why this way names the other ways a developer would ask about: the one the
+  ticket or the developer suggested when the plan departs from it, the simplest
+  obvious way, and the way a neighboring feature does it. Start each with
+  "Not", so that nobody reads a way that was dropped as the plan. Leave out a
+  way nobody would think of. Never write that there is one approach without naming
+  what was dropped and why; when nothing was, name the existing analog the plan
+  repeats.
+- Put no requirement list and no validation list into the chat. They are in the
+  file. A requirement appears in the chat only inside a question about it.
+- A finding of the research goes where it is used: into How it will work when
+  it shapes the mechanism, into Not obvious when it would surprise, into Why
+  this way when it rules out another way, into a question when the developer
+  must decide. A finding that is used nowhere stays out.
+- Checked and not checked names what the plan and the questions rest on, not
+  every file that was read.
 - A question in Needs from you follows the interview rules too, also in
   autopilot, where nobody has seen the research: before asking about a
   mechanism, a term, or a part of the code, say in plain words what it is and
@@ -457,6 +540,42 @@ Rules for it:
   four.
 - A checkpoint during the interview is not this report: it keeps its own
   layout.
+
+## First-read check
+
+You cannot read your own report as the developer will: you know what each line
+stands for. So before the report goes to the developer, in both modes, have it
+read by someone who knows nothing of the research.
+
+Dispatch `first-read-check` with a packet that holds only the task in one line,
+which is the ticket's title or the request, and the draft of the report exactly
+as the developer will get it. Give it nothing else: no research, no scope file,
+no word on what a term means. It runs on the model `dispatch` routes it to,
+whatever the size of the task. It answers the developer's questions from the
+text alone and returns the questions it could not answer, the names with no
+explanation, the lines that say nothing, and what a reader would still ask.
+
+Then fix the draft by Explaining:
+
+- complete each answer it marked `partly` or `not answered`;
+- explain, where it is first used, each name it lists, or cut the name;
+- rewrite or cut each line it quotes;
+- answer in the text each question it expects, when the answer helps to
+  understand the task or to decide.
+
+Fix by explaining the thing where it is used, never by adding a glossary or a
+note. The check is there to remove the places where a reader stops, not to
+grow the report: most fixes are a few words where a thing is first used. It
+reads as a newcomer and may ask for more than the developer needs, so what a
+finding is worth is your call. Add a sentence or more only where the reader
+could not follow the mechanism or could not decide; leave out an answer that
+changes nothing, such as the exact value of a constant or a case that cannot
+happen in practice. What you cannot answer from the research goes to Not
+checked. Run it once; run it again only when the report was rewritten in
+large part. Its findings do not go into the report.
+
+When the role cannot run, say so under How the brainstorm ran and send the
+report without the check.
 
 ## Suggestions
 
@@ -529,7 +648,7 @@ user explicitly asks for them now.
   - **Rollout**: the order of deploys and steps, what works while old and new
     versions run together, and how to roll back.
 
-  At most the three or four places in the code that matter, as in How it will be
+  At most the three or four places in the code that matter, as in What has to be
   done. Not a file list and not code.
 - Implementation constraints: only approved technical rules whose omission
   could cause a materially wrong solution. An owner, file, class, helper, or

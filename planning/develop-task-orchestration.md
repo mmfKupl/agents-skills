@@ -513,3 +513,64 @@ With `cross-agent` and `develop-task`, the Final Review runs as two reviews, one
 vendor: "чтобы в конце ревью которое шло отдельно — оно шло не от 1го агента а от двух
 от разных вендоров". Their findings are merged into one fix round, and the second
 review is two again.
+
+## A brainstorm report that explains (2026-11-30)
+
+The developer, about the autopilot report for UIB-6751: "я читаю что мне чат написал и
+я нихуя не понимаю как будет это работать, что нужно сделать, почему именно такое
+решение. и еще куча других вопросов у меня. просто вода одна написана", and asked to
+rethink the skill: "мне кажется что можно сделать в разы лучше".
+
+Found in that report and in the skill: the mechanism was one clause ("чтение, которое
+само различает старый и новый формат") because How it will be done was "one line per
+point… the detail stays in the file"; the ways that were dropped were never named,
+since autopilot compares approaches silently; more than twenty names stood with no
+explanation (`#7721`, `..._OLD`, "проход", "метка"); and Verdict, Scope, Checked and
+not checked, and Suggestions took 28% of the text. Three earlier changes had each made
+the report shorter. What the developer had understood on the first read was a
+re-explanation after "не понял, давай попонятнее": the problem, the proposal, and the
+decisions, in running text on one example.
+
+The developer's answers to the proposal and to a rewritten sample:
+
+- the sample's Proposal was "ну вот ок", but "я только не понимаю в этом описании
+  откуда будет браться рандомный вектор и как он будет браться при расшифровке";
+- of "Фоновый проход писать не надо. Он уже есть в PR #7721…": "эту строку я тоже не
+  понимаю"; of "Отметка устарела бы после восстановления базы из копии": "это строка
+  тоже ничего мне не говорит";
+- "формат мб можно подогнать еще к тому как review-task делает";
+- a line about the text itself ("Факты только из того чата…") was "тупая";
+- making autopilot the default was turned down: "причем тут auto? это финал что выдает
+  скилл он должен быть в двух режимах".
+
+So both modes stay as they were, and what changed is the text for the developer:
+
+- a section Explaining, for every message, checkpoint, and report: one example through
+  the text; for each new thing, who makes it, where it is kept, and who reads it; what
+  a thing from elsewhere is before a sentence leans on it; a conclusion with its reason
+  as a concrete case; no line about the text or the process;
+- the report follows `review-task`: What the task is, Why it is needed, How it will
+  work, Verdict, Needs from you, What has to be done, Why this way, Checked and not
+  checked, Details, Suggestions. Configuration, Contracts, and Rollout appear only when
+  they apply; Migration always, as asked on 2026-11-28;
+- a new role `first-read-check` reads the draft with only the task in one line, answers
+  the developer's questions from the text, and lists what it could not; the author
+  fixes that before sending. Tried on the UIB-6751 report by hand first: it marked "how
+  will it work" and "why this approach" as partly answered, and in the rewritten sample
+  it named the two gaps the developer then asked about.
+
+The agent's own choices, not the developer's words: the names of the new sections, the
+questions of the check, and its model (Terra medium, Sonnet on Claude).
+
+A trial on a copy of the UIB-6751 chat, which wrote its report again from the new
+skill: 19,200 characters against 8,900, of which the first three sections are 7,200.
+The three lines the developer had not understood were explained in it. The check took
+30 seconds and the fixes after it 85; the report grew from 17,400 to 19,200 on them,
+so the skill now says that the check removes stops and must not grow the report. The
+developer saw the numbers and chose to roll it out as it is ("Да, раскатывай"), with
+the length to be tuned on the first live reports.
+
+The same day, from a run's Suggestions ("второе норм"): the UI Bakery notes give the
+recipe for the vulnerability scan tests in `.github/scripts`. The first one, about a
+pull request branch held by another chat's working copy, was left: it asks to change
+the team's develop-please.

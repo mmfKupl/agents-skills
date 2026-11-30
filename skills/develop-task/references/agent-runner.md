@@ -5,6 +5,12 @@ home vendor (the Vendor section of the skill). Without the runner backend, read 
 Dispatch A Job (its `--no-manifest` form), Claude And Codex Engines, and Wait And Interpret,
 and skip every other `agent-run-manifest` step.
 
+The run manifest belongs to a `develop-task` run: `init` needs the develop-task call in
+the user's messages and refuses without it. Any other skill that runs alone, such as
+`brainstorm-task`, `review-task`, `diff-review`, `trim-diff`, or `develop-draft`,
+dispatches each job with `--no-manifest` and skips Initialize The Run And Model Policy,
+also with the runner backend. Inside a develop-task run it uses that run's manifest.
+
 ## Resolve The Command
 
 Resolve one `agent-runner` once per run, in this order: an exact path the user

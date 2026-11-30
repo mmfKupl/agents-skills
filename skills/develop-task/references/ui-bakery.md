@@ -146,6 +146,19 @@ Choose the narrowest check that proves the changed behavior:
   module sets `<failIfNoTests>true</failIfNoTests>`, which `-D` flags do not override,
   so a `-Dtest` that names only a `bakery-cloud` test fails in `bakery` with "No tests
   were executed!". Name one fast `bakery` test in the same `-Dtest` too.
+- Vulnerability scan scripts in `.github/scripts`: from the repository root run
+  `env -u NODE_PATH node --test .github/scripts/image-scan.test.js .github/scripts/install-scan-trivy.test.js`.
+  The tests read files outside their folder: `front/tools/vuln-scan.sh`,
+  `deployment/on-premise/latest-dev-build.yaml`, and
+  `deployment/on-premise/local-dev/scan-onprem-local-vulns.sh`. A copy made for a check,
+  such as a verifier's, needs them too, or two tests fail with `ENOENT`, which reads
+  like a failure of the code:
+  `git archive <commit> .github package.json front/tools/vuln-scan.sh deployment/on-premise`.
+  Give the copy its packages as a `node_modules` link in its root, never through
+  `NODE_PATH`: the test of a report "without installed packages" hands its whole
+  environment to the child process, so with `NODE_PATH` set it passes even when the
+  packages are loaded eagerly. A session in a worktree refuses a command with `cd` into
+  a path that holds `.github`: put the commands into a script file and run that.
 - A test run that ends with exit code 143 got SIGTERM: on the shared machine that is
   `earlyoom`, which kills the largest process when memory runs out, not a failing test.
   `sudo journalctl -u earlyoom --since -1h` shows it. Before a heavy run, such as Maven

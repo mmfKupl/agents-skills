@@ -91,6 +91,7 @@ DEFAULTS: dict[str, Any] = {
     "card_title_pr": "{title} · [PR #{number}]({url})",
     # What joins the parts of the last line: the report, its suggestions, how to open the chat.
     "card_join": " · ",
+    "card_who": "**{who}**",
     "card_outcome": "{text}",
     "card_needs": "Needs from you:",
     "card_no_needs": "Nothing is needed from you.",
@@ -118,6 +119,10 @@ DEFAULTS: dict[str, Any] = {
     "news_verdict": "**{verdict}**",
     "news_questions_one": "[1 question]({link})",
     "news_questions": "[{count} questions]({link})",
+    # The two reviews of a pair: each verdict, and the questions of each, under its agent.
+    "pair_join": " · ",
+    "news_questions_who_one": "[{who}: 1 question]({link})",
+    "news_questions_who": "[{who}: {count} questions]({link})",
     "status_join": ", ",
     "status_step_unknown": "step",
     "status_held": "{step} waits for your word",

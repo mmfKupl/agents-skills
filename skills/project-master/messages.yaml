@@ -92,6 +92,7 @@ card_head_needs: "**{ticket} · {where} · ждёт твоих ответов: {
 card_title_pr: "{title} · [PR #{number}]({url})"
 # Чем соединяются части последней строки: отчёт, предложения, как открыть чат агента.
 card_join: " · "
+card_who: "**{who}**"
 card_outcome: "**Итог:** {text}"
 card_needs: "**Нужно от тебя:**"
 card_no_needs: "От тебя ничего не нужно."
@@ -119,6 +120,10 @@ news_urgent: " _urgent_"
 news_verdict: "**{verdict}**"
 news_questions_one: "[1 question]({link})"
 news_questions: "[{count} questions]({link})"
+# Два ревью одной пары: оба вердикта, худший первым, и вопросы каждого под именем агента.
+pair_join: " · "
+news_questions_who_one: "[{who}: 1 question]({link})"
+news_questions_who: "[{who}: {count} questions]({link})"
 status_join: ", "
 # Как называется шаг в статусе: по скиллу или по виду отчёта. У шага без скилла — поле
 # status в его триггере.

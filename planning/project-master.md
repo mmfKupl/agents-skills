@@ -1213,3 +1213,33 @@ for author replies variant B; then, after the list of places that ran in bypass 
 - Not changed: the developer's own chats on the VM stay in bypassPermissions, their
   own setting.
 
+
+## Two reviews at once: `/cross-review` and one line for the pair (2026-11-30)
+
+The developer, after the board showed UIB-6767 as "review: nothing found": "я прошу часто
+сделать двойной ревью. как можно было бы это упростить и чтобы тут в репоте писалось два
+ревью а не одно?", "просто там от одного ревьюера ready а от другого after fix", and "я бы
+хотел скилл по типу как мы сделали /cross-agent только мб /cross-review".
+
+- What happened with UIB-6767: `/cross-agent UIB-6767` started one review, on Codex.
+  The developer wrote "я хотел чтобы было 2 ревью как я раньше просил", and the chat
+  started the Claude review only after Codex finished (event 148 at 14:24, event 149 at
+  14:35). The Claude review read the Codex report ("UTF-16 из ревью Codex рекомендую
+  принять"), so it was no longer independent. The board took the last report only, so
+  Codex's P2 and "ready after fixes" were gone from it.
+- Earlier asks for the same: 28.11 "ревью и от кодекса (выбери максимальную модель) и
+  от клода", and "сделай двойное ревью на тикет UIB-6769". So the pair runs on
+  `claude-fable-5-2` and `gpt-6.2-astra` at `xhigh` by default.
+- `watch add --pair` queues both runs at once, marked with one `pair` number and the
+  agent's name. The watching script gives each run its event in `AGENT_PROJECTS_EVENT`,
+  and `report add` writes it into the report's record and its news. Before this, a
+  report was matched to a run by time, which two runs at once on one ticket would mix up.
+- The board and the news show the pair in one line, the worse verdict first:
+  `UIB-6767 — review Codex: 1 P2, fix first · review Claude: nothing found — Codex: 1
+  question · Claude: 4 questions`. The second review no longer closes the questions of
+  the first; one decision closes both. While one review goes, the news line has the
+  other's verdict and no notification; the phone hears once, when both are in.
+- `/cross-review` is a skill of its own: in a project chat it queues the pair; in any
+  other chat it starts two background chats, one on each agent, and gives both verdicts
+  without merging them. The trigger review on In Review stays single: the developer
+  asked only about reviews they request.

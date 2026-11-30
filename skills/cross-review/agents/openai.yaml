@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cross Review"
+  short_description: "Review a task twice at once, by Claude and by Codex, as two independent reviews."
+  default_prompt: "Use $cross-review so that Claude and Codex each review this task on their own."

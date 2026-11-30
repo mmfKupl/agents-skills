@@ -21,6 +21,8 @@ from typing import Any, Iterator
 import yaml
 
 HOME_VARIABLE = "AGENT_PROJECTS_HOME"
+# The event whose run a chat is: the watching script sets it, and a report filed there names it.
+EVENT_VARIABLE = "AGENT_PROJECTS_EVENT"
 WORKFLOWS = ("review", "brainstorm", "develop", "draft", "other")
 TRACKERS = ("linear", "files")
 SKIPPED = "skipped: the agent-projects folder does not exist"
@@ -373,12 +375,15 @@ def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict
             number += 1
         _atomic_write(target, text if text.endswith("\n") else f"{text}\n")
         meta, body = _load_ticket(path, ticket)
-        meta["reports"].append({"path": str(target), "kind": kind, "project": project, "at": _now()})
+        event = os.environ.get(EVENT_VARIABLE, "")
+        # Two runs on one ticket at once, such as the two reviews of a pair, each find their own.
+        mine = {"event": int(event)} if event.isdigit() else {}
+        meta["reports"].append({"path": str(target), "kind": kind, "project": project, "at": _now(), **mine})
         if project not in meta["projects"]:
             meta["projects"].append(project)
         _save_ticket(path, meta, _event(body, f"{kind} report: {target}"))
     # After the ticket is free again: the news has a lock of its own.
-    news_add(root, project, {"kind": "ready", "ticket": ticket, "report": str(target)})
+    news_add(root, project, {"kind": "ready", "ticket": ticket, "report": str(target), **mine})
     return {"ticket": ticket, "project": project, "report": str(target)}
 
 

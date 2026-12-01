@@ -165,6 +165,11 @@ Choose the narrowest check that proves the changed behavior:
   with Testcontainers or `ng test`, read the free memory in `agent-projects stand list`,
   run heavy runs of one chat one after another, never at once, and run a killed run
   again when memory is free.
+- A Playwright e2e test: take a stand as Dev Stands says, with the services the test
+  opens, and run the test alone with the stand script:
+  `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh e2e projects/e2e/tests/<spec> -g "<test name>"`.
+  A PR's e2e runs against its Hetzner preview, so a PR whose preview failed or never
+  started has no e2e run among its checks, however green the others are.
 - Duplication-sensitive broad frontend changes: consider
   `cd front && npm run jscpd`.
 - User-visible UI changes: consider a screenshot, browser smoke, or focused

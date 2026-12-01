@@ -634,3 +634,32 @@ written twice by `claude -p` on Opus before the rule and twice after. Before: «
 «сборка» 6, «переменная окружения» 1. After: «откат» 1, the other two 0, rollback and
 «роллбэк» 8, «билд» 6. The first wording gave «сделать rollback» for the verb and left
 «откатить» five times; «роллбэкнуть» took it to one.
+
+## A review runs the change's own tests (2026-12-01)
+
+The developer: "давай в ревью скилл добавим еще требование что есть e2e или тесты не
+видно что прогонялись то. он сам их прогонит. а то вот сейчас в ревью одном написано
+"e2e нигде не прогонялся ни на ci ни в пре и я сам тоже не прогнал""
+
+The review was UIB-6809, started by the "my review" trigger. Its report said under Not
+checked that the new e2e test ran neither in CI, where the Hetzner preview had failed,
+nor in the review, and gave the commands for it. Nothing stopped the run: a trigger's
+review has `no_writes`, which allows tests and stands, and 7 of 105 review chats of the
+last three weeks ran e2e with the stand script. What held it back was the skill: "run
+only missing focused validation that can change confidence", "ask before any expensive
+action", and the PR's sentence "passed locally with the fix".
+
+review-task now has the section Tests of the change: every test the change adds or
+changes needs a passed run on the head that the reviewer can read, and with none the
+review runs the test itself, at every depth and without asking. A green CI job that
+does not run the test and a sentence that it passed are named as not such a run. A
+recorded run with its command, commit, and result still counts, so a development run's
+own evidence is not run twice. The UI Bakery reference got the command for one e2e test.
+
+Tests the change does not touch stay under the old rule of step 5.
+
+Trial: a copy of the UIB-6809 review chat, forked with only Read and Write, was told
+that the skill changed and asked what the review would do differently. It answered that
+it would take a stand for `bakery workbench back datasource`, run the new test alone
+with the stand script in the background, and report the result under Run in this
+review. No test was run in the trial itself.

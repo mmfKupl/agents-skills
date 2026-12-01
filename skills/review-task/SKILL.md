@@ -45,7 +45,8 @@ verifier writes temporary tests and probes in a disposable copy of the change.
 Avoid persistent repository edits; probe with temporary files outside the
 repository, one-off snippets, Browser/Playwright, or a harness in dry-run form.
 Ask before any expensive, destructive, or externally mutating action, except a
-narrow repository-approved trigger a stated validation bar needs.
+narrow repository-approved trigger a stated validation bar needs, and except a run of
+the change's own tests, which Tests of the change asks for.
 
 ## Review Depth
 
@@ -86,7 +87,7 @@ report the delegation gap; never silently downgrade.
 2. Read repository instructions such as `AGENTS.md` and `git status --short --untracked-files=all`.
 3. Reconstruct intent from the request, ticket, PR, commits, OpenSpec, and acceptance criteria. Report missing business requirements as uncertainty; do not invent them. When the same change was reviewed before (the ticket's record lists the report; otherwise look in the ticket and the PR), read that review and take each of its findings as a candidate: say for each whether it is fixed, still there, or no longer applies.
 4. Map changed files, subsystems, contracts, state flow, persistence, runtime paths, and likely failure modes.
-5. Collect existing validation evidence first. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites.
+5. Collect existing validation evidence first. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one, you run it, as Tests of the change says.
 6. In `standalone` mode, always start two specialists, in parallel with the rest of the review: `code-simplicity-review` on the diff (what the change can lose or do more simply) and `test-review` on the implemented change (whether its tests prove the requested behavior, and which are brittle, duplicate, or tied to the implementation). Simpler code and tests says what to give them and where their results go.
 7. Delegate when useful: `$diff-review` (fresh diff pass), `repo-practice-review` (local conventions and helpers), `best-practice-review` (engineering risks, weak precedent). If agents are technically unavailable, do their checks manually, the two of step 6 included, and say so.
 8. In `standalone` mode, run the fresh diff pass (`$diff-review`) twice for a large change: two agents started in parallel from the same packet, neither shown the other's result. A change is large when it has more than 20 changed files or more than 500 changed lines, added plus removed, not counting generated files, lock files, and snapshots. One pass over a large change misses real problems, and a second independent pass finds different ones.
@@ -120,6 +121,36 @@ Rerun or supplement when it is stale, failed, flaky, skipped, cancelled, or of
 unknown scope; ran on the base, an older commit, or before relevant changes;
 does not cover the risk under review or a new review hypothesis; or the user
 asks.
+
+## Tests of the change
+
+Every test the change adds or changes, an e2e test included, needs a passed run on the
+head of the change that you can read: a CI job on that commit whose log names the test,
+a recorded run with its command, commit, and result, or your own run. These are not
+such a run:
+
+- a green CI job that does not run the test, such as e2e that waits for a preview
+  which failed or is off;
+- a sentence in the PR or the ticket that it passed, with no command, commit, and
+  result to read, such as "passed locally with the fix".
+
+When you find no such run, run the test yourself, at every depth and without asking,
+also when it takes a local stand and many minutes. One review wrote that a new e2e test
+"ran neither in CI nor in this review" and gave the command for it. Nothing stopped
+that run, and the developer was left to make it by hand to learn whether the test
+passes at all.
+
+- Run those tests alone, by file or by name, on the head of the change, not the suite
+  they belong to.
+- Start the run as soon as you know the tests, in the background where the runtime
+  allows it: an environment takes minutes to come up, and the rest of the review goes
+  on meanwhile. Runtime And Preview Verification says how to take a stand in UI Bakery.
+- A test that fails is a candidate finding. First tell a failure of the code or of the
+  test from a failure of the environment: read the error, and run the test once more
+  when the environment is the likely cause.
+- When the run is not possible, say under Not checked what you tried, the command and
+  the error that stopped it, and what would make it possible. "Was not run", with no
+  attempt behind it, is not an answer.
 
 ## Stated Validation Bars
 

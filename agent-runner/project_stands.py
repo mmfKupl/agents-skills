@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
@@ -53,6 +54,10 @@ WAIT_MINUTES = 8
 POLL_SECONDS = 30.0
 # A stand whose chat is gone is stopped at once and removed after this.
 STOPPED_KEPT = timedelta(days=1)
+
+# The program of a chat's process: the `claude` or `codex` binary, or Claude Code started
+# by its version file, as Remote Control starts it: `.../claude/versions/2.1.330`.
+CHAT_PROGRAM = re.compile(r"(?:^|/)(?:claude|codex)$|/claude/versions/[^/]+$")
 
 
 def _now() -> datetime:
@@ -123,6 +128,16 @@ def _need_gb(services: list[str]) -> float:
     return sum(_service_gb(name, sizes) for name in services) + DATABASES_GB
 
 
+def _is_chat(command: bytes) -> bool:
+    """Whether a command line, as /proc gives it, is a Claude or Codex chat. Only the
+    program counts, its first word. The home folder on the shared machine is
+    `/home/codex-ivan`, so any command with a path under it has "codex" in its text, and
+    the shell that ran `stand take` was taken for the chat: the stand was stopped a
+    minute after that shell ended, while the chat still worked."""
+    program = command.split(b"\0", 1)[0].decode(errors="replace")
+    return bool(CHAT_PROGRAM.search(program))
+
+
 def _owner() -> dict[str, Any]:
     """The chat that runs this command: the nearest Claude or Codex process above it, so
     that the stand can be told apart from one whose chat has ended."""
@@ -131,11 +146,11 @@ def _owner() -> dict[str, Any]:
     for _ in range(12):
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
-            command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             break
         fields = stat.rsplit(")", 1)[1].split()
-        if "claude" in command or "codex" in command:
+        if _is_chat(command):
             return {**chat, "pid": pid, "pid_start": fields[19]}
         pid = int(fields[1])
         if pid <= 1:

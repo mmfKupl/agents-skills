@@ -163,6 +163,21 @@ class StandTests(unittest.TestCase):
         later = project_stands._now() + project_stands.STOPPED_KEPT + timedelta(minutes=1)
         self.assertEqual(project_stands.sweep(later), ["removed the stand uibakery-left: stopped for a day"])
 
+    def test_only_the_program_of_a_process_makes_it_a_chat(self) -> None:
+        home = b"/home/codex-ivan"
+        chats = [home + b"/.local/bin/claude\0-p\0--model\0opus",
+                 home + b"/.local/share/claude/versions/2.1.330\0--print",
+                 home + b"/.local/bin/codex\0exec",
+                 b"codex\0app-server"]
+        others = [b"/bin/bash\0-c\0" + home + b"/.codex/tools/agent-runner/bin/agent-projects stand take back",
+                  b"bash\0" + home + b"/tmp/check.sh",
+                  home + b"/.codex/tools/agent-runner/bin/python\0" + home + b"/.codex/tools/agent-runner/bin/agent-run-manifest",
+                  home + b"/.codex/bin/codex-code-mode-host\0--listen",
+                  b"sshd: codex-ivan [priv]",
+                  b""]
+        self.assertEqual([project_stands._is_chat(command) for command in chats], [True] * len(chats))
+        self.assertEqual([project_stands._is_chat(command) for command in others], [False] * len(others))
+
     def test_sweep_removes_an_unrecorded_stand_only_when_its_worktree_is_gone(self) -> None:
         with patch.object(project_stands, "_running", return_value={"uibakery-a": str(self.folder), "uibakery-b": "/no/such"}):
             project_stands._save(self.home / project_stands.STANDS_FILE, [])

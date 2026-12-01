@@ -663,3 +663,21 @@ that the skill changed and asked what the review would do differently. It answer
 it would take a stand for `bakery workbench back datasource`, run the new test alone
 with the stand script in the background, and report the result under Run in this
 review. No test was run in the trial itself.
+
+### 2026-12-01: a stand was stopped while its chat still worked
+
+Found while running the UIB-6809 e2e test by hand on the VM. The stand was taken by one
+script and used by a second one; a minute after the first script ended, the watching
+service stopped the stand ("the chat that took it has ended"), and the e2e run ended
+with exit code 143.
+
+`_owner` in `agent-runner/project_stands.py` took for the chat the nearest process above
+`stand take` whose whole command line had "claude" or "codex" in it. The home folder on
+the VM is `/home/codex-ivan`, so the shell that ran the command matched first. A probe
+on the VM showed it: for `bash /home/codex-ivan/tmp/owner-probe.sh` the match was that
+bash. The chats on the VM had met it too: their notes say that a stand taken in a Bash
+call of its own gets killed, and they take the stand and run the check in one call.
+
+Now only the program of a process counts: `claude`, `codex`, or Claude Code's version
+file `.../claude/versions/<version>`, which is how Remote Control starts a chat. The
+names were read from the processes on the VM.

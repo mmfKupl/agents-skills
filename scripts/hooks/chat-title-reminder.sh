@@ -10,5 +10,5 @@
 cat >/dev/null
 echo "Apply the chat-title skill: before you reply, make sure this chat's title matches its current status and workflow, and rename it if it does not."
 echo "If the question matters and is not simple, check the code, docs, or reliable sources before you answer, and say what you checked; never answer it from memory."
-echo "In Russian text, keep development terms as developers say them, never translated: «релиз» and «деплой», not «выкладка»; rollback, «роллбэкнуть», «ревертнуть», not «откат» or «откатить»; merge and «смержить», not «слияние»; worktree, not «рабочая копия»; «билд», «лог», env-переменная, credentials, «мок»."
+echo "In Russian text, keep development terms as developers say them, never translated: «релиз» and «деплой», not «выкладка»; rollback, «роллбэкнуть», «ревертнуть», not «откат» or «откатить»; merge and «смержить», not «слияние»; worktree, not «рабочая копия»; «билд», «лог», env-переменная, credentials, «мок». Words the team says in Russian stay Russian: «ветка», «запуск», «прогон», «проверка»."
 exit 0

@@ -681,3 +681,37 @@ call of its own gets killed, and they take the stand and run the check in one ca
 Now only the program of a process counts: `claude`, `codex`, or Claude Code's version
 file `.../claude/versions/<version>`, which is how Remote Control starts a chat. The
 names were read from the processes on the VM.
+
+### 2026-12-01: where the rule did not reach, and two words it missed
+
+The developer: "ты делал правило чтобы не юзал перевод русский а использовал англицизмы и
+термины — расширь это на все чаты глобально если так не сделано уже"
+
+It was global already: `global/AGENTS.md` is `~/.claude/CLAUDE.md` and
+`~/.codex/AGENTS.md` on the Mac and the VM. The same request in fresh chats in a folder
+that is no project gave no translated word from Opus, Sonnet, and Codex on the VM and
+from Sonnet and Codex on the Mac.
+
+What the chats on the VM wrote after the rule, counted over their Russian text:
+
+- 9 Claude chats that started after it: «выкладка» 0, «слияние» 0, «откат» in its forms
+  11, «рабочая копия» 4;
+- 6 Claude chats that were already running, five of them Remote Control chats: «выкладка»
+  5, «слияние» and «влить» 11, «откат» 3. Claude Code loads the user's CLAUDE.md at launch
+  and again from disk after a compaction (its memory and context-window pages), so such a
+  chat keeps the old rules until then;
+- 9 Codex chats: none.
+
+Three changes:
+
+- the hook that speaks with every message now repeats the rule in one line. Its script
+  is read on every message, so it reaches a chat that is already running;
+- «откатить» stood for "revert", for which the rule gave no word, and «рабочая копия»
+  came from "working copy" in the skills and in the lines the scripts print. The rule
+  now names «ревертнуть» and «роллбэкается», and those texts say worktree;
+- after that Opus wrote «ревью-ран», so «запуск» and «прогон» joined the words that
+  stay Russian.
+
+Trial, notes with "reverted", "rolled back", and "working copy", one answer each from
+Sonnet, Opus, and Codex: before, «откат» in its forms 6 and «рабочая копия» 2; after, 0
+and 0, «ревертнуть» in its forms 6.

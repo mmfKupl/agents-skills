@@ -72,8 +72,9 @@ decides the sections; these rules decide the text inside them.
   «установка» for a customer's instance but «инстанс». These show the kind of word, and
   the list is not complete. Never write both, the translation with the term in brackets
   after it. Words the team does say in Russian stay Russian: «ветка», «тикет», «ошибка»,
-  «запрос», «настройка», «проверка». A translated term is one more word I have to turn
-  back into the real one.
+  «запрос», «настройка», «проверка», «запуск», «прогон»; a run of a review is «запуск
+  ревью», not «ревью-ран». A translated term is one more word I have to turn back into
+  the real one.
 - Write text that only agents read in English: a prompt, a packet or task for another
   agent, a message to another chat, a role file. Quote my words, a ticket, a comment, or
   a report in it unchanged, in its own language, and never translate them. Anything I

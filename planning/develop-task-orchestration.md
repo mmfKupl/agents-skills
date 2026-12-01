@@ -752,3 +752,20 @@ the current skill, the new one with the matrix, one tier lower, and under
   it said nothing about the base branch of UIB-6764.
 - The developer will try the new autopilot on a real task instead.
 
+## Stands wait in line (2026-12-01)
+
+Two chats on the VM each waited hours for a stand. `stand take` was no queue: every
+waiting chat checked the free memory every 30 seconds, and whoever saw enough first
+took it. A large request, such as `automation` with its 6 GB, could be passed again and
+again by smaller ones that came later, and a chat whose `stand take` gave up after eight
+minutes lost its turn.
+
+- `stand-queue.yaml`, next to `stands.yaml` and under its lock, holds the chats in line
+  in the order they asked. Only the first in line may start; the others wait behind it.
+- A place is kept five minutes after its last check, so a chat that runs the same
+  command again keeps it; a place whose chat ended, or that nobody checks, lapses.
+  `stand done` leaves the line.
+- A waiting `stand take` and `stand list` show the place in line and who is ahead.
+- No backfill: a small stand that would fit waits behind a large one. The developer
+  asked for a real queue, and letting smaller stands pass is what kept the large one waiting.
+

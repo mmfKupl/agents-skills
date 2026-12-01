@@ -3,8 +3,8 @@
 A stand is the Docker Compose project that a repository's own script starts for one
 worktree, such as UI Bakery's `run-bakery-dev-in-docker`. Several chats start stands on
 one machine, and each Angular dev server alone takes gigabytes, so a stand starts only
-when the memory is free: `stand take` waits for it, records who started the stand, why,
-and until when, and starts it. `stand done` removes it after the work, or only stops it
+when the memory is free: `stand take` waits for it in a queue, in the order the chats
+asked, records who started the stand, why, and until when, and starts it. `stand done` removes it after the work, or only stops it
 with `--keep`. The watching service stops and removes the stands that their chats left.
 """
 
@@ -24,6 +24,12 @@ import agent_projects as projects
 from agent_projects import ProjectsError
 
 STANDS_FILE = "stands.yaml"
+# The chats that wait for memory, first come first: only the first in line may start a
+# stand, so a large stand is not passed again and again by smaller ones that came later.
+QUEUE_FILE = "stand-queue.yaml"
+# A place in line is kept this long after its last check, so that a chat whose
+# `stand take` gave up can run it again and keep its place.
+QUEUE_KEPT = timedelta(minutes=5)
 # The most each service of a stand was seen to take lately, measured by the watching
 # service; it replaces the estimate below once a stand has run that service.
 SIZES_FILE = "stand-sizes.yaml"
@@ -82,6 +88,21 @@ def _load(path: Path) -> list[dict[str, Any]]:
 
 def _save(path: Path, stands: list[dict[str, Any]]) -> None:
     projects._atomic_write(path, projects._dump({"stands": stands}))
+
+
+def _queue_path() -> Path:
+    return projects._require_home() / QUEUE_FILE
+
+
+def _load_queue(path: Path, now: datetime) -> list[dict[str, Any]]:
+    """The chats in line, without those that stopped waiting: no check for a while, or
+    their chat has ended."""
+    waiting = list((projects._load_mapping(path).get("queue") or []) if path.is_file() else [])
+    return [entry for entry in waiting if now - _time(entry["seen"]) <= QUEUE_KEPT and _alive(entry)]
+
+
+def _save_queue(path: Path, waiting: list[dict[str, Any]]) -> None:
+    projects._atomic_write(path, projects._dump({"queue": waiting}))
 
 
 def _total_gb() -> float | None:
@@ -263,15 +284,21 @@ def stand_list() -> dict[str, Any]:
     known = {stand["name"] for stand in stands}
     free = _available_gb()
     sizes = _sizes()
+    waiting = _load_queue(_queue_path(), now)
     return {"memory_free_gb": round(free, 1) if free is not None else "unknown",
             "service_gb": {name: _service_gb(name, sizes) for name in sorted(set(SERVICE_GB) | set(sizes))},
             "stands": [_view(stand, now) for stand in stands],
+            "queue": [{key: entry[key] for key in ("name", "why", "services", "need_gb", "since") if entry.get(key)}
+                      | {"waiting_minutes": int((now - _time(entry["since"])).total_seconds() // 60)} for entry in waiting],
             "not_recorded": [{"name": name, "worktree": folder} for name, folder in _running().items() if name not in known]}
 
 
 def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: datetime,
-                  services: list[str] | None = None) -> str:
+                  services: list[str] | None = None, ahead: list[dict[str, Any]] | None = None) -> str:
     lines = [f"waiting for memory: the stand starts once {need:.1f} GB is free, {free:.1f} GB is free now"]
+    if ahead:
+        lines.append(f"place in line: {len(ahead) + 1}; first come the stands of " + "; ".join(
+            f"{entry['name']} ({entry.get('why') or 'no reason given'}, {entry.get('need_gb')} GB)" for entry in ahead))
     if services and len(services) > 1:
         sizes = _sizes()
         parts = ", ".join(f"{service} {_service_gb(service, sizes):.1f} GB" for service in services)
@@ -290,12 +317,14 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
     root = _worktree(cwd)
     name = _name(root)
     path = _path()
+    queue_path = _queue_path()
     deadline = time.monotonic() + wait * 60
     told = 0.0
     while True:
         with projects._locked(path):
             now = _now()
             stands = _load(path)
+            waiting = _load_queue(queue_path, now)
             mine = next((stand for stand in stands if stand["name"] == name), None)
             others = [stand for stand in stands if stand["name"] != name]
             free = _free(others, now)
@@ -310,20 +339,31 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             alone = not any(stand.get("state") == "running" for stand in others)
             total = _total_gb()
             enough = need + RESERVE_GB if not alone or total is None else min(need + RESERVE_GB, total * ALONE_SHARE)
-            if not adding or free is None or free >= enough:
+            place = next((entry for entry in waiting if entry["name"] == name), None)
+            place = {**(place or {"since": _stamp(now), **_owner()}), "name": name, "why": why, "services": adding,
+                     "need_gb": round(enough, 1), "seen": _stamp(now)}
+            others_waiting = [entry for entry in waiting if entry["name"] != name]
+            # The line keeps its order; this chat keeps the place it had.
+            waiting = [*others_waiting, place] if len(others_waiting) == len(waiting) else \
+                [place if entry["name"] == name else entry for entry in waiting]
+            ahead = waiting[:waiting.index(place)]
+            if not adding or free is None or (not ahead and free >= enough):
+                _save_queue(queue_path, others_waiting)
                 entry = {"name": name, "worktree": str(root), "services": sorted(set(services) | set((mine or {}).get("services") or [])),
                          "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                          "started": (mine or {}).get("started") if running_here else _stamp(now),
                          "until": _stamp(now + timedelta(minutes=minutes)), **_owner()}
                 _save(path, [*others, entry])
                 break
+            _save_queue(queue_path, waiting)
         if time.monotonic() >= deadline:
             parts = "run the checks in parts as above, " if len(adding) > 1 else ""
-            raise ProjectsError(_waiting_text(others, enough, free, now, adding) + f"\nstill not enough after {wait} minutes: "
-                                f"run the same command again, {parts}"
+            raise ProjectsError(_waiting_text(others, enough, free, now, adding, ahead) + f"\nstill not enough after {wait} minutes: "
+                                f"run the same command again within {int(QUEUE_KEPT.total_seconds() // 60)} minutes to keep "
+                                f"the place in line, {parts}"
                                 "or `agent-projects stand list` to see who holds the memory")
         if time.monotonic() - told >= 300 or not told:
-            print(_waiting_text(others, enough, free, now, adding), file=sys.stderr, flush=True)
+            print(_waiting_text(others, enough, free, now, adding, ahead), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
     done = _script(root, "up", *entry["services"])
@@ -345,6 +385,10 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
         _script(root, "down" if keep else "cleanup")
     _remove(name, keep)
     with projects._locked(path):
+        queue_path = _queue_path()
+        waiting = _load_queue(queue_path, _now())
+        if any(entry["name"] == name for entry in waiting):
+            _save_queue(queue_path, [entry for entry in waiting if entry["name"] != name])
         stands = _load(path)
         kept = [stand for stand in stands if stand["name"] != name]
         if keep:

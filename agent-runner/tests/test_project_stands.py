@@ -121,6 +121,51 @@ class StandTests(unittest.TestCase):
         self.assertEqual(self.stands()[1]["services"], ["back", "datasource"])
         self.assertIn(("stop", "c1"), self.docker_calls)
 
+    def test_the_first_in_line_starts_first_and_a_late_small_stand_waits_behind_it(self) -> None:
+        holder, large, small = self.worktree("one"), self.worktree("two"), self.worktree("three")
+        project_stands.stand_take(["back"], "UIB-1: API", 30, None, 0, str(holder))
+        stand = self.stands()[0]
+        stand["started"] = project_stands._stamp(project_stands._now() - timedelta(minutes=30))
+        project_stands._save(self.home / project_stands.STANDS_FILE, [stand])
+        self.free = 6.0
+        with self.assertRaises(ProjectsError):     # 9.5 GB with what is left over
+            project_stands.stand_take(["bakery", "workbench"], "UIB-2: UI", 30, None, 0, str(large))
+        # Enough for a small stand, but the large one asked first.
+        with self.assertRaises(ProjectsError) as raised:
+            project_stands.stand_take(["datasource"], "UIB-3: API", 30, None, 0, str(small))
+        self.assertIn("place in line: 2; first come the stands of uibakery-two (UIB-2: UI, 11.5 GB)", str(raised.exception))
+        self.assertIn("run the same command again within 5 minutes to keep the place in line", str(raised.exception))
+        self.assertEqual([item["name"] for item in project_stands.stand_list()["queue"]], ["uibakery-two", "uibakery-three"])
+
+        self.free = 20.0
+        project_stands.stand_take(["bakery", "workbench"], "UIB-2: UI", 30, None, 0, str(large))
+        project_stands.stand_take(["datasource"], "UIB-3: API", 30, None, 0, str(small))
+        self.assertEqual([item["name"] for item in self.stands()], ["uibakery-one", "uibakery-two", "uibakery-three"])
+        self.assertEqual(project_stands.stand_list()["queue"], [])
+
+    def test_a_place_in_line_lapses_once_its_chat_stops_asking(self) -> None:
+        large, small = self.worktree("one"), self.worktree("two")
+        project_stands.stand_take(["back"], "UIB-0: API", 30, None, 0, str(self.worktree("zero")))
+        self.free = 4.0
+        with self.assertRaises(ProjectsError):
+            project_stands.stand_take(["bakery", "workbench"], "UIB-1: UI", 30, None, 0, str(large))
+        path = self.home / project_stands.QUEUE_FILE
+        [entry] = project_stands._load_queue(path, project_stands._now())
+        entry["seen"] = project_stands._stamp(project_stands._now() - project_stands.QUEUE_KEPT - timedelta(minutes=1))
+        project_stands._save_queue(path, [entry])
+        self.free = 5.0    # 3 GB once the first stand, still growing, takes its share
+        project_stands.stand_take(["datasource"], "UIB-2: API", 30, None, 0, str(small))
+        self.assertIn("uibakery-two", [item["name"] for item in self.stands()])
+
+    def test_done_leaves_the_line(self) -> None:
+        root = self.worktree("one")
+        project_stands.stand_take(["back"], "UIB-0: API", 30, None, 0, str(self.worktree("zero")))
+        self.free = 4.0
+        with self.assertRaises(ProjectsError):
+            project_stands.stand_take(["bakery", "workbench"], "UIB-1: UI", 30, None, 0, str(root))
+        project_stands.stand_done(False, str(root))
+        self.assertEqual(project_stands.stand_list()["queue"], [])
+
     def test_measured_sizes_replace_the_estimate(self) -> None:
         root = self.worktree("one")
         project_stands.stand_take(["bakery", "back"], "UIB-1: video", 30, None, 0, str(root))

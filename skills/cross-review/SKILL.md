@@ -74,8 +74,8 @@ review here instead.
 
 Outside a project, this chat writes it once both answers are in. In a project, the
 analysis run writes it: its prompt is `$cross-review analyze <ticket>` with the paths of
-the two reports. That run checks out the change the reports reviewed in its working
-copy, such as the ticket's pull request, writes the analysis as a report with the
+the two reports. That run checks out the change the reports reviewed in its
+worktree, such as the ticket's pull request, writes the analysis as a report with the
 headings below, and files it with the kind `analysis`, as `$project-scope` says.
 
 Read both reports, and check against the code each point where they

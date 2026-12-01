@@ -208,7 +208,7 @@ a decision after that report, and the developer reads that list to see what is l
 
 Queue the step with `agent-projects watch add`. The watching script then starts it
 the way it starts a trigger's run: a chat that stays out of the developer's sidebar,
-in a working copy of its own, whose outcome comes to this chat as one line.
+in a worktree of its own, whose outcome comes to this chat as one line.
 
 The command reads the step on standard input: the skill call with the ticket on the
 first line, then, on the lines below it, the developer's own words about the task,
@@ -291,8 +291,8 @@ $project-scope billing $review-task UIB-123
 ```
 
 Give the chat a title in the `chat-title` format, such as
-`W review: UIB-123 Billing limits`. It runs in the project's repository in a working
-copy of its own. [`references/hosts.md`](references/hosts.md) says how each
+`W review: UIB-123 Billing limits`. It runs in the project's repository in a
+worktree of its own. [`references/hosts.md`](references/hosts.md) says how each
 application starts it. If the application has no way, give the developer the ready
 prompt to paste into a new chat, and say so. The new chat files itself into the
 project's sidebar section; `$project-scope` tells it to. Do not move it from here:
@@ -339,7 +339,7 @@ UIB-123", and never on your own.
 - A step that was started as a chat in the sidebar is there already: name its title.
 
 The opened chat holds the run's whole conversation, with the full report as its last
-message, and works in the run's working copy.
+message, and works in the run's worktree.
 [`references/hosts.md`](references/hosts.md) says where this works.
 
 ## Showing a report on the phone

@@ -43,8 +43,10 @@ the preferred Python 3.10+ interpreter is not discoverable as `python3.12`,
   Re-run the script after changing a TOML file.
 - Adds a `UserPromptSubmit` hook to `~/.claude/settings.json` that reminds every chat to apply
   the `chat-title` skill (`scripts/hooks/chat-title-reminder.sh`). Claude Code otherwise applies
-  that skill only when the model thinks a task needs it. `agent-runner` jobs set
-  `AGENT_RUNNER_JOB`, so the hook stays silent in them.
+  that skill only when the model thinks a task needs it. The hook also repeats two of the
+  global rules, to check before answering and to write Russian with the developers' words:
+  it is the only text that reaches a chat that was already running when a rule was added.
+  `agent-runner` jobs set `AGENT_RUNNER_JOB`, so the hook stays silent in them.
 - Links `global/AGENTS.md` as `~/.claude/CLAUDE.md` (and `install-skills.sh` copies it to
   `~/.codex/AGENTS.md`): check serious, non-trivial answers against code, docs, or reliable
   sources instead of answering from memory. The same hook repeats it on every prompt. The

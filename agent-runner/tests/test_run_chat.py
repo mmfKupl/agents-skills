@@ -149,7 +149,7 @@ class RunChatTests(unittest.TestCase):
             "-p", "--resume", "claude-session-1", "--output-format", "json",
             "--model", "claude-opus-5-5", "--effort", "high",
         ])
-        # The fake made no working copy, so the next turn stays in the repository folder.
+        # The fake made no worktree, so the next turn stays in the repository folder.
         self.assertEqual(second["cwd"], str(self.workspace))
         record = yaml.safe_load((self.run_dir / "chat.yaml").read_text())
         self.assertEqual(record["cwd"], str(self.workspace))
@@ -196,7 +196,7 @@ class RunChatTests(unittest.TestCase):
         run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
         self.assertEqual(self.calls()[1]["cwd"], str(copy))
 
-        # Two working copies appeared at once, so there is no telling which one is the chat's.
+        # Two worktrees appeared at once, so there is no telling which one is the chat's.
         other = self.root / "chat-two"
         with patch("run_chat._worktree_paths", side_effect=[known, known | {str(copy), str(self.root)}]):
             self.start(model="Sol", worktree="any", run_dir=str(other))
@@ -239,7 +239,7 @@ class RunChatTests(unittest.TestCase):
                              (0, "claude-opus-5-5", "xhigh", 2))
             self.assertIn("hit your Fable limit", summary["fable_limit"]["error"])
             fable, opus = self.calls()
-            # The same skill command, as the first message of a new session in the same working copy.
+            # The same skill command, as the first message of a new session in the same worktree.
             self.assertEqual(opus["argv"][:3], ["-p", "--worktree", "uib-1-review"])
             self.assertEqual((opus["prompt"], opus["cwd"]), (fable["prompt"], str(self.workspace)))
 

@@ -320,17 +320,17 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
   `claude -p`, any other starts `codex exec`. `--vendor claude` or `--vendor codex`
   moves the model to its peer on that vendor. Set `AGENT_RUNNER_CLAUDE_BIN` or
   `AGENT_RUNNER_CODEX_BIN` when the application is not on `PATH`.
-- `--worktree <name>` gives the chat a working copy of its own. Claude Code makes it
+- `--worktree <name>` gives the chat a worktree of its own. Claude Code makes it
   in `.claude/worktrees/<name>` and leaves it locked when the turn ends; remove it
   with `git worktree unlock` and `git worktree remove`. Codex makes a managed one,
-  ignores the name, and does not print its path: the command takes the working copy
+  ignores the name, and does not print its path: the command takes the worktree
   that appeared during the first turn. Later turns run in that copy.
 - Permissions are the application's own defaults on that machine. `--unrestricted`
   turns approvals and the sandbox off, only when the user allowed it. `--access` sets
   what a chat that nobody approves may do, as hard limits of Claude Code: `full`;
   `no_writes`, which forbids `git push` and `commit`, `gh` commands that write,
   `gh api`, and Linear tools that write; `notes`, which also leaves out the tools that
-  change files and runs Bash in Claude's sandbox, writing only in the working copy and
+  change files and runs Bash in Claude's sandbox, writing only in the worktree and
   the project files; and `message`, which has only the tools to message another chat.
   On Codex `notes` and `message` are refused, and the others turn everything off.
 - The prompt goes to standard input. A chat started this way does not appear in the
@@ -426,7 +426,7 @@ stop, and the notification to send.
   decides. Later matches are `waiting`, and the loop starts them within a minute.
 - A run is `agent-run-manifest chat` with the prompt
   `/project-scope <project> <the trigger's command>` (`$` instead of `/` under Codex),
-  in a working copy of its own, with approvals off, because nobody is there to
+  in a worktree of its own, with approvals off, because nobody is there to
   approve. Its folder is `agent-projects/project-<name>/runs/<date>-<ticket>-<run>-<id>`,
   which `chat-resume` takes when the developer answers a question. The run files its
   report; it does not message the project chat. When the run ends, the loop builds
@@ -434,7 +434,7 @@ stop, and the notification to send.
   starts a small chat on the cheapest model whose only job is to send that line to
   the project chat. A script cannot message a chat itself, and a run on a cheap model
   may skip the step.
-- A run's working copy stays while its ticket is open, because the run may be
+- A run's worktree stays while its ticket is open, because the run may be
   continued with an answer. Once the ticket is Done, Canceled, Won't do, or Duplicate
   in Linear, the next reading removes the copy and its branch. A copy with changes
   that are not committed is kept and named in `watch list --all`.
@@ -449,7 +449,7 @@ stop, and the notification to send.
   trusted only when its command line names the run's folder.
 - Names of people and statuses from the tracker are reduced to plain words before
   they go into a prompt, and the text of a ticket or comment reaches only the check,
-  between fences that hold a random word. Working copies are removed only when they
+  between fences that hold a random word. Worktrees are removed only when they
   are named after the run, which is true for Claude Code and not for Codex.
 - The events that wait are a queue. The loop starts the oldest first, and only while
   fewer than the limit run: three unless `watch limit <n>` says otherwise. Checks
@@ -469,7 +469,7 @@ stop, and the notification to send.
 - An event that has been over for thirty days is forgotten with its folders; its key
   stays, so the same move or comment is not taken for news again. Old message
   folders go the same way.
-- `ticket take` remembers a working copy that Claude Code made for the chat
+- `ticket take` remembers a worktree that Claude Code made for the chat
   (`.claude/worktrees/<name>`). Once the ticket is closed, nobody holds it, and the
   chat that made the copy no longer runs, the loop removes the copy, without force.
   A copy named `bridge-...` belongs to a chat made from the Claude app and is left

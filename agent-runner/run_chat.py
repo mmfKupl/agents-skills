@@ -61,7 +61,7 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 # - no_writes: everything on the machine, but nothing that writes to GitHub or Linear,
 #   and no git push or commit (deny rules hold in bypassPermissions, checked 2026-11-30);
 # - notes: read the code, the tracker, and the pull request, and write only in its own
-#   working copy and the project files: Bash runs in Claude's sandbox, and the tools that
+#   worktree and the project files: Bash runs in Claude's sandbox, and the tools that
 #   change files are not there;
 # - message: send one message to another chat, and nothing else.
 # Codex has no deny rules, so there only `full` and `no_writes` run, both unlimited.
@@ -85,7 +85,7 @@ MESSAGE_TOOLS = "ToolSearch,SendMessage,ListAgents"
 
 
 def _notes_settings() -> str:
-    """Bash in the sandbox: it writes only in the working copy and the project files."""
+    """Bash in the sandbox: it writes only in the worktree and the project files."""
     home = os.environ.get("AGENT_PROJECTS_HOME") or str(Path.home() / "agent-projects")
     return json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                                    "autoAllowBashIfSandboxed": True, "filesystem": {"allowWrite": [home]}}})
@@ -153,7 +153,7 @@ def _run(command: list[str], cwd: str, prompt: str, stdout: Path, stderr: Path, 
 
 
 def _worktree_paths(workspace: str) -> set[str]:
-    """Return the working copies Git knows for the repository, or nothing outside Git."""
+    """Return the worktrees Git knows for the repository, or nothing outside Git."""
     listing = subprocess.run(
         ["git", "-C", workspace, "worktree", "list", "--porcelain"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -258,7 +258,7 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
         code = _run(command, record["cwd"] if not first else record["workspace"], prompt,
                     files["output"], files["stderr"], timeout_minutes * 60)
         if managed:
-            # Codex names its managed working copy itself and does not print the path, so
+            # Codex names its managed worktree itself and does not print the path, so
             # it is the one that appeared during the turn. With none or several, later
             # turns stay in the repository folder.
             made = sorted(_worktree_paths(record["workspace"]) - before)
@@ -280,7 +280,7 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             record["session"] = parsed["session"]
         if first and record["vendor"] == "claude" and record["worktree"]:
             # Claude Code keeps a session with the folder it ran in, so later turns run in
-            # the working copy it made, when the first turn got far enough to make it.
+            # the worktree it made, when the first turn got far enough to make it.
             copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
             if copy.is_dir():
                 record["cwd"] = str(copy)
@@ -300,7 +300,7 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
 def _turn_on_opus_past_fable_limit(run_dir: Path, record: dict[str, Any], prompt: str,
                                    timeout_minutes: float) -> tuple[int, str]:
     """Run one turn; when Fable's own usage limit stops it, send the same message again on
-    Opus. A stopped first turn starts over in the same working copy: its message may be a
+    Opus. A stopped first turn starts over in the same worktree: its message may be a
     skill's command, which must stay the first thing a session gets."""
     code, output = _turn(run_dir, record, prompt, timeout_minutes)
     last = record["turns"][-1]

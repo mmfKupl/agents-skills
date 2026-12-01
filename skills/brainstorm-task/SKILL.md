@@ -476,10 +476,10 @@ directory, with the file tool. Each section of the scope is a heading there.
 Add `.agent-reports/` to `.git/info/exclude` when it is not there, so that the
 file is never committed.
 
-When the working directory is a working copy of the chat's own, which is any
+When the working directory is a worktree of the chat's own, which is any
 path under `.claude/worktrees/`, write the file to `.agent-reports/` of the
 repository's main folder instead, and link that path. This skill changes no
-file of the repository, so such a copy is removed when the chat ends, and the
+file of the repository, so such a worktree is removed when the chat ends, and the
 scope would go with it. The main folder is the parent of what
 `git rev-parse --path-format=absolute --git-common-dir` prints, and the
 `info/exclude` to add the line to is in that git directory. Write one file, not

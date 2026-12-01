@@ -11,7 +11,7 @@ A step runs out of the sidebar by default, through `agent-projects watch add`, w
 is the same on every host. This section is for a step that the developer asked to
 have as a chat in the sidebar, and for a machine where watching cannot run.
 
-The chat runs in the project's repository, in a working copy of its own, with the
+The chat runs in the project's repository, in a worktree of its own, with the
 given title and prompt.
 
 - **Claude desktop app.** The session has the tool `mcp__ccd_session__start_session`
@@ -27,7 +27,7 @@ given title and prompt.
     --remote-control "<title>" --name "<title>" "<prompt>" < /dev/null
   ```
 
-  `<short-name>` is a lowercase name with dashes for the working copy, such as
+  `<short-name>` is a lowercase name with dashes for the worktree, such as
   `uib-123-review`. Checked on Claude Code 2.1.330: the chat appears in the
   developer's sidebar and works in `.claude/worktrees/<short-name>`. The command
   refuses a folder that Claude Code does not trust yet. Such a chat cannot rename
@@ -120,7 +120,7 @@ a chat that the developer reaches through Remote Control.
 - **A run under Claude Code, on a machine with Remote Control.** Checked on
   2026-11-24 on the VM: the chat appears in the developer's sidebar with the run's
   earlier conversation, and no model is called until the developer writes. The
-  command puts the run's working copy back when it is gone, answers that the chat is
+  command puts the run's worktree back when it is gone, answers that the chat is
   open already instead of starting a second one, and wakes a chat that was opened
   before and then stopped.
 - **A run under Codex, or any other host.** The command refuses. Tell the developer

@@ -193,7 +193,7 @@ agent-run-manifest chat --workspace /absolute/repository --model <postflight mod
   for Claude Code, `$review-task <PR or branch>` for Codex, then the ticket. The second
   review adds the path of the first report.
 - `--workspace` is the repository's main folder, so that `--worktree` makes a fresh
-  working copy beside it at the review's head; `<n>` is 1 or 2. Under `cross-agent`
+  worktree beside it at the review's head; `<n>` is 1 or 2. Under `cross-agent`
   start two such commands in parallel, one per vendor, as Final Review says: the names
   end in `-claude` and `-codex`, and `--model` is the postflight model for one and its
   peer for the other.
@@ -206,10 +206,10 @@ agent-run-manifest chat --workspace /absolute/repository --model <postflight mod
   `status: failed` or `timed_out` means no report: see Final Review for what follows.
   A review that Fable's usage limit stopped has already run again on Opus by itself, and
   its answer names the stopped turn under `fable_limit`; say so in the report.
-- Clean up after each review: it commits nothing, so remove its working copy and its
+- Clean up after each review: it commits nothing, so remove its worktree and its
   branch. For Claude Code they are `.claude/worktrees/<name>` and `worktree-<name>`;
-  for Codex, the copy the answer's chat record names under `cwd`. Claude Code leaves
-  its working copy locked, and git removes a locked one only with `--force` twice:
+  for Codex, the worktree the answer's chat record names under `cwd`. Claude Code leaves
+  its worktree locked, and git removes a locked one only with `--force` twice:
 
   ```bash
   git -C /absolute/repository worktree remove --force --force .claude/worktrees/<name>

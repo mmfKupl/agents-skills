@@ -118,10 +118,10 @@ The `chat-title` skill lists the Claude rename tools and applies here unchanged.
   in this Claude installation (`gh`, the `linear` MCP server). If one is not
   connected, report the gap rather than switching to a different system.
 
-## A session in a working copy of its own
+## A session in a worktree of its own
 
 Claude Code started with `--worktree`, which is how a project starts every run,
-keeps git inside that working copy. It refuses a Bash command that names git in a
+keeps git inside that worktree. It refuses a Bash command that names git in a
 form it cannot check, with "names git in a form too complex to verify that it stays
 inside the worktree". Checked on 2026-11-24 with Claude Code 2.1.331: one run lost
 thirteen commands this way.
@@ -132,7 +132,7 @@ thirteen commands this way.
 - Refused as well: a command with no git in it that names a path holding those
   letters, such as `.github/workflows/...`, next to `cd` or a variable. Write such a
   command into a script file with the Write tool and run the script.
-- Runs: plain git commands, one or several in a row, from the working copy.
+- Runs: plain git commands, one or several in a row, from the worktree.
 
 So run git as commands of its own, with no `cd` and no variables in the same call,
 and write a packet, a prompt, or any other file with the Write tool, never with a

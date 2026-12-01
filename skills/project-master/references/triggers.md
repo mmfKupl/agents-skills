@@ -131,7 +131,7 @@ them as they are, so write them in the developer's language:
     no `git push` or `commit`, no `gh` command that writes, no `gh api`, and no
     Linear tool that writes;
   - `notes`: read the code, the ticket, and the pull request, and write only in its
-    working copy and the project files. The tools that change files are not there,
+    worktree and the project files. The tools that change files are not there,
     and Bash runs in Claude's sandbox. It needs a Claude model;
   - `full`: everything, for a run that must push or comment.
 

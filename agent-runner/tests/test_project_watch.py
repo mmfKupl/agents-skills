@@ -450,7 +450,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(lines, ["UIB-1: review run started"])
 
     def run_with_working_copy(self) -> Path:
-        """An ended run whose chat worked in a working copy of the repository."""
+        """An ended run whose chat worked in a worktree of the repository."""
         def git(*arguments: str) -> None:
             subprocess.run(["git", "-C", str(self.repo), *arguments], check=True, capture_output=True)
         git("init", "-q")
@@ -476,7 +476,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertTrue(copy.is_dir())                       # the ticket is still open
 
         self.closed = {"UIB-1"}
-        self.assertEqual(project_watch.cycle(), ["UIB-1: closed in the tracker, working copy removed"])
+        self.assertEqual(project_watch.cycle(), ["UIB-1: closed in the tracker, worktree removed"])
 
         self.assertFalse(copy.exists())
         branches = subprocess.run(["git", "-C", str(self.repo), "branch", "--list", "worktree-*"],
@@ -493,7 +493,7 @@ class ProjectWatchTests(unittest.TestCase):
         lines = project_watch.cycle()
 
         self.assertTrue(copy.is_dir())
-        self.assertIn("UIB-1: working copy kept", lines[0])
+        self.assertIn("UIB-1: worktree kept", lines[0])
         self.assertIn(str(copy), project_watch.events(None, True)["events"][0]["copy_kept"])
         self.assertEqual(project_watch.cycle(), [])
 
@@ -1310,7 +1310,7 @@ run:
         with patch.object(project_watch, "_tell", return_value=None):
             lines = project_watch.cycle()
         self.assertIn(["stop", "claude-s"], [call["argv"] for call in calls()])
-        self.assertEqual((lines, copy.is_dir()), (["UIB-1: closed in the tracker, working copy removed"], False))
+        self.assertEqual((lines, copy.is_dir()), (["UIB-1: closed in the tracker, worktree removed"], False))
 
     def test_run_that_fails_is_recorded_and_the_project_chat_is_told(self) -> None:
         self.watched_project()

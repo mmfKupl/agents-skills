@@ -267,7 +267,7 @@ def ticket_take(
             meta["taken"].append(mine)
         changed = mine.get("workflow") != workflow
         mine.update({"workflow": workflow, "cwd": cwd or os.getcwd(), **({"title": title} if title else {})})
-        # A working copy that Claude Code made for the chat is remembered after the
+        # A worktree that Claude Code made for the chat is remembered after the
         # release too, so that it can be removed once the ticket is closed.
         copies = meta.setdefault("copies", [])
         if "/.claude/worktrees/" in f"{mine['cwd']}/" and all(copy.get("cwd") != mine["cwd"] for copy in copies):
@@ -474,7 +474,7 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
                               stderr=subprocess.DEVNULL, text=True, timeout=30)
 
     # 1 means a repository that does not ignore the copy yet. The local exclude file does
-    # it without changing a tracked file, and working copies of one repository share it.
+    # it without changing a tracked file, and worktrees of one repository share it.
     if git("check-ignore", "-q", str(copy)).returncode == 1:
         exclude = (folder / git("rev-parse", "--git-common-dir").stdout.strip() / "info" / "exclude").resolve()
         exclude.parent.mkdir(exist_ok=True)

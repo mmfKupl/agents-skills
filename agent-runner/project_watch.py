@@ -1216,7 +1216,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
     if event.get("run_dir"):
         event.setdefault("earlier_runs", []).append(event["run_dir"])
     event.update(state="started", started=_stamp(), run_dir=str(run_dir), pid=pid)
-    # A new run has a working copy of its own, which is to be cleaned like the first.
+    # A new run has a worktree of its own, which is to be cleaned like the first.
     for key in ("note", "copy_removed", "copy_kept"):
         event.pop(key, None)
 
@@ -2316,11 +2316,11 @@ def _prune(state: dict[str, Any], root: Path, now: datetime) -> None:
 
 
 def _git_remove(workspace: str, copy: str, branch: str | None) -> str | None:
-    """Remove one working copy of a repository. Return why it stays, when it does."""
+    """Remove one worktree of a repository. Return why it stays, when it does."""
     def git(*arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", workspace, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-    git("worktree", "unlock", copy)  # Claude Code leaves its working copy locked
+    git("worktree", "unlock", copy)  # Claude Code leaves its worktree locked
     # No --force: a copy with changes that are not committed stays for the developer.
     removed = git("worktree", "remove", copy)
     if removed.returncode != 0:
@@ -2331,7 +2331,7 @@ def _git_remove(workspace: str, copy: str, branch: str | None) -> str | None:
 
 
 def _remove_copy(run_dir: Path) -> str | None:
-    """Remove the working copy a run worked in. Return why it stays, when it does."""
+    """Remove the worktree a run worked in. Return why it stays, when it does."""
     record_path = run_dir / "chat.yaml"
     try:
         record = projects._load_mapping(record_path) if record_path.is_file() else {}
@@ -2351,7 +2351,7 @@ def _remove_copy(run_dir: Path) -> str | None:
 
 
 def _clean(state: dict[str, Any], root: Path) -> list[str]:
-    """Remove working copies whose tickets are over in the tracker: those of trigger
+    """Remove worktrees whose tickets are over in the tracker: those of trigger
     runs, and those of chats that recorded the ticket. Until then a copy stays, because
     the work may be continued."""
     ended = [event for event in state["events"] if event.get("run_dir") and event["state"] not in ("started", "waiting")
@@ -2377,10 +2377,10 @@ def _clean(state: dict[str, Any], root: Path) -> list[str]:
                 if reason]
         if kept:
             event["copy_kept"] = "; ".join(kept)
-            lines.append(f"{event['ticket']}: working copy kept ({event['copy_kept']})")
+            lines.append(f"{event['ticket']}: worktree kept ({event['copy_kept']})")
         else:
             event["copy_removed"] = _stamp()
-            lines.append(f"{event['ticket']}: closed in the tracker, working copy removed")
+            lines.append(f"{event['ticket']}: closed in the tracker, worktree removed")
     live = _live_chats() if any(ticket in closed for ticket in recorded) else None
     for ticket, path in recorded.items():
         if ticket not in closed or live is None:
@@ -2398,7 +2398,7 @@ def _clean(state: dict[str, Any], root: Path) -> list[str]:
                 else:
                     reason = _git_remove(str(folder.parents[2]), str(folder), f"worktree-{folder.name}")
                     copy.update({"kept": reason} if reason else {"removed": _stamp()})
-                    lines.append(f"{ticket}: " + (f"working copy kept ({reason})" if reason else f"closed in the tracker, {folder} removed"))
+                    lines.append(f"{ticket}: " + (f"worktree kept ({reason})" if reason else f"closed in the tracker, {folder} removed"))
             projects._save_ticket(path, meta, body)
     return lines
 
@@ -2425,7 +2425,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 lines += _clean(state, root)
                 _prune(state, root, now)
             except ProjectsError as error:
-                state["problems"].append(f"working copies were not cleaned: {error}")
+                state["problems"].append(f"worktrees were not cleaned: {error}")
             try:
                 lines += project_stands.sweep(now)    # the dev stands that their chats left
             except (ProjectsError, OSError) as error:
@@ -2841,7 +2841,7 @@ def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,
             url: str | None, about: str | None = None, pair: bool = False) -> dict[str, Any]:
     """Queue a step that the developer asked for in the project chat. It runs the way a
-    trigger's run does: out of the sidebar, in a working copy of its own, and the line
+    trigger's run does: out of the sidebar, in a worktree of its own, and the line
     about its end goes to the project chat. `text` is the skill call and, on the lines
     below it, the developer's own words. With `pair`, the step runs twice at once, on
     Claude and on Codex, as two independent runs whose reports the board shows together."""
@@ -2924,7 +2924,7 @@ def wait(number: int) -> str:
 
 def open_run(number: int, title: str | None) -> dict[str, Any]:
     """Continue the run of an event as a chat the developer finds in the sidebar: the
-    same session with its whole history, in the run's working copy, reached through
+    same session with its whole history, in the run's worktree, reached through
     Remote Control. Nothing opens by itself: the developer asks for it."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
@@ -2934,7 +2934,7 @@ def open_run(number: int, title: str | None) -> dict[str, Any]:
         raise ProjectsError(f"event {number} has no finished run to open")
     record = projects._load_mapping(Path(event["run_dir"]) / "chat.yaml")
     session, workspace, name = record.get("session"), record.get("workspace"), record.get("worktree")
-    # Where Claude Code keeps a working copy with this name. The run's record names the
+    # Where Claude Code keeps a worktree with this name. The run's record names the
     # repository folder instead when the copy was gone by the time the run ended.
     copy = str(Path(str(workspace)) / ".claude" / "worktrees" / str(name))
     if record.get("vendor") != "claude" or not session or not workspace or not name:
@@ -2948,7 +2948,7 @@ def open_run(number: int, title: str | None) -> dict[str, Any]:
     if not event.get("chat") and not title:
         raise ProjectsError("give the chat a title with --title")
     if not Path(copy).is_dir():
-        # A run that left nothing in its working copy loses the copy and keeps the branch.
+        # A run that left nothing in its worktree loses the copy and keeps the branch.
         branch = f"worktree-{Path(copy).name}"
         for arguments in (("worktree", "add", copy, branch), ("worktree", "add", "-b", branch, copy)):
             added = subprocess.run(["git", "-C", workspace, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2956,7 +2956,7 @@ def open_run(number: int, title: str | None) -> dict[str, Any]:
             if added.returncode == 0:
                 break
         else:
-            raise ProjectsError(f"the working copy {copy} could not be put back: "
+            raise ProjectsError(f"the worktree {copy} could not be put back: "
                                 f"{(added.stdout.strip().splitlines() or ['git failed'])[-1]}")
     # A chat that was opened before keeps its title and Remote Control; given again, they start a copy of it.
     options = [] if event.get("chat") else ["--remote-control", title, "--name", title]
@@ -2974,7 +2974,7 @@ def open_run(number: int, title: str | None) -> dict[str, Any]:
 
 
 def _close_chat(run_dir: Path) -> None:
-    """Stop the chat that `watch open` started for a run, before its working copy goes."""
+    """Stop the chat that `watch open` started for a run, before its worktree goes."""
     try:
         session = str(projects._load_mapping(run_dir / "chat.yaml").get("session") or "")
         if session:

@@ -137,5 +137,5 @@ Fable also has a usage limit of its own, while Opus still runs: "You've hit your
 limit · resets …". A routed Fable job that it stops reruns the same way, with the stopped
 job under `fable_limit`. A chat from `agent-run-manifest chat`, such as the Final Review,
 sends the same message again on Opus one effort higher, Fable high as Opus xhigh: a
-stopped first turn starts over as a new session in the same working copy, and a later
+stopped first turn starts over as a new session in the same worktree, and a later
 turn goes on in its session. In subagent mode, rerun the job as an `opus` Agent job.

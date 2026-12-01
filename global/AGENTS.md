@@ -63,14 +63,17 @@ decides the sections; these rules decide the text inside them.
   details section.
 - Write Russian the way the developers of a team say it aloud. A development term stays
   the English word or the borrowed form they say, never a literary translation: not
-  «выкладка» or «развёртывание» but «релиз» and «деплой»; not «откат» and «откатить» but
-  rollback and «роллбэкнуть»; not «слияние» and «влить» but merge and «смержить»;
-  not «рабочая копия» but worktree; not «сборка» but «билд»; not «журнал» but «лог»; not
-  «переменная окружения» but env-переменная; not «учётные данные» but credentials; not
-  «заглушка» but «мок»; not «установка» for a customer's instance but «инстанс». These
-  show the kind of word, and the list is not complete. Words the team does say in
-  Russian stay Russian: «ветка», «тикет», «ошибка», «запрос», «настройка», «проверка».
-  A translated term is one more word I have to turn back into the real one.
+  «выкладка» or «развёртывание» but «релиз» and «деплой»; not «откат», «откатить», or
+  «откатывается» but rollback, «роллбэкнуть», and «роллбэкается», and «ревертнуть» for a
+  commit or a change in code; not «слияние» and «влить» but merge and «смержить»; not
+  «рабочая копия» but worktree, also where the English you read calls it a working
+  copy; not «сборка» but «билд»; not «журнал» but «лог»; not «переменная окружения» but
+  env-переменная; not «учётные данные» but credentials; not «заглушка» but «мок»; not
+  «установка» for a customer's instance but «инстанс». These show the kind of word, and
+  the list is not complete. Never write both, the translation with the term in brackets
+  after it. Words the team does say in Russian stay Russian: «ветка», «тикет», «ошибка»,
+  «запрос», «настройка», «проверка». A translated term is one more word I have to turn
+  back into the real one.
 - Write text that only agents read in English: a prompt, a packet or task for another
   agent, a message to another chat, a role file. Quote my words, a ticket, a comment, or
   a report in it unchanged, in its own language, and never translate them. Anything I
@@ -82,9 +85,9 @@ decides the sections; these rules decide the text inside them.
 - Explain a technical term in the same sentence, or drop it.
 - Name a file by its path from the repository root, with the line when it matters, so
   that it opens on a click. Never use a bare file name or a partial path.
-- In a chat that runs through Remote Control in a working copy of its own (the working
-  directory has `.claude/worktrees/bridge-` in its path), that copy is deleted when the
-  chat ends with no changes, and a path stops opening. There, make each file of the
+- In a chat that runs through Remote Control in a worktree of its own (the working
+  directory has `.claude/worktrees/bridge-` in its path), that worktree is deleted when
+  the chat ends with no changes, and a path stops opening. There, make each file of the
   repository a link to GitHub at the commit you read, with the path from the repository
   root as the link's text:
   `https://github.com/<owner>/<repository>/blob/<full commit>/<path>#L<line>`. Take the

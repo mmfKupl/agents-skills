@@ -616,7 +616,7 @@ that it was skipped and why.
 **The review.** It is the whole `review-task` skill in `standalone` mode, in a fresh
 session that knows nothing of this run:
 
-- Runner mode: `agent-run-manifest chat` with a working copy of its own, as
+- Runner mode: `agent-run-manifest chat` with a worktree of its own, as
   [`references/agent-runner.md`](references/agent-runner.md) says. The prompt is the
   skill's command and its target, the PR or the branch with its base, and the ticket:
   `$review-task <target>` for Codex, `/review-task <target>` for Claude Code. Nothing
@@ -629,7 +629,7 @@ session that knows nothing of this run:
 **Two reviewers under `cross-agent`.** When the request names the `cross-agent` skill,
 each final review is two reviews from different vendors, started in parallel on the
 same target: one chat on Claude and one on Codex, each with the postflight model mapped
-to its peer and a working copy of its own (`<ticket>-final-review-<n>-claude` and
+to its peer and a worktree of its own (`<ticket>-final-review-<n>-claude` and
 `-codex`). Each prompt is the plain `review-task` command and target, without
 `cross-agent`, so that each review is wholly one vendor's. Then:
 

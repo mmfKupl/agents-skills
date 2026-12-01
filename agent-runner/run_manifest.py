@@ -1197,7 +1197,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                       help="auto follows the model's own name")
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")
-    chat.add_argument("--worktree", help="run in a working copy of its own with this name")
+    chat.add_argument("--worktree", help="run in a worktree of its own with this name")
     chat.add_argument("--unrestricted", action="store_true",
                       help="no approvals and no sandbox, only when the user allowed it; the same as --access full")
     chat.add_argument("--access", choices=("full", "no_writes", "notes", "message"),

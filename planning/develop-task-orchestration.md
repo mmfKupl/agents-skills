@@ -609,3 +609,28 @@ the team's develop-please.
   chat, so the run kept a second copy in the main folder. The skill now writes one file,
   to `.agent-reports/` of the repository's main folder, when the chat works under
   `.claude/worktrees/`.
+
+## Russian the way developers say it (2026-12-01)
+
+The developer: "заебало что агент пишет слово "выкладка", это релиз блять, и "откат" или
+как,тоже ебота. есть может каие-то скилы чтобы агент на русском адеватно говорил не
+перводя каждое лсово а используя англицизмы?"
+
+No ready skill fits: the plugin catalog has one for Russian interface copy, and a skill
+loads only when a chat calls it, while this has to hold in every message. So it is a rule
+in the global rules, next to the one that keeps the product's names untranslated.
+
+What the agents wrote in three weeks of chats on the VM, as counts of words in their
+Russian text: «выкладка» 117 against «релиз» 470 and «деплой» 124; «откат» 236 against
+rollback 20; «слияние» 129 and «влить» 162 against merge and «мерж» 787; «сборка» 418
+against «билд» and build 748; «журнал» 106 against «лог» 887; «рабочая копия» 81 against
+worktree 266. So an agent uses both, and the rule picks one. The developer's own
+messages have «релиз», «мерж», «билд», «лог», env, «инстанс», credentials, and «ветка»,
+«тикет», «стенд» in Russian.
+
+The rule names the pairs and says the list is not complete, and that words a team does
+say in Russian stay. Trial: one small task, notes in English and the request in Russian,
+written twice by `claude -p` on Opus before the rule and twice after. Before: «откат» 7,
+«сборка» 6, «переменная окружения» 1. After: «откат» 1, the other two 0, rollback and
+«роллбэк» 8, «билд» 6. The first wording gave «сделать rollback» for the verb and left
+«откатить» five times; «роллбэкнуть» took it to one.

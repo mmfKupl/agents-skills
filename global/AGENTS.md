@@ -61,6 +61,16 @@ decides the sections; these rules decide the text inside them.
   back to the code before I can act on it. A workflow's internal words, such as the names of its steps, jobs, and
   gates, stay out of text for me, except where a skill tells you to report them or in its
   details section.
+- Write Russian the way the developers of a team say it aloud. A development term stays
+  the English word or the borrowed form they say, never a literary translation: not
+  «выкладка» or «развёртывание» but «релиз» and «деплой»; not «откат» and «откатить» but
+  rollback and «роллбэкнуть»; not «слияние» and «влить» but merge and «смержить»;
+  not «рабочая копия» but worktree; not «сборка» but «билд»; not «журнал» but «лог»; not
+  «переменная окружения» but env-переменная; not «учётные данные» but credentials; not
+  «заглушка» but «мок»; not «установка» for a customer's instance but «инстанс». These
+  show the kind of word, and the list is not complete. Words the team does say in
+  Russian stay Russian: «ветка», «тикет», «ошибка», «запрос», «настройка», «проверка».
+  A translated term is one more word I have to turn back into the real one.
 - Write text that only agents read in English: a prompt, a packet or task for another
   agent, a message to another chat, a role file. Quote my words, a ticket, a comment, or
   a report in it unchanged, in its own language, and never translate them. Anything I

@@ -715,3 +715,40 @@ Three changes:
 Trial, notes with "reverted", "rolled back", and "working copy", one answer each from
 Sonnet, Opus, and Codex: before, «откат» in its forms 6 and «рабочая копия» 2; after, 0
 and 0, «ревертнуть» in its forms 6.
+
+## Agents answer a brainstorm autopilot (2026-12-01)
+
+The developer asked for an autopilot where the questions of the interview are
+answered not by the agent that wrote them but by other agents, "как общение со мной
+но вместо меня агенты", and also on the other vendor.
+
+- Technical questions go to the four practice reviewers, product questions to a new
+  read-only role, `developer-stand-in`, whose packet holds the ticket, its comments,
+  neighbouring tickets, and the developer's past decisions. Nothing waits for the
+  developer: a question the answers do not settle takes the recommendation and goes
+  to Needs from you as "I took X; otherwise Y".
+- Models: Luna for a lookup, Terra high for a decision, Sol high for a hard one, and
+  the stand-in always on Sol high, since its answer replaces the developer's. The
+  developer suggested one tier lower for the pool; the trial below could not tell
+  the two apart.
+- Under `cross-agent` the pool and one stand-in run on the other vendor and a second
+  stand-in here; a question the two stand-ins answer differently always goes to the
+  developer.
+
+### 2026-12-01: the trial saw the future
+
+Two VM chats where the developer corrected an autopilot result afterwards were
+forked at the point before the result: UIB-5567 (internal ids in the `whoami`
+answer) and UIB-6764 (the PR should have gone to `cloud`). Each ran four ways:
+the current skill, the new one with the matrix, one tier lower, and under
+`cross-agent`.
+
+- The answers leaked what happened later. A worktree of the repository shares its
+  git history, so `git log --all` showed the merged PR; Claude jobs in a worktree of
+  `~/uibakery` read that project's memory, which already held the correction. A
+  second round with `git archive` copies and no reads of `~/.claude/projects` was
+  stopped at the developer's request, to save usage.
+- What still holds: the current skill now asks about internal ids by itself, and
+  it said nothing about the base branch of UIB-6764.
+- The developer will try the new autopilot on a real task instead.
+

@@ -37,6 +37,7 @@ ROLES = (
     "draft-review",
     "approach-planner",
     "first-read-check",
+    "developer-stand-in",
 )
 SLUGS = {
     "preflight-review": "preflight",
@@ -53,6 +54,7 @@ SLUGS = {
     "draft-review": "draft-review",
     "approach-planner": "approach",
     "first-read-check": "first-read",
+    "developer-stand-in": "stand-in",
 }
 # The default matrix in GPT names; the other vendor maps through its peer.
 PREFLIGHT = {
@@ -170,6 +172,11 @@ def route(
         # stronger model guesses what the text leaves out, so the profile does not
         # raise it.
         return "gpt-6.1-terra", "medium", "first read of a report"
+    if role == "developer-stand-in":
+        # Its answer takes the place of the developer's decision in a brainstorm
+        # autopilot, and a wrong one costs the most there, so it does not follow the
+        # profile down.
+        return "gpt-6.2-sol", "high", "stand-in for the developer"
     if slice_kind is not None:
         if slice_kind not in SLICES:
             raise manifest.ManifestError(f"unsupported slice: {slice_kind!r}")

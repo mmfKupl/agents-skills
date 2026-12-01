@@ -445,9 +445,8 @@ Report says. No handoff prompt, no implementation.
 
 Run every stage internally, including the viability filter, coverage plan,
 required test-review, and final synthesis audit against the original user
-messages. Answer interview questions from, in order, the user's words,
-repository evidence, and explicit assumptions; re-run research when an answer
-changes the boundary.
+messages. Other agents answer the interview in the developer's place, as
+Answering agents says; re-run research when an answer changes the boundary.
 
 Nobody saw the research here, so the report carries all of the explanation:
 the developer meets the task, the approach, and the ways you dropped for the
@@ -459,6 +458,60 @@ every answer the user or repository does not support as an assumption.
 
 Return the result as Report says. The recommendation is a working conclusion,
 not user approval: say so in the Verdict.
+
+### Answering agents
+
+A question its own author answers gets the answer the author already had in
+mind. So in autopilot the questions that Interview and Compare approaches would
+put to the developer go to agents that did not write them.
+
+1. Settle a question yourself only when the developer's words or a fact of the
+   code settle it: what they wrote, what the code does today. Every other one
+   goes out: a choice between options, a product rule, a default, what is in or
+   out of the task, who gets it, and how it reaches users, such as the base
+   branch or the order of a rollout.
+2. At each point where brainstorm mode would ask, after the research and after
+   the comparison of approaches, collect the open questions into one batch.
+   Write each from the interview template, numbered, with the evidence you
+   have, and mark it `technical` or `product`. A question about how to build it
+   is technical; a question about what users, callers, or the team get is
+   product.
+3. Technical questions go to the pool: `repo-practice-review`,
+   `best-practice-review`, `code-simplicity-review`, and `test-review`, each a
+   read-only job with the same batch and packet. Ask each to answer from its own
+   side, to say `no view` for a question outside it, and to name any question
+   the batch misses.
+4. Product questions go to `developer-stand-in`, one read-only job. Its packet
+   holds what the developer would have: the ticket with its comments, the
+   parent and neighbouring tickets, the developer's words in this chat, and
+   their past decisions on similar tasks from the ticket records, past scopes,
+   and notes that this chat can read. It has no tracker of its own, so put the
+   text in the packet.
+5. Weigh the answers against the evidence. A question is settled when the
+   answers agree and rest on sources. Otherwise take your recommendation and
+   put the question in Needs from you as "I took X; otherwise Y", with what each
+   agent said. A stand-in answer marked as one the developer must see goes
+   there too, however clear it is. Nothing waits for the developer: build the
+   rest of the scope on the taken answer.
+6. Redo the research a settled answer changes, and ask its new questions the
+   same way. A question the agents name as missed goes into the next batch.
+
+Models, by question, with `--model`, `--effort`, and `--reason`:
+
+| Question | Model |
+| --- | --- |
+| a fact the pool must look up | `gpt-6-luna` medium, through `--lookup medium` |
+| a decision | `gpt-6.1-terra` high |
+| a decision that is novel, cross-layer, high-risk, or hard to validate | `gpt-6.2-sol` high |
+| every product question | the route of `developer-stand-in`, with no `--model` |
+
+Under `$cross-agent` the pool and the stand-in run on the other agent, with
+`--vendor`, and a second `developer-stand-in` runs on this one. When the two
+stand-ins answer a question differently, it always goes to Needs from you.
+
+In the report, every decision in What has to be done and Needs from you says
+who made it: the developer's words, the code, the pool, or the stand-in, and
+How the brainstorm ran lists the answering jobs with model and effort.
 
 ## Report
 

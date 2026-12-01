@@ -574,3 +574,14 @@ The same day, from a run's Suggestions ("второе норм"): the UI Bakery 
 recipe for the vulnerability scan tests in `.github/scripts`. The first one, about a
 pull request branch held by another chat's working copy, was left: it asks to change
 the team's develop-please.
+
+2026-12-01, two more from a brainstorm run's Suggestions, passed on by the developer:
+
+- the skill named the models of its checks but not the command, and the run had to
+  collect `--profile`, `--model`, `--effort`, and `--reason` from `agent-runner.md` and
+  its notes. Repository and practice research now gives the whole `dispatch
+  --no-manifest` line. Run once as written: it started `claude-sonnet-5-5` at high;
+- the scope file went to the chat's working copy, which is removed with a read-only
+  chat, so the run kept a second copy in the main folder. The skill now writes one file,
+  to `.agent-reports/` of the repository's main folder, when the chat works under
+  `.claude/worktrees/`.

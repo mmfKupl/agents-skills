@@ -196,10 +196,40 @@ impossible.
   evidence, and repo-practice result and must say where local practice should
   be followed or challenged.
 
-For standalone discovery, use `gpt-6.1-terra` high by default and `gpt-6.2-sol` high for novel,
-cross-layer, high-risk, or difficult-to-validate questions, read-only, with no
-recursive delegation. If a required role is unavailable, stop and name it;
-never imitate it. A missing optional one does not block.
+For standalone discovery every check is a read-only job of its own, with no
+recursive delegation and no run manifest: a manifest belongs to a
+`$develop-task` run. Use `gpt-6.1-terra` at `high` by default, and `gpt-6.2-sol`
+at `high` for a novel, cross-layer, high-risk, or difficult-to-validate
+question. With the runner backend, which is the default, the whole command is:
+
+```bash
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
+  --no-manifest --workspace /absolute/repository \
+  --role repo-practice-review --profile standard \
+  --model gpt-6.1-terra --effort high --reason "brainstorm discovery" \
+  --prompt-file /absolute/packet.md
+```
+
+- `--profile` is required. Here it sets only the job's budgets, and `standard`
+  fits.
+- `--model`, `--effort`, and `--reason` go together. Without them the job takes
+  the model of a `$develop-task` gate for that profile, which is stronger than
+  discovery needs.
+- Name the model the GPT way in either agent: `dispatch` starts its peer on the
+  agent this chat runs on, so in Claude Code `gpt-6.1-terra` runs as
+  `claude-sonnet-5-5` and `gpt-6.2-sol` as `claude-opus-5-5`.
+- The same command starts `best-practice-review`, `test-review`, and the
+  `code-simplicity-review` cost check. `first-read-check` has a model of its
+  own: `--role first-read-check --profile fast`, with no `--model`.
+- A job reads only its workspace. Add `--read-dir <folder>` for every file the
+  packet names that lies outside it.
+
+[`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
+says how to wait for a job and read its result. With the `subagents` backend,
+start the same roles as subagents on the same models.
+
+If a required role is unavailable, stop and name it; never imitate it. A
+missing optional one does not block.
 
 Then compare, as separately labeled evidence, what the repository does, what
 strong general practice would do, where they agree, conflict, or leave no
@@ -444,7 +474,18 @@ summary when a baseline exists, to
 `.agent-reports/<date>-<ticket or two-word name>-scope.md` in the chat's working
 directory, with the file tool. Each section of the scope is a heading there.
 Add `.agent-reports/` to `.git/info/exclude` when it is not there, so that the
-file is never committed. Under `$project-scope`, also keep the file in the
+file is never committed.
+
+When the working directory is a working copy of the chat's own, which is any
+path under `.claude/worktrees/`, write the file to `.agent-reports/` of the
+repository's main folder instead, and link that path. This skill changes no
+file of the repository, so such a copy is removed when the chat ends, and the
+scope would go with it. The main folder is the parent of what
+`git rev-parse --path-format=absolute --git-common-dir` prints, and the
+`info/exclude` to add the line to is in that git directory. Write one file, not
+a copy in each place.
+
+Under `$project-scope`, also keep the file in the
 project's folder as that skill says for the files of a report. Where the scope
 is saved to the ticket or to the repository as well, the same text goes there:
 the file is a copy for reading, not a second source. A Spike with no scope has

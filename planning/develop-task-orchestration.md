@@ -458,6 +458,30 @@ From the same Suggestions the developer took two more ("делай 1 и 3"):
   So a merge after a review repeats it only when a conflict was resolved or the merge
   changed a file of the pull request; otherwise only the checks run again.
 
+### 2026-12-01: three from the UIB-6787 run's Suggestions
+
+The developer passed on four and said to do as advised ("то как советуешь делай"):
+
+- the Reduction Pass cut `Mockito.verify(inputMessage, Mockito.never()).getBody();`
+  from the test of the new refusal, because the order "refused before the body is read"
+  was proved by a test of another refusal. The Final Review brought it back: without it
+  the test failed on the break only through a `NullPointerException` of the mock. The
+  `code-simplicity-review` role now keeps an assertion of an order or an absence that a
+  requirement names on a path the change adds, and one without which the test fails
+  only by an accident of its setup;
+- `agent-runner.md` gave the Final Review's `chat` command without `--run-dir` and did
+  not name `result-1.md`, so the run took both from its own notes on the machine. Both
+  are there now. The cleanup command next to it failed on Claude Code's locked working
+  copy (`fatal: cannot remove a locked working tree`, git 2.54); it has `--force` twice;
+- two `sed` masks in the run matched nothing and printed lines with values. The run
+  asked for a script that compares secrets. A comparison is one `cmp` line, and the
+  fault was the mask, which prints the secret when it does not match. The global rules
+  get "Secrets stay out of the output": print the part you need, never a masked line;
+- not done: a `--env NAME=value` flag for `bakery-dev-docker.sh e2e`. The script does
+  not pass variables to the e2e container, as the run said, but the line it added to
+  `assets/compose.yaml` in uibakery/uibakery#7720 is the better fix: with a flag the
+  new e2e would be skipped for everyone who did not pass it.
+
 ## A skill to call the other agent (2026-11-28)
 
 The developer asked for one skill that tells an agent it may use the other one, Codex

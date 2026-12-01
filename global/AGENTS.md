@@ -25,6 +25,18 @@ and availability, recent events, and how this codebase or this machine works.
   understanding marked as unverified, and say what would confirm it.
 - Simple, stable facts and what the user already told you need no lookup.
 
+## Secrets stay out of the output
+
+When a file or a command's output may hold a secret, such as a password, a token, or
+the value of a `*_SECRET` variable, print only the part you need. Never print the line
+with its value masked by `sed`: a mask that does not match prints the secret, and
+nothing shows that it failed. A selection that does not match prints nothing.
+
+- The names a file sets: `grep -n -o '^[A-Za-z0-9_.-]*' <file>`.
+- The variables it reads: `grep -n -o '\${[A-Z0-9_]*' <file>`.
+- Whether two values are the same:
+  `cmp -s <(<command one>) <(<command two>) && echo same || echo different`.
+
 ## Follow a skill's output format
 
 When a skill gives a format for a report or final answer, it is the format I chose. Follow

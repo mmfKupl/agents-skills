@@ -57,6 +57,16 @@ exercises and the remaining test that would fail if that code broke; if there is
 none, keep it. A test of our own wording, mapping, or logic is not a library test,
 even when a library does the rejecting.
 
+One assertion inside a kept test is cut by the same rule as a whole test. Two kinds
+of assertion are never duplicates, so keep them:
+
+- one that states an order or an absence that a requirement or a contract to
+  preserve names, such as "refused before the body is read", on a path the change
+  adds. The same assertion on another path does not prove this path;
+- one without which the test would fail on the break only by an accident of its
+  setup, such as a mock that returns null and throws further on. That failure goes
+  away when the setup changes, and it does not show what the requirement asks.
+
 When the packet gives a size budget target, list cuts that bring the diff to it
 where behavior-preserving cuts exist, and say how far over it the diff stays.
 

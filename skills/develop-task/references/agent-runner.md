@@ -185,6 +185,7 @@ command:
 ```bash
 agent-run-manifest chat --workspace /absolute/repository --model <postflight model> \
   --effort <postflight effort> --prompt-file /absolute/review-prompt.md \
+  --run-dir /absolute/final-review-<n> \
   --worktree <ticket>-final-review-<n> --name "<ticket> final review <n>" --timeout-minutes 90
 ```
 
@@ -196,16 +197,22 @@ agent-run-manifest chat --workspace /absolute/repository --model <postflight mod
   start two such commands in parallel, one per vendor, as Final Review says: the names
   end in `-claude` and `-codex`, and `--model` is the postflight model for one and its
   peer for the other.
-- The answer prints the chat's folder, its status, and `report`: the review report.
+- `--run-dir` is a folder outside the worktree where the chat keeps its record, one
+  folder per review; the command makes it. The review report is the file `result-1.md`
+  in it. Without `--run-dir` the record goes to a temporary folder.
+- The answer prints the chat's folder as `chat`, its status, the report's file as
+  `result`, and the report itself as `report`. Read the report from the file: a command
+  that ran in the background, or whose output was cut, shows only part of it.
   `status: failed` or `timed_out` means no report: see Final Review for what follows.
   A review that Fable's usage limit stopped has already run again on Opus by itself, and
   its answer names the stopped turn under `fable_limit`; say so in the report.
 - Clean up after each review: it commits nothing, so remove its working copy and its
   branch. For Claude Code they are `.claude/worktrees/<name>` and `worktree-<name>`;
-  for Codex, the copy the answer's chat record names under `cwd`:
+  for Codex, the copy the answer's chat record names under `cwd`. Claude Code leaves
+  its working copy locked, and git removes a locked one only with `--force` twice:
 
   ```bash
-  git -C /absolute/repository worktree remove --force .claude/worktrees/<name>
+  git -C /absolute/repository worktree remove --force --force .claude/worktrees/<name>
   git -C /absolute/repository branch -D worktree-<name>
   ```
 

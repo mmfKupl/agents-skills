@@ -1,0 +1,4 @@
+interface:
+  display_name: "Post Findings and Return"
+  short_description: "Post a review's findings and return the ticket to its author."
+  default_prompt: "Use $post-findings-return to post the findings of the last review to the ticket and return it to its author."

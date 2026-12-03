@@ -1,6 +1,6 @@
 ---
 name: post-findings
-description: "Post what a review asks the author to do, its findings and its simpler code and tests, as one comment on the ticket or the pull request: each title and why it matters stay visible, the rest is folded. With `handoff`, or when asked to hand the ticket back, also return the ticket to the person who did the work. Use only when the user writes `$post-findings` (or `/post-findings` in Claude Code) or asks to post the findings of a review."
+description: "Post what a review asks the author to do, its findings and its simpler code and tests, as one comment on the ticket or the pull request: each title and why it matters stay visible, the rest is folded. Use only when the user writes `$post-findings` (or `/post-findings` in Claude Code) or asks to post the findings of a review."
 ---
 
 # Post Findings
@@ -10,9 +10,8 @@ needs less: what to fix, why, and where to read the proof. This skill posts only
 as one comment that can be read in half a minute and opened where more is needed.
 
 The command is the developer's permission to post this one comment. It permits nothing
-else: no status change, no assignee change, no edit of the pull request. The one
-exception is a handoff the developer asks for in the same request, as Handing the
-ticket back says.
+else: no status change, no assignee change, no edit of the pull request.
+`$post-findings-return` is the command that also returns the ticket to its author.
 
 ## What to post from
 
@@ -132,37 +131,6 @@ as text. If they are not, fix the comment in place and say so.
 When posting fails, say what failed, give the comment's text in the chat, and do not
 try another place on your own.
 
-## Handing the ticket back
-
-When the developer asks for it in the same request, such as `$post-findings handoff`,
-"и передай тикет обратно", or "верни автору", also return the ticket to the person who
-did the work, so that it is in their hands with the findings on it. Nothing else asks
-for a handoff: a review that found a P0 does not.
-
-1. **Only after the comment.** Hand back only once the comment is posted and read back.
-   When posting failed, hand nothing back and say so.
-2. **Who did the work**, the first that is known:
-   - the person the developer names;
-   - the author of the reviewed pull request, found in the tracker by the name or the
-     email of that GitHub account;
-   - the person the ticket was assigned to before the developer, when the tracker
-     shows the ticket's history.
-   When none of them is known, or the one found is the developer, ask whom to give it
-   to and change nothing.
-3. **What changes:** the ticket's assignee becomes that person, and its status becomes
-   the one where the team keeps work in progress: the status the repository's notes
-   name for it, else `In Progress`, else the team's started status with that meaning.
-   Change nothing else: not the labels, the priority, the title, or the pull request.
-4. **A ticket only.** With no ticket, as for a review of a bare pull request, there is
-   nothing to hand back: say so. Do not request changes on the pull request instead.
-5. **Read it back** and check that the assignee and the status are the ones set.
-
-For UI Bakery, the project-master notes say what "return the ticket to its author"
-means there: assign it to the author and move it to `In Progress`
-([`../project-master/references/ui-bakery.md`](../project-master/references/ui-bakery.md)).
-
-When the review found nothing and so no comment is posted, ask before handing back.
-
 ## Output
 
 Report in the developer's language, in two lines and nothing else:
@@ -170,8 +138,7 @@ Report in the developer's language, in two lines and nothing else:
 1. What was posted and where: the comment as a link named by its ticket or pull
    request, how many findings by priority and how many items of simpler code and tests,
    and what the developer asked to add or leave out. Say that it replaced an older
-   comment only when it did. After a handoff, add to whom and to which status the
-   ticket went, and from whom it came; when it was not handed back, why.
+   comment only when it did.
 2. `Suggestions:` what this run showed could be better in this skill, the
    repository's instructions, or its checks, as
    [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)
@@ -181,6 +148,6 @@ Leave out the path of the report, the commit, the parts of the report that never
 into the comment, and why the comment is in its language. For example:
 
 ```markdown
-**Posted** to [UIB-6381](https://linear.app/uibakery/issue/UIB-6381#comment-…): P1 — 1, simpler — 7, your note on top; P2 left out, as you asked. Ticket handed back to Adam Korzun, In Progress (was you, In Review).
+**Posted** to [UIB-6381](https://linear.app/uibakery/issue/UIB-6381#comment-…): P1 — 1, simpler — 7, your note on top; P2 left out, as you asked.
 Suggestions: none.
 ```

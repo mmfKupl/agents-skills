@@ -69,8 +69,13 @@ decides the sections; these rules decide the text inside them.
   «рабочая копия» but worktree, also where the English you read calls it a working
   copy; not «сборка» but «билд»; not «журнал» but «лог»; not «переменная окружения» but
   env-переменная; not «учётные данные» but credentials; not «заглушка» but «мок»; not
-  «установка» for a customer's instance but «инстанс». These show the kind of word, and
-  the list is not complete. Never write both, the translation with the term in brackets
+  «установка» for a customer's instance but «инстанс»; not «голова» but head or «хэд»,
+  as in «на хэде PR» or «head `159cbab48b`»; not «фиксация» but «коммит»; not
+  «конвейер» but «пайплайн». These show the kind of word, and the list is not
+  complete. The test for a word not listed: a name of git, a CLI, CI, the tracker, or
+  the code that you read in English, such as head, base, diff, stub, or pipeline,
+  stays the English word or the form developers say aloud; translate it only into a
+  word a developer would say about it in a standup. Never write both, the translation with the term in brackets
   after it. Words the team does say in Russian stay Russian: «ветка», «тикет», «ошибка»,
   «запрос», «настройка», «проверка», «запуск», «прогон»; a run of a review is «запуск
   ревью», not «ревью-ран». A translated term is one more word I have to turn back into

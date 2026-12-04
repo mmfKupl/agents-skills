@@ -1814,18 +1814,24 @@ run:
         shots = self.home / "project-billing" / "files" / "UIB-1"
         shots.mkdir(parents=True)
         (shots / "01-roles.png").write_bytes(b"png")
-        written = "### Verdict\nready\n\n### Findings\nSee `01-roles.png`, not `99-gone.png` or /tmp/x/02.png.\n"
+        (shots / "02-open.png").write_bytes(b"open")
+        (shots / "walk.webm").write_bytes(b"video")
+        written = ("### Verdict\nready\n\n### Findings\nSee `01-roles.png`, not `99-gone.png` or /tmp/x/02.png.\n"
+                   f"Head: [open list]({shots}/02-open.png), [the walk]({shots}/walk.webm), [elsewhere](/tmp/x/03.png).\n")
         with patch.object(sys, "stdin", io.StringIO(written)):
             report = self.ok("report", "add", "--project", "billing", "--ticket", "UIB-1", "--kind", "review")["report"]
 
         copied = self.ok("report", "copy", report)
 
         stem = Path(report).stem
-        self.assertEqual(copied["files"], [f".agent-reports/{stem}/01-roles.png"])
+        here = f"{self.cwd}/.agent-reports/{stem}"
+        self.assertEqual(copied["files"], [f".agent-reports/{stem}/{name}" for name in ("01-roles.png", "02-open.png", "walk.webm")])
         self.assertEqual((self.cwd / ".agent-reports" / stem / "01-roles.png").read_bytes(), b"png")
-        # A file the project does not hold, and a path somewhere else, stay as they were written.
-        self.assertIn(f"See [01-roles.png]({self.cwd}/.agent-reports/{stem}/01-roles.png), not `99-gone.png` or /tmp/x/02.png.",
-                      Path(copied["copy"]).read_text())
+        text = Path(copied["copy"]).read_text()
+        # A picture is drawn; a file the project does not hold, and a path somewhere else, stay as they were written.
+        self.assertIn(f"See ![01-roles.png]({here}/01-roles.png), not `99-gone.png` or /tmp/x/02.png.", text)
+        # A link the step wrote to the project's folder, outside the chat's folder, points to the copy instead.
+        self.assertIn(f"Head: ![open list]({here}/02-open.png), [the walk]({here}/walk.webm), [elsewhere](/tmp/x/03.png).", text)
         self.assertIn(f"Files of the report: [01-roles.png](.agent-reports/{stem}/01-roles.png)",
                       self.command("board", "billing", "UIB-1")[1])
 

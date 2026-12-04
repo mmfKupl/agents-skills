@@ -38,6 +38,8 @@ TAKE_SECONDS = 900.0
 GRACE_SECONDS = 300.0
 # Where `report copy` puts a report inside a chat's working directory.
 COPIES = ".agent-reports"
+MEDIA = re.compile(r"\.(?:png|jpe?g|gif|webp|webm|mp4)$", re.IGNORECASE)
+IMAGE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 
 
 class ProjectsError(ValueError):
@@ -459,21 +461,49 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
             text = linked(path.read_text(encoding="utf-8"), ticket_links(root))
             project = next((parent for parent in path.parents if parent.parent == root and parent.name.startswith("project-")), None)
 
-            def shown(found: re.Match[str]) -> str:
-                name = found.group(2)
-                if found.group(1) or project is None:
-                    return found.group(0)
-                # The newest file of that name in the project's folder, wherever the step put it.
-                kept = sorted((item for item in project.rglob(name) if item.is_file()), key=lambda item: item.stat().st_mtime)
-                if not kept:
-                    return found.group(0)
+            def brought(name: str, source: Path | None = None) -> Path | None:
+                """Copy a file the report names next to the copy: the file a link points to when it
+                lies in the project's folder, else the newest file of that name there."""
+                if project is None:
+                    return None
+                if source is None:
+                    # The newest file of that name in the project's folder, wherever the step put it.
+                    kept = sorted((item for item in project.rglob(name) if item.is_file()),
+                                  key=lambda item: item.stat().st_mtime)
+                    source = kept[-1] if kept else None
+                if source is None:
+                    return None
                 target = folder / path.stem / name
                 target.parent.mkdir(exist_ok=True)
-                shutil.copyfile(kept[-1], target)
+                shutil.copyfile(source, target)
                 files.append(f"{COPIES}/{path.stem}/{name}")
-                return f"[{name}]({target})"
+                return target
 
-            text = re.sub(r"(```.*?```|\[[^\]\n]*\]\([^)\n]*\)|https?://\S+)"
+            def shown(found: re.Match[str]) -> str:
+                if found.group(1):
+                    return found.group(0)
+                if found.group(4) is not None:
+                    # A link the step wrote itself, often to the file in the project's folder,
+                    # which the application cannot open: it is outside the chat's folder.
+                    label, where = found.group(3), found.group(4).strip()
+                    if not MEDIA.search(where) or re.match(r"[a-z]+://", where):
+                        return found.group(0)
+                    source = Path(where).expanduser()
+                    if not source.is_absolute():
+                        source = path.parent / source
+                    source = source.resolve()
+                    inside = project is not None and project in source.parents and source.is_file()
+                    target = brought(source.name, source if inside else None)
+                else:
+                    label = found.group(5)
+                    target = brought(label)
+                if target is None:
+                    return found.group(0)
+                # A picture is drawn in the report; a video stays a link the developer opens.
+                return f"{'!' if IMAGE.search(target.name) else ''}[{label}]({target})"
+
+            text = re.sub(r"(```.*?```|https?://\S+)"
+                          r"|(!?)\[([^\]\n]*)\]\(([^)\n]*)\)"
                           r"|`?(?<![\w/.-])([\w][\w.-]*\.(?:png|jpe?g|gif|webp|webm|mp4))`?", shown, text, flags=re.DOTALL)
             copy.write_text(text, encoding="utf-8")
 

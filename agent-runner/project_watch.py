@@ -2783,6 +2783,18 @@ def _stop_event(event: dict[str, Any]) -> bool:
     return ran
 
 
+def this_project() -> str:
+    """The project of the calling chat, for a command given without one: the project whose chat this is,
+    else the machine's only project. Anything else is an error that lists the projects."""
+    root = projects._require_home()
+    names = projects._project_names(root)
+    if mine := projects._this_chat_project(root):
+        return mine
+    if len(names) == 1:
+        return names[0]
+    raise projects.ProjectsError("this chat manages no project; name one of: " + ", ".join(names or ["none"]))
+
+
 def project_stop(name: str) -> dict[str, Any]:
     """Turn off every trigger of a project, drop what waits, and stop what runs.
     `project start` turns the triggers back on."""
@@ -3273,9 +3285,13 @@ def uninstall() -> dict[str, Any]:
 
 
 def add_commands(commands: Any, project: Any) -> None:
-    project.add_parser("stop", help="turn off a project's triggers, drop what waits, and stop its runs").add_argument("name")
-    project.add_parser("start", help="turn on again the triggers that `project stop` turned off").add_argument("name")
-    project.add_parser("remove", help="stop a project and remove all this machine keeps for it").add_argument("name")
+    this = "the project; without it, the project this chat manages, else the machine's only project"
+    project.add_parser("stop", help="turn off a project's triggers, drop what waits, and stop its runs").add_argument(
+        "name", nargs="?", help=this)
+    project.add_parser("start", help="turn on again the triggers that `project stop` turned off").add_argument(
+        "name", nargs="?", help=this)
+    project.add_parser("remove", help="stop a project and remove all this machine keeps for it").add_argument(
+        "name", nargs="?", help=this)
     triggers = project.add_parser("triggers", help="show a project's triggers, or turn some on or off")
     triggers.add_argument("name")
     triggers.add_argument("--on", action="append", default=[], metavar="TRIGGER")
@@ -3344,7 +3360,8 @@ def add_commands(commands: Any, project: Any) -> None:
 def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.command == "project":
         if args.action in ("stop", "start", "remove"):
-            return {"stop": project_stop, "start": project_start, "remove": project_remove}[args.action](args.name)
+            name = args.name or this_project()
+            return {"stop": project_stop, "start": project_start, "remove": project_remove}[args.action](name)
         return project_triggers(args.name, args.on, args.off)
     if args.command == "trigger":
         return trigger_list(args.project) if args.action == "list" else trigger_check(args.file)

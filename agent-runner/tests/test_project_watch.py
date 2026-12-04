@@ -1184,6 +1184,19 @@ run:
             "Which of them to run?"])
         self.assertEqual(self.ok("resume")["say"], "Watching was not paused.")
 
+    def test_stop_without_a_name_takes_the_project_of_this_chat(self) -> None:
+        self.project("billing")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "other-chat"}):
+            self.project("reviews")
+        self.assertEqual(self.ok("project", "list"), {"projects": ["billing", "reviews"], "this_chat": "billing"})
+        # The project chat of "billing" stops its own project, though the machine has two.
+        self.assertEqual(self.ok("project", "stop")["project"], "billing")
+        # A chat that manages none is told to name one.
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "stranger"}):
+            code, _, stderr = self.command("project", "stop")
+        self.assertNotEqual(code, 0)
+        self.assertIn("name one of: billing, reviews", stderr)
+
     def test_stop_turns_off_triggers_drops_what_waits_and_ends_what_runs(self) -> None:
         self.project()
         self.issues = [issue("UIB-1")]

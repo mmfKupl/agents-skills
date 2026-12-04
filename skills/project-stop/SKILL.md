@@ -1,6 +1,6 @@
 ---
 name: project-stop
-description: "Stop one project on this machine: turn off its triggers, drop the events that wait, and end the runs and checks that go, so that nothing of it runs in the background. `$project-stop <project>`; `$project-stop <project> start` turns its triggers on again. Use only when the user writes `$project-stop` (or `/project-stop` in Claude Code)."
+description: "Stop one project on this machine: turn off its triggers, drop the events that wait, and end the runs and checks that go, so that nothing of it runs in the background. `$project-stop <project>`, or without a project the one this chat manages; `$project-stop <project> start` turns its triggers on again. Use only when the user writes `$project-stop` (or `/project-stop` in Claude Code)."
 ---
 
 # Project Stop
@@ -15,8 +15,10 @@ in the middle of their work: a run that ends this way files no report.
 ## Which project
 
 The first word after the command is the project. Without it, run
-`agent-projects project list`: with one project, take it; with several, ask which one
-and stop nothing.
+`agent-projects project list`: take the project it gives as `this_chat`, the one this
+chat manages; else, with one project, take it; with several, ask which one
+and stop nothing. A lone `start` is the subcommand, not a project: `$project-stop start`
+turns on the triggers of that same project.
 
 `agent-projects` is `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects`,
 else the one on `PATH`. When neither is there, say so and stop.

@@ -187,6 +187,14 @@ def _project_names(root: Path) -> list[str]:
     return sorted(path.parent.name.removeprefix("project-") for path in root.glob("project-*/project.yaml"))
 
 
+def _this_chat_project(root: Path) -> str | None:
+    """The project whose chat is the calling chat, if any."""
+    session = _chat()["id"]
+    mine = [name for name in _project_names(root)
+            if str((_load_project(root, name)[1].get("chat") or {}).get("id")) == session]
+    return mine[0] if len(mine) == 1 else None
+
+
 def project_create(name: str, repository: str, tracker: str, scope: list[str], tickets: list[str],
                    section: bool = True) -> dict[str, Any]:
     root = _require_home()
@@ -545,7 +553,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     create.add_argument("--no-section", action="store_true",
                         help="do not collect the project's chats in a sidebar section")
     project.add_parser("show", help="print a project").add_argument("name")
-    project.add_parser("list", help="print project names")
+    project.add_parser("list", help="print project names, and as this_chat the one this chat manages")
     section = project.add_parser("section", help="turn the project's sidebar section on or off")
     section.add_argument("name")
     section.add_argument("state", choices=("on", "off"))
@@ -620,7 +628,9 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
             return project_show(args.name)
         if args.action == "chat":
             return project_chat(args.name, args.title, args.chat)
-        return {"projects": _project_names(_require_home())}
+        root = _require_home()
+        this = _this_chat_project(root)
+        return {"projects": _project_names(root), **({"this_chat": this} if this else {})}
     if args.command == "ticket":
         if args.action == "take":
             return ticket_take(args.ticket, args.workflow, args.project, args.title, args.cwd, args.chat)

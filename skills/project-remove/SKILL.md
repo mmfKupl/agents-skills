@@ -1,6 +1,6 @@
 ---
 name: project-remove
-description: "Remove one project from this machine: stop it, then delete all the machine keeps for it, its folder with reports and runs, the worktrees of its runs, its events, and the ticket records no other project shares. Asks once before deleting. Use only when the user writes `$project-remove` (or `/project-remove` in Claude Code)."
+description: "Remove one project from this machine: stop it, then delete all the machine keeps for it, its folder with reports and runs, the worktrees of its runs, its events, and the ticket records no other project shares. Without a project it takes the one this chat manages. Asks once before deleting. Use only when the user writes `$project-remove` (or `/project-remove` in Claude Code)."
 ---
 
 # Project Remove
@@ -12,7 +12,8 @@ are: they are the team's, not this machine's.
 ## Which project
 
 The first word after the command is the project. Without it, run
-`agent-projects project list`: with one project, take it; with several, ask which one.
+`agent-projects project list`: take the project it gives as `this_chat`, the one this
+chat manages; else, with one project, take it; with several, ask which one.
 
 `agent-projects` is `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects`,
 else the one on `PATH`. When neither is there, say so and stop.

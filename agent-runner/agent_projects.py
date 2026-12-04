@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import fcntl
+import io
 import os
 import re
 import shutil
@@ -40,6 +42,24 @@ GRACE_SECONDS = 300.0
 COPIES = ".agent-reports"
 MEDIA = re.compile(r"\.(?:png|jpe?g|gif|webp|webm|mp4)$", re.IGNORECASE)
 IMAGE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
+# The application draws a picture in a report only when the picture is inside the file, and it
+# shows a file of much more than about 20 KB as plain text. So a copy carries small previews.
+PREVIEW_WIDTH = 240
+PREVIEW_BUDGET = 16_000
+
+
+def preview(image: Path) -> str | None:
+    """A small JPEG of the picture as a data address, or None when it cannot be made."""
+    try:
+        from PIL import Image
+        with Image.open(image) as picture:
+            picture = picture.convert("RGB")
+            picture.thumbnail((PREVIEW_WIDTH, PREVIEW_WIDTH * 4))
+            buffer = io.BytesIO()
+            picture.save(buffer, "JPEG", quality=50, optimize=True)
+    except Exception:   # no Pillow, or a file it cannot read: the link alone is shown
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 class ProjectsError(ValueError):
@@ -461,6 +481,8 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
             text = linked(path.read_text(encoding="utf-8"), ticket_links(root))
             project = next((parent for parent in path.parents if parent.parent == root and parent.name.startswith("project-")), None)
 
+            spent = [0]
+
             def brought(name: str, source: Path | None = None) -> Path | None:
                 """Copy a file the report names next to the copy: the file a link points to when it
                 lies in the project's folder, else the newest file of that name there."""
@@ -485,22 +507,32 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
                 if found.group(4) is not None:
                     # A link the step wrote itself, often to the file in the project's folder,
                     # which the application cannot open: it is outside the chat's folder.
+                    # Any file there, a log or a probe's output as well as a picture.
                     label, where = found.group(3), found.group(4).strip()
-                    if not MEDIA.search(where) or re.match(r"[a-z]+://", where):
+                    if re.match(r"[a-z]+:", where) or where.startswith("#"):
                         return found.group(0)
-                    source = Path(where).expanduser()
+                    source = Path(where.split("#")[0]).expanduser()
                     if not source.is_absolute():
                         source = path.parent / source
                     source = source.resolve()
                     inside = project is not None and project in source.parents and source.is_file()
+                    if not inside and not MEDIA.search(source.name):
+                        return found.group(0)
                     target = brought(source.name, source if inside else None)
                 else:
                     label = found.group(5)
                     target = brought(label)
                 if target is None:
                     return found.group(0)
-                # A picture is drawn in the report; a video stays a link the developer opens.
-                return f"{'!' if IMAGE.search(target.name) else ''}[{label}]({target})"
+                link = f"[{label}]({target})"
+                if not IMAGE.search(target.name):
+                    return link     # a video or a text file stays a link the developer opens
+                # A picture is drawn small, and a click on it opens the whole picture.
+                small = preview(target)
+                if small is None or spent[0] + len(small) > PREVIEW_BUDGET:
+                    return link
+                spent[0] += len(small)
+                return f"[![{label}]({small})]({target})"
 
             text = re.sub(r"(```.*?```|https?://\S+)"
                           r"|(!?)\[([^\]\n]*)\]\(([^)\n]*)\)"

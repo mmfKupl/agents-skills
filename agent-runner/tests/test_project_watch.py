@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import yaml
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -1814,10 +1817,11 @@ run:
         shots = self.home / "project-billing" / "files" / "UIB-1"
         shots.mkdir(parents=True)
         (shots / "01-roles.png").write_bytes(b"png")
-        (shots / "02-open.png").write_bytes(b"open")
+        Image.new("RGB", (1600, 1000), "white").save(shots / "02-open.png")
         (shots / "walk.webm").write_bytes(b"video")
+        (shots / "checks.txt").write_text("passed")
         written = ("### Verdict\nready\n\n### Findings\nSee `01-roles.png`, not `99-gone.png` or /tmp/x/02.png.\n"
-                   f"Head: [open list]({shots}/02-open.png), [the walk]({shots}/walk.webm), [elsewhere](/tmp/x/03.png).\n")
+                   f"Head: [open list]({shots}/02-open.png), [the walk]({shots}/walk.webm), [elsewhere](/tmp/x/03.png), [checks]({shots}/checks.txt), [code](front/app.ts#L3).\n")
         with patch.object(sys, "stdin", io.StringIO(written)):
             report = self.ok("report", "add", "--project", "billing", "--ticket", "UIB-1", "--kind", "review")["report"]
 
@@ -1825,13 +1829,19 @@ run:
 
         stem = Path(report).stem
         here = f"{self.cwd}/.agent-reports/{stem}"
-        self.assertEqual(copied["files"], [f".agent-reports/{stem}/{name}" for name in ("01-roles.png", "02-open.png", "walk.webm")])
+        self.assertEqual(copied["files"], [f".agent-reports/{stem}/{name}" for name in ("01-roles.png", "02-open.png", "walk.webm", "checks.txt")])
         self.assertEqual((self.cwd / ".agent-reports" / stem / "01-roles.png").read_bytes(), b"png")
         text = Path(copied["copy"]).read_text()
         # A picture is drawn; a file the project does not hold, and a path somewhere else, stay as they were written.
-        self.assertIn(f"See ![01-roles.png]({here}/01-roles.png), not `99-gone.png` or /tmp/x/02.png.", text)
-        # A link the step wrote to the project's folder, outside the chat's folder, points to the copy instead.
-        self.assertIn(f"Head: ![open list]({here}/02-open.png), [the walk]({here}/walk.webm), [elsewhere](/tmp/x/03.png).", text)
+        # A file that is no picture stays a link; a file the project does not hold, and a path elsewhere, stay as written.
+        self.assertIn(f"See [01-roles.png]({here}/01-roles.png), not `99-gone.png` or /tmp/x/02.png.", text)
+        # A link the step wrote to the project's folder, outside the chat's folder, points to the copy instead,
+        # and a picture is drawn small inside the file, since the application draws no other.
+        small = re.search(r"Head: \[!\[open list\]\(data:image/jpeg;base64,([^)]+)\)\]\(" + re.escape(f"{here}/02-open.png") + r"\)", text)
+        self.assertIsNotNone(small, text)
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(small.group(1)))).size, (240, 150))
+        self.assertIn(f"[the walk]({here}/walk.webm), [elsewhere](/tmp/x/03.png), "
+                      f"[checks]({here}/checks.txt), [code](front/app.ts#L3).", text)
         self.assertIn(f"Files of the report: [01-roles.png](.agent-reports/{stem}/01-roles.png)",
                       self.command("board", "billing", "UIB-1")[1])
 

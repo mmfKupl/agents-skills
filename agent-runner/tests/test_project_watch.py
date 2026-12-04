@@ -1837,11 +1837,14 @@ run:
         self.assertIn(f"See [01-roles.png]({here}/01-roles.png), not `99-gone.png` or /tmp/x/02.png.", text)
         # A link the step wrote to the project's folder, outside the chat's folder, points to the copy instead,
         # and a picture is drawn small inside the file, since the application draws no other.
-        small = re.search(r"Head: \[!\[open list\]\(data:image/jpeg;base64,([^)]+)\)\]\(" + re.escape(f"{here}/02-open.png") + r"\)", text)
+        # A preview stands under its sentence, in a row of its own, and opens the whole picture.
+        self.assertIn(f"Head: [open list]({here}/02-open.png), [the walk]({here}/walk.webm), [elsewhere](/tmp/x/03.png), "
+                      f"[checks]({here}/checks.txt), [code](front/app.ts#L3).\n\n[![open list](data:image/jpeg;base64,", text)
+        small = re.search(r"\[!\[open list\]\(data:image/jpeg;base64,([^)]+)\)\]\(" + re.escape(f"{here}/02-open.png") + r"\)$",
+                          text, re.MULTILINE)
         self.assertIsNotNone(small, text)
-        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(small.group(1)))).size, (240, 150))
-        self.assertIn(f"[the walk]({here}/walk.webm), [elsewhere](/tmp/x/03.png), "
-                      f"[checks]({here}/checks.txt), [code](front/app.ts#L3).", text)
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(small.group(1)))).size, (256, 160))
+        self.assertNotIn("\x00", text)
         self.assertIn(f"Files of the report: [01-roles.png](.agent-reports/{stem}/01-roles.png)",
                       self.command("board", "billing", "UIB-1")[1])
 

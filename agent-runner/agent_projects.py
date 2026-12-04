@@ -44,8 +44,37 @@ MEDIA = re.compile(r"\.(?:png|jpe?g|gif|webp|webm|mp4)$", re.IGNORECASE)
 IMAGE = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
 # The application draws a picture in a report only when the picture is inside the file, and it
 # shows a file of much more than about 20 KB as plain text. So a copy carries small previews.
-PREVIEW_WIDTH = 240
+# Previews of one paragraph stand in a row under it, all of one height.
+PREVIEW_HEIGHT = 160
 PREVIEW_BUDGET = 16_000
+
+
+def under(text: str, previews: list[str]) -> str:
+    """Move the previews marked in a paragraph to a row of their own after it, in the same list
+    item, so that a picture never stands inside a sentence. A table row keeps only its links."""
+    lines: list[str] = []
+    waiting: list[str] = []
+    indent = ""
+
+    def flush() -> None:
+        if waiting:
+            lines.extend(["", indent + " ".join(waiting)])
+            waiting.clear()
+
+    for line in text.split("\n"):
+        item = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", line)
+        # A paragraph ends at a blank line, a new list item, a heading, or a table.
+        if not line.strip() or item or line.lstrip().startswith(("#", "|", "```")):
+            flush()
+        marked = [previews[int(number)] for number in re.findall(r"\x00(\d+)\x00", line)]
+        line = re.sub(r"\x00\d+\x00", "", line)
+        lines.append(line)
+        if marked and not line.lstrip().startswith("|"):
+            if not waiting:
+                indent = " " * len(item.group(0)) if item else re.match(r"\s*", line).group(0)
+            waiting.extend(marked)
+    flush()
+    return "\n".join(lines)
 
 
 def preview(image: Path) -> str | None:
@@ -54,7 +83,7 @@ def preview(image: Path) -> str | None:
         from PIL import Image
         with Image.open(image) as picture:
             picture = picture.convert("RGB")
-            picture.thumbnail((PREVIEW_WIDTH, PREVIEW_WIDTH * 4))
+            picture.thumbnail((PREVIEW_HEIGHT * 3, PREVIEW_HEIGHT))
             buffer = io.BytesIO()
             picture.save(buffer, "JPEG", quality=50, optimize=True)
     except Exception:   # no Pillow, or a file it cannot read: the link alone is shown
@@ -482,6 +511,7 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
             project = next((parent for parent in path.parents if parent.parent == root and parent.name.startswith("project-")), None)
 
             spent = [0]
+            previews: list[str] = []
 
             def brought(name: str, source: Path | None = None) -> Path | None:
                 """Copy a file the report names next to the copy: the file a link points to when it
@@ -532,12 +562,14 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
                 if small is None or spent[0] + len(small) > PREVIEW_BUDGET:
                     return link
                 spent[0] += len(small)
-                return f"[![{label}]({small})]({target})"
+                # The link stays in the sentence; the preview goes under the paragraph, by the marker.
+                previews.append(f"[![{label}]({small})]({target})")
+                return f"{link}\x00{len(previews) - 1}\x00"
 
             text = re.sub(r"(```.*?```|https?://\S+)"
                           r"|(!?)\[([^\]\n]*)\]\(([^)\n]*)\)"
                           r"|`?(?<![\w/.-])([\w][\w.-]*\.(?:png|jpe?g|gif|webp|webm|mp4))`?", shown, text, flags=re.DOTALL)
-            copy.write_text(text, encoding="utf-8")
+            copy.write_text(under(text, previews), encoding="utf-8")
 
     def git(*arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", str(folder), *arguments], stdout=subprocess.PIPE,

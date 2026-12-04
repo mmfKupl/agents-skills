@@ -144,7 +144,9 @@ them as they are, so write them in the developer's language:
   `terra`, `sol`, `astra`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
 - Write `Start nothing.` in a prompt whose run must not open a pull request or move a
-  status. A run works with approvals off, because nobody is there to approve; its
+  status. A run read it as "run no tests" and closed review points by the diff alone,
+  so where a run checks code, say instead what it must not do and that tests and a
+  stand are part of it. A run works with approvals off, because nobody is there to approve; its
   `access` is what limits it.
 - The script refuses a whole file that has anything it does not read, so that a
   misspelled condition never widens what a trigger starts.

@@ -535,8 +535,8 @@ class ProjectWatchTests(unittest.TestCase):
                             for item in map(json.loads, self.log.read_text().splitlines())))
         self.assertIn("A check sorted this event as `author_fixed`.", call["prompt"])
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-5")
-        # It only reads and writes its report: the tools that change files are not there.
-        self.assertEqual(call["argv"][call["argv"].index("--tools") + 1], "Read,Grep,Glob,Bash,ToolSearch,Skill")
+        # It runs tests and a stand on the new head, so it has every tool but those that write outward.
+        self.assertNotIn("--tools", call["argv"])
         self.assertIn("Bash(gh pr comment:*)", call["argv"])
         self.assertIn("mcp__linear__save_*", call["argv"])
         # The small chat that passes the line on has only the tools to send it.

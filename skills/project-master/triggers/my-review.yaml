@@ -73,11 +73,28 @@ run:
   author_fixed:
     prompt: |
       Report which review points the author closed, which stay open, and the
-      command that reviews the change again. Start nothing.
+      command that reviews the change again. Open no pull request, post
+      nothing, and move no status; tests and a stand are part of this check.
+      A point closes on evidence of the kind that raised it. A point that a
+      run found or confirmed, such as a failing test, e2e, a timing, or a
+      probe, closes only on a passed run on the new head: one you can read,
+      such as a CI job on that commit whose log names the test or a recorded
+      run with its command, commit, and result, or else your own run, which
+      you make without asking, a local stand included. A point that only
+      reading the code raised closes on the code. A fix that the code shows
+      but no run confirms is not closed: say what run is missing. Run the
+      tests the new commits add or change, as review-task's "Tests of the
+      change" says, and read the new commits for what they break near the
+      fix; a new problem goes in the report as an open point.
+      Describe the change against its base branch, the merge base with the
+      branch the pull request targets, not against the last reviewed head:
+      code the new commits drop that the pull request itself added earlier
+      means the pull request now adds less, not that something was removed
+      from the product. Say it that way, with the base as the reference.
     label: разбор ответа автора
     status: author reply check
     model: sonnet
     effort: medium
-    access: notes
+    access: no_writes
   author_replied: line
   noise: skip

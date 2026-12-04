@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -2693,6 +2694,197 @@ def project_triggers(name: str, on: list[str], off: list[str]) -> dict[str, Any]
             **({"warnings": warnings} if warnings else {}), **({"problems": problems} if problems else {})}
 
 
+# Stopping and removing one project
+
+
+def _process_tree(pid: int) -> list[int]:
+    """The process and everything it started: a run starts a chat in a session of its
+    own, and the chat starts its own children, so its process group is not enough."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listed = ""
+    children: dict[int, list[int]] = {}
+    for line in listed.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():
+            children.setdefault(int(fields[1]), []).append(int(fields[0]))
+    tree, todo = [], [pid]
+    while todo:
+        current = todo.pop()
+        if current not in tree:
+            tree.append(current)
+            todo += children.get(current, [])
+    return tree
+
+
+def _running(pids: list[int]) -> list[int]:
+    """Those of the processes that still run. One that ended but was not collected yet
+    is over too."""
+    left = []
+    for pid in pids:
+        child = _children.get(pid)
+        if child is not None:
+            if child.poll() is None:
+                left.append(pid)
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        try:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                continue
+        except (OSError, IndexError):
+            pass
+        left.append(pid)
+    return left
+
+
+def _stop_tree(pid: int) -> None:
+    """End a run or a check with all it started: politely first, then for good."""
+    tree = _process_tree(pid)
+    for sign, wait in ((signal.SIGTERM, 10.0), (signal.SIGKILL, 5.0)):
+        for number in _running(tree):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(number, sign)
+        deadline = time.monotonic() + wait
+        while _running(tree) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if not _running(tree):
+            return
+
+
+def _stop_event(event: dict[str, Any]) -> bool:
+    """Stop what an event runs, release the ticket its run held, and drop the event.
+    Return whether something was running."""
+    ran = False
+    if event.get("pid") and _alive(event["pid"], event.get("run_dir", "")):
+        _stop_tree(event["pid"])
+        ran = True
+    if event.get("check_pid") and _alive(event["check_pid"], event.get("check_dir", "")):
+        _stop_tree(event["check_pid"])
+        ran = True
+    if event["state"] == "started" and event.get("run_dir"):
+        try:
+            session = str(projects._load_mapping(Path(event["run_dir"]) / "chat.yaml").get("session") or "")
+        except (ProjectsError, OSError):
+            session = ""
+        if session:
+            with contextlib.suppress(ProjectsError, OSError):
+                projects.ticket_release(event["ticket"], "the run was stopped with its project", None, session)
+        event["finished"] = _stamp()
+    for key in ("pid", "check_pid", "hold", "known"):
+        event.pop(key, None)
+    event.update(state="dismissed", note="stopped with its project")
+    return ran
+
+
+def project_stop(name: str) -> dict[str, Any]:
+    """Turn off every trigger of a project, drop what waits, and stop what runs.
+    `project start` turns the triggers back on."""
+    root = projects._require_home()
+    path, _ = projects._load_project(root, name)
+    with projects._locked(path):
+        _, document = projects._load_project(root, name)
+        was = list(document.get("triggers") or [])
+        if was:
+            document["stopped_triggers"] = was
+        document["triggers"] = []
+        document["stopped"] = _stamp()
+        projects._atomic_write(path, projects._dump(document))
+    runs, dropped = [], []
+    with _state() as state:
+        for item in was:
+            state["baseline"].pop(f"{name}|{item}", None)
+            state["since"].pop(f"{name}|{item}", None)
+        for event in state["events"]:
+            if event["project"] != name or event["state"] not in ("started", "waiting", "held", "checking"):
+                continue
+            started = event["state"] == "started"
+            ran = _stop_event(event)
+            (runs if started or ran else dropped).append(f"{event['ticket']}: {event.get('run') or event['trigger']}, "
+                                                         f"event {event['id']}")
+    return {"project": name, "triggers_off": was, "runs_stopped": runs, "events_dropped": dropped,
+            "start_again": f"agent-projects project start {name}" if was else None}
+
+
+def project_start(name: str) -> dict[str, Any]:
+    """Turn on again the triggers that `project stop` turned off."""
+    root = projects._require_home()
+    path, document = projects._load_project(root, name)
+    if not document.get("stopped"):
+        return {"project": name, "started": False, "note": "the project was not stopped"}
+    result = project_triggers(name, list(document.get("stopped_triggers") or []), [])
+    with projects._locked(path):
+        _, document = projects._load_project(root, name)
+        document.pop("stopped", None)
+        document.pop("stopped_triggers", None)
+        projects._atomic_write(path, projects._dump(document))
+    return {"project": name, "started": True, "triggers": result["triggers"]}
+
+
+def project_remove(name: str) -> dict[str, Any]:
+    """Stop the project, then remove all this machine keeps for it: its folder with
+    reports and runs, the worktrees of its runs, its events, and its tickets' records
+    that no other project shares. The tracker and the repository's branches stay."""
+    root = projects._require_home()
+    projects._load_project(root, name)
+    stopped = project_stop(name)
+    removed, kept = 0, []
+    with _state() as state:
+        for event in state["events"]:
+            if event["project"] != name or not event.get("run_dir") or event.get("copy_removed"):
+                continue
+            if event.get("chat"):
+                _close_chat(Path(event["run_dir"]))
+            for folder in (*event.get("earlier_runs", []), event["run_dir"]):
+                reason = _remove_copy(Path(folder))
+                if reason:
+                    kept.append(reason)
+                else:
+                    removed += 1
+        state["events"] = [event for event in state["events"] if event["project"] != name]
+        for message in state["messages"]:
+            if message.get("project") == name and _alive(message.get("pid"), message.get("run_dir", "")):
+                _stop_tree(message["pid"])
+        state["messages"] = [message for message in state["messages"] if message.get("project") != name]
+        for key in ("baseline", "since"):
+            state[key] = {pair: value for pair, value in state[key].items() if not pair.startswith(f"{name}|")}
+        for key in ("links", "board", "undelivered", "unsent", "woken", "takeover"):
+            state[key].pop(name, None)
+        (state["digest"].get("last") or {}).pop(name, None)
+    tickets_removed, tickets_kept = [], []
+    for path in sorted((root / "tickets").glob("*.md")):
+        with projects._locked(path):
+            try:
+                meta, body = projects._load_ticket(path, path.stem)
+            except ProjectsError:
+                continue
+            if name not in meta["projects"] and not any(report.get("project") == name for report in meta["reports"]):
+                continue
+            meta["projects"] = [item for item in meta["projects"] if item != name]
+            meta["reports"] = [report for report in meta["reports"] if report.get("project") != name]
+            if meta["projects"] or meta["taken"]:
+                projects._save_ticket(path, meta, body)
+                tickets_kept.append(path.stem)
+            else:
+                path.unlink()
+                tickets_removed.append(path.stem)
+        with contextlib.suppress(FileNotFoundError):
+            if path.stem in tickets_removed:
+                path.with_name(f".{path.name}.lock").unlink()
+    folder = projects._project_dir(root, name)
+    shutil.rmtree(folder)
+    return {"project": name, "removed": str(folder), "runs_stopped": stopped["runs_stopped"],
+            "events_dropped": stopped["events_dropped"], "triggers_off": stopped["triggers_off"],
+            "worktrees_removed": removed, "worktrees_kept": kept, "tickets_removed": tickets_removed,
+            "tickets_kept": tickets_kept}
+
+
 def pause() -> dict[str, Any]:
     root = projects._require_home()
     path = root / "paused"
@@ -3081,6 +3273,9 @@ def uninstall() -> dict[str, Any]:
 
 
 def add_commands(commands: Any, project: Any) -> None:
+    project.add_parser("stop", help="turn off a project's triggers, drop what waits, and stop its runs").add_argument("name")
+    project.add_parser("start", help="turn on again the triggers that `project stop` turned off").add_argument("name")
+    project.add_parser("remove", help="stop a project and remove all this machine keeps for it").add_argument("name")
     triggers = project.add_parser("triggers", help="show a project's triggers, or turn some on or off")
     triggers.add_argument("name")
     triggers.add_argument("--on", action="append", default=[], metavar="TRIGGER")
@@ -3148,6 +3343,8 @@ def add_commands(commands: Any, project: Any) -> None:
 
 def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.command == "project":
+        if args.action in ("stop", "start", "remove"):
+            return {"stop": project_stop, "start": project_start, "remove": project_remove}[args.action](args.name)
         return project_triggers(args.name, args.on, args.off)
     if args.command == "trigger":
         return trigger_list(args.project) if args.action == "list" else trigger_check(args.file)

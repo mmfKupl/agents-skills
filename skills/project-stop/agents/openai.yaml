@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Stop"
+  short_description: "Stop a project's triggers and runs; its files stay."
+  default_prompt: "Use $project-stop with a project name to turn off its triggers and end its background runs."

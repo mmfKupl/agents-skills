@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Remove"
+  short_description: "Stop a project and delete all this machine keeps for it."
+  default_prompt: "Use $project-remove with a project name to stop it and delete its files, runs, and worktrees on this machine."

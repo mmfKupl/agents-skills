@@ -44,7 +44,8 @@ is missing, stop and tell the developer to run `scripts/install-skills.sh` from 
 agents-skills repository.
 
 - `init`: create the folder; safe to repeat.
-- `project create | show | list | chat`: projects.
+- `project create | show | list | chat`: projects. `project stop | start | remove` belong to
+  `$project-stop` and `$project-remove`; run them only through those commands.
 - `ticket take | release | note | show`: who works on a ticket, and its history.
 - `watch add`: queue a step the developer asked for; see Starting a step.
 - `watch wait`, `ticket wait`: last while work goes; see Showing work that is going.

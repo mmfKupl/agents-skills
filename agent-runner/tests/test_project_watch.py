@@ -1184,6 +1184,58 @@ run:
             "Which of them to run?"])
         self.assertEqual(self.ok("resume")["say"], "Watching was not paused.")
 
+    def test_stop_turns_off_triggers_drops_what_waits_and_ends_what_runs(self) -> None:
+        self.project()
+        self.issues = [issue("UIB-1")]
+        project_watch.poll(NOW)
+        run_dir = self.home / "project-billing" / "runs" / "2026-12-04-uib-2-review-9"
+        run_dir.mkdir(parents=True)
+        (run_dir / "chat.yaml").write_text("session: run-session\n")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "run-session"}):
+            self.ok("ticket", "take", "UIB-2", "--workflow", "review", "--project", "billing")
+        # A run and the chat it started, which the run's own process group does not hold.
+        run = subprocess.Popen(["/bin/sh", "-c", f"sleep 60 & wait; : {run_dir}"], start_new_session=True)
+        self.addCleanup(run.wait)
+        project_watch._children[run.pid] = run     # the watcher keeps its own runs there
+        with project_watch._state() as state:
+            state["events"].append({"id": 9, "key": "k9", "project": "billing", "ticket": "UIB-2", "trigger": "my review",
+                                    "run": "review", "what": "moved", "found": project_watch._stamp(),
+                                    "state": "started", "run_dir": str(run_dir), "pid": run.pid})
+
+        answer = self.ok("project", "stop", "billing")
+
+        self.assertEqual(answer["triggers_off"], ["my review"])
+        self.assertEqual(answer["runs_stopped"], ["UIB-2: review, event 9"])
+        self.assertEqual(answer["events_dropped"], ["UIB-1: review, event 1"])
+        self.assertEqual(self.states(), {"UIB-1": "dismissed", "UIB-2": "dismissed"})
+        self.assertIsNotNone(run.poll())
+        self.assertEqual(project_watch._running(project_watch._process_tree(run.pid)), [])
+        self.assertEqual(self.ok("project", "show", "billing")["triggers"], [])
+        self.assertIn("released by", self.command("ticket", "show", "UIB-2")[1])
+
+        self.assertEqual(self.ok("project", "start", "billing")["triggers"], ["my review"])
+        self.assertNotIn("stopped", self.ok("project", "show", "billing"))
+
+    def test_remove_drops_the_project_its_events_and_its_tickets(self) -> None:
+        self.project()
+        self.ok("project", "create", "other", "--repository", str(self.repo), "--tracker", "linear")
+        self.issues = [issue("UIB-1")]
+        project_watch.poll(NOW)
+        self.reviewed("UIB-5")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "shared"}):
+            self.ok("ticket", "take", "UIB-6", "--workflow", "review", "--project", "other")
+        with patch.object(sys, "stdin", io.StringIO("review report text")):
+            self.ok("report", "add", "--project", "billing", "--ticket", "UIB-6", "--kind", "review")
+
+        answer = self.ok("project", "remove", "billing")
+
+        self.assertEqual((answer["tickets_removed"], answer["tickets_kept"]), (["UIB-5"], ["UIB-6"]))
+        self.assertFalse((self.home / "project-billing").exists())
+        self.assertFalse((self.home / "tickets" / "UIB-5.md").exists())
+        self.assertNotIn("project: billing", self.command("ticket", "show", "UIB-6")[1])
+        self.assertEqual(self.ok("project", "list")["projects"], ["other"])
+        self.assertEqual(project_watch.events(None, True)["events"], [])
+
     def test_start_and_dismiss_change_only_events_that_can_change(self) -> None:
         self.project()
         self.issues = [issue("UIB-1"), issue("UIB-2")]

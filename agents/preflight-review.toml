@@ -22,6 +22,11 @@ Request missing source excerpts; reject a contradictory plan. If the source
 itself conflicts or a necessary deviation lacks developer approval, return
 blocked with the exact decision needed. A sourced later developer decision
 supersedes the affected stale ticket text without asking for approval again.
+So does a minor amendment main recorded to a requirement that agents wrote, under
+develop-task's rule: check that it is minor (no behavior the developer would see
+changes, the remaining risk is close to none and named, no more code), that it is at
+most the second in the run and the first for that requirement; if any of this fails,
+return blocked with the decision needed instead.
 Your approval changes the implementation plan, not the product requirements.
 
 Verify the validation plan against the affected feature, not only the proposed

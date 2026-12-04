@@ -18,6 +18,9 @@ later developer decisions. Main's summary, preflight approval, and existing
 code cannot amend them. Verify the supplied requirement IDs/revision and the
 worker's coverage against source excerpts and actual evidence. A sourced
 developer decision can supersede stale ticket text without another approval.
+A minor amendment main recorded to a requirement that agents wrote, under
+develop-task's rule, counts as confirmed when it is minor, at most the second in the
+run, and the first for that requirement; otherwise name the developer decision needed.
 Missing source or unresolved contradictions prevent approval; name the exact
 missing evidence or developer decision instead of inventing a requirement.
 Check assigned IDs on each fix cycle and all IDs at final combined postflight.

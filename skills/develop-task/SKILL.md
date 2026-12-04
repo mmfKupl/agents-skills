@@ -67,7 +67,10 @@ After preflight returns `proceed`, keep going without waiting for plan approval;
 its defaults on optional questions and name them in the next update. Ask the developer
 only about a costly requirement, a requirement conflict, a size overrun past 1.5 times
 the budget after simplification, or a blocker. Before such a question, explain any new
-event it depends on, such as a merge from the base branch, in plain words.
+event it depends on, such as a merge from the base branch, in plain words. Begin every
+question with two lines the developer can read hours later without the chat: what the
+task is, and where the work stopped. One developer came back to a question two days
+old and could not answer it, because they no longer remembered the task.
 
 ## Two Plans
 
@@ -147,6 +150,21 @@ no claim of approval is only a hypothesis: correct the plan to match clear
 requirements. Stop for the developer only when requirements contradict each other,
 consequential behavior is unclear, or a necessary departure has no approval, and
 present the exact texts, evidence, and decision needed.
+
+A requirement that agents wrote, in the scope or the implementation contract, may
+change without the developer when the change is minor and main recommends it. Rate it
+first. It is minor when the developer would see no different behavior, the risk it
+leaves is close to none and named, it needs no more code, and it only makes the result
+better or keeps it the same. One preflight blocked a run on «signature headers are never
+logged», because the HTTP library writes every header at DEBUG level; the fix was
+the wording «our code never logs them; the library's DEBUG log is an accepted risk»,
+with no code, and the developer had only to say «1». Make such a change at once: record
+it as an amendment whose source is main's rating, and report it under Needs from you
+as a change already made, how it was and how it is now, which one word from the
+developer reverts. At most two such changes in one run, and never a second change to
+the same requirement, so that a run cannot keep rewriting its own requirements and
+never finish. A third change, a change that is not minor, and any change to the
+developer's words or to what people wrote in the ticket go to the developer as before.
 
 Track `requirements_revision` separately from `contract_revision`, starting at 1.
 Only a confirmed amendment advances the former. Keep earlier task and result
@@ -792,7 +810,7 @@ goes to a file, and the chat gets the short report below it.
 <links to the posted video, screenshots, and Storybook stories, or why there are none>
 
 ### Needs from you
-<nothing, or each approval or decision that remains as a numbered question with the options and a recommendation; what the last review left for the developer goes here>
+<nothing, or each approval or decision that remains as a numbered question with the options and a recommendation; what the last review left for the developer goes here; then each minor requirement change made without asking, how it was and how it is now, which a word reverts>
 
 ### Final review
 - **Verdict:** <the verdict of the last review, in its own words; or why no review ran>

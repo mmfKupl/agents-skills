@@ -2094,24 +2094,28 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
 
 def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]], title: Any,
               parts: list[str] | None = None) -> str:
-    """A ticket whose report asks the developer something: two lines. `verdicts` are its
-    reports: the status of each, its report, and how many questions it asks. The reviews of
-    a pair take a line each, each with its own questions, and the title stands under them."""
+    """A ticket whose report asks the developer something: one line like any other, with how
+    many questions after the verdict. `verdicts` are its reports: the status of each, its
+    report, and how many questions it asks. The reviews of a pair take a line each under
+    the ticket and its title, each with its own questions."""
     def questions(part: dict[str, Any]) -> str:
-        if part["count"]:
-            return say("news_questions_one" if part["count"] == 1 else "news_questions",
-                       count=part["count"], link=_copy(part["path"]))
-        return say("news_report", link=_copy(part["path"])) if part["path"] else ""
+        return say("news_questions_one" if part["count"] == 1 else "news_questions", count=part["count"])
+
+    def review(part: dict[str, Any]) -> str:
+        if not part["path"]:
+            return say("news_review_going", verdict=part["status"])
+        return say("news_review" if part["count"] else "news_review_quiet", verdict=part["status"],
+                   link=_copy(part["path"]), questions=questions(part))
 
     urgent_words = say("news_urgent") if urgent else ""
     if len(verdicts) == 1:
+        verdict = say("status_report", status=verdicts[0]["status"], link=_copy(verdicts[0]["path"]))
         return say("news_ask", ticket=_code(ticket, url), urgent=urgent_words,
-                   status=say("status_join").join([*(parts or []), say("news_verdict", verdict=verdicts[0]["status"])]),
-                   questions=questions(verdicts[0]), title=_title(title))
-    reviews = [say("news_review" if part["path"] else "news_review_going", verdict=part["status"], questions=questions(part))
-               for part in verdicts]
-    head = _title(title) if not parts else f"{say('status_join').join(parts)} — {_title(title)}"
-    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, title=head, reviews="\n".join(reviews))
+                   status=say("status_join").join([*(parts or []), verdict]),
+                   questions=questions(verdicts[0]), title=_short(title))
+    head = _short(title) if not parts else f"{say('status_join').join(parts)} — {_short(title)}"
+    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, title=head,
+               reviews="\n".join(review(part) for part in verdicts))
 
 
 def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any) -> str:

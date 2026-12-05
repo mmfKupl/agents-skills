@@ -110,24 +110,23 @@ DEFAULTS: dict[str, Any] = {
 
     # News of a project: `agent-projects news <project>`.
     "news_none": "Nothing new.",
-    # One message for each reading. A ticket with questions for the developer takes two
-    # lines: `news_ask`. The others take one: `news_line`, with the first words of the
-    # title. `news_split` stands between the two groups. `{status}` is the status texts
-    # below, joined by `status_join`.
-    "news_ask": "**{ticket}**{urgent} — {status} — {questions}\n_{title}_",
+    # One message for each reading. Every ticket takes one line of one look: the verdict
+    # opens the report, then the first words of the title. A ticket with questions for the
+    # developer says how many after its verdict, `news_ask`, and its group stands first,
+    # over `news_split`. `{status}` is the status texts below, joined by `status_join`.
+    "news_ask": "{ticket}{urgent} — {status} — {questions} — _{title}_",
     "news_line": "{ticket}{urgent} — {status} — _{title}_",
     "news_split": "---",
     "news_urgent": " _urgent_",
-    "news_verdict": "**{verdict}**",
-    "news_questions_one": "[1 question]({link})",
-    "news_questions": "[{count} questions]({link})",
+    "news_questions_one": "1 question",
+    "news_questions": "{count} questions",
     # The two reviews of a pair: a line each, its verdict and its questions, the worse first.
     "pair_join": " · ",
-    "news_ask_pair": "**{ticket}**{urgent} — _{title}_\n{reviews}",
+    "news_ask_pair": "{ticket}{urgent} — _{title}_\n{reviews}",
     "news_pair": "{ticket}{urgent} — _{title}_\n{runs}",
-    "news_review": "**{verdict}** — {questions}",
+    "news_review": "[{verdict}]({link}) — {questions}",
+    "news_review_quiet": "[{verdict}]({link})",
     "news_review_going": "{verdict}",
-    "news_report": "[report]({link})",
     "step_who": "{step} {who} ({model}, {effort})",
     "step_model": "{step} ({model}, {effort})",
     "status_join": ", ",

@@ -1537,15 +1537,16 @@ run:
             shown = self.news()
             self.wait_for_runs()
         day = project_watch._stamp()[:10]
-        # A report with questions takes two lines over a rule; one without them is a link in the line below it.
-        self.assertEqual(shown[:5], [
-            f"**[`UIB-1`](https://linear.app/x/UIB-1)** — **review: 1 P1, 2 P2, do not merge** — [2 questions](.agent-reports/{day}-UIB-1-review.md)",
-            "_Title of UIB-1_",
+        # Every line looks the same: the verdict opens the report. One with questions says how many and stands
+        # first, over a rule.
+        self.assertEqual(shown[:4], [
+            f"[`UIB-1`](https://linear.app/x/UIB-1) — [review: 1 P1, 2 P2, do not merge](.agent-reports/{day}-UIB-1-review.md)"
+            " — 2 questions — _Title of UIB-1_",
             "",
             "---",
             "",
         ])
-        self.assertEqual(shown[5], f"[`UIB-2`](https://linear.app/x/UIB-2) _urgent_ — [review: 1 P3, can merge](.agent-reports/{day}-UIB-2-review.md)"
+        self.assertEqual(shown[4], f"[`UIB-2`](https://linear.app/x/UIB-2) _urgent_ — [review: 1 P3, can merge](.agent-reports/{day}-UIB-2-review.md)"
                                    " — _Parallel chat requests spend more…_")
 
     def test_board_drops_closed_tickets_and_gives_those_back_with_authors_one_line(self) -> None:
@@ -1559,7 +1560,7 @@ run:
             project_watch.cycle()
         shown = project_watch.board("billing")
         # The tracker's title and address stand in for those this machine never saw.
-        self.assertIn("**[`UIB-1`](https://linear.app/x/UIB-1)** — **review: do not merge**", shown)
+        self.assertIn("[`UIB-1`](https://linear.app/x/UIB-1) — [review: do not merge](", shown)
         self.assertIn("_Title of UIB-1_", shown)
         self.assertNotIn("UIB-2", shown)                     # closed: its questions are over
         self.assertIn("With authors: [`UIB-3`](https://linear.app/x/UIB-3)", shown)
@@ -1669,10 +1670,9 @@ run:
                 "",
                 project_watch.CHAT_PART]
         opening = '- to open the chat of UIB-7 when the developer asks: agent-projects watch open 1 --title "<title>"'
-        # The news says only where it stands: the verdict and a link to the questions, then the title.
+        # The news says only where it stands: the verdict, which opens the report, its questions, and the title.
         self.assertEqual(self.news(), [
-            f"**[`UIB-7`](https://linear.app/x/issue/UIB-7)** — **review: 1 P2, fix first** — [1 question](.agent-reports/{name})",
-            "_Limits_",
+            f"[`UIB-7`](https://linear.app/x/issue/UIB-7) — [review: 1 P2, fix first](.agent-reports/{name}) — 1 question — _Limits_",
             "",
             project_watch.CHAT_PART,
             "- stop the background command that shows UIB-7, if this chat runs one",
@@ -1684,8 +1684,7 @@ run:
         self.assertEqual(self.command("board", "billing", "UIB-7")[1].rstrip("\n").splitlines(), [*card, opening])
         self.assertEqual(self.command("board", "billing", "UIB-9")[1].strip(), "UIB-9 has no record on this machine.")
         # The board says that this report still waits for an answer, until a decision is on record.
-        waits = (f"**[`UIB-7`](https://linear.app/x/issue/UIB-7)** — **review: 1 P2, fix first** — [1 question](.agent-reports/{name})"
-                 "\n_Limits_")
+        waits = f"[`UIB-7`](https://linear.app/x/issue/UIB-7) — [review: 1 P2, fix first](.agent-reports/{name}) — 1 question — _Limits_"
         self.assertIn(waits, self.command("board", "billing")[1])
         time.sleep(1.1)
         self.ok("ticket", "note", "UIB-7", "decision: publish it")
@@ -1773,10 +1772,10 @@ run:
         with project_watch._state() as state:
             state["events"][-1].update(state="finished", finished=project_watch._stamp())
         # Done: a line for each review, the worse verdict first with its own questions, then the analysis.
-        both = [f"**[`UIB-7`]({url})** — _Limits_",
-                f"**review Codex (gpt-6.2-sol, high): 1 P2, fix first** — [1 question]({first})",
-                f"**review Claude (claude-opus-5-5, high): nothing found** — [2 questions]({second})",
-                f"**analysis (sonnet, medium): fix first** — [report]({third})"]
+        both = [f"[`UIB-7`]({url}) — _Limits_",
+                f"[review Codex (gpt-6.2-sol, high): 1 P2, fix first]({first}) — 1 question",
+                f"[review Claude (claude-opus-5-5, high): nothing found]({second}) — 2 questions",
+                f"[analysis (sonnet, medium): fix first]({third})"]
         news = self.news()
         self.assertEqual(news[:4], both)
         self.assertIn("- notify: UIB-7: review Codex (gpt-6.2-sol, high): 1 P2, fix first · review Claude (claude-opus-5-5, "

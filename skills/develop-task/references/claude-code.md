@@ -132,6 +132,10 @@ thirteen commands this way.
 - Refused as well: a command with no git in it that names a path holding those
   letters, such as `.github/workflows/...`, next to `cd` or a variable. Write such a
   command into a script file with the Write tool and run the script.
+- Two that runs lost: `agent-projects` called through a variable, as in
+  `"${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects" stand take ...`,
+  and Maven with a list of tests that holds `GitHttpServiceTest`, as in
+  `mvn -Dtest=GitHttpServiceTest,FooTest test`. Put each into a script file and run it.
 - Runs: plain git commands, one or several in a row, from the worktree.
 
 So run git as commands of its own, with no `cd` and no variables in the same call,

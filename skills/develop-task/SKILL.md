@@ -667,6 +667,11 @@ push fetches the base and checks whether the branch is behind it
 base, push, and the review starts on that head. The merge that a ready handoff needs
 then comes before the reviews instead of after them, when it would need one more review.
 
+A pull request that stands on another pull request has that one's branch as its base.
+Check it against the current head of that branch, fetched right before the review, not
+against `dev` and not against the head it was built on: the base pull request moves on,
+and a review of a branch behind it reads code that is no longer there.
+
 When the base has to be merged again after a review, repeat that review only when the
 merge changed what it read: a conflict was resolved, or the merge brought changes to a
 file that the pull request also changes. The files the merge brought are

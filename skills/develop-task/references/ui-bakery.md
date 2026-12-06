@@ -168,6 +168,8 @@ Choose the narrowest check that proves the changed behavior:
 - A Playwright e2e test: take a stand as Dev Stands says, with the services the test
   opens, and run the test alone with the stand script:
   `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh e2e projects/e2e/tests/<spec> -g "<test name>"`.
+  Write `git rev-parse HEAD` into the run's log first, so that the run shows which commit
+  it checked.
   A PR's e2e runs against its Hetzner preview, so a PR whose preview failed or never
   started has no e2e run among its checks, however green the others are.
 - Duplication-sensitive broad frontend changes: consider
@@ -214,7 +216,19 @@ agent-projects stand take bakery workbench back datasource \
 - Name the fewest services the check needs: `back datasource` for an API check,
   `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need
-  no dev server.
+  no dev server. An e2e spec that checks the browser console needs `chat` as well: the
+  app calls it, and its errors fail the spec.
+- Specs that need `[Sample] Postgres`, such as the smart-table ones, do not run on a
+  local stand: `chat` and UI Bakery Database share one Postgres there, and after the
+  migrations of `chat` the sample datasource is not created. Run them in CI or on the
+  preview, and say so under Checked and not checked.
+- The stand and the host share `front/projects/datasource/node_modules`, and each
+  breaks the other's: `npm ci` on the host makes the container fail (`oracledb` asks
+  for `GLIBC_2.38`), and an install inside the stand makes Jest fail on the host. So
+  remove that folder before `stand take` and install it on the host again after
+  `stand done`. The script `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+  is the team's: a check of its own for host-built modules goes there only through a
+  PR the developer asks for.
 - Take the stand when the check is about to run, not at the start of the work, and say
   how long it is needed. `agent-projects stand extend --minutes N` when it takes longer.
 - Run `agent-projects stand done` right after the last check that needs the stand. It

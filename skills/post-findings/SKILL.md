@@ -30,6 +30,10 @@ your own and add no finding the report does not have.
 - Every finding of `Findings`, in the report's order, the highest priority first.
 - Every item of `Simpler code and tests`, code first, then tests.
 - When the developer names some of them ("only P1", "without the tests"), only those.
+- When some are left out, by the developer's word or because they were settled
+  already, one line at the end names each by priority and title and says why, such as
+  "Not posted: P2 — role lost after refresh, deferred to UIB-123 by the developer". A
+  finding left out with no word on it came back in the next review as a new question.
 
 Nothing else goes in: not what the change does, the verdict, `Needs from you`, the
 checks, `Details`, or `Suggestions`. Those are for the developer, not for the author.
@@ -94,6 +98,8 @@ code and tests is one fold as a whole: the author opens it after the findings.
 
 <the next item, the same way>
 </fold>
+
+<when some were left out: "Not posted:" and each by priority, title, and why>
 ```
 
 Rules for it:

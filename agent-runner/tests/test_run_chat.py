@@ -29,6 +29,20 @@ if mode == "fable_limit":
     mode = "fable" if sys.argv[sys.argv.index("--model") + 1].startswith("claude-fable-") else "ok"
 if mode == "slow":
     time.sleep(30)
+if mode == "timer":
+    # A run whose background command replies once more after its report: Claude Code prints
+    # only that last reply, and the report stays in the session's transcript.
+    folder = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "-repo")
+    os.makedirs(folder, exist_ok=True)
+    now = _dt_now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    stamp = (now + __import__("datetime").timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    with open(os.path.join(folder, "claude-session-1.jsonl"), "w") as handle:
+        for text in ("Reading the diff.", "### Verdict\\nfix first: the long report", "The timer had nothing left to do."):
+            handle.write(json.dumps({{"type": "assistant", "timestamp": stamp,
+                                      "message": {{"content": [{{"type": "text", "text": text}}]}}}}) + "\\n")
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                      "result": "The timer had nothing left to do.", "session_id": "claude-session-1", "usage": {{}}}}))
+    sys.exit(0)
 if mode == "crash":
     sys.stderr.write("boom: no credentials\\n")
     sys.exit(3)
@@ -85,7 +99,7 @@ class RunChatTests(unittest.TestCase):
         environment = patch.dict(os.environ, {
             "AGENT_RUNNER_CLAUDE_BIN": str(binaries["claude"]),
             "AGENT_RUNNER_CODEX_BIN": str(binaries["codex"]),
-            "FAKE_LOG": str(self.log), "FAKE_MODE": "ok",
+            "FAKE_LOG": str(self.log), "FAKE_MODE": "ok", "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -155,6 +169,13 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(record["cwd"], str(self.workspace))
         self.assertEqual([turn["status"] for turn in record["turns"]], ["completed", "completed"])
         self.assertEqual(record["status"], "completed")
+
+    def test_claude_turn_keeps_its_report_when_a_late_reply_ends_it(self) -> None:
+        with patch.dict(os.environ, {"FAKE_MODE": "timer"}):
+            code, summary = self.start()
+        self.assertEqual(code, 0)
+        kept = "### Verdict\nfix first: the long report\n\n---\n\nThe timer had nothing left to do."
+        self.assertEqual((summary["report"], Path(summary["result"]).read_text()), (kept, kept))
 
     def test_later_claude_turns_run_in_the_working_copy(self) -> None:
         copy = self.workspace / ".claude" / "worktrees" / "uib-1-review"

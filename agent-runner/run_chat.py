@@ -234,6 +234,29 @@ def _save(path: Path, record: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _main_answer(session: str, started: str, last: str) -> str:
+    """The answer of a Claude turn. Claude Code prints only the text of the turn's very
+    last reply, and a run that left a background command going replies once more when it
+    ends: one review's result was only its answer to its own timer, and the report was in
+    the transcript. So the longest reply of this turn in the session's transcript is the
+    answer, and a different last reply follows it under a rule."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    replies: list[str] = []
+    for path in home.glob(f"projects/*/{session}.jsonl"):
+        with contextlib.suppress(OSError):
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                with contextlib.suppress(ValueError, AttributeError, TypeError):
+                    entry = json.loads(line)
+                    if entry.get("type") != "assistant" or str(entry.get("timestamp") or "") < started:
+                        continue
+                    replies += [block["text"] for block in entry["message"].get("content") or []
+                                if isinstance(block, dict) and block.get("type") == "text" and block.get("text")]
+    main = max(replies, key=len, default="")
+    if len(main) <= len(last) or main.strip() in last:
+        return last
+    return main if not last.strip() or last.strip() in main else f"{main}\n\n---\n\n{last}"
+
+
 def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
     with (run_dir / "chat.lock").open("a+", encoding="utf-8") as lock:
@@ -275,6 +298,8 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             status, error = "failed", f"{reason}: {tail}" if code and tail else reason
         else:
             status, error = "completed", None
+        if record["vendor"] == "claude" and parsed.get("session"):
+            parsed["result"] = _main_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
         files["result"].write_text(parsed.get("result") or "", encoding="utf-8")
         if parsed.get("session"):
             record["session"] = parsed["session"]

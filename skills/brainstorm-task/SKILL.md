@@ -484,7 +484,8 @@ put to the developer go to agents that did not write them.
    read-only job with the same batch and packet. Ask each to answer from its own
    side, to say `no view` for a question outside it, and to name any question
    the batch misses.
-4. Product questions go to `developer-stand-in`, one read-only job. Its packet
+4. Product questions go to two read-only `developer-stand-in` jobs on different
+   models, with the same batch and packet, neither shown the other's answers. Their packet
    holds what the developer would have: the ticket with its comments, the
    parent and neighbouring tickets, the developer's words in this chat, and
    their past decisions on similar tasks from the ticket records, past scopes,
@@ -506,13 +507,15 @@ Models, by question, with `--model`, `--effort`, and `--reason`:
 | a fact the pool must look up | `gpt-6-luna` medium, through `--lookup medium` |
 | a decision | `gpt-6.1-terra` high |
 | a decision that is novel, cross-layer, high-risk, or hard to validate | `gpt-6.2-sol` high |
-| every product question | the route of `developer-stand-in`, with no `--model` |
+| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus in Claude Code), one with `--model gpt-6.1-terra --effort high` (Sonnet) |
 
 Every answering job runs on this agent's own vendor: dispatch maps the GPT names
 above to their Claude peers in Claude Code, so name no `--vendor`. Only when the user
-writes `$cross-agent` (`/cross-agent` in Claude Code) do the pool and the stand-in run
-on the other agent, with `--vendor`, and a second `developer-stand-in` on this one. When the two
-stand-ins answer a question differently, it always goes to Needs from you.
+writes `$cross-agent` (`/cross-agent` in Claude Code) do the pool and one stand-in, on
+its route, run on the other agent, with `--vendor`; the other stand-in stays here on its
+route. The developer asked for two stand-ins always on 2026-12-06: one model answering
+for them alone settles a product question nobody checked. When the two stand-ins
+answer a question differently, it always goes to Needs from you.
 
 In the report, every decision in What has to be done and Needs from you says
 who made it: the developer's words, the code, the pool, or the stand-in, and

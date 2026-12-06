@@ -479,9 +479,14 @@ put to the developer go to agents that did not write them.
    have, and mark it `technical` or `product`. A question about how to build it
    is technical; a question about what users, callers, or the team get is
    product.
-3. Technical questions go to the pool: `repo-practice-review`,
-   `best-practice-review`, `code-simplicity-review`, and `test-review`, each a
-   read-only job with the same batch and packet. Ask each to answer from its own
+3. Technical questions go to the pool, each a read-only job with the same
+   batch and packet. For Spike and Architectural work the pool is
+   `repo-practice-review`, `best-practice-review`, `code-simplicity-review`, and
+   `test-review`. For Bounded work it is `repo-practice-review` and
+   `test-review`, plus `best-practice-review` when the repository has no clear
+   pattern for the place the change touches, so that someone can judge the
+   pattern itself; a run found three of four roles answering the same Bounded
+   batch alike. Ask each to answer from its own
    side, to say `no view` for a question outside it, and to name any question
    the batch misses.
 4. Product questions go to two read-only `developer-stand-in` jobs on different

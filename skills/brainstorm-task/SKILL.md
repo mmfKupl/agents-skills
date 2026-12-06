@@ -57,8 +57,9 @@ Main runs read-only discovery inside that run, without a second orchestrator,
 inheriting its backend, routing matrix, model ceiling, requirement sources, and
 usage accounting before any specialist dispatch, not the standalone model
 defaults below. Hand the scope to the coordinator for persistence and
-implementation only under the explicit combined request. Interactive
-checkpoints still apply; develop-task does not imply autopilot. A Spike does
+implementation only under the explicit combined request. Autopilot is the default
+here too, and `interactive` brings the interview back: the developer who starts both
+wants a ready PR without stops. A Spike does
 not authorize implementation. Do not mark the outer task done when discovery
 finishes.
 
@@ -68,9 +69,9 @@ Use `autopilot` unless the user asks to be asked: `$brainstorm-task interactive`
 or a phrase such as "с вопросами", "спрашивай меня", or "давай обсудим"; then use
 `brainstorm`. `auto` and `autopilot` after the command change nothing: the developer
 made autopilot the default on 2026-12-06. Autopilot does the same work internally, with no
-questions or approvals; the scope still waits for the developer's word before
-develop-task builds it. A combined request with develop-task keeps its interactive
-checkpoints, as Embedded discovery says.
+questions or approvals. Alone, the scope it returns still waits for the developer's
+word before develop-task builds it; combined with develop-task, as Embedded discovery
+says, the run goes on to implementation without waiting.
 
 ## Scope depth
 

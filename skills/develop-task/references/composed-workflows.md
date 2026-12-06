@@ -44,9 +44,11 @@ engineering jobs and passes results or persistence requests to that controller.
 
 ## Discovery and scope persistence
 
-Run the selected brainstorm mode, including its behavior-based coverage plan.
-Interactive discovery keeps its one-question interview and required approvals.
-Explicit autopilot does not wait for routine scope approval. Its recommendation
+Run brainstorm with its behavior-based coverage plan, in autopilot unless the user
+asked for `interactive` or to be asked. The developer who starts both wants a
+ready PR without stops. Interactive discovery keeps its one-question interview and
+required approvals. Autopilot does not wait for routine scope approval: the decisions
+the answering agents took go under Needs from you in the final report. Its recommendation
 is an agent conclusion, not a fabricated developer decision. Continue only
 within the user's implementation request and evidence-supported behavior;
 material unresolved product choices or conflicting requirements stop affected

@@ -1,6 +1,6 @@
 ---
 name: brainstorm-task
-description: Create or revise a repository-grounded engineering scope or feasibility recommendation from notes, an idea, or a spec. Use only when the user explicitly writes `$brainstorm-task` (or `/brainstorm-task` in Claude Code).
+description: Create or revise a repository-grounded engineering scope or feasibility recommendation from notes, an idea, or a spec. Runs without questions by default (autopilot); `interactive` or "с вопросами" asks the developer. Use only when the user explicitly writes `$brainstorm-task` (or `/brainstorm-task` in Claude Code).
 ---
 
 # Brainstorm task
@@ -18,7 +18,7 @@ skill still applies.
 At entry, read [`../chat-title/SKILL.md`](../chat-title/SKILL.md) and follow it with
 the type `brainstorm`. For interactive Bounded or Architectural work, `D` requires the approved canonical
 scope. For a Spike, `D` means the requested feasibility findings and recommendation
-are complete. In explicit autopilot mode it means the requested report is complete,
+are complete. In autopilot, the default, it means the requested report is complete,
 not approved.
 
 ## Ticket record
@@ -64,11 +64,13 @@ finishes.
 
 ## Modes
 
-Use `brainstorm` unless the user explicitly requests `autopilot` through
-`$brainstorm-task autopilot` or an unambiguous phrase such as "без вопросов",
-"сам реши", or "пройди самостоятельно". A long or detailed input does not imply
-autopilot. Autopilot does the same work internally, with no questions or
-approvals.
+Use `autopilot` unless the user asks to be asked: `$brainstorm-task interactive`
+or a phrase such as "с вопросами", "спрашивай меня", or "давай обсудим"; then use
+`brainstorm`. `auto` and `autopilot` after the command change nothing: the developer
+made autopilot the default on 2026-12-06. Autopilot does the same work internally, with no
+questions or approvals; the scope still waits for the developer's word before
+develop-task builds it. A combined request with develop-task keeps its interactive
+checkpoints, as Embedded discovery says.
 
 ## Scope depth
 
@@ -505,8 +507,10 @@ Models, by question, with `--model`, `--effort`, and `--reason`:
 | a decision that is novel, cross-layer, high-risk, or hard to validate | `gpt-6.2-sol` high |
 | every product question | the route of `developer-stand-in`, with no `--model` |
 
-Under `$cross-agent` the pool and the stand-in run on the other agent, with
-`--vendor`, and a second `developer-stand-in` runs on this one. When the two
+Every answering job runs on this agent's own vendor: dispatch maps the GPT names
+above to their Claude peers in Claude Code, so name no `--vendor`. Only when the user
+writes `$cross-agent` (`/cross-agent` in Claude Code) do the pool and the stand-in run
+on the other agent, with `--vendor`, and a second `developer-stand-in` on this one. When the two
 stand-ins answer a question differently, it always goes to Needs from you.
 
 In the report, every decision in What has to be done and Needs from you says

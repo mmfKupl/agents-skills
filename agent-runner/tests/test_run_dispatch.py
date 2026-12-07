@@ -56,28 +56,28 @@ print(result)
 class RouteTests(unittest.TestCase):
     def test_matrix(self) -> None:
         cases = {
-            ("preflight-review", "standard"): ("gpt-6.2-sol", "medium"),
-            ("implementation-worker", "fast"): ("gpt-6.1-terra", "medium"),
-            ("implementation-worker", "standard"): ("gpt-6.1-terra", "high"),
-            ("implementation-worker", "deep"): ("gpt-6.2-sol", "high"),
-            ("postflight-review", "fast"): ("gpt-6.2-sol", "low"),
-            ("postflight-review", "critical"): ("gpt-6.2-sol", "xhigh"),
-            ("preflight-review", "exceptional"): ("gpt-6.2-astra", "high"),
-            ("diagnosis-review", "standard"): ("gpt-6.2-sol", "high"),
-            ("diagnosis-review", "critical"): ("gpt-6.2-sol", "xhigh"),
-            ("diagnosis-review", "fast"): ("gpt-6.2-sol", "high"),
-            ("visual-review", "standard"): ("gpt-6.2-sol", "medium"),
-            ("visual-review", "critical"): ("gpt-6.2-sol", "xhigh"),
-            ("finding-verifier", "standard"): ("gpt-6.2-sol", "medium"),
-            ("finding-verifier", "deep"): ("gpt-6.2-sol", "high"),
-            ("approach-planner", "standard"): ("gpt-6.2-sol", "medium"),
-            ("approach-planner", "critical"): ("gpt-6.2-sol", "xhigh"),
-            ("project-check", "fast"): ("gpt-6-luna", "low"),
-            ("project-check", "critical"): ("gpt-6-luna", "low"),
-            ("first-read-check", "fast"): ("gpt-6.1-terra", "medium"),
-            ("first-read-check", "critical"): ("gpt-6.1-terra", "medium"),
-            ("developer-stand-in", "fast"): ("gpt-6.2-sol", "high"),
-            ("developer-stand-in", "standard"): ("gpt-6.2-sol", "high"),
+            ("preflight-review", "standard"): ("claude-opus-5-5", "medium"),
+            ("implementation-worker", "fast"): ("claude-sonnet-5-5", "medium"),
+            ("implementation-worker", "standard"): ("claude-sonnet-5-5", "high"),
+            ("implementation-worker", "deep"): ("claude-opus-5-5", "high"),
+            ("postflight-review", "fast"): ("claude-opus-5-5", "low"),
+            ("postflight-review", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("preflight-review", "exceptional"): ("claude-fable-5-2", "high"),
+            ("diagnosis-review", "standard"): ("claude-opus-5-5", "high"),
+            ("diagnosis-review", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("diagnosis-review", "fast"): ("claude-opus-5-5", "high"),
+            ("visual-review", "standard"): ("claude-opus-5-5", "medium"),
+            ("visual-review", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("finding-verifier", "standard"): ("claude-opus-5-5", "medium"),
+            ("finding-verifier", "deep"): ("claude-opus-5-5", "high"),
+            ("approach-planner", "standard"): ("claude-opus-5-5", "medium"),
+            ("approach-planner", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("project-check", "fast"): ("claude-haiku-5-5", "low"),
+            ("project-check", "critical"): ("claude-haiku-5-5", "low"),
+            ("first-read-check", "fast"): ("claude-sonnet-5-5", "medium"),
+            ("first-read-check", "critical"): ("claude-sonnet-5-5", "medium"),
+            ("developer-stand-in", "fast"): ("claude-opus-5-5", "high"),
+            ("developer-stand-in", "standard"): ("claude-opus-5-5", "high"),
         }
         for (role, profile), expected in cases.items():
             self.assertEqual(run_dispatch.route(role, profile)[:2], expected, (role, profile))
@@ -85,19 +85,19 @@ class RouteTests(unittest.TestCase):
     def test_slices_lookup_and_gates(self) -> None:
         route = run_dispatch.route
         self.assertEqual(route("implementation-worker", "deep", slice_kind="visual")[:2],
-                         ("gpt-6.1-terra", "high"))
+                         ("claude-sonnet-5-5", "high"))
         self.assertEqual(route("implementation-worker", "exceptional", slice_kind="exceptional")[:2],
-                         ("gpt-6.2-astra", "high"))
-        self.assertEqual(route("test-review", "standard", lookup="medium")[:2], ("gpt-6-luna", "medium"))
-        self.assertEqual(route("test-review", "standard", lookup="high")[:2], ("gpt-6-luna", "high"))
-        self.assertEqual(route("test-review", "standard", gate="diagnosis")[:2], ("gpt-6.2-sol", "high"))
-        self.assertEqual(route("diagnosis-review", "exceptional")[:2], ("gpt-6.2-astra", "high"))
-        self.assertEqual(route("diagnosis-review", "deep")[:2], ("gpt-6.2-sol", "high"))
+                         ("claude-fable-5-2", "high"))
+        self.assertEqual(route("test-review", "standard", lookup="medium")[:2], ("claude-haiku-5-5", "medium"))
+        self.assertEqual(route("test-review", "standard", lookup="high")[:2], ("claude-haiku-5-5", "high"))
+        self.assertEqual(route("test-review", "standard", gate="diagnosis")[:2], ("claude-opus-5-5", "high"))
+        self.assertEqual(route("diagnosis-review", "exceptional")[:2], ("claude-fable-5-2", "high"))
+        self.assertEqual(route("diagnosis-review", "deep")[:2], ("claude-opus-5-5", "high"))
         for bad in ({"lookup": "medium"}, {"gate": "postflight"}):
             with self.assertRaises(run_manifest.ManifestError):
                 route("implementation-worker", "fast", **bad)
         self.assertEqual(route("code-simplicity-review", "fast", gate="postflight")[:2],
-                         ("gpt-6.2-sol", "low"))
+                         ("claude-opus-5-5", "low"))
         for bad in ({"slice_kind": "visual"}, {"slice_kind": "critical-combined"}):
             with self.assertRaises(run_manifest.ManifestError):
                 route("implementation-worker", "standard", **bad)

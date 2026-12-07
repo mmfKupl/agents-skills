@@ -1161,7 +1161,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                           choices=("preflight", "postflight", "diagnosis"),
                           help="the gate a specialist serves")
     dispatch.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"),
-                          help="bounded factual lookup on Luna (default medium)")
+                          help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
     dispatch.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude"))
     dispatch.add_argument("--model", help="override the routed model; needs --reason")
@@ -1190,7 +1190,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         "chat", help="start a full chat with the application's skills and connections, and record it"
     )
     chat.add_argument("--workspace", required=True, help="the repository folder the chat works in")
-    chat.add_argument("--model", required=True, help="any accepted name, such as opus, Sol, or a full id")
+    chat.add_argument("--model", required=True, help="any accepted name, such as opus, haiku, or a full id")
     chat.add_argument("--effort", required=True, choices=("low", "medium", "high", "xhigh"))
     chat.add_argument("--prompt-file", required=True, help="the first message of the chat")
     chat.add_argument("--vendor", default="auto", choices=("auto", "codex", "claude"),

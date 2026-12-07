@@ -56,33 +56,34 @@ SLUGS = {
     "first-read-check": "first-read",
     "developer-stand-in": "stand-in",
 }
-# The default matrix in GPT names; the other vendor maps through its peer.
+# The default matrix in Claude names; a job on Codex takes the GPT peer.
+HAIKU, SONNET, OPUS, FABLE = manifest.CLAUDE_MODEL_PEERS
 PREFLIGHT = {
-    "fast": ("gpt-6.2-sol", "medium"),
-    "standard": ("gpt-6.2-sol", "medium"),
-    "deep": ("gpt-6.2-sol", "high"),
-    "critical": ("gpt-6.2-sol", "xhigh"),
-    "exceptional": ("gpt-6.2-astra", "high"),
+    "fast": (OPUS, "medium"),
+    "standard": (OPUS, "medium"),
+    "deep": (OPUS, "high"),
+    "critical": (OPUS, "xhigh"),
+    "exceptional": (FABLE, "high"),
 }
 POSTFLIGHT = {
-    "fast": ("gpt-6.2-sol", "low"),
-    "standard": ("gpt-6.2-sol", "medium"),
-    "deep": ("gpt-6.2-sol", "high"),
-    "critical": ("gpt-6.2-sol", "xhigh"),
-    "exceptional": ("gpt-6.2-astra", "high"),
+    "fast": (OPUS, "low"),
+    "standard": (OPUS, "medium"),
+    "deep": (OPUS, "high"),
+    "critical": (OPUS, "xhigh"),
+    "exceptional": (FABLE, "high"),
 }
 WRITER = {
-    "fast": ("gpt-6.1-terra", "medium"),
-    "standard": ("gpt-6.1-terra", "high"),
-    "deep": ("gpt-6.2-sol", "high"),
-    "critical": ("gpt-6.2-sol", "high"),
-    "exceptional": ("gpt-6.2-sol", "high"),
+    "fast": (SONNET, "medium"),
+    "standard": (SONNET, "high"),
+    "deep": (OPUS, "high"),
+    "critical": (OPUS, "high"),
+    "exceptional": (OPUS, "high"),
 }
 SLICES = {
-    "visual": ("gpt-6.1-terra", "high", ("deep", "critical", "exceptional")),
-    "prose": ("gpt-6.1-terra", "high", ("deep", "critical", "exceptional")),
-    "critical-combined": ("gpt-6.2-sol", "xhigh", ("critical",)),
-    "exceptional": ("gpt-6.2-astra", "high", ("exceptional",)),
+    "visual": (SONNET, "high", ("deep", "critical", "exceptional")),
+    "prose": (SONNET, "high", ("deep", "critical", "exceptional")),
+    "critical-combined": (OPUS, "xhigh", ("critical",)),
+    "exceptional": (FABLE, "high", ("exceptional",)),
 }
 BUDGETS = {
     "fast": (155000, 180000, 20, 2),
@@ -96,8 +97,8 @@ GPT_PEER.update({"gpt-6-sol": "claude-opus-5-5", "gpt-6.1-sol": "claude-opus-5-5
 # On Claude, Fable high replaces Opus xhigh: it scores higher at about the same cost per
 # task. Its safeguards refuse much security work, so a routed Fable job that a safety
 # refusal stops reruns on the strongest Opus route.
-CLAUDE_UPGRADES = {("gpt-6.2-sol", "xhigh"): ("claude-fable-5-2", "high")}
-REFUSAL_ROUTE = ("gpt-6.2-sol", "xhigh")
+CLAUDE_UPGRADES = {(OPUS, "xhigh"): (FABLE, "high")}
+REFUSAL_ROUTE = (OPUS, "xhigh")
 # Fable has a usage limit of its own, while Opus still runs: "You've hit your Fable
 # limit · resets Nov 29, 6am (UTC)". A job stopped by it reruns on the same Opus route.
 FABLE_LIMIT = re.compile(r"hit your Fable limit", re.IGNORECASE)
@@ -128,11 +129,11 @@ status and explanation in `report`.
 
 SPECIALISTS = ("repo-practice-review", "best-practice-review", "test-review", "code-simplicity-review")
 DIAGNOSIS = {
-    "fast": ("gpt-6.2-sol", "high"),
-    "standard": ("gpt-6.2-sol", "high"),
-    "deep": ("gpt-6.2-sol", "high"),
-    "critical": ("gpt-6.2-sol", "xhigh"),
-    "exceptional": ("gpt-6.2-astra", "high"),
+    "fast": (OPUS, "high"),
+    "standard": (OPUS, "high"),
+    "deep": (OPUS, "high"),
+    "critical": (OPUS, "xhigh"),
+    "exceptional": (FABLE, "high"),
 }
 
 
@@ -140,7 +141,7 @@ def route(
     role: str, profile: str, *, slice_kind: str | None = None, gate: str = "preflight",
     lookup: str | None = None,
 ) -> tuple[str, str, str]:
-    """Return the GPT-named model, effort, and the rule that chose them.
+    """Return the Claude-named model, effort, and the rule that chose them.
 
     For diagnosis-review, `profile` is the profile of the unresolved cause.
     """
@@ -155,7 +156,7 @@ def route(
             raise manifest.ManifestError(f"--lookup applies only to specialists, not {role}")
         if lookup not in ("low", "medium", "high"):
             raise manifest.ManifestError(f"unsupported lookup effort: {lookup!r}")
-        return "gpt-6-luna", lookup, "bounded factual lookup"
+        return HAIKU, lookup, "bounded factual lookup"
     if role == "draft-review":
         # develop-draft has a matrix of its own and sends this role to the other agent
         # only under cross-agent, always with the model that matrix gives.
@@ -166,17 +167,17 @@ def route(
     if role == "project-check":
         # It only picks one outcome for a trigger, so the profile does not raise its
         # model; a trigger that wants another one passes --model.
-        return "gpt-6-luna", "low", "trigger check"
+        return HAIKU, "low", "trigger check"
     if role == "first-read-check":
         # It reads one report as the developer will, with nothing else to go on. A
         # stronger model guesses what the text leaves out, so the profile does not
         # raise it.
-        return "gpt-6.1-terra", "medium", "first read of a report"
+        return SONNET, "medium", "first read of a report"
     if role == "developer-stand-in":
         # Its answer takes the place of the developer's decision in a brainstorm
         # autopilot, and a wrong one costs the most there, so it does not follow the
         # profile down.
-        return "gpt-6.2-sol", "high", "stand-in for the developer"
+        return OPUS, "high", "stand-in for the developer"
     if slice_kind is not None:
         if slice_kind not in SLICES:
             raise manifest.ManifestError(f"unsupported slice: {slice_kind!r}")
@@ -239,7 +240,7 @@ def ceiling_policy(ceiling: str | None) -> dict[str, Any]:
 
 def claude_upgrade(model: str, effort: str, vendor: str, policy: dict[str, Any]) -> tuple[str, str] | None:
     """Return the Claude route that replaces a matrix route, unless the ceiling is below it."""
-    upgrade = CLAUDE_UPGRADES.get((model, effort)) if vendor == "claude" else None
+    upgrade = CLAUDE_UPGRADES.get((GPT_PEER.get(model, model), effort)) if vendor == "claude" else None
     if upgrade is None or manifest._select_model(upgrade[0], policy)[1] is not None:
         return None
     return upgrade
@@ -363,7 +364,7 @@ def dispatch(
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     if (model or effort) and not (model and effort and reason):
         raise manifest.ManifestError("--model and --effort need each other and a --reason")
-    # A trigger file names a model the short way, such as haiku or Sol.
+    # A trigger file names a model the short way, such as haiku or opus.
     model = manifest._model_id(model)
     if model:
         chosen_model, chosen_effort, rule = model, effort, f"override: {reason}"

@@ -20,6 +20,11 @@ this task, such as a scope file or a ticket section named Technical approach. Pr
 the smallest plan that meets every requirement, and say where a larger one would be
 safer.
 
+When the packet holds a goal and the problem behind it and no requirements, you are
+the challenger of a brainstorm: say where in the system you would change things to
+reach that goal for the whole class of the problem, not only for the reported case,
+and what that costs. Name the place and the reason; a full plan is not needed.
+
 Check mode. You get the requirements and a plan. For each of its points, read the
 code it relies on and say whether it holds today: holds, wrong, missing something, or
 changed since the plan was written. Name what the plan leaves out that the

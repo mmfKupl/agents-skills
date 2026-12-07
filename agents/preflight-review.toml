@@ -119,11 +119,12 @@ Implementation Direction:
 
 Minimal design and budget:
 - the approach in a few lines and the existing code it reuses;
-- size budget: the test scenarios, rough production lines, and rough test lines.
-  Give each scenario the one level that proves it (unit, database, integration,
+- size budget: the behaviors to prove, rough production lines, and rough test lines.
+  Name behaviors, not tests or cases: the writer decides the tests. Give each
+  behavior the one level that proves it (unit, database, integration,
   or e2e); prove each rule once, plus one end-to-end wiring test for the flow
   when the flow is new. A small production change may still need a larger test;
-  size tests by the scenarios, not by a ratio to production lines. Count what each
+  size tests by the behaviors, not by a ratio to production lines. Count what each
   test needs around its assertions, the imports and the data it sets up: tests
   against a database take several times the lines of the rule they prove;
 - validation split: which checks the writer runs and which main runs. The writer

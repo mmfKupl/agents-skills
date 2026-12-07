@@ -92,7 +92,7 @@ PR closeout for whichever stop comes first.
 step, while GitHub checks and the preview are still going, and right after
 `$develop-please`'s Base Branch Sync: run that sync before each final review, not only
 before the handoff, as Final Review says. Its fix round goes to the same
-PR as new commits, and the second review runs on the new head. Do not close out as Ready
+PR as new commits, and the second review, when Final Review calls for one, runs on the new head. Do not close out as Ready
 before the Final Review has run to its end; the timebox does not cut it short.
 
 Treat a `$develop-task` request in UI Bakery, combined by the developer or by the

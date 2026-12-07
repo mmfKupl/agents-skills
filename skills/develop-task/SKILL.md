@@ -72,6 +72,28 @@ question with two lines the developer can read hours later without the chat: wha
 task is, and where the work stopped. One developer came back to a question two days
 old and could not answer it, because they no longer remembered the task.
 
+A question does not stop the work. Take your recommendation, go on with everything
+that does not depend on the answer, and bring the open questions with the result,
+under Needs from you. Stop and wait only when nothing is left to do without the answer,
+or when going on would be costly to undo: a data migration, a change of a public
+contract, anything sent outside. The question is still asked: in one week the developer
+chose something other than the agent's recommendation in 12 of 23 clear answers, so
+deciding for them is wrong half the time, while a stop cost a wait of six minutes to
+three hours.
+
+- Before asking, look for the answer in the ticket, its comments, the ticket's record,
+  and the developer's earlier words in this chat. Seven questions of that week were
+  already answered there, one of them by the developer's own proposal.
+- Each question says what you saw, what you took, and what changes with the other
+  answer, in the developer's language, so that it is understood on the first read: 21
+  of 111 stops cost a second turn for «не понял».
+- Never ask twice. A question without an answer stays in Needs from you with the
+  answer you took.
+- Never ask during the run for leave to do something outside the change: create a
+  follow-up ticket, post a comment, reply to a reviewer, return a ticket. Do none of
+  them. Collect each as a line under `Follow-ups` in the report, with the text ready
+  to post, and the developer does it or says to.
+
 ## Two Plans
 
 A scope that `brainstorm-task` wrote holds a Technical approach: the parts of the
@@ -87,7 +109,10 @@ higher, before preflight start two read-only `approach-planner` jobs in parallel
 the preflight model and effort of the profile (`dispatch` routes them so):
 
 - `Mode: fresh`: the goal, requirements, validation, and the developer's decisions,
-  without the Technical approach. It plans the task anew.
+  without the Technical approach. It plans the task anew. Requirements often carry the
+  scope's mechanism in their wording, so give it first the goal as an outcome and the
+  problem behind it, from the scope's Goal and Why this way, and ask whether another
+  place to change would reach that goal better.
 - `Mode: check`: the same, with the Technical approach. It checks each point against
   the code as it is today.
 
@@ -210,6 +235,26 @@ Smallest diff does not mean smallest coverage. Inspect the feature's established
 tests and artifacts across layers, complete missing supported variants in an existing
 story or fixture matrix when the requested behavior needs them, and reuse adequate
 coverage. A passing suite without the new scenario is not adequate evidence.
+
+Tests are sized by what they prove, never by a share of the production lines: in four
+changes 61% of the test lines were the only proof of a requirement, and a cap would
+have cut them.
+
+- Requirements, the scope, and the size budget name behaviors to prove, not tests. A
+  scope that listed forty cases by name could not be cut later, because "validation
+  names them".
+- A test stays only when breaking the production line it guards turns it red. The
+  writer does this for each test it adds, break, see it fail, restore, and names the
+  line in its report; the Reduction Pass and the reviewers cut a test that stays green.
+  In one change 137 green tests let 3 of 8 trial breaks through.
+- The expected value of a test comes from the requirement, never from what the code
+  returns. Two tests of one change fixed a defect as the expected result: 200 without
+  login, where the requirement meant 403.
+- Set up with an existing harness, fixture, or helper, or say in the report why none
+  fits. Setup was 29% of the test lines, and one change wrote the same HTTP harness
+  three times.
+- A requirement of the kind "unchanged for callers A, B, and C" gets one control for
+  each kind of caller. One control for the owner alone let two P1 regressions through.
 
 ## Reduction Pass
 
@@ -400,7 +445,7 @@ Preflight confirms or upgrades the profile, critical flags, writer, slice types,
 route override with its reason, and replan triggers; `dispatch` derives the exact
 models from them. It
 also gives the minimal design: the approach, the existing code it reuses, and a size
-budget: the test scenarios, each at the one level that proves it, with rough production
+budget: the behaviors to prove, each at the one level that proves it, with rough production
 and test lines, the test lines counted with their imports and data setup. When it flags a
 requirement whose cost is out of proportion to its outcome, ask the developer before
 implementation; never drop it silently. It must not ask to remove a ceiling.
@@ -512,7 +557,7 @@ Relevant repository evidence:
 Evidence for non-obvious behavior:
 Contracts to preserve:
 Implementation hypothesis:
-Size budget: the test scenarios with their one level each, and rough production and test lines.
+Size budget: the behaviors to prove with their one level each, and rough production and test lines.
 Dirty-tree constraints:
 Writer validation:
 Main validation:
@@ -577,7 +622,10 @@ the postflight rounds of the fix round that the Final Review starts. A round cou
 challenges are resolved, when it still requires an in-scope implementation, test, or
 artifact correction, even a different one than before. A round whose only correction is
 `reduction` does not count; neither do gate continuations, transport retries, pending
-specialists, read-only evidence gathering, or declined observations.
+specialists, read-only evidence gathering, or declined observations. Neither does a round
+whose only correction is wording with no change of behavior: documentation, a comment, a
+message text, or the text of a requirement. One run stopped at the limit to ask leave for
+a round «только на эту фразу».
 
 If the third round still requires correction, stop before another writer, fix preflight,
 or publication and report `needs_user_input` with the diff kept, the remaining findings,
@@ -637,28 +685,36 @@ session that knows nothing of this run:
 - Runner mode: `agent-run-manifest chat` with a worktree of its own, as
   [`references/agent-runner.md`](references/agent-runner.md) says. The prompt is the
   skill's command and its target, the PR or the branch with its base, and the ticket:
-  `$review-task <target>` for Codex, `/review-task <target>` for Claude Code. Nothing
-  else: no plan, no contract, no summary of what was done.
+  `$review-task <target>` for Codex, `/review-task <target>` for Claude Code. After it
+  comes only a `Decisions` list, when there is one: each point the developer already
+  decided or accepted as a risk, in this run or in the ticket, one line each with where
+  they said it. The review takes those as settled. One question that waited for the
+  developer was raised by eight reviews in a row. Nothing else goes in: no plan, no
+  contract, no summary of what was done.
 - Subagent mode: a fresh general agent with no conversation history, told to read
   `review-task`'s `SKILL.md` and run it in `standalone` mode on that target.
 - Model: the profile's postflight model and effort, under the run's ceiling.
 - Add its usage to the Agent Usage table as a row of its own.
 
-**Two reviewers under `cross-agent`.** When the request names the `cross-agent` skill,
-each final review is two reviews from different vendors, started in parallel on the
-same target: one chat on Claude and one on Codex, each with the postflight model mapped
-to its peer and a worktree of its own (`<ticket>-final-review-<n>-claude` and
-`-codex`). Each prompt is the plain `review-task` command and target, without
-`cross-agent`, so that each review is wholly one vendor's. Then:
+**Two reviewers.** The first final review is two reviews by two different models,
+started in parallel on the same target, neither given the other's report. In a week of
+runs two independent reviewers of one head shared 3 of 17 findings, while a second
+reviewer that was handed the first report returned only repeats.
 
-- merge their findings and items into one list: a problem both raise is one finding
+- The first runs on the profile's postflight model. The second runs on Fable when that
+  model is Opus, and on Opus when it is Fable, at the same effort; under a ceiling
+  below Opus, on the ceiling model at the next lower effort.
+- When the request names the `cross-agent` skill, the second is Codex instead, with the
+  postflight model mapped to its peer.
+- Each has a worktree of its own, `<ticket>-final-review-<n>-<model>`, and its prompt
+  is the plain `review-task` command and target, without `cross-agent`.
+- Merge their findings and items into one list: a problem both raise is one finding
   that names both, the higher priority of the two; a problem one alone raises stays,
-  with its reviewer named;
-- sort and fix that list as below, in one fix round;
-- the second review is two reviews again, each given the merged first report;
-- when one of them cannot run, go on with the other's report and say which one ran and
-  why the other did not;
-- each review is a row of its own in the Agent Usage table, and the report says per
+  with its reviewer named.
+- Sort and fix that list as below, in one fix round.
+- When one of them cannot run, go on with the other's report and say which one ran and
+  why the other did not.
+- Each review is a row of its own in the Agent Usage table, and the report says per
   finding which reviewer raised it.
 
 **Up to date with the base.** Right before each final review, whoever owns commits and
@@ -689,9 +745,11 @@ priority, and every item of `Simpler code and tests`:
   developer: a defect, a requirement the change does not meet, a test that proves
   nothing, code or a test that can go while the requested behavior stays.
 - Leave it for the developer when it needs their decision: a product choice, a change
-  of a requirement or of the scope, a cut that would change a requirement, a cost out
-  of proportion to the outcome, or a defect that was there before this change and that
-  no stated requirement depends on.
+  of a requirement or of the scope, a cut that would change a requirement, or a cost
+  out of proportion to the outcome.
+- A defect that was there before this change, and that no stated requirement depends
+  on, is not this task's: it is one line under Follow-ups, never a question and never
+  a fix. The developer does not want older problems solved inside a ticket.
 - A finding you can show to be wrong goes to the report with the proof. Do not drop it
   silently.
 
@@ -704,11 +762,24 @@ mechanical, the authorized writer, validation, the Reduction Pass, postflight ap
 then commits and push by whoever owns them. When nothing is to be fixed, there is no
 fix round and no second review.
 
-**The second review.** After the fix round, run the full review once more, the same
-way, on the new head, and give it the first report so that it says for each earlier
-finding whether it is fixed. When the pull request changed between the reviews, such as
-a new one opened against another base, the second review targets the new pull request,
-and its prompt names the old one with the first report. Nothing is fixed after the second review, whatever it
+**The second review.** Whether it runs depends on what the fix round changed. Of 32
+later reviews in one week, 23 found nothing worth having, yet the two worst regressions
+of that week were caught by a later full review, both in callers of code a fix had
+changed.
+
+- The fix round changed production logic: run one full review of the whole change on
+  the new head, on the postflight model. Give it the merged first report, so that it
+  says for each earlier finding whether it is fixed, the patch of the fix round
+  (`git diff <reviewed head>..HEAD`), and this task: list every caller of each function
+  or check the fix round changed, and check each one. Reviews that looked at the fix
+  alone missed all five defects in their reach.
+- The fix round changed only tests, documentation, comments, or wording: no second
+  review. The postflight of the fix round is its check; say so in the report.
+- Never review a head that a review of this run already read.
+
+When the pull request changed between the reviews, such as a new one opened against
+another base, the second review targets the new pull request, and its prompt names the
+old one with the first report. Nothing is fixed after the second review, whatever it
 finds: its findings and items go to the report as they are, each as a question under
 Needs from you or as a line under Accepted risks.
 
@@ -815,7 +886,10 @@ goes to a file, and the chat gets the short report below it.
 <links to the posted video, screenshots, and Storybook stories, or why there are none>
 
 ### Needs from you
-<nothing, or each approval or decision that remains as a numbered question with the options and a recommendation; what the last review left for the developer goes here; then each minor requirement change made without asking, how it was and how it is now, which a word reverts>
+<nothing, or each approval or decision that remains as a numbered question: what was seen, what the run took, and what changes with the other answer; what the last review left for the developer goes here; then each minor requirement change made without asking, how it was and how it is now, which a word reverts>
+
+### Follow-ups
+<each thing outside the change that the run found worth doing and did not do, one line each with the text ready to post: a follow-up ticket, a comment, a reply to a reviewer, a problem that was there before this change; or none>
 
 ### Final review
 - **Verdict:** <the verdict of the last review, in its own words; or why no review ran>
@@ -856,6 +930,9 @@ not read it. So the chat gets only this, in the developer's language, about a sc
 
 ### Needs from you
 <one numbered list: every decision of this report and of the last review, merged, the most important first, each in two or three lines with the options and a recommendation; or nothing>
+
+### Follow-ups
+<one line each, or none; the texts to post are in the file>
 
 ### Final review
 <the last review's verdict in one line; what was fixed after the first review, one short line each; how many findings and simplifications stay, and where they are in the file>

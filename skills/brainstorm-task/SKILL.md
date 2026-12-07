@@ -179,6 +179,27 @@ wording, order, formatting, and section moves. An omitted baseline item is
 removed only when the user removes it or an approved decision makes it
 impossible.
 
+## The goal before the solution
+
+In one week seven of ten scopes gave their Goal as a mechanism, and in four tickets
+the better approach came from the developer after the work was done. So before any
+research into how, in every mode, write down three things:
+
+1. **The goal as an outcome, with no mechanism:** what becomes impossible or possible,
+   and for whom. The sentence names no table, endpoint, header, check, or list. «A
+   table action runs only for the datasource and table that a step uses» is a
+   mechanism; «a visitor of an app cannot read or change data that the app does not
+   show them» is the goal it served.
+2. **The class of the problem:** the cause this ticket is one case of, and where else
+   in the product the same cause shows.
+3. **Sibling tickets:** search the tracker and the ticket records for open and recent
+   tickets with the same cause or in the same code, and list each with what it
+   covers. Eleven tickets of one incident shared one cause and nobody mapped them, and
+   a part of one scope was already another ticket's.
+
+The goal goes into Goal. The class and the siblings go into the report's Why this way,
+and a part that a sibling covers goes into Out of scope with that ticket named.
+
 ## Repository and practice research
 
 1. Read applicable `AGENTS.md` and repository documentation.
@@ -377,11 +398,18 @@ comparison before options.
 
 ### 4. Compare approaches
 
-Start from the closest existing analog in the repository: how the same problem
-is already solved for a neighboring feature (for example the SQL version of an
-HTTP change). Lead with repeating it, and describe the analog in one or two
-plain sentences. Propose a new mechanism only when you can name why the analog
-does not fit.
+Look for at least two approaches that act at different places: where a value comes
+from, such as the server instead of the browser; where it is checked; whether the
+path is needed at all. Compare them on the goal first: which one closes the whole
+class of the problem, and which only the reported case. Size and familiarity come
+after that.
+
+The closest existing analog in the repository, how the same problem is already solved
+for a neighboring feature (for example the SQL version of an HTTP change), is always
+one of the candidates: describe it in one or two plain sentences. It wins when the
+candidates close the goal equally, not because it is familiar. One task took the
+analog's shape, a list of allowed tables, through 48 jobs and six reviews before the
+developer proposed to take the values from the server, which replaced it.
 
 Generate approaches and filter them before showing any; Bounded work needs
 only materially different directions, Architectural a broader
@@ -464,7 +492,9 @@ the developer meets the task, the approach, and the ways you dropped for the
 first time in it.
 
 Between equally plausible interpretations, choose the smaller independently
-useful scope. Best-practice guidance never invents product requirements. Mark
+useful scope. That is about how much the task takes on, not about the approach: among
+approaches, take the one that closes the goal's class of problem, as Compare approaches
+says. Best-practice guidance never invents product requirements. Mark
 every answer the user or repository does not support as an assumption.
 
 Return the result as Report says. The recommendation is a working conclusion,
@@ -507,13 +537,21 @@ put to the developer go to agents that did not write them.
    as what a datasource supports today, and ask the stand-ins to check every
    premise of a question against the code before they answer: a run's packet
    lacked them, and only one stand-in found them by itself.
-5. Weigh the answers against the evidence. A question is settled when the
+5. For Bounded and Architectural work, add a challenger to the first batch: one
+   `approach-planner` job in `Mode: fresh`, on the model of a hard decision. Its
+   packet holds the goal, the class of the problem, the sibling tickets, and the hard
+   constraints, and neither your approach nor your questions. Ask how it would reach
+   the goal. When its approach acts at another place than yours, compare the two on the
+   goal in Why this way, and put the choice into Needs from you when it could change
+   the decision. The pool answers how to build what you chose; only this job asks
+   whether to build that.
+6. Weigh the answers against the evidence. A question is settled when the
    answers agree and rest on sources. Otherwise take your recommendation and
    put the question in Needs from you as "I took X; otherwise Y", with what each
    agent said. A stand-in answer marked as one the developer must see goes
    there too, however clear it is. Nothing waits for the developer: build the
    rest of the scope on the taken answer.
-6. Redo the research a settled answer changes, and ask its new questions the
+7. Redo the research a settled answer changes, and ask its new questions the
    same way. A question the agents name as missed goes into the next batch.
 
 Models, by question, with `--model`, `--effort`, and `--reason`:
@@ -602,6 +640,7 @@ Before you send it, run the First-read check below.
 - **Rollout:** <only when the order of steps or the way back matters: the steps, and what going back does>
 
 ### Why this way
+- **The problem behind it:** <the cause this task is one case of, where else it shows, and the sibling tickets with what each covers; or that it stands alone>
 - **Not <another way, in plain words>.** <what it would be, in one sentence; then what goes wrong with it, as a concrete case>
 
 **Does not solve:** <what stays as it is after the task, and what can break during or after the rollout, each as a concrete case; or none>
@@ -740,7 +779,8 @@ Protection against a hypothetical race, an optimization, and a fix for an
 existing bug next to the task go in Later work or a separate ticket unless the
 user explicitly asks for them now.
 
-- Goal: one outcome sentence.
+- Goal: one outcome sentence with no mechanism in it, as The goal before the
+  solution says.
 - Requirements: user-visible behavior, permissions, compatibility rules,
   boundaries, and other accepted behavior.
 - Validation: the agreed exact scenarios and artifacts, required test levels,

@@ -199,6 +199,11 @@ impossible.
   evidence, and repo-practice result and must say where local practice should
   be followed or challenged.
 
+In autopilot these checks do not run on their own: their focused questions go
+into the first batch of Answering agents, whose pool holds the same roles. A run
+showed that a practice check run before the batch only repeats what the pool
+then says.
+
 For standalone discovery every check is a read-only job of its own, with no
 recursive delegation and no run manifest: a manifest belongs to a
 `$develop-task` run. Use `gpt-6.1-terra` at `high` by default, and `gpt-6.2-sol`
@@ -495,7 +500,10 @@ put to the developer go to agents that did not write them.
    parent and neighbouring tickets, the developer's words in this chat, and
    their past decisions on similar tasks from the ticket records, past scopes,
    and notes that this chat can read. It has no tracker of its own, so put the
-   text in the packet.
+   text in the packet. Add the facts of the code each question rests on, such
+   as what a datasource supports today, and ask the stand-ins to check every
+   premise of a question against the code before they answer: a run's packet
+   lacked them, and only one stand-in found them by itself.
 5. Weigh the answers against the evidence. A question is settled when the
    answers agree and rest on sources. Otherwise take your recommendation and
    put the question in Needs from you as "I took X; otherwise Y", with what each

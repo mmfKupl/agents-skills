@@ -41,7 +41,7 @@ the rollouts for `CODEX_THREAD_ID` or the Claude transcript for
 `CLAUDE_CODE_SESSION_ID`; never delete or move those files. It resolves `D` (an alias for
 the single matrix; `A` is rejected), `M` (the model of the invocation turn), and `E
 <model>`; without them the policy is `adaptive`. For a plain-language limit, pass your
-reading as `--mode main_ceiling` or `--mode explicit_ceiling --maximum-model Luna`; these
+reading as `--mode main_ceiling` or `--mode explicit_ceiling --maximum-model Haiku`; these
 cannot contradict explicit parameters, and never pass an invented or default policy over
 a recognized one. Report the resulting policy before the first job. A missing source,
 ambiguous invocation, unsupported ceiling, or conflict fails before the run exists:
@@ -78,7 +78,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   `diagnosis-review`, `visual-review`, `finding-verifier`, `approach-planner` (Two
   Plans), `first-read-check` (the first reader of a brainstorm report, always on
   one cheap model), or `developer-stand-in` (the developer's stand-in in a brainstorm
-  autopilot, always on Sol high). Composed discovery uses these
+  autopilot, always on Opus high). Composed discovery uses these
   roles too, with no approving preflight.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
   and probes to check a review finding. It therefore runs only with `--no-manifest` and a
@@ -99,7 +99,7 @@ flags (and `--ceiling`) and prints the route without running anything.
 - `--for postflight` or `--for diagnosis`: a specialist that gate requested, and the
   Reduction Pass (`code-simplicity-review --for postflight`). Under `--vendor cross` these go
   to the other vendor.
-- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on Luna; high to
+- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on Haiku; high to
   correlate several sources, low to pick a check or classify a log.
 - `--vendor auto|cross|codex|claude`: the run's vendor choice; pass it to every job. `auto`
   (default) keeps every job on the home vendor, `cross` sends postflight, diagnosis, and
@@ -122,7 +122,7 @@ Implementation Contract. Final postflight gets the complete requirement set. Eve
 gate challenge, specialist interpretation, fix, and postflight cycle is a new dispatch; a
 runner process never resumes a conversation, so "the same gate" means the same role, route,
 and responsibility with the prior reports in the packet. Exceptional raises the reasoning
-tier, not the job size: keep an Astra job bounded. A changed profile or a materially larger
+tier, not the job size: keep an Fable job bounded. A changed profile or a materially larger
 packet needs a new preflight decision.
 
 Without the runner backend, use `dispatch --no-manifest --workspace /absolute/worktree
@@ -146,7 +146,9 @@ outside the Codex sandbox: both engines need network access.
 ## Wait And Interpret
 
 Dispatch runs in the foreground and prints only when the job ends; silence is expected.
-Apply the Silent Long-Poll Discipline. When the host exposes the `functions.exec` wrapper,
+In Claude Code, `references/claude-code.md` says which jobs to start in the background
+and which in the foreground, and the rest of this paragraph does not apply. In Codex,
+apply the Silent Long-Poll Discipline. When the host exposes the `functions.exec` wrapper,
 start the command with this first line:
 
 ```javascript

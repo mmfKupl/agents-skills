@@ -76,19 +76,19 @@ a finding. Source review does not verify runtime behavior.
 
 ## Routing matrix
 
-`develop-task`'s model tiers, delegated directly. `Sol` is `gpt-6.2-sol`,
-`Terra` is `gpt-6.1-terra`, `Astra` is `gpt-6.2-astra`.
+`develop-task`'s model tiers, delegated directly. `Opus` is `claude-opus-5-5`,
+`Sonnet` is `claude-sonnet-5-5`, `Fable` is `claude-fable-5-2`.
 
 | Profile | Evidence | Preflight | Writer | Final review |
 | --- | --- | --- | --- | --- |
-| Fast | Local, clear behavior and established pattern | Main checks plan; no agent gate | Main or Terra medium | Sol low |
-| Standard | Non-trivial but bounded implementation | Sol medium | Terra high | Sol medium |
-| Deep | Cross-layer, novel, ambiguous, or hard to validate | Sol high | Sol high | Sol high |
-| Critical | Combined critical contracts, costly failure, or poor reversibility | Sol xhigh | Sol high; xhigh for the exact combined-risk responsibility | Sol xhigh |
-| Exceptional | Coupled novel reasoning beyond Critical, or an evidenced Sol conceptual failure | Astra high | Sol high; Astra high for the exact exceptional responsibility | Astra high |
+| Fast | Local, clear behavior and established pattern | Main checks plan; no agent gate | Main or Sonnet medium | Opus low |
+| Standard | Non-trivial but bounded implementation | Opus medium | Sonnet high | Opus medium |
+| Deep | Cross-layer, novel, ambiguous, or hard to validate | Opus high | Opus high | Opus high |
+| Critical | Combined critical contracts, costly failure, or poor reversibility | Opus xhigh | Opus high; xhigh for the exact combined-risk responsibility | Opus xhigh |
+| Exceptional | Coupled novel reasoning beyond Critical, or an evidenced Opus conceptual failure | Fable high | Opus high; Fable high for the exact exceptional responsibility | Fable high |
 
 In Deep or higher, a visual (UI on an established component pattern) or prose
-(documentation, user-facing copy) responsibility may use Terra high. Final
+(documentation, user-facing copy) responsibility may use Sonnet high. Final
 review stays on the home vendor, unless the request names the `cross-agent` skill:
 then the final `draft-review` runs on the other agent with this matrix's model, as
 [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says.
@@ -106,8 +106,8 @@ preflight sets ordered, bounded slices with explicit interfaces; writers stay
 sequential and final review covers the combined diff.
 
 Ceilings cap every job: `E <model>` explicitly, `M` at the invocation-turn main
-model; default adaptive. Codex order: Luna < Terra < earlier `gpt-6-sol` and `gpt-6.1-sol` <
-Sol < earlier `gpt-6-astra` < Astra; Claude uses the adapter's. Take the lower of matrix model and ceiling
+model; default adaptive. The order is Haiku < Sonnet < Opus < Fable; on Codex their GPT peers, with the earlier
+`gpt-6-sol` and `gpt-6.1-sol` below Opus's peer and `gpt-6-astra` below Fable's. Take the lower of matrix model and ceiling
 at the same effort; report requested and selected models when capped. Resolve
 an unknown `M` from runtime evidence or ask before delegating. Never guess,
 drop, or ask to raise a ceiling. Spawn fresh agents with explicit model, effort,

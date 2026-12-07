@@ -316,18 +316,18 @@ compatibility alias. Reject the removed `$develop-task A` before delegation. The
 the ceiling from the role, profile, and slice type; pass a different model only as a
 promotion or preflight override, with its reason.
 
-For the main chat, recommend `gpt-6.2-sol` low when coordinating a clear approved
+For the main chat, recommend `claude-opus-5-5` low when coordinating a clear approved
 plan and medium when main must resolve substantive technical choices; keep the
 user's selection. Delegate difficult judgments to the gate tier.
 
-Use Luna (`--lookup`) for bounded exploration and factual lookup, such as locating files,
+Use Haiku (`--lookup`) for bounded exploration and factual lookup, such as locating files,
 tracing an established flow, or extracting facts from documentation. Architecture,
 security, difficult root-cause, and other decision-determining questions use the
 requesting gate's tier or higher for their own risk.
 
 Do not create an agent job solely to run a known deterministic command. After the
 writer stops and mutation ownership is clear, main runs it. If an agent is needed
-only to choose a check or classify a deterministic log, use `gpt-6-luna` low or
+only to choose a check or classify a deterministic log, use `claude-haiku-5-5` low or
 medium unless the interpretation carries the task's risk.
 
 If an approved model or role is unavailable, do not silently downgrade. In `adaptive`,
@@ -340,7 +340,7 @@ writer succeeds only if it reduces usage without more conceptual failures or cyc
 ## Model Ceiling
 
 The default policy is `adaptive`, with no ceiling. When the invocation or the user
-sets one, as `E <model>`, `M`, or a plain-language limit such as "не выше Sol" or "не
+sets one, as `E <model>`, `M`, or a plain-language limit such as "не выше Opus" or "не
 используй сильные модели", read
 [`references/model-ceiling.md`](references/model-ceiling.md) before the first job.
 Never select a model above a ceiling and never ask the user to raise it.
@@ -348,8 +348,8 @@ Never select a model above a ceiling and never ask the user to raise it.
 ## Vendor
 
 The home vendor hosts main: GPT in Codex, Claude in Claude Code. By default every job
-runs on it, with the matrix model mapped to its peer there (Luna and Haiku, Terra and
-Sonnet, Sol and Opus, Astra and Fable) at the same effort; on Claude, a Sol xhigh route
+runs on it, with the matrix model mapped to its peer there (Haiku and Haiku, Sonnet and
+Sonnet, Opus and Opus, Fable and Fable) at the same effort; on Claude, a Opus xhigh route
 runs as Fable high ([`references/routing.md`](references/routing.md), Fable on Claude).
 
 Only the user's words change the vendor, and the choice holds for the whole run:
@@ -423,16 +423,16 @@ and low-validatability changes.
 
 | Profile | Use when | Preflight | Implementation | Postflight |
 | --- | --- | --- | --- | --- |
-| Fast | Clear local behavior, established pattern, low blast radius, narrow validation | `gpt-6.2-sol` medium | Runner worker on `gpt-6.1-terra` medium; direct fallback uses main or a Terra worker | `gpt-6.2-sol` low |
-| Standard | Clear requirements with non-trivial but bounded implementation | `gpt-6.2-sol` medium | Worker on `gpt-6.1-terra` high | `gpt-6.2-sol` medium |
-| Deep | Cross-layer, novel, ambiguous, high-risk, or difficult to validate | `gpt-6.2-sol` high | Worker on `gpt-6.2-sol` high by default; `gpt-6.1-terra` high for a visual or prose slice | `gpt-6.2-sol` high |
-| Critical | Multiple critical risks, costly failure, low reversibility, or failed lower-tier reasoning | `gpt-6.2-sol` xhigh | Bounded known-pattern slice on `gpt-6.2-sol` high; use xhigh for the exact slice with combined critical factors; `gpt-6.1-terra` high for a visual or prose slice | `gpt-6.2-sol` xhigh |
-| Exceptional | Evidenced novel, coupled, difficult-to-validate reasoning beyond the Critical route, or a prior Sol conceptual failure | `gpt-6.2-astra` high | `gpt-6.2-sol` high for ordinary bounded slices; `gpt-6.1-terra` high for a visual or prose slice; Astra high for the exact exceptional slice | `gpt-6.2-astra` high |
+| Fast | Clear local behavior, established pattern, low blast radius, narrow validation | `claude-opus-5-5` medium | Runner worker on `claude-sonnet-5-5` medium; direct fallback uses main or a Sonnet worker | `claude-opus-5-5` low |
+| Standard | Clear requirements with non-trivial but bounded implementation | `claude-opus-5-5` medium | Worker on `claude-sonnet-5-5` high | `claude-opus-5-5` medium |
+| Deep | Cross-layer, novel, ambiguous, high-risk, or difficult to validate | `claude-opus-5-5` high | Worker on `claude-opus-5-5` high by default; `claude-sonnet-5-5` high for a visual or prose slice | `claude-opus-5-5` high |
+| Critical | Multiple critical risks, costly failure, low reversibility, or failed lower-tier reasoning | `claude-opus-5-5` xhigh | Bounded known-pattern slice on `claude-opus-5-5` high; use xhigh for the exact slice with combined critical factors; `claude-sonnet-5-5` high for a visual or prose slice | `claude-opus-5-5` xhigh |
+| Exceptional | Evidenced novel, coupled, difficult-to-validate reasoning beyond the Critical route, or a prior Opus conceptual failure | `claude-fable-5-2` high | `claude-opus-5-5` high for ordinary bounded slices; `claude-sonnet-5-5` high for a visual or prose slice; Fable high for the exact exceptional slice | `claude-fable-5-2` high |
 
 A visual slice is UI work on an established pattern accepted by rendered output. A
 prose slice delivers mainly text for people. Agent instructions and prompts are logic,
-not prose. Terra is a writer and visual-check model; gates, diagnosis, and
-decision-determining questions stay on Sol or Astra unless a ceiling caps them.
+not prose. Sonnet is a writer and visual-check model; gates, diagnosis, and
+decision-determining questions stay on Opus or Fable unless a ceiling caps them.
 
 Fast and Standard work use one implementation job. For a preliminary Deep, Critical,
 or Exceptional task, when the source scope has Delivery slices, and before any

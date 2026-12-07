@@ -1,9 +1,10 @@
 # Claude Code runtime adapter
 
-The skills in this repository were written for Codex. When you run inside
-Claude Code, apply this mapping before anything else, including the entry task
-title. It changes only the mechanics: tools, model names, task titles, and the
-delegation backend. Gates,
+Claude Code is the main agent these skills are written for: models are named by
+their Claude IDs, and the matrices are in Claude names. Some mechanics in the skill
+text still carry Codex's names for tools; this file maps them. Read it before anything
+else, including the entry task title. It changes only the mechanics: tools, task
+titles, and the delegation backend. Gates,
 requirements fidelity, review independence, bounded loops, ownership, and
 lifecycle rules stay exactly as the skill describes them.
 
@@ -28,9 +29,9 @@ lifecycle rules stay exactly as the skill describes them.
   используй runner", "use subagents"). Follow `references/agent-runner.md`,
   including `agent-run-manifest`. It reads this session's transcript through
   `CLAUDE_CODE_SESSION_ID`.
-- In `runner` mode, home-vendor jobs, by default all of them, use the Claude peer model
-  (`agent.model: claude-opus-5-5`) and start `claude -p`; jobs the user sent to
-  Codex keep the GPT model and start `codex`. The Agent tool is not used for roles. Role contracts come
+- In `runner` mode, home-vendor jobs, by default all of them, use the Claude model the
+  skill names (`agent.model: claude-opus-5-5`) and start `claude -p`; jobs the user sent
+  to Codex take its GPT peer and start `codex`. The Agent tool is not used for roles. Role contracts come
   from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`, and the runner lives
   under `${CODEX_HOME:-$HOME/.codex}/tools`, so the machine needs
   `scripts/install-skills.sh` as well as `scripts/install-claude.sh`.
@@ -81,37 +82,39 @@ role.
 
 ## Model map
 
-Home-vendor jobs map each GPT model in the matrix to its Claude peer and keep
-the effort level unchanged (`low`, `medium`, `high`, `xhigh`, `max`):
+The skills name Claude models. A job that runs on Codex, under `cross-agent` or a
+vendor the user named, takes the GPT peer of its model at the same effort (`low`,
+`medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
 
-| GPT name in the skill | Claude Agent `model` | Runner `agent.model` |
-| --- | --- | --- |
-| `gpt-6-luna`, Luna | `haiku` | `claude-haiku-5-5` |
-| `gpt-6.1-terra`, Terra | `sonnet` | `claude-sonnet-5-5` |
-| `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-sol`, Sol | `opus` | `claude-opus-5-5` |
-| `gpt-6.2-astra`, `gpt-6-astra`, Astra | `fable` | `claude-fable-5-2` |
+| Name in the skill | Claude Agent `model` | Runner `agent.model` | GPT peer on Codex |
+| --- | --- | --- | --- |
+| `claude-haiku-5-5`, Haiku | `haiku` | `claude-haiku-5-5` | `gpt-6-luna` |
+| `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gpt-6.1-terra` |
+| `claude-opus-5-5`, Opus | `opus` | `claude-opus-5-5` | `gpt-6.2-sol` |
+| `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gpt-6.2-astra` |
 
-One exception: a `gpt-6.2-sol` xhigh route runs on Claude as `fable` high when the ceiling
+The GPT names Luna, Terra, Sol, and Astra still work wherever a model is named, in a
+ceiling or in `--model`, and mean their peers.
+
+One exception: an Opus xhigh route runs on Claude as `fable` high when the ceiling
 allows it, and a Fable job that a refusal or Fable's own usage limit stops reruns on
 `opus` xhigh. See `references/routing.md`,
 Fable on Claude.
 
-Jobs on Codex keep the GPT model and run through the runner. In `subagents` mode,
-get every home-vendor route from `agent-run-manifest route --role <role> --profile
-<profile> [--ceiling <model>]` and pass its Claude model as the matching Agent alias.
+In `subagents` mode, get every home-vendor route from `agent-run-manifest route --role
+<role> --profile <profile> [--ceiling <model>]` and pass its Claude model as the
+matching Agent alias.
 
-Model ceilings use one ladder for both vendors: `haiku` = Luna < `sonnet` =
-Terra < `gpt-6-sol` < `gpt-6.1-sol` < `opus` = GPT-6.2 Sol < `gpt-6-astra` <
-`fable` = GPT-6.2 Astra. Accept both
-names in a ceiling (`E Sol` = `E opus`, `E Terra` = `E sonnet`, `E Luna` =
-`E haiku`, `E Astra` = `E fable`). For `M`, the ceiling is the main session's
-model at invocation time. A capped job keeps its vendor: under `E Terra`, a
-GPT postflight runs on `gpt-6.1-terra`. In `subagents` mode nothing enforces the
+Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `fable`,
+with the earlier GPT generations `gpt-6-sol` and `gpt-6.1-sol` below Opus and
+`gpt-6-astra` below Fable. For `M`, the ceiling is the main session's
+model at invocation time. A capped job keeps its vendor: under `E Sonnet`, a
+Codex postflight runs on `gpt-6.1-terra`. In `subagents` mode nothing enforces the
 ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
 --no-manifest` for every job off the home vendor.
 
-When reporting the resolved policy, name the Claude model and, the first
-time, the GPT name it maps from (for example `opus high (Sol high)`).
+When reporting the resolved policy, name the Claude model and effort (for example
+`opus high`), and the GPT model as well only for a job that ran on Codex.
 
 ## Task titles
 

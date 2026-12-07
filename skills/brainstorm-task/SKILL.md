@@ -227,7 +227,7 @@ then says.
 
 For standalone discovery every check is a read-only job of its own, with no
 recursive delegation and no run manifest: a manifest belongs to a
-`$develop-task` run. Use `gpt-6.1-terra` at `high` by default, and `gpt-6.2-sol`
+`$develop-task` run. Use `claude-sonnet-5-5` at `high` by default, and `claude-opus-5-5`
 at `high` for a novel, cross-layer, high-risk, or difficult-to-validate
 question. With the runner backend, which is the default, the whole command is:
 
@@ -235,7 +235,7 @@ question. With the runner backend, which is the default, the whole command is:
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   --no-manifest --workspace /absolute/repository \
   --role repo-practice-review --profile standard \
-  --model gpt-6.1-terra --effort high --reason "brainstorm discovery" \
+  --model claude-sonnet-5-5 --effort high --reason "brainstorm discovery" \
   --prompt-file /absolute/packet.md
 ```
 
@@ -244,9 +244,8 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
 - `--model`, `--effort`, and `--reason` go together. Without them the job takes
   the model of a `$develop-task` gate for that profile, which is stronger than
   discovery needs.
-- Name the model the GPT way in either agent: `dispatch` starts its peer on the
-  agent this chat runs on, so in Claude Code `gpt-6.1-terra` runs as
-  `claude-sonnet-5-5` and `gpt-6.2-sol` as `claude-opus-5-5`.
+- Name the model by its Claude ID. When a job runs on Codex, `dispatch` starts the GPT
+  peer of that model by itself.
 - The same command starts `best-practice-review`, `test-review`, and the
   `code-simplicity-review` cost check. `first-read-check` has a model of its
   own: `--role first-read-check --profile fast`, with no `--model`.
@@ -558,13 +557,12 @@ Models, by question, with `--model`, `--effort`, and `--reason`:
 
 | Question | Model |
 | --- | --- |
-| a fact the pool must look up | `gpt-6-luna` medium, through `--lookup medium` |
-| a decision | `gpt-6.1-terra` high |
-| a decision that is novel, cross-layer, high-risk, or hard to validate | `gpt-6.2-sol` high |
-| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus in Claude Code), one with `--model gpt-6.1-terra --effort high` (Sonnet) |
+| a fact the pool must look up | `claude-haiku-5-5` medium, through `--lookup medium` |
+| a decision | `claude-sonnet-5-5` high |
+| a decision that is novel, cross-layer, high-risk, or hard to validate | `claude-opus-5-5` high |
+| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus in Claude Code), one with `--model claude-sonnet-5-5 --effort high` (Sonnet) |
 
-Every answering job runs on this agent's own vendor: dispatch maps the GPT names
-above to their Claude peers in Claude Code, so name no `--vendor`. Only when the user
+Every answering job runs on this agent's own vendor, so name no `--vendor`. Only when the user
 writes `$cross-agent` (`/cross-agent` in Claude Code) do the pool and one stand-in, on
 its route, run on the other agent, with `--vendor`; the other stand-in stays here on its
 route. The developer asked for two stand-ins always on 2026-12-06: one model answering

@@ -61,13 +61,13 @@ These defaults apply only to standalone review. Give every specialist an
 explicit callable model ID and effort, and `fork_turns: "none"` or a positive
 bounded history with a self-contained packet.
 
-- `standard`: `gpt-6.1-terra` high; `deep`: `gpt-6.2-sol` high; `audit`:
-  `gpt-6.2-sol` xhigh by default.
-- `gpt-6.2-sol` max only when several critical risks combine, failure is
-  especially costly or hard to validate, or a lower Sol tier made a conceptual
+- `standard`: `claude-sonnet-5-5` high; `deep`: `claude-opus-5-5` high; `audit`:
+  `claude-opus-5-5` xhigh by default.
+- `claude-opus-5-5` max only when several critical risks combine, failure is
+  especially costly or hard to validate, or a lower Opus tier made a conceptual
   mistake.
 - Runtime, preview, and visual probes (rendered UI, screenshots, Playwright)
-  use `gpt-6.1-terra` high at any depth; the depth's model judges defects.
+  use `claude-sonnet-5-5` high at any depth; the depth's model judges defects.
 - Finding verifiers (the `finding-verifier` role) and the visual-evidence
   inspector (the `visual-review` role) judge defects, so they use the depth's
   model and effort.

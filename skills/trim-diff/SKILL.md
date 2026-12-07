@@ -32,7 +32,7 @@ skill for work outside that workflow.
 3. Dispatch a fresh read-only `code-simplicity-review` agent with no
    conversation history. Give it only the requirements, the base revision, the
    full diff, and the paths of related existing tests. Do not give it the
-   reasoning behind the implementation. Use a capable model (Terra/`sonnet` or
+   reasoning behind the implementation. Use a capable model (Sonnet/`sonnet` or
    higher). When the request names the `cross-agent` skill, run it on the other agent,
    as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. If the role is
    unavailable, run its checklist yourself and say so.

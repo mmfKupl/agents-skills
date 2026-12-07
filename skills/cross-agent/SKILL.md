@@ -12,7 +12,7 @@ without naming it every time.
 The other agent is Codex for a chat in Claude Code and Claude for a chat in Codex.
 Models pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
-Luna and Haiku, Terra and Sonnet, Sol and Opus, Astra and Fable, at the same effort.
+Haiku and Haiku, Sonnet and Sonnet, Opus and Opus, Fable and Fable, at the same effort.
 
 The command permits read-only jobs on the other agent for this request. It permits no
 writer there: the code is written by this chat or its own workers.
@@ -72,7 +72,7 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
 Before the first job, check that the other agent answers a real request, from any
 folder:
 
-- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m gpt-6-luna -c
+- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m claude-haiku-5-5 -c
   model_reasoning_effort=low "Reply with the word ok." < /dev/null`
 - Claude: `claude -p --model claude-haiku-5-5 "Reply with the word ok." < /dev/null`
 

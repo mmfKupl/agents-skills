@@ -34,8 +34,17 @@ lifecycle rules stay exactly as the skill describes them.
   from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`, and the runner lives
   under `${CODEX_HOME:-$HOME/.codex}/tools`, so the machine needs
   `scripts/install-skills.sh` as well as `scripts/install-claude.sh`.
-- Start each runner call with Bash `run_in_background: true` and wait for its
-  completion notification instead of polling. The runner needs network access
+- Start a runner call with Bash `run_in_background: true` and wait for its completion
+  notification instead of polling, when it is a writer (`implementation-worker`), an
+  `approach-planner`, a `preflight-review`, a review chat, or any job you expect to
+  take more than two minutes. The developer can talk to the chat meanwhile.
+- Start the short roles in the foreground, with `timeout: 600000` and no redirect of
+  the output: `postflight-review`, `code-simplicity-review`, a `--lookup` job,
+  `first-read-check`, and `project-check`. They take a minute or two, and the report
+  comes back in the same call. A background job costs two more calls, the "waiting"
+  one and the reading of its result file, and each carries the whole conversation: in
+  one week that was 402 calls. A foreground command that outlives its timeout moves to
+  the background by itself and is not lost. The runner needs network access
   and starts `claude` and `codex`; if the Bash sandbox blocks it, ask the user
   before rerunning it outside the sandbox.
 - Runner jobs have no MCP tools, no web tools, and no network. Put ticket text,
@@ -138,7 +147,9 @@ thirteen commands this way.
   `mvn -Dtest=GitHttpServiceTest,FooTest test`. Put each into a script file and run it.
 - Runs: plain git commands, one or several in a row, from the worktree.
 
-So run git as commands of its own, with no `cd` and no variables in the same call,
+Chats still lost 54 commands to this rule in one week after it was written down, so
+check every Bash command for the word git before sending it. Run git as commands of its
+own, with no `cd` and no variables in the same call,
 and write a packet, a prompt, or any other file with the Write tool, never with a
 here-document in Bash. Do not retry a refused command as it is: split it.
 

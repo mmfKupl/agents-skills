@@ -59,7 +59,10 @@ If no tool name appears, run one keyword search for
 `set_session_title rename_thread`; any tool that renames the current chat counts.
 
 If the user renamed the chat and declines a new title, keep theirs and stop renaming
-in this run. If a tool fails or none exists, carry on and try once more at the next
-status change. A failed rename never changes the status of the work. Do not poll,
+in this run. If no tool exists, carry on. If a rename is refused or fails, do not try
+again in this chat: what refused it, such as a permission mode that needs an approval
+nobody can give, does not change between two status changes, and each try is a call
+that carries the whole conversation. Chats on one machine made 50 failed renames in a
+week this way. A failed rename never changes the status of the work. Do not poll,
 sleep, or ask the user for help just to set a title, and do not mention a failed or
 missing rename in messages or reports.

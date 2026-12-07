@@ -243,9 +243,12 @@ model and effort, status, attempts, uncached, cached, cache-write, and output to
 that say when they are partial, and a main row from this session. Put it in handoffs and the
 final report as printed, with the fix/review cycle count.
 
-Before any final response, reconcile with `agent-run-manifest reconcile`. Once the terminal
-state is clear and no job is `pending` or `running`, close the run with
+Once the terminal state is clear and no job is `pending` or `running`, close the run with
 `agent-run-manifest finish /absolute/run.yaml completed` (or `blocked`, `needs_user_input`,
-`stopped`). Use `completed` only after postflight approval and the required lifecycle
+`stopped`). It reconciles the manifest and prints the Agent Usage table, so call neither
+`reconcile` nor `usage` before it: `dispatch`, `usage`, and `finish` each reconcile by
+themselves, and `dispatch` prints the route, so `route` is only for a job you do not
+start. Every extra runner call carries the whole conversation; in one week 141 calls were
+such bookkeeping. Use `completed` only after postflight approval and the required lifecycle
 actions. To continue a terminal run after a user reply, call `agent-run-manifest resume`
 first. The helper does not decide whether a failed job was resolved; main and the gates do.

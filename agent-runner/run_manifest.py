@@ -1292,7 +1292,10 @@ def main(argv: list[str] | None = None) -> int:
             return code
         elif args.command == "finish":
             path = finish_manifest(args.run_manifest, args.status)
-            output = str(path.resolve())
+            import run_dispatch
+
+            # The closing table comes with the call that closes the run: one call, not three.
+            output = f"{path.resolve()}\n\n{run_dispatch.usage_table(str(path))}"
         else:
             path = resume_manifest(args.run_manifest)
             output = str(path.resolve())

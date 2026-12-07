@@ -208,6 +208,19 @@ agent-projects stand take bakery workbench back datasource \
   once 60% of all the memory is free, and swap takes the rest. So it still waits while
   something else, such as a full Maven run, holds gigabytes. What each service takes is measured on the running stands and
   shown by `stand list` under `service_gb`.
+- Run `stand take` again only when it ends with "still not enough after N minutes".
+  Any other failure, such as "the stand's script failed to start", is not a wait: read
+  the output, fix the cause, and only then take the stand again. Never put `stand take`
+  into a loop that repeats on every failure, such as `until ... stand take ...; do sleep
+  60; done`: on 2026-12-07 such a loop took a stand that could not start again every
+  minute for seven hours, and every other chat waited behind it. A script that takes a
+  stand in the background ends at the first failure and writes it where the chat reads
+  it, and the chat looks at that script's result within its `--minutes`.
+- Since uibakery/uibakery#7753 the backend of a stand does not start without
+  `UI_BAKERY_LICENSE_KEY`, which `npm run secrets:init` writes into `.env.local`. The
+  stand script shares the `.env.local` of the main checkout with every worktree. When a
+  stand's backend fails on that key, say so under Needs from you with that command for
+  the main checkout, instead of working around it per chat.
 - When the whole set does not fit, run the checks in parts instead of waiting: start
   what the first check needs, such as `bakery back datasource` for the app, run it,
   then `agent-projects stand drop bakery` and `agent-projects stand take workbench` for

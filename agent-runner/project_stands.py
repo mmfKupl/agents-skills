@@ -368,8 +368,17 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
         time.sleep(POLL_SECONDS)
     done = _script(root, "up", *entry["services"])
     if done.returncode != 0:
-        raise ProjectsError(f"the stand's script failed to start {', '.join(services)} (exit {done.returncode}); "
-                            "the stand stays recorded: `agent-projects stand done` removes it")
+        # A stand that did not start must not stay on record as running: a chat's loop
+        # took such a stand again every minute for seven hours, the record said its
+        # 26 GB were taken, and every other chat waited for memory that was free.
+        _remove(name, keep=True)
+        with projects._locked(path):
+            _save(path, [{**stand, "state": "stopped", "stopped": _stamp(_now())} if stand["name"] == name else stand
+                         for stand in _load(path)])
+        raise ProjectsError(f"the stand's script failed to start {', '.join(services)} (exit {done.returncode}). This is "
+                            "not a wait for memory: do not run the same command again before the cause in the output "
+                            "above is fixed. The stand's containers are stopped with their logs kept, and its memory "
+                            "is free for other chats; `agent-projects stand done` removes it")
     url = _script(root, "url", capture=True).stdout.strip() if "bakery" in services else ""
     return {"stand": name, "services": entry["services"], "until": entry["until"], **({"url": url} if url else {}),
             "next": "run `agent-projects stand done` right after the last check that needs the stand"}
@@ -440,6 +449,8 @@ def sweep(now: datetime | None = None) -> list[str]:
         return []
     now = now or _now()
     done: list[str] = []
+    # A stand on record with no container running takes no memory, so nobody waits for it.
+    up = _running()
     with projects._locked(path):
         stands = _load(path)
         kept = []
@@ -454,6 +465,9 @@ def sweep(now: datetime | None = None) -> list[str]:
                 _remove(stand["name"], keep=True)
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
                 done.append(f"stopped the stand {stand['name']}: the chat that took it has ended")
+            elif not stopped and now - _time(stand["started"]) >= GROWING and stand["name"] not in up:
+                stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
+                done.append(f"marked the stand {stand['name']} stopped: it has no running containers")
             kept.append(stand)
         if kept != stands:
             _save(path, kept)

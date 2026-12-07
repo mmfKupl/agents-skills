@@ -172,7 +172,8 @@ class StandTests(unittest.TestCase):
         lines = {"ps": ["uibakery-one-bakery-1\tuibakery-one\tbakery", "uibakery-one-back-1\tuibakery-one\tback"],
                  "stats": ["uibakery-one-bakery-1\t2.5GiB / 15.24GiB", "uibakery-one-back-1\t900MiB / 15.24GiB"]}
         later = project_stands._now() + project_stands.GROWING + timedelta(minutes=1)
-        with patch.object(project_stands, "_docker_lines", side_effect=lambda *words: lines[words[0]]):
+        with patch.object(project_stands, "_docker_lines", side_effect=lambda *words: lines[words[0]]), \
+                patch.object(project_stands, "_running", return_value={"uibakery-one": str(root)}):
             project_stands.sweep(later)
         self.assertEqual(project_stands._service_gb("bakery"), 2.8)          # 2.5 and a tenth
         self.assertEqual(project_stands._service_gb("back"), 1.0)
@@ -207,6 +208,40 @@ class StandTests(unittest.TestCase):
         self.assertEqual([(item["name"], item["state"]) for item in self.stands()], [("uibakery-left", "stopped")])
         later = project_stands._now() + project_stands.STOPPED_KEPT + timedelta(minutes=1)
         self.assertEqual(project_stands.sweep(later), ["removed the stand uibakery-left: stopped for a day"])
+
+    def test_a_stand_that_failed_to_start_holds_no_memory_on_record(self) -> None:
+        broken, other = self.worktree("broken"), self.worktree("other")
+        script = broken / project_stands.SCRIPT
+        script.write_text(FAKE_SCRIPT + '[ "$1" = up ] && exit 1\nexit 0\n')
+
+        for _ in range(2):    # a chat's loop that takes the stand again after each failure
+            with self.assertRaises(ProjectsError) as raised:
+                project_stands.stand_take(["bakery", "automation"], "UIB-1: e2e", 60, None, 0, str(broken))
+        self.assertIn("not a wait for memory", str(raised.exception))
+        self.assertEqual([(item["name"], item["state"]) for item in self.stands()], [("uibakery-broken", "stopped")])
+        self.assertIn(("stop", "c1"), self.docker_calls)
+
+        # Another chat's large stand counts as alone on the machine and starts.
+        self.free = 12.0
+        with patch.object(project_stands, "_total_gb", return_value=16.0):
+            project_stands.stand_take(["bakery", "workbench", "back", "automation"], "UIB-2: e2e", 60, None, 0, str(other))
+        self.assertIn("uibakery-other", [item["name"] for item in self.stands() if item["state"] == "running"])
+
+    def test_sweep_marks_a_grown_stand_with_no_containers_stopped(self) -> None:
+        young, old = self.worktree("young"), self.worktree("old")
+        for root in (young, old):
+            project_stands.stand_take(["back"], "check", 30, None, 0, str(root))
+        stands = self.stands()
+        stands[1]["started"] = project_stands._stamp(project_stands._now() - timedelta(minutes=30))
+        project_stands._save(self.home / project_stands.STANDS_FILE, stands)
+
+        self.assertEqual(project_stands.sweep(), ["marked the stand uibakery-old stopped: it has no running containers"])
+        self.assertEqual([(item["name"], item["state"]) for item in self.stands()],
+                         [("uibakery-young", "running"), ("uibakery-old", "stopped")])
+        with patch.object(project_stands, "_running", return_value={"uibakery-old": str(old)}):
+            stands[1]["state"] = "running"
+            project_stands._save(self.home / project_stands.STANDS_FILE, stands)
+            self.assertEqual(project_stands.sweep(), [])
 
     def test_only_the_program_of_a_process_makes_it_a_chat(self) -> None:
         home = b"/home/codex-ivan"

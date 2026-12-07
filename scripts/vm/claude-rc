@@ -6,7 +6,7 @@ set -euo pipefail
 
 session="claude-rc"
 repo_dir="${UIBAKERY_REPO_DIR:-$HOME/uibakery}"
-cmd="env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 $HOME/.local/bin/claude remote-control --name uibakery-vm --spawn worktree --permission-mode bypassPermissions"
+cmd="env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 $HOME/.local/bin/claude remote-control --name uibakery-vm --spawn worktree --permission-mode bypassPermissions"
 
 if ! tmux has-session -t "$session" 2>/dev/null; then
   tmux new-session -d -s "$session" -c "$repo_dir" "while true; do $cmd; echo \"remote-control exited, restarting in 10s\"; sleep 10; done"

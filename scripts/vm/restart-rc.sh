@@ -6,7 +6,7 @@
 # systemctl --user daemon-reload && systemctl --user restart agent-projects-watch.
 # The restart stops every command the chats run; the message tells them to start again.
 set -u
-VAR=CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1
+VAR="CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000"
 CLAUDE=$HOME/.local/bin/claude
 log=$HOME/tmp/restart-rc-$(date -u +%Y%m%d-%H%M).log
 mkdir -p "$HOME/tmp"

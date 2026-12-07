@@ -230,7 +230,10 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   `code-simplicity-review` cost check. `first-read-check` has a model of its
   own: `--role first-read-check --profile fast`, with no `--model`.
 - A job reads only its workspace. Add `--read-dir <folder>` for every file the
-  packet names that lies outside it.
+  packet names that lies outside it. When the scope or a baseline is in
+  `.agent-reports/` of the repository's main folder, as The scope file says for a
+  chat in a worktree, every job whose packet names it gets `--read-dir` with that
+  folder: in one run four jobs could not read the scope without it.
 
 [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
 says how to wait for a job and read its result. With the `subagents` backend,

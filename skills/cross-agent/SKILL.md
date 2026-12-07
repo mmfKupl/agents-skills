@@ -69,9 +69,17 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   a skill is its command and target alone, `$diff-review <target>` for Codex and
   `/diff-review <target>` for Claude Code; a question says that it changes no file.
 
-Before the first job, check that the other agent's command line answers
-(`codex --version` or `claude --version`). When it is missing or not logged in, stop
-and ask; never move a job back here silently. A usage limit is the one exception: run
+Before the first job, check that the other agent answers a real request, from any
+folder:
+
+- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m gpt-6-luna -c
+  model_reasoning_effort=low "Reply with the word ok." < /dev/null`
+- Claude: `claude -p --model claude-haiku-5-5 "Reply with the word ok." < /dev/null`
+
+`--version` and `codex login status` are not enough: a run saw `codex login status`
+say "Logged in" while every job failed with "refresh token was already used". When the
+check fails on the token or the login, stop and ask the developer to sign in again
+(`codex login` or `/login` in Claude); never move a job back here silently. A usage limit is the one exception: run
 that job here, as `develop-task`'s Vendor section says, and say so.
 
 ## Starting it

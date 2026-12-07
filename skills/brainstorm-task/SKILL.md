@@ -515,7 +515,13 @@ put to the developer go to agents that did not write them.
    Write each from the interview template, numbered, with the evidence you
    have, and mark it `technical` or `product`. A question about how to build it
    is technical; a question about what users, callers, or the team get is
-   product.
+   product. When a question rests on a service outside the repository, such as
+   what a provider's API accepts or limits, read that service's documentation
+   yourself before the batch goes out and put the facts in the packet, each
+   with its page: the answering jobs have no network. Ask them to mark as
+   unverified any answer about such a service that the packet does not cover.
+   In one run four jobs answered about Cloudflare Turnstile from memory, and the
+   checked facts came only later.
 3. Technical questions go to the pool, each a read-only job with the same
    batch and packet. For Spike and Architectural work the pool is
    `repo-practice-review`, `best-practice-review`, `code-simplicity-review`, and

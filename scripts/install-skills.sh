@@ -112,4 +112,10 @@ install_global_rules
 rm -f "${codex_home}/agents/openspec-steward.toml"
 install_tree "${repo_root}/skills" "${codex_home}/skills" "skills"
 install_tree "${repo_root}/agents" "${codex_home}/agents" "agents"
-install_agent_runner
+# AGENT_RUNNER_SKIP=1 keeps the installed runner: scripts/update-machine.sh sets it when
+# agent-runner did not change, so that runs going on keep their venv.
+if [[ "${AGENT_RUNNER_SKIP:-}" == 1 ]]; then
+  echo "Kept the installed agent-runner (AGENT_RUNNER_SKIP=1)"
+else
+  install_agent_runner
+fi

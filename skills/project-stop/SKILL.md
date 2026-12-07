@@ -30,7 +30,11 @@ Run `agent-projects project stop <project>`. In one call it:
 - turns off every trigger of the project and remembers which were on;
 - drops the events that wait, are held, or wait for their check;
 - ends each run and check that goes, with every process it started, and releases the
-  ticket the run held.
+  ticket the run held;
+- stops the project's chat after 90 seconds, when Claude Code keeps it as a background
+  chat: the answer's `chat` line says so. Its conversation stays, and `start` wakes it.
+  Claude Code's own service brought such a chat back online at every restart, so a
+  stopped project kept a live chat in the sidebar.
 
 The machine's other projects and the watching service keep going. A dev stand that an
 ended run took is stopped by the watching service within a minute, as for any chat
@@ -48,7 +52,7 @@ back.
 In the developer's language, two lines:
 
 1. What was stopped: the triggers turned off, the runs ended as ticket and step, and
-   how many waiting events were dropped; or that nothing was on. Then how to start it
+   how many waiting events were dropped, and that the project chat stops in a minute and a half when the answer has a `chat` line; or that nothing was on. Then how to start it
    again: `/project-stop <project> start`. For example: "**billing** остановлен:
    триггеры `my review`, `my progress` выключены, остановлены запуски UIB-6788 review и
    UIB-6806 develop, снято из очереди 2. Включить снова: `/project-stop billing start`."

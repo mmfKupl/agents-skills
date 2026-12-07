@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1372,9 +1373,12 @@ def _wake_chats(root: Path, state: dict[str, Any]) -> list[str]:
     recently = _stamp(datetime.now(timezone.utc) - timedelta(hours=RESEND_HOURS))
     for name in projects._project_names(root) if stopped else []:
         try:
-            chat = projects._load_project(root, name)[1].get("chat") or {}
+            document = projects._load_project(root, name)[1]
         except ProjectsError:
             continue
+        if document.get("stopped"):
+            continue  # `project stop` stopped its chat on purpose
+        chat = document.get("chat") or {}
         row = stopped.get(str(chat.get("id")))
         if row is None or chat.get("host") != "claude" or state["woken"].get(name, "") > recently:
             continue
@@ -1390,6 +1394,34 @@ def _wake_chats(root: Path, state: dict[str, Any]) -> list[str]:
         lines.append(f"problem: the chat of project {name} was stopped and did not wake: {said}" if said
                      else f"project {name}: its chat had been stopped and was woken")
     return lines
+
+
+# The chat that asked to stop its own project still has to write its answer.
+RETIRE_SECONDS = 90
+
+
+def _retire_chat(chat: dict[str, Any], forget: bool) -> str | None:
+    """Stop a project's chat that Claude Code keeps as a background chat, and with
+    `forget` take it off its list. Claude Code's own service keeps such a chat alive and
+    connects it again whenever it restarts, for an update for one, so a chat the developer
+    had archived came back in the sidebar after its project was removed."""
+    if chat.get("host") != "claude" or not chat.get("id"):
+        return None
+    row = next((row for row in _agents() or [] if str(row.get("sessionId")) == str(chat["id"])), None)
+    if row is None or row.get("kind", "background") != "background":
+        return None
+    try:
+        binary = run_chat._binary("claude")
+    except manifest.ManifestError:
+        return None
+    short = str(row.get("id") or chat["id"])
+    script = "; ".join(shlex.join([binary, step, short]) for step in (("stop", "rm") if forget else ("stop",)))
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if RETIRE_SECONDS:
+        subprocess.Popen(["sh", "-c", f"sleep {RETIRE_SECONDS}; {script}"], start_new_session=True, **quiet)
+    else:
+        subprocess.run(["sh", "-c", script], timeout=120, **quiet)
+    return f"{row.get('name') or short} stops in {RETIRE_SECONDS} seconds" + (" and leaves the list of chats" if forget else "")
 
 
 def _takeover(root: Path, project_name: str, project: dict[str, Any]) -> None:
@@ -2799,9 +2831,9 @@ def this_project() -> str:
     raise projects.ProjectsError("this chat manages no project; name one of: " + ", ".join(names or ["none"]))
 
 
-def project_stop(name: str) -> dict[str, Any]:
-    """Turn off every trigger of a project, drop what waits, and stop what runs.
-    `project start` turns the triggers back on."""
+def project_stop(name: str, forget: bool = False) -> dict[str, Any]:
+    """Turn off every trigger of a project, drop what waits, and stop what runs, its
+    chat included. `project start` turns the triggers back on, and the chat wakes."""
     root = projects._require_home()
     path, _ = projects._load_project(root, name)
     with projects._locked(path):
@@ -2825,6 +2857,7 @@ def project_stop(name: str) -> dict[str, Any]:
             (runs if started or ran else dropped).append(f"{event['ticket']}: {event.get('run') or event['trigger']}, "
                                                          f"event {event['id']}")
     return {"project": name, "triggers_off": was, "runs_stopped": runs, "events_dropped": dropped,
+            "chat": _retire_chat(document.get("chat") or {}, forget),
             "start_again": f"agent-projects project start {name}" if was else None}
 
 
@@ -2849,7 +2882,7 @@ def project_remove(name: str) -> dict[str, Any]:
     that no other project shares. The tracker and the repository's branches stay."""
     root = projects._require_home()
     projects._load_project(root, name)
-    stopped = project_stop(name)
+    stopped = project_stop(name, forget=True)
     removed, kept = 0, []
     with _state() as state:
         for event in state["events"]:
@@ -2897,7 +2930,7 @@ def project_remove(name: str) -> dict[str, Any]:
     shutil.rmtree(folder)
     return {"project": name, "removed": str(folder), "runs_stopped": stopped["runs_stopped"],
             "events_dropped": stopped["events_dropped"], "triggers_off": stopped["triggers_off"],
-            "worktrees_removed": removed, "worktrees_kept": kept, "tickets_removed": tickets_removed,
+            "chat": stopped["chat"], "worktrees_removed": removed, "worktrees_kept": kept, "tickets_removed": tickets_removed,
             "tickets_kept": tickets_kept}
 
 

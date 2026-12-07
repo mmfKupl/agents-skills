@@ -39,21 +39,25 @@ asking, such as "без вопросов", ask nothing.
 Run `agent-projects project remove <project>`. It stops the project as
 `$project-stop` does, removes the worktrees of its runs, drops its events and what the
 watching service remembers of it, removes it from each ticket's record and deletes the
-records it alone had, and deletes the project's folder.
+records it alone had, and deletes the project's folder. When Claude Code keeps the
+project's chat as a background chat, it also stops that chat after 90 seconds and takes
+it off Claude Code's list, as the answer's `chat` line says: without that the chat came
+back in the sidebar each time Claude Code's service restarted. The conversation's file
+stays.
 
 Then the sidebar, best effort: in the Claude desktop app, when
 `mcp__ccd_sidebar__list_sections` shows a section named after the project, delete it
-with `mcp__ccd_sidebar__delete_section`; the chats in it stay. Elsewhere skip it. Never
-stop or delete the project chat itself, or any other chat: tell the developer that it
-is theirs to archive.
+with `mcp__ccd_sidebar__delete_section`; the chats in it stay. Elsewhere skip it. Stop
+or delete no chat yourself: the command stops the project's own background chat, and
+any other chat is the developer's to archive.
 
 ## Output
 
 In the developer's language, two lines:
 
 1. What was removed: the project, the runs ended, how many worktrees went and which
-   stayed and why, the tickets whose records went and those kept; then that the
-   project chat is still there. For example: "**billing** удалён: остановлен запуск
+   stayed and why, the tickets whose records went and those kept; then whether the
+   project chat stops by itself (the `chat` line) or is still there to archive. For example: "**billing** удалён: остановлен запуск
    UIB-6806 develop, удалено 4 worktree, один остался, в нём есть незакоммиченные
    изменения (`…/uib-6806-develop-12`), записи UIB-6788 и UIB-6806 удалены, UIB-6809
    осталась у проекта other. Чат проекта не трогал, его можно архивировать."

@@ -1252,6 +1252,22 @@ run:
         self.assertEqual(self.ok("project", "list")["projects"], ["other"])
         self.assertEqual(project_watch.events(None, True)["events"], [])
 
+    def test_stop_and_remove_retire_the_projects_background_chat(self) -> None:
+        self.watched_project()
+        self.agents = [{"sessionId": "project-chat", "id": "project-", "name": "project: Billing", "kind": "background", "pid": 5}]
+        calls = lambda: [json.loads(line)["argv"] for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+        with patch.object(project_watch, "RETIRE_SECONDS", 0):
+            stopped = self.ok("project", "stop", "billing")
+            self.assertIn("project: Billing stops", stopped["chat"])
+            self.assertEqual(calls()[-1], ["stop", "project-"])
+            self.agents = [{"sessionId": "project-chat", "id": "project-", "name": "project: Billing", "kind": "background"}]
+            before = len(calls())
+            project_watch.cycle()                                           # a stopped project's chat is not woken
+            self.assertEqual(len(calls()), before)
+            self.ok("project", "remove", "billing")
+        self.assertEqual(calls()[-2:], [["stop", "project-"], ["rm", "project-"]])
+
     def test_start_and_dismiss_change_only_events_that_can_change(self) -> None:
         self.project()
         self.issues = [issue("UIB-1"), issue("UIB-2")]

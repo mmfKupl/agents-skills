@@ -244,6 +244,13 @@ agent-projects stand take bakery workbench back datasource \
   PR the developer asks for.
 - Take the stand when the check is about to run, not at the start of the work, and say
   how long it is needed. `agent-projects stand extend --minutes N` when it takes longer.
+  While another chat waits in line, a stand's end moves only twice, by `stand extend` or
+  by taking the running stand again; after that the command refuses or answers
+  `not_extended`: finish within the time left, then `stand done` and `stand take` again
+  from the end of the line. With nobody in line there is no limit.
+- A stand more than five minutes past its end is stopped, with its databases kept, when
+  another chat waits in line. So ask for the minutes the check really takes, and look at
+  a background script that holds a stand before its end comes.
 - Run `agent-projects stand done` right after the last check that needs the stand. It
   removes the containers and databases. `stand done --keep` only stops them, when a
   check failed and the next round needs the same data.

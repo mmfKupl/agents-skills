@@ -243,6 +243,43 @@ class StandTests(unittest.TestCase):
             project_stands._save(self.home / project_stands.STANDS_FILE, stands)
             self.assertEqual(project_stands.sweep(), [])
 
+    def wait_in_line(self, root: Path) -> None:
+        self.free = 0.0
+        with self.assertRaises(ProjectsError):
+            project_stands.stand_take(["bakery"], "UIB-2: waits", 30, None, 0, str(root))
+        self.free = 20.0
+
+    def test_a_stand_is_extended_a_fixed_number_of_times_while_others_wait(self) -> None:
+        holder, other = self.worktree("holder"), self.worktree("other")
+        project_stands.stand_take(["back"], "UIB-1: e2e", 30, None, 0, str(holder))
+        for _ in range(project_stands.EXTENDS + 3):    # nobody waits: no limit
+            project_stands.stand_extend(30, str(holder))
+        self.wait_in_line(other)
+
+        for _ in range(project_stands.EXTENDS):
+            project_stands.stand_extend(30, str(holder))
+        until = self.stands()[0]["until"]
+        with self.assertRaises(ProjectsError) as raised:
+            project_stands.stand_extend(90, str(holder))
+        self.assertIn("from the end of the line", str(raised.exception))
+        # Taking the running stand again does not move its end either.
+        answer = project_stands.stand_take(["back"], "UIB-1: e2e", 90, None, 0, str(holder))
+        self.assertIn("not_extended", answer)
+        self.assertEqual(self.stands()[0]["until"], until)
+
+    def test_sweep_stops_an_overdue_stand_only_when_another_chat_waits(self) -> None:
+        holder, other = self.worktree("holder"), self.worktree("other")
+        project_stands.stand_take(["back"], "UIB-1: e2e", 30, None, 0, str(holder))
+        late = project_stands._now() + timedelta(minutes=30) + project_stands.OVERDUE_GRACE + timedelta(minutes=1)
+        with patch.object(project_stands, "_running", return_value={"uibakery-holder": str(holder)}):
+            self.assertEqual(project_stands.sweep(late), [])
+            with patch.object(project_stands, "_now", return_value=late):
+                self.wait_in_line(other)
+            [done] = project_stands.sweep(late)
+        self.assertIn("stopped the stand uibakery-holder: its time ended", done)
+        self.assertEqual(self.stands()[0]["state"], "stopped")
+        self.assertIn(("stop", "c1"), self.docker_calls)
+
     def test_only_the_program_of_a_process_makes_it_a_chat(self) -> None:
         home = b"/home/codex-ivan"
         chats = [home + b"/.local/bin/claude\0-p\0--model\0opus",

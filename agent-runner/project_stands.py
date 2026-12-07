@@ -58,6 +58,13 @@ GROWING = timedelta(minutes=10)
 # a chat's command is stopped.
 WAIT_MINUTES = 8
 POLL_SECONDS = 30.0
+# How many times a chat may move its stand's end later while other chats wait in line;
+# after that it finishes within the time it has, and takes the stand again from the end
+# of the line. With nobody in line a stand is extended freely: it holds up no one.
+EXTENDS = 2
+# A stand this long past its end is stopped when another chat waits in line. Its chat
+# may be waiting for a script that hung: one held a stand for seven hours that way.
+OVERDUE_GRACE = timedelta(minutes=5)
 # A stand whose chat is gone is stopped at once and removed after this.
 STOPPED_KEPT = timedelta(days=1)
 
@@ -349,10 +356,14 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             ahead = waiting[:waiting.index(place)]
             if not adding or free is None or (not ahead and free >= enough):
                 _save_queue(queue_path, others_waiting)
+                # Taking a running stand again moves its end, so it counts as an extension.
+                extended = int(mine.get("extended") or 0) if running_here else 0
+                refused = running_here and bool(others_waiting) and extended >= EXTENDS
                 entry = {"name": name, "worktree": str(root), "services": sorted(set(services) | set((mine or {}).get("services") or [])),
                          "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                          "started": (mine or {}).get("started") if running_here else _stamp(now),
-                         "until": _stamp(now + timedelta(minutes=minutes)), **_owner()}
+                         "until": mine["until"] if refused else _stamp(now + timedelta(minutes=minutes)),
+                         "extended": extended + (1 if running_here and others_waiting and not refused else 0), **_owner()}
                 _save(path, [*others, entry])
                 break
             _save_queue(queue_path, waiting)
@@ -381,6 +392,7 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                             "is free for other chats; `agent-projects stand done` removes it")
     url = _script(root, "url", capture=True).stdout.strip() if "bakery" in services else ""
     return {"stand": name, "services": entry["services"], "until": entry["until"], **({"url": url} if url else {}),
+            **({"not_extended": _refusal(len(others_waiting))} if refused else {}),
             "next": "run `agent-projects stand done` right after the last check that needs the stand"}
 
 
@@ -428,15 +440,26 @@ def stand_drop(services: list[str], cwd: str | None) -> dict[str, Any]:
             "next": "`agent-projects stand take <services>` starts the next part"}
 
 
+def _refusal(waiting: int) -> str:
+    return (f"the stand's end was moved {EXTENDS} times already while other chats waited, and {waiting} wait now: finish the "
+            "check within the time it has, then `agent-projects stand done` and `stand take` again from the end of the line")
+
+
 def stand_extend(minutes: int, cwd: str | None) -> dict[str, Any]:
     name = _name(_worktree(cwd))
     path = _path()
     with projects._locked(path):
+        now = _now()
         stands = _load(path)
         found = next((stand for stand in stands if stand["name"] == name), None)
         if found is None:
             raise ProjectsError(f"{name} is not recorded; start it with `agent-projects stand take`")
-        found["until"] = _stamp(_now() + timedelta(minutes=minutes))
+        waiting = [entry for entry in _load_queue(_queue_path(), now) if entry["name"] != name]
+        extended = int(found.get("extended") or 0)
+        if waiting and extended >= EXTENDS:
+            raise ProjectsError(f"not extended, the stand ends at {found['until']}: " + _refusal(len(waiting)))
+        found["until"] = _stamp(now + timedelta(minutes=minutes))
+        found["extended"] = extended + (1 if waiting else 0)
         _save(path, stands)
     return {"stand": name, "until": found["until"]}
 
@@ -453,6 +476,7 @@ def sweep(now: datetime | None = None) -> list[str]:
     up = _running()
     with projects._locked(path):
         stands = _load(path)
+        waiting = _load_queue(_queue_path(), now)
         kept = []
         for stand in stands:
             gone = not Path(stand["worktree"]).is_dir()
@@ -465,6 +489,11 @@ def sweep(now: datetime | None = None) -> list[str]:
                 _remove(stand["name"], keep=True)
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
                 done.append(f"stopped the stand {stand['name']}: the chat that took it has ended")
+            elif (not stopped and now - _time(stand["until"]) > OVERDUE_GRACE
+                  and any(entry["name"] != stand["name"] for entry in waiting)):
+                _remove(stand["name"], keep=True)
+                stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
+                done.append(f"stopped the stand {stand['name']}: its time ended at {stand['until']} and another chat waits")
             elif not stopped and now - _time(stand["started"]) >= GROWING and stand["name"] not in up:
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
                 done.append(f"marked the stand {stand['name']} stopped: it has no running containers")

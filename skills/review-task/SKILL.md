@@ -362,6 +362,14 @@ the ticket, the PR, or a report, is the developer's decision even when a verifie
 confirms it: put it under Needs from you, not under Findings. Details lists only
 what was checked: leave out an older problem you only suspect.
 
+Before the report, search the tracker and the ticket records for an open or recent
+ticket that already covers each confirmed finding and each older problem, by its cause
+and by its code, as brainstorm-task does for sibling tickets. A reviewer job has no
+tracker, so the main chat does this. Name the ticket in the item: an older problem
+that has one is "already filed as <ticket>", and one that has none says so with what
+you searched for. Never write that no ticket exists without that search: one run wrote
+it about an injection that two tickets covered, and three queries found them.
+
 Do not overrule a verifier with your own opinion; when you disagree, give it new
 evidence once, and its second answer stands. A defect the visual-evidence
 inspector shows in an image needs no verifier unless it depends on behavior the

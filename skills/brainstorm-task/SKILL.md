@@ -557,7 +557,12 @@ put to the developer go to agents that did not write them.
    there too, however clear it is. Nothing waits for the developer: build the
    rest of the scope on the taken answer.
 7. Redo the research a settled answer changes, and ask its new questions the
-   same way. A question the agents name as missed goes into the next batch.
+   same way. A question the agents name as missed goes into the next batch, to the
+   agents it belongs to and not to those who raised it: a technical one to the pool, a
+   product one to the stand-ins, with the first batch's settled answers in the packet as
+   facts. In one run the agents of one kind raised two questions for the other kind,
+   about the branch an anonymous visitor gets and the values of `user.role` for one,
+   and the other kind never saw them.
 
 Models, by question, with `--model`, `--effort`, and `--reason`:
 

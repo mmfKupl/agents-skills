@@ -9,6 +9,7 @@ Personal Codex skills and custom agents backup and sync repository.
 - `agent-runner/` - one-shot supervised Codex or Claude Code job runner and atomic run-manifest companion used by `develop-task`, the `agent-projects` command that keeps projects, ticket records, and reports for `project-master`, and `agent-run-manifest chat`, which starts or continues a full chat with skills and connections from a script
 - `scripts/install-skills.sh` - install skills, custom agents, and the runner into local Codex
 - `scripts/update-machine.sh` - update a machine where project runs go on: skills, roles, and texts at once, agent-runner and trigger changes once nothing runs
+- `scripts/vm/` - the VM's Remote Control launcher `claude-rc`, the watching service's drop-in, and `restart-rc.sh`, which restarts Remote Control and its chats with Claude Code's low-memory stop of background commands off and tells each chat to go on
 - `scripts/backup-local-skills.sh` - copy local non-system skills and custom agents back into this repository
 
 System skills from `.system` are intentionally not stored here.

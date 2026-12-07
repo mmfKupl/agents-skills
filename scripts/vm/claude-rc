@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Keep a Claude Code Remote Control server running in tmux for the Claude mobile app.
+# Usage: claude-rc        start (or show) the server
+#        claude-rc attach attach to its tmux window
+set -euo pipefail
+
+session="claude-rc"
+repo_dir="${UIBAKERY_REPO_DIR:-$HOME/uibakery}"
+cmd="env CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 $HOME/.local/bin/claude remote-control --name uibakery-vm --spawn worktree --permission-mode bypassPermissions"
+
+if ! tmux has-session -t "$session" 2>/dev/null; then
+  tmux new-session -d -s "$session" -c "$repo_dir" "while true; do $cmd; echo \"remote-control exited, restarting in 10s\"; sleep 10; done"
+  echo "Started tmux session $session in $repo_dir"
+fi
+
+if [[ "${1:-}" == "attach" ]]; then
+  exec tmux attach -t "$session"
+fi
+tmux capture-pane -p -t "$session" | tail -15

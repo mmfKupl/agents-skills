@@ -20,8 +20,11 @@ gates, ownership, and bounded loops stay as the skill says.
 - `runner` is the default and the only way to get an exact role, model, and effort:
   `agent-run-manifest` and `agent-run-manifest dispatch` as in
   `references/agent-runner.md`. The session id is `ANTIGRAVITY_CONVERSATION_ID`; there is
-  no Claude transcript, so the runner cannot read main's model from it (unverified: the
-  `init` path of `agent-run-manifest` in Antigravity was only exercised in tests).
+  no readable transcript, so `agent-run-manifest init` takes the user's message and main's
+  model from main itself: write the user's `$develop-task` message verbatim to a file and
+  pass `--invocation-file <file> --main-model <your own model id>` (for example
+  `gemini-4-neon`). The runner takes both on trust there and stores them in `run.yaml`
+  (unverified: this path was only exercised in tests).
 - Antigravity's own `invoke_subagent` takes only `Model` (`inherit`, `flash_lite`,
   `flash`, `pro`) and no effort, and cannot pick a role. Use it only as the `subagents`
   backend fallback: `define_subagent` from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`

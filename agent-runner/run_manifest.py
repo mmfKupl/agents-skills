@@ -280,6 +280,10 @@ def _not_claude_session() -> bool:
     return bool(os.environ.get("CODEX_THREAD_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
 
 
+def _antigravity_session() -> bool:
+    return os.environ.get("ANTIGRAVITY_AGENT") == "1" or bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
+
+
 def _session_id() -> str:
     return _nonempty(
         os.environ.get("CODEX_THREAD_ID")
@@ -464,17 +468,48 @@ class Invocation:
     turn_id: str
     message: str
     model: str | None
+    # Antigravity has no log: the main chat states its message and model, and the
+    # manifest keeps both because there is nothing to read them from later.
+    stated: bool = False
 
     @property
     def source(self) -> dict[str, str]:
-        return {
+        source = {
             "thread_id": self.thread_id,
             "turn_id": self.turn_id,
             "message_sha256": hashlib.sha256(self.message.encode("utf-8")).hexdigest(),
         }
+        if self.stated:
+            source.update(message=self.message, main_model=_nonempty(self.model, "main model"))
+        return source
+
+
+def stated_invocation(invocation_file: str | None, main_model: str | None) -> Invocation:
+    for flag, value in (("--invocation-file", invocation_file), ("--main-model", main_model)):
+        if not value:
+            raise ManifestError(f"{flag} is required in an Antigravity session")
+    try:
+        message = Path(invocation_file).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ManifestError(f"cannot read --invocation-file {invocation_file}: {exc}") from exc
+    if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
+        raise ManifestError("--invocation-file does not contain an unquoted develop-task invocation")
+    model = _model_id(main_model)
+    if model not in GEMINI_MODELS:
+        raise ManifestError(f"--main-model must be one of: {', '.join(GEMINI_MODELS)}")
+    return Invocation(
+        _nonempty(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"), "ANTIGRAVITY_CONVERSATION_ID"), "stated", message, model, stated=True
+    )
 
 
 def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
+    if source is not None and "message" in source:
+        invocation = Invocation(
+            source["thread_id"], source["turn_id"], source["message"], source["main_model"], stated=True
+        )
+        if invocation.source != source:
+            raise ManifestError("run.model_policy_source message does not match its digest")
+        return invocation
     thread_id = _nonempty(source["thread_id"], "source thread_id") if source is not None else _session_id()
     transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
@@ -895,7 +930,8 @@ def _validate_manifest(value: dict[str, Any], path: Path) -> dict[str, Any]:
         source = _mapping(
             run["model_policy_source"],
             "run.model_policy_source",
-            {"thread_id", "turn_id", "message_sha256"},
+            {"thread_id", "turn_id", "message_sha256"}
+            | ({"message", "main_model"} if "message" in run["model_policy_source"] else set()),
         )
         for key in ("thread_id", "turn_id", "message_sha256"):
             _nonempty(source[key], f"run.model_policy_source.{key}")
@@ -1188,12 +1224,18 @@ def _locked_manifest(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def init_manifest(
-    workspace_argument: str, mode: str | None = None, maximum_model: str | None = None
+    workspace_argument: str, mode: str | None = None, maximum_model: str | None = None,
+    invocation_file: str | None = None, main_model: str | None = None,
 ) -> Path:
     workspace = _absolute_path(workspace_argument, "workspace").resolve()
     if not workspace.is_dir():
         raise ManifestError(f"workspace is not a directory: {workspace}")
-    invocation = resolve_invocation()
+    if _antigravity_session():
+        invocation = stated_invocation(invocation_file, main_model)
+    elif invocation_file or main_model:
+        raise ManifestError("--invocation-file and --main-model are only for an Antigravity session")
+    else:
+        invocation = resolve_invocation()
     policy = _invocation_policy(invocation, mode, maximum_model)
     matrix, _ = _invocation_routing(invocation)
     run_dir = Path(tempfile.mkdtemp(prefix="codex-agent-run-")).resolve()
@@ -1382,6 +1424,12 @@ def _argument_parser() -> argparse.ArgumentParser:
     initialize.add_argument(
         "--maximum-model", help="ceiling for a natural-language E constraint"
     )
+    initialize.add_argument(
+        "--invocation-file", help="Antigravity only: the user's develop-task message, verbatim"
+    )
+    initialize.add_argument(
+        "--main-model", help="Antigravity only: the model id of the main chat"
+    )
     commands.add_parser(
         "current-model", help="print the model recorded for the current Codex thread"
     )
@@ -1479,7 +1527,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _argument_parser().parse_args(argv)
     try:
         if args.command == "init":
-            output = str(init_manifest(args.workspace, args.mode, args.maximum_model))
+            output = str(init_manifest(
+                args.workspace, args.mode, args.maximum_model, args.invocation_file, args.main_model
+            ))
         elif args.command == "current-model":
             output = resolve_main_model()
         elif args.command == "new-job":

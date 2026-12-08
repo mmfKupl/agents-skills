@@ -37,6 +37,8 @@ class RunManifestTests(unittest.TestCase):
         })
         environment.start()
         self.addCleanup(environment.stop)
+        for name in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
+            os.environ.pop(name, None)
         self.write_invocation()
 
     def tearDown(self) -> None:
@@ -1026,6 +1028,46 @@ class RunManifestTests(unittest.TestCase):
         run_manifest.new_job_manifest(str(self.manifest_path), str(source), "preflight-review", 1, None)
         run = self.read_manifest()["run"]
         self.assertEqual(run["model_policy_source"]["turn_id"], "turn-1")  # type: ignore[index]
+
+    def antigravity_session(self, message: str = "$develop-task M UIB-test") -> Path:
+        environment = patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-session"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        del os.environ["CODEX_THREAD_ID"]
+        file = self.root / "invocation.txt"
+        file.write_text(message, encoding="utf-8")
+        return file
+
+    def test_antigravity_init_takes_the_stated_message_and_model_and_later_commands_reuse_them(self) -> None:
+        file = self.antigravity_session()
+        path = run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gemini-4-neon")
+        self.addCleanup(shutil.rmtree, path.parent)
+        run = self.read_run(path)["run"]
+        self.assertEqual(run["model_policy"], {"mode": "main_ceiling", "maximum_model": "gemini-4-neon"})
+        self.assertEqual(run["model_policy_source"]["thread_id"], "agy-session")
+        self.assertEqual(run["model_policy_source"]["message"], "$develop-task M UIB-test")
+        # No log exists: the source check that a new job runs must use the stored text.
+        document = self.read_run(path)
+        run_manifest._verify_model_policy(document["run"])
+        self.assertEqual(document["run"]["model_policy_source"]["main_model"], "gemini-4-neon")
+
+    def test_antigravity_init_requires_both_flags_a_develop_task_message_and_a_gemini_model(self) -> None:
+        file = self.antigravity_session()
+        with self.assertRaisesRegex(run_manifest.ManifestError, "--invocation-file is required"):
+            run_manifest.init_manifest(str(self.root), main_model="gemini-4-neon")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "--main-model is required"):
+            run_manifest.init_manifest(str(self.root), invocation_file=str(file))
+        with self.assertRaisesRegex(run_manifest.ManifestError, "--main-model must be one of"):
+            run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gpt-6.2-sol")
+        file.write_text("fix the bug", encoding="utf-8")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "does not contain"):
+            run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gemini-4-neon")
+
+    def test_init_refuses_antigravity_flags_outside_antigravity(self) -> None:
+        file = self.root / "invocation.txt"
+        file.write_text("$develop-task UIB-test", encoding="utf-8")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "only for an Antigravity session"):
+            run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gemini-4-neon")
 
     def test_init_cli_prints_only_absolute_manifest_path(self) -> None:
         self.write_invocation("$develop-task M UIB-test")

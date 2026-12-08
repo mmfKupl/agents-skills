@@ -36,6 +36,11 @@ later `sed` or `cat` on the empty path waits on stdin forever. On success it pri
 absolute `run.yaml` path in a new private temporary directory; keep it for every later
 call.
 
+In Antigravity there is no log to read, so main writes the user's `$develop-task` message
+verbatim to a file and runs `agent-run-manifest init --workspace <path> --invocation-file
+<file> --main-model <its own model id>`; both flags are required there, the runner takes
+them on trust, and it refuses them in Claude and Codex.
+
 `init` reads the latest unquoted develop-task invocation from real user messages, in
 the rollouts for `CODEX_THREAD_ID` or the Claude transcript for
 `CLAUDE_CODE_SESSION_ID`; never delete or move those files. It resolves `D` (an alias for

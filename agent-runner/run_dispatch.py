@@ -38,6 +38,7 @@ ROLES = (
     "approach-planner",
     "first-read-check",
     "developer-stand-in",
+    "diff-review",
 )
 SLUGS = {
     "preflight-review": "preflight",
@@ -55,6 +56,7 @@ SLUGS = {
     "approach-planner": "approach",
     "first-read-check": "first-read",
     "developer-stand-in": "stand-in",
+    "diff-review": "diff",
 }
 # The default matrix in Claude names; a job on Codex or Antigravity takes that agent's peer.
 HAIKU, SONNET, OPUS, FABLE = manifest.CLAUDE_MODEL_PEERS
@@ -202,6 +204,9 @@ def route(
     if role == "finding-verifier":
         # It decides whether a reported defect is real, so it takes the gate's route.
         return (*POSTFLIGHT[profile], f"{profile} finding verification")
+    if role == "diff-review":
+        # The fresh diff pass of review-task reviews the whole change, as a gate does.
+        return (*POSTFLIGHT[profile], f"{profile} diff pass")
     if role == "implementation-worker":
         return (*WRITER[profile], f"{profile} writer")
     if role == "diagnosis-review":

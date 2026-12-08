@@ -297,7 +297,8 @@ For `runner`, read `references/agent-runner.md` completely before the first job 
 dispatch every gate, worker, and specialist through one `agent-runner` process and
 YAML artifacts, not subagent tools. Main stays the semantic orchestrator.
 
-For `subagents`, spawn roles with explicit model/effort, `fork_turns: "none"` or
+For `subagents`, spawn roles with explicit model/effort (on Antigravity or Codex the
+peer of the matrix model, from the Model map of `references/claude-code.md`), `fork_turns: "none"` or
 bounded history, and compact self-contained packets; follow up with the same live
 gate or writer when applicable. Create no run manifest. Use `agent-runner` only for
 jobs off the home vendor.
@@ -690,14 +691,16 @@ session that knows nothing of this run:
   [`references/agent-runner.md`](references/agent-runner.md) says. The prompt is the
   skill's command and its target, the PR or the branch with its base, and the ticket:
   `/review-task <target>` for Claude Code and Antigravity, `$review-task <target>` for
-  Codex. After it
+  Codex. The next line is `For: develop-task`, so that the report leaves out what this
+  run already knows of the change. After it
   comes only a `Decisions` list, when there is one: each point the developer already
   decided or accepted as a risk, in this run or in the ticket, one line each with where
   they said it. The review takes those as settled. One question that waited for the
   developer was raised by eight reviews in a row. Nothing else goes in: no plan, no
   contract, no summary of what was done.
 - Subagent mode: a fresh general agent with no conversation history, told to read
-  `review-task`'s `SKILL.md` and run it in `standalone` mode on that target.
+  `review-task`'s `SKILL.md` and run it in `standalone` mode on that target, with
+  `For: develop-task`.
 - Model: the profile's postflight model and effort, under the run's ceiling.
 - Add its usage to the Agent Usage table as a row of its own.
 

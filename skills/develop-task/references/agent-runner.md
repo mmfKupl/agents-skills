@@ -78,7 +78,8 @@ flags (and `--ceiling`) and prints the route without running anything.
   `diagnosis-review`, `visual-review`, `finding-verifier`, `approach-planner` (Two
   Plans), `first-read-check` (the first reader of a brainstorm report, always on
   one cheap model), or `developer-stand-in` (the developer's stand-in in a brainstorm
-  autopilot, always on Opus high). Composed discovery uses these
+  autopilot, always on Opus high), or `diff-review` (the fresh diff pass of
+  `review-task`). Composed discovery uses these
   roles too, with no approving preflight.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
   and probes to check a review finding. It therefore runs only with `--no-manifest` and a
@@ -101,7 +102,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   to the other vendor.
 - `--lookup [low|medium|high]`: a specialist's bounded factual lookup on Haiku; high to
   correlate several sources, low to pick a check or classify a log.
-- `--vendor auto|cross|codex|claude`: the run's vendor choice; pass it to every job. `auto`
+- `--vendor auto|cross|codex|claude|antigravity`: the run's vendor choice; pass it to every job. `auto`
   (default) keeps every job on the home vendor, `cross` sends postflight, diagnosis, and
   their specialists to the other vendor, and a vendor name sends every job there. The
   usage-limit fallback reruns a job with `auto`.
@@ -139,8 +140,13 @@ start (for example on Linux without bubblewrap). A Claude writer may use Unix so
 `/tmp`, so Karma and JVM tests with Mockito run, but it cannot reach Docker, its own run
 directory, or the network, including services on the machine's own ports. The sandbox denies
 shell expansions such as `$?` and `VAR=value` prefixes, so the runner tells Claude jobs to run
-plain commands and gives a writer a scratch directory for scripts. A Claude job has one attempt
-and no context rotation. Run `agent-runner`
+plain commands and gives a writer a scratch directory for scripts. Claude and Antigravity jobs
+keep the profile's context budget as Codex jobs do: past the soft limit the runner asks a Claude
+job for a checkpoint (Antigravity cannot take a message mid-run, so it gets none), past the hard
+limit or the grace it stops the session, and a fresh one continues from the checkpoint or the
+last progress, up to the attempt limit, then `context_exhausted`; Claude's own compaction is set
+above the hard limit. A chat (`agent-run-manifest chat`) gets the same per turn with the `deep`
+budget, or `--profile`, and keeps the newest session for `chat-resume`. Run `agent-runner`
 outside the Codex sandbox: both engines need network access.
 
 ## Wait And Interpret

@@ -61,6 +61,21 @@ These defaults apply only to standalone review. Give every specialist an
 explicit callable model ID and effort, and `fork_turns: "none"` or a positive
 bounded history with a self-contained packet.
 
+Every agent this review starts, the specialists, the fresh diff pass (the
+`diff-review` role), the finding verifiers, and the visual-evidence inspector, runs
+through the runner by default, as a one-shot job with `--no-manifest`, as
+[`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
+says. The runner keeps each job's context within its budget and leaves a log. Start
+them as subagents of this chat only when the user asks for it ("используй
+сабагентов", "без раннера"), or when the runner is not installed; say which in the
+report.
+
+The models below are named by their Claude IDs. On Antigravity or Codex every agent
+takes the peer of its model there at the same effort, from the Model map of
+[`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
+Haiku is Hydrogen or Luna, Sonnet is Carbon or Terra, Opus and Fable are Neon, or Sol
+and Astra. The runner maps it by itself; a subagent is given the peer explicitly.
+
 - `standard`: `claude-sonnet-5-5` high; `deep`: `claude-opus-5-5` high; `audit`:
   `claude-opus-5-5` xhigh by default.
 - `claude-opus-5-5` max only when several critical risks combine, failure is
@@ -71,6 +86,9 @@ bounded history with a self-contained packet.
 - Finding verifiers (the `finding-verifier` role) and the visual-evidence
   inspector (the `visual-review` role) judge defects, so they use the depth's
   model and effort.
+- The two specialists of step 6, `code-simplicity-review` and `test-review`, use
+  `claude-sonnet-5-5` high at every depth: they propose, and this review decides
+  what of it is real, so their model is not the one that judges.
 
 When the request names the `cross-agent` skill, the two specialists of step 6, the
 fresh diff pass, and the finding verifiers run on the other agent with these models
@@ -90,7 +108,7 @@ report the delegation gap; never silently downgrade.
 5. Collect existing validation evidence first. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one, you run it, as Tests of the change says.
 6. In `standalone` mode, always start two specialists, in parallel with the rest of the review: `code-simplicity-review` on the diff (what the change can lose or do more simply) and `test-review` on the implemented change (whether its tests prove the requested behavior, and which are brittle, duplicate, or tied to the implementation). Simpler code and tests says what to give them and where their results go.
 7. Delegate when useful: `$diff-review` (fresh diff pass), `repo-practice-review` (local conventions and helpers), `best-practice-review` (engineering risks, weak precedent). If agents are technically unavailable, do their checks manually, the two of step 6 included, and say so.
-8. In `standalone` mode, run the fresh diff pass (`$diff-review`) twice for a large change: two agents started in parallel from the same packet, neither shown the other's result. The diff pass is a skill, not a runner role: `agent-run-manifest dispatch` has no `diff-review` and refuses it, so start each pass as a subagent of this chat (the Agent tool in Claude Code) that follows [`../diff-review/SKILL.md`](../diff-review/SKILL.md). A change is large when it has more than 20 changed files or more than 500 changed lines, added plus removed, not counting generated files, lock files, and snapshots. One pass over a large change misses real problems, and a second independent pass finds different ones.
+8. In `standalone` mode, run the fresh diff pass (`$diff-review`) twice for a large change: two agents started in parallel from the same packet, neither shown the other's result. Each pass is a job of the `diff-review` role on the depth's model, which follows [`../diff-review/SKILL.md`](../diff-review/SKILL.md); its packet has the diff or how to read it, the expected behavior, and the paths, and nothing of this review's own reasoning. A change is large when it has more than 20 changed files or more than 500 changed lines, added plus removed, not counting generated files, lock files, and snapshots. One pass over a large change misses real problems, and a second independent pass finds different ones.
 9. Correlate all evidence yourself; specialist output is evidence, not the verdict. The result is a list of candidate findings. A problem that two passes or specialists report is one candidate.
 10. Verify the candidates (Finding verification) before any of them reaches the report.
 
@@ -285,9 +303,10 @@ conversation history, in parallel when the tool layer allows. A verifier is the
 `finding-verifier` role, started the way this review starts its other roles:
 through the runner where the review uses the runner, otherwise as a subagent.
 
-- each `P0` or `P1` candidate gets its own verifier;
-- all `P2` candidates share one verifier, or one per area when they touch
-  unrelated parts of the code;
+- `P0`, `P1`, and `P2` candidates are grouped by the area of the code they touch,
+  into at most two verifiers per review; when there are more areas, join the
+  nearest ones. A verifier answers each of its candidates on its own, so grouping
+  costs no candidate its check, and each verifier still has its own copy;
 - `P3` candidates get none: keep one only when you can point to the exact line
   and the wrong result yourself, and drop the rest.
 
@@ -391,7 +410,11 @@ and the verdict.
 ## Output
 
 In `standalone` mode, write the report from this template. Keep every heading and
-field in this order and write `none` where a section has nothing. Keep the
+field in this order and write `none` where a section has nothing. When the request
+says `For: develop-task`, leave out the three sections about the PR, What this PR
+does, Why it is needed, and How it works, and start with the title line and Verdict:
+the run that reads the report wrote the change, and every line of it is read in
+full there. Keep the
 headings and field names in English exactly as written, whatever language the
 text under them is in. Before sending, check that no heading or field is missing.
 

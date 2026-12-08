@@ -78,6 +78,7 @@ class RouteTests(unittest.TestCase):
             ("first-read-check", "critical"): ("claude-sonnet-5-5", "medium"),
             ("developer-stand-in", "fast"): ("claude-opus-5-5", "high"),
             ("developer-stand-in", "standard"): ("claude-opus-5-5", "high"),
+            ("diff-review", "deep"): ("claude-opus-5-5", "high"),
         }
         for (role, profile), expected in cases.items():
             self.assertEqual(run_dispatch.route(role, profile)[:2], expected, (role, profile))

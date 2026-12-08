@@ -465,7 +465,7 @@ class ProjectWatchTests(unittest.TestCase):
         os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
         triggers, problems = project_watch.load_triggers()
         self.assertEqual(problems, [])
-        self.assertEqual(triggers["my review"]["run"]["review"]["second"], "fable")
+        self.assertEqual(triggers["my review"]["run"]["review"]["second"], "neon")
         self.watched_project()
         self.issues = [issue("UIB-1", minutes_ago=30)]
         project_watch.poll(NOW)
@@ -477,11 +477,11 @@ class ProjectWatchTests(unittest.TestCase):
         events = self.by_id()
         self.assertEqual([(event["id"], event["state"], event["who"], event["pair"], event.get("model"))
                           for event in events.values()],
-                         [(1, "started", "Opus", 1, None), (2, "started", "Fable", 1, "fable")])
+                         [(1, "started", "Claude", 1, None), (2, "started", "Antigravity", 1, "neon")])
         self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
         with project_watch._state() as state:
             first, second = state["events"]
-            self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "fable"])
+            self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "neon"])
             self.assertEqual(project_watch._access(second, project_watch._run(second, triggers)), "no_writes")
             for event in state["events"]:
                 event.update(state="finished", finished=project_watch._stamp())
@@ -494,13 +494,13 @@ class ProjectWatchTests(unittest.TestCase):
         analysis = [event for event in self.by_id().values() if event.get("analysis")]
         self.assertEqual([(event["pair"], event["asked"]["model"]) for event in analysis], [(1, "sonnet")])
         self.assertEqual([line.split(":")[0] for line in analysis[0]["asked"]["command"].splitlines()[2:]],
-                         ["- Opus (opus, high)", "- Fable (fable, high)"])
+                         ["- Claude (opus, high)", "- Antigravity (neon, high)"])
 
     def test_a_second_model_must_be_another_known_model(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
         for value, words in (("opus", "another model"), ("nope", "unknown model")):
             file = self.root / f"second-{value}.yaml"
-            file.write_text(text.replace("second: fable", f"second: {value}"))
+            file.write_text(text.replace("second: neon", f"second: {value}"))
             self.assertIn(words, self.command("trigger", "check", str(file))[2])
 
     def run_with_working_copy(self) -> Path:

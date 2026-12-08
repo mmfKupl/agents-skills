@@ -259,7 +259,8 @@ other. Once both are in, a third run compares them. The board and the news give 
 ticket and its title, then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
 analysis is in. A trigger whose run names a `second` model, as `my review` does,
-starts the same kind of pair by itself, on two models. Never start
+starts the same kind of pair by itself: under `my review`, Opus on Claude and Gemini 4 Neon
+on Antigravity. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
 

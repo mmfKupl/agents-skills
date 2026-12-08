@@ -348,7 +348,8 @@ Never select a model above a ceiling and never ask the user to raise it.
 ## Vendor
 
 The home vendor hosts main: Claude in Claude Code, Gemini in Antigravity, GPT in Codex.
-By default every job runs on it, with the matrix model mapped to its peer there (the
+By default every job runs on it, except the second reviewer of the first Final Review,
+which is the other agent (Two reviewers), with the matrix model mapped to its peer there (the
 table is in [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)) at the same effort; on Claude, a Opus xhigh route
 runs as Fable high ([`references/routing.md`](references/routing.md), Fable on Claude).
 
@@ -700,17 +701,22 @@ session that knows nothing of this run:
 - Model: the profile's postflight model and effort, under the run's ceiling.
 - Add its usage to the Agent Usage table as a row of its own.
 
-**Two reviewers.** The first final review is two reviews by two different models,
+**Two reviewers.** The first final review is two reviews by two different agents,
 started in parallel on the same target, neither given the other's report. In a week of
 runs two independent reviewers of one head shared 3 of 17 findings, while a second
 reviewer that was handed the first report returned only repeats.
 
-- The first runs on the profile's postflight model. The second runs on Fable when that
-  model is Opus, and on Opus when it is Fable, at the same effort; under a ceiling
-  below Opus, on the ceiling model at the next lower effort.
-- When the request names the `cross-agent` skill, the second is the other agent instead,
-  Antigravity unless the request names Codex, with the postflight model mapped to its
-  peer.
+- The first runs on the profile's postflight model. The second runs on the other agent,
+  passed as `--vendor cross`: Antigravity from Claude Code, Codex only when the request
+  names it, with the postflight model mapped to its peer at the same effort
+  ([`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)). This holds whether or not the
+  request names `cross-agent`; only this second review goes there by default, and every
+  other job stays on the home agent.
+- When the other agent cannot run on this machine, because its command is missing, it is
+  not signed in, or its limit is reached, the second runs on the home agent instead: on
+  Fable when the postflight model is Opus, and on Opus when it is Fable, at the same
+  effort; under a ceiling below Opus, on the ceiling model at the next lower effort. The
+  report says that it did and why.
 - Each has a worktree of its own, `<ticket>-final-review-<n>-<model>`, and its prompt
   is the plain `review-task` command and target, without `cross-agent`.
 - Merge their findings and items into one list: a problem both raise is one finding

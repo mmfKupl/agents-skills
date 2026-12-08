@@ -36,7 +36,7 @@ here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section; the fresh plan of Two Plans, named with `--vendor`; and the second reviewer of the first Final Review is the other vendor instead of a second model of this one |
+| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section; the fresh plan of Two Plans, named with `--vendor`; the second reviewer of the first Final Review is the other vendor with or without this skill |
 | `brainstorm-task` alone, in autopilot | the answering pool and one `developer-stand-in`, with `--vendor`; the other `developer-stand-in` stays here, as its Answering agents says |
 | `review-task` | the two specialists of its step 6, `$diff-review`'s fresh pass, and the finding verifiers |
 | `develop-draft` | the final `draft-review` |

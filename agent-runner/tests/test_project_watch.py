@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_projects
 import project_messages
 import project_watch
+import usage_limits
 from test_run_chat import FAKE_CLAUDE
 
 SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
@@ -162,6 +163,21 @@ class ProjectWatchTests(unittest.TestCase):
         patcher = patch.object(project_watch, "_agents", lambda: self.agents)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+        # What is left of each agent's usage limit, as its windows; an agent not named has
+        # none known, and an exception stands for limits that cannot be read.
+        self.usage: dict[str, list[dict] | Exception] = {}
+        self.usage_reads: list[str] = []
+        patcher = patch.object(project_watch.usage_limits, "read", self.fake_usage)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_usage(self, vendor: str) -> list[dict]:
+        self.usage_reads.append(vendor)
+        found = self.usage.get(vendor, [])
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def fake_linear(self, query: str, variables: dict | None = None, timeout: float = 30) -> dict:
         if "viewer" in query:
@@ -727,6 +743,121 @@ class ProjectWatchTests(unittest.TestCase):
 
         second = self.by_id()[2]
         self.assertEqual((second["state"], second["pair"], second["note"]), ("failed", 1, "boom"))
+
+    def checked_move(self, ticket: str, outcome: str) -> None:
+        """A move to In Review under the shipped trigger, sorted by its check and ready to start."""
+        self.issues.append(issue(ticket, minutes_ago=30))
+        project_watch.poll(NOW)
+        self.run_check(outcome)
+
+    def test_with_little_of_the_limit_left_a_move_is_checked_and_held_and_the_developer_is_told(self) -> None:
+        self.shipped_project()
+        self.usage["claude"] = [{"name": "seven_day", "left": 12.0, "resets": "2026-12-13T06:00:00Z"}]
+        self.checked_move("UIB-1", "review")
+
+        with patch.object(project_watch, "_tell", return_value=None) as tell:
+            lines = project_watch.cycle(read_tracker=False)
+            project_watch.cycle(read_tracker=False)                  # held for good: told once
+
+        note = "not started by itself: claude has 12% of its weekly limit left, less than the reserve of 15%"
+        self.assertEqual(lines, [f"UIB-1: review run held ({note})"])
+        # One event, as it came: the second review is made when the developer sends it on.
+        self.assertEqual([(event["state"], event["note"], event.get("pair")) for event in self.by_id().values()],
+                         [("held", note, None)])
+        self.assertEqual(len(tell.call_args_list), 1)
+        self.assertIn(f"{note}. It is held as event 1: `agent-projects watch start 1` starts it.", tell.call_args.args[3])
+        moved = (NOW - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        until = datetime(2026, 12, 13, 6, tzinfo=timezone.utc).astimezone().strftime("%d.%m %H:%M")
+        self.assertEqual(self.news(), [
+            f'[UIB-1](https://linear.app/x/UIB-1) "Title of UIB-1": moved from In Progress to In Review by Other at {moved}',
+            f"Not started: review on opus + neon, high. Claude has 12% of its weekly limit left, until {until}. "
+            "The event waits for your word.",
+            "",
+            project_watch.CHAT_PART,
+            "- notify: UIB-1: review not started, Claude has 12% of its weekly limit left",
+        ])
+        self.ok("watch", "start", "1")
+        project_watch.cycle(read_tracker=False)
+        self.assertEqual([(event["state"], event["who"]) for event in self.by_id().values()],
+                         [("started", "Claude"), ("started", "Antigravity")])
+
+    def test_with_enough_of_the_limit_left_or_limits_that_cannot_be_read_runs_start(self) -> None:
+        self.shipped_project()
+        self.usage["claude"] = [{"name": "seven_day", "left": 40.0, "resets": None}]
+        self.usage["antigravity"] = usage_limits.LimitsError("agy is not signed in")
+        self.checked_move("UIB-1", "review")
+
+        lines = project_watch.cycle(read_tracker=False) + project_watch.cycle(read_tracker=False)
+
+        self.assertEqual([event["state"] for event in self.by_id().values()], ["started", "started"])
+        self.assertIn("problem: the usage limits of antigravity cannot be read, so runs start whatever is left of them: "
+                      "agy is not signed in", lines)
+        self.assertEqual(yaml.safe_load((self.home / "watch.yaml").read_text())["problems"].count(lines[-1][9:]), 1)
+
+    def test_the_developers_word_starts_a_run_whatever_is_left_of_the_limit(self) -> None:
+        self.shipped_project()
+        self.usage["claude"] = [{"name": "seven_day", "left": 12.0, "resets": None}]
+        self.checked_move("UIB-1", "review_small")
+        project_watch.cycle(read_tracker=False)
+        self.assertEqual(self.states(), {"UIB-1": "held"})
+
+        self.issues.append(issue("UIB-8"))
+        with patch.object(sys, "stdin", io.StringIO("look at it\n")):
+            self.ok("watch", "add", "billing", "UIB-8", "--trigger", "my review")      # sent through the check by hand
+        self.run_check("review_small")
+        self.ok("watch", "start", "1")
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            self.ok("watch", "add", "billing", "UIB-7")
+        project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.states(), {"UIB-1": "started", "UIB-8": "started", "UIB-7": "started"})
+
+    def test_with_little_of_the_limit_left_the_comparison_of_a_pair_is_held(self) -> None:
+        self.started_pair()
+        self.end_run(1, "claude")
+        self.end_run(2, "antigravity")
+        self.usage["claude"] = [{"name": "five_hour", "left": 3.0, "resets": None}]
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)                  # both reviews are in
+            project_watch.cycle(read_tracker=False)
+
+        analysis = self.by_id()[3]
+        self.assertEqual((analysis["analysis"], analysis["state"], analysis["pair"]), (True, "held", 1))
+        self.assertIn("claude has 3% of its five-hour limit left", analysis["note"])
+
+    def test_the_cap_of_one_model_holds_only_the_runs_on_that_model(self) -> None:
+        self.shipped_project()
+        self.usage["claude"] = [{"name": "seven_day", "left": 60.0, "resets": None},
+                                {"name": "model", "model": "Fable", "left": 9.0, "resets": None}]
+        self.issues = [issue("UIB-1", minutes_ago=30), issue("UIB-2", minutes_ago=30)]
+        project_watch.poll(NOW)
+        self.run_check("review_deep", "review_small")
+
+        project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.states(), {"UIB-1": "held", "UIB-2": "started"})
+        self.assertIn("claude has 9% of its weekly Fable limit left, less than the reserve of 15%", self.by_id()[1]["note"])
+        # One reading for both events, and it is kept for the next rounds.
+        self.assertEqual(self.usage_reads.count("claude"), 1)
+        self.assertEqual(self.ok("watch", "reserve", "5"), {"reserve": 5})
+        self.checked_move("UIB-3", "review_deep")
+        project_watch.cycle(read_tracker=False)
+        self.assertEqual(self.states()["UIB-3"], "started")
+
+    def test_with_little_of_antigravitys_limit_left_the_first_review_of_a_pair_runs_alone(self) -> None:
+        self.shipped_project()
+        self.usage["antigravity"] = [{"name": "five_hour", "left": 0.0, "resets": "2026-12-13T06:00:00Z"},
+                                     {"name": "seven_day", "left": 74.5, "resets": "2026-12-15T06:00:00Z"}]
+        self.checked_move("UIB-1", "review")
+
+        project_watch.cycle(read_tracker=False)
+
+        first, second = self.by_id().values()
+        self.assertEqual((first["state"], first.get("pair"), second["state"]), ("started", None, "skipped"))
+        until = datetime(2026, 12, 13, 6, tzinfo=timezone.utc).astimezone().strftime("%d.%m %H:%M")
+        self.assertEqual(first["alone"], f"no second review: the Antigravity limit is reached until {until}")
+        self.assertIn("antigravity has 0% of its five-hour limit left", second["note"])
 
     def test_a_second_model_must_be_another_known_model(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()

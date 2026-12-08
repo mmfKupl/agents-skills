@@ -212,6 +212,10 @@ How the script judges an event:
 - On a pull request, only people of the repository count (owner, member,
   collaborator), not any GitHub account.
 - A file that is refused does not fall back to an older file of the same name.
+- With less than 15 percent of an agent's usage limit left, a run on that agent does
+  not start by itself: after the check its event is held for the developer, who is
+  told what would have started. A trigger cannot change this; `agent-projects watch
+  reserve <percent>` does, for the whole machine.
 
 ## Showing triggers to the developer
 

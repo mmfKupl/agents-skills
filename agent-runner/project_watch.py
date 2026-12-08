@@ -34,6 +34,7 @@ import project_stands
 import run_chat
 import run_dispatch
 import run_manifest as manifest
+import usage_limits
 from agent_projects import ProjectsError
 from project_messages import say
 
@@ -47,6 +48,11 @@ READ_SECONDS = 120.0
 TICK_SECONDS = 60.0
 # Matches wait in a queue, and at most this many runs go at once; `watch limit` changes it.
 RUN_LIMIT = 3
+# With less than this percent of an agent's usage limit left, nothing starts on it by
+# itself: what is left is the developer's to spend. `watch reserve` changes it.
+RESERVE_PERCENT = 15
+# The limits are asked from the agent's CLI, which takes seconds: not on every round.
+USAGE_KEPT = timedelta(minutes=5)
 # What a step the developer asked for runs on, when no trigger says it for that skill.
 DEFAULT_RUN = ("opus", "high")
 # An event that is over, with its folders, is forgotten after this many days.
@@ -768,7 +774,7 @@ def _read_state(root: Path) -> dict[str, Any]:
     for key in ("events", "problems", "messages"):
         state.setdefault(key, [])
     for key in ("baseline", "since", "read_until", "closed_tickets", "seen", "undelivered", "takeover", "digest",
-                "unsent", "board", "woken", "links", "limited"):
+                "unsent", "board", "woken", "links", "limited", "usage"):
         # `baseline` and `closed_tickets` were lists in the first version of this file.
         if not isinstance(state.get(key), dict):
             state[key] = {}
@@ -2147,6 +2153,45 @@ def _partners(state: dict[str, Any], event: dict[str, Any]) -> list[dict[str, An
                   key=lambda other: other["id"])
 
 
+def _by_developer(event: dict[str, Any]) -> bool:
+    """Whether the developer asked for the event's run or sent it on: their word starts it
+    whatever is left of a limit."""
+    return bool(event.get("said") or event.get("entry") == HAND or ("asked" in event and not event.get("analysis")))
+
+
+def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """When the event's run would start by itself on an agent with less of its usage
+    limit left than the reserve: the window that is low, with the agent, and the note
+    for the event. None when enough is left, and when the limits cannot be read."""
+    reserve = int(state.get("reserve", RESERVE_PERCENT))
+    run = _run(event, triggers)
+    if not reserve or _by_developer(event) or not isinstance(run, dict):
+        return None
+    vendor, model = run_chat.chat_route(run["model"], "auto")
+    if vendor not in usage_limits.VENDORS:
+        return None
+    now = datetime.now(timezone.utc)
+    kept = state["usage"].get(vendor)
+    if not kept or _time(kept["at"]) + USAGE_KEPT <= now:
+        try:
+            kept = {"at": _stamp(now), "windows": usage_limits.read(vendor)}
+        except usage_limits.LimitsError as error:
+            kept = {"at": _stamp(now), "problem": f"the usage limits of {vendor} cannot be read, so runs start whatever "
+                                                  f"is left of them: {error}"}
+        state["usage"][vendor] = kept
+    if kept.get("problem"):
+        # Said once while it lasts: the loop prints a problem that stays only the first time.
+        state["problems"] += [kept["problem"]] if kept["problem"] not in state["problems"] else []
+        return None
+    window = usage_limits.left(kept["windows"], model)
+    if window is None or window["left"] >= reserve:
+        return None
+    name = {"five_hour": "five-hour", "seven_day": "weekly"}.get(window["name"]) or f"weekly {window.get('model')}"
+    return {**window, "vendor": vendor,
+            "note": f"not started by itself: {vendor} has {window['left']:.0f}% of its {name} limit left, "
+                    f"less than the reserve of {reserve}%"}
+
+
 def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     """When the event is the review of a pair on another agent than the first, and it
     brought no report and will not by itself: the first review, the note for the event,
@@ -2160,6 +2205,11 @@ def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[st
     if first is None or vendor is None or _vendor(first, triggers) in (None, vendor):
         return None
     limit = event.get("limited") or (state["limited"].get(vendor) if event["state"] == "waiting" else None)
+    low = _low(state, event, triggers) if event["state"] == "waiting" and not limit else None
+    if low:
+        return {"first": first, "note": f"{low['note']}, and a pair does not wait for its second review",
+                "words": say("second_limit", vendor=_vendor_name(vendor),
+                             until=_clock_local(state, _stamp(_time(low["resets"]))) if low.get("resets") else "?")}
     if limit:
         return {"first": first, "note": f"the usage limit of {vendor} is reached until {limit['until']}, and a pair "
                                         "does not wait for its second review",
@@ -2169,6 +2219,21 @@ def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[st
         return {"first": first, "note": f"{note}; a pair does not start its second review again",
                 "words": say("second_failed", vendor=_vendor_name(vendor), note=note)}
     return None
+
+
+def _held_low(state: dict[str, Any], event: dict[str, Any], low: dict[str, Any],
+              triggers: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """What the developer reads about an event that did not start because little is left
+    of a limit: what came, what would have started, and why it did not; and the same in
+    a line for the phone."""
+    run = _run(event, triggers)
+    models = " + ".join(str(run[key]) for key in ("model", "second") if run.get(key))
+    window = say(f"reserve_{low['name']}", model=low.get("model"))
+    slots = {"step": _step(event, triggers), "vendor": _vendor_name(low["vendor"]), "left": f"{low['left']:.0f}", "window": window}
+    until = say("reserve_until", until=_clock_local(state, _stamp(_time(low["resets"])))) if low.get("resets") else ""
+    line = _line(event["ticket"], event.get("title"), event.get("url"), event["what"])
+    return {"text": say("reserve_held", line=line, models=models, effort=run["effort"], until=until, **slots),
+            "notify": say("notify_reserve", ticket=event["ticket"], **slots)}
 
 
 def _review_alone(state: dict[str, Any], root: Path, event: dict[str, Any], lost: dict[str, Any]) -> str | None:
@@ -2661,7 +2726,10 @@ def cycle(read_tracker: bool = True) -> list[str]:
         checking = sum(event["state"] == "checking" and bool(event.get("check_pid")) for event in state["events"])
         _pair_up(state, triggers)
         _queue_analyses(state, root, triggers)
+        unpaired: set[int] = set()
         for event in state["events"]:
+            if event["id"] in unpaired:
+                continue
             before = event["state"]
             try:
                 if before == "checking" and event.get("check_pid"):
@@ -2672,6 +2740,21 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 elif before == "checking" and checking < limit and not paused():
                     _check(event, root, triggers)
                     checking += bool(event.get("check_pid"))
+                elif before == "waiting" and running < limit and not paused() and (low := _low(state, event, triggers)):
+                    if not _second_lost(state, event, triggers):         # that one is ended below
+                        others = [other for other in _partners(state, event) if other is not event]
+                        if others and all(other["state"] == "waiting" for other in others):
+                            # Held as the one event it was: its second review is made again
+                            # when the developer sends it on.
+                            unpaired |= {other["id"] for other in others}
+                            for key in ("pair", "who"):
+                                event.pop(key, None)
+                        text = _held_low(state, event, low, triggers)
+                        event.update(state="held", note=low["note"])
+                        to_tell.append((event["project"], f"{event['ticket']} was {event['what']}; {low['note']}. It is "
+                                                          f"held as event {event['id']}: `agent-projects watch start "
+                                                          f"{event['id']}` starts it."))
+                        fresh_news.append((event["project"], {"kind": "text", "text": text["text"], "notify": text["notify"]}))
                 elif before == "waiting" and running < limit and not paused():
                     _start(event, root, triggers)
                     running += event["state"] == "started"
@@ -2723,6 +2806,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
             if event["state"] != before:
                 did = f"check picked {event.get('run')}, now" if before == "checking" else f"{event['run']} run"
                 lines.append(f"{event['ticket']}: {did} {event['state']}" + (f" ({event['note']})" if event.get("note") else ""))
+        state["events"] = [event for event in state["events"] if event["id"] not in unpaired]
         # A limit that was reached in this step is told once, to each project with a step
         # held by it, instead of a failure for every ticket.
         for vendor, held in state["limited"].items():
@@ -3165,6 +3249,17 @@ def limit(number: int | None) -> dict[str, Any]:
         return {"queue": _queue(state)}
 
 
+def reserve(percent: int | None) -> dict[str, Any]:
+    """Show, or set, how much of an agent's usage limit must be left for a run to start
+    by itself; 0 turns the rule off."""
+    if percent is not None and not 0 <= percent <= 100:
+        raise ProjectsError("the reserve is a percent, from 0 to 100; 0 turns it off")
+    with _state() as state:
+        if percent is not None:
+            state["reserve"] = percent
+        return {"reserve": int(state.get("reserve", RESERVE_PERCENT))}
+
+
 def digest(at: str | None, zone: str | None, off: bool) -> dict[str, Any]:
     """Show, set, or turn off the daily summary that each project chat gets."""
     if at is not None and not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at):
@@ -3439,6 +3534,8 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             if target == "waiting":
                 # Whoever asked knows of the run, so its start is not told to the project chat.
                 by_id[number]["known"] = True
+                # And their word starts it whatever is left of a limit.
+                by_id[number]["said"] = True
         changed = [_public(by_id[number]) for number in ids]
         watching = _watching(state)
     tickets = ", ".join(dict.fromkeys(event["ticket"] for event in changed))
@@ -3572,6 +3669,8 @@ def add_commands(commands: Any, project: Any) -> None:
     opening.add_argument("--title", help="the chat's title; needed the first time a run is opened")
     watch.add_parser("limit", help="show or set how many runs may go at once; the rest wait in the queue").add_argument(
         "number", nargs="?", type=int)
+    watch.add_parser("reserve", help="show or set the percent of an agent's usage limit that must be left for a run to "
+                                     "start by itself; 0 turns the rule off").add_argument("percent", nargs="?", type=int)
     summary_parser = watch.add_parser("digest", help="show, set, or turn off the daily summary for each project chat")
     summary_parser.add_argument("--at", help="time of day, such as 09:00")
     summary_parser.add_argument("--timezone", help="such as Europe/Warsaw; UTC when not given")
@@ -3624,6 +3723,8 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
         return open_run(args.id, args.title)
     if args.action == "limit":
         return limit(args.number)
+    if args.action == "reserve":
+        return reserve(args.percent)
     if args.action == "digest":
         return digest(args.at, args.timezone, args.off)
     return install() if args.action == "install" else uninstall()

@@ -181,6 +181,14 @@ status_open: "{status}, its chat is open: {chat}"
 # Второе ревью пары не пришло, и первое показано одно: почему.
 second_limit: "второго ревью нет: лимит {vendor} исчерпан до {until}"
 second_failed: "второго ревью нет: {vendor} не отработал, {note}"
+# От лимита агента осталось мало, и событие само не запустилось: что пришло, что было
+# бы запущено и почему нет. {window} — один из трёх текстов ниже, {until} — reserve_until
+# или ничего, если время сброса неизвестно.
+reserve_held: "{line}\nНе запущено: {step} на {models}, {effort}. У {vendor} осталось {left}% {window} лимита{until}. Событие ждёт твоего слова."
+reserve_five_hour: "5-часового"
+reserve_seven_day: "недельного"
+reserve_model: "недельного для {model}"
+reserve_until: ", до {until}"
 # Лимит использования исчерпан: одна строка вместо ошибки на каждый тикет.
 limited: "**Лимит {vendor} исчерпан до {until}.** Ждут в очереди: {count}; начнутся сами после сброса."
 burst: "В очереди {count} новых событий, а одновременно идёт не больше {limit}. Скажи, какие снять, если они не нужны."
@@ -216,3 +224,4 @@ notify_needs: "{line}, нужен твой ответ"
 notify_changed: "Триггер {trigger}: {counts}"
 notify_summary: "Сводка за день по {project} в чате"
 notify_limited: "Лимит {vendor} до {until}: запуски ждут"
+notify_reserve: "{ticket}: {step} не запущено, у {vendor} осталось {left}% {window} лимита"

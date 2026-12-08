@@ -455,6 +455,20 @@ burst, such as thirty tickets moved at one time, does not start thirty reviews.
 how many run and how many wait. A burst comes as news, which asks the developer which
 events to drop: `agent-projects watch dismiss <id>...` drops them.
 
+With less than 15 percent of an agent's usage limit left, nothing starts on that agent
+by itself: what is left is the developer's to spend. The check still sorts the event,
+and then the event is held instead of started. The news says what came, which step
+would have started, on which models, and how much of which limit is left and until
+when; show it as it is. The event stays held when the limit comes back:
+`agent-projects watch start <id>` starts it when the developer says so, and
+`agent-projects watch dismiss <id>` drops it. What the developer asks for, a
+`watch add` or a start of a held event, starts whatever is left. Under a pair, a
+second review on Antigravity with little of its limit left does not run, and the first
+runs alone. The comparison of a pair is held like any run. The limits are read from
+`claude` and `agy` themselves; Codex's is not read, and when a limit cannot be read,
+runs start as before and `problems` says so. `agent-projects watch reserve <percent>`
+changes the 15, and `0` turns the rule off.
+
 Once a day each project chat can get a summary: the state of the project, the same
 text as `agent-projects board <project>`, and one line with what the runs of the day
 cost.

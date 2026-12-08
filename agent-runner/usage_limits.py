@@ -22,7 +22,7 @@ import run_chat
 import run_manifest as manifest
 
 # The agents whose limits are read here; the limit of any other is not known.
-VENDORS = ("claude", "antigravity", "codex")
+VENDORS = ("claude", "gemini", "codex")
 READ_SECONDS = 25
 # Claude Code answers these two control requests without starting a turn.
 CLAUDE_REQUESTS = (
@@ -32,8 +32,8 @@ CLAUDE_REQUESTS = (
 CLAUDE_ARGUMENTS = ("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--no-session-persistence", "--setting-sources", "user", "--strict-mcp-config")
 # Antigravity counts its own models apart from the others it resells.
-ANTIGRAVITY_GROUP = "Gemini"
-ANTIGRAVITY_WINDOWS = {"5h": "five_hour", "weekly": "seven_day"}
+GEMINI_GROUP = "Gemini"
+GEMINI_WINDOWS = {"5h": "five_hour", "weekly": "seven_day"}
 # `codex app-server` speaks JSON-RPC over its standard streams, one object per line.
 CODEX_REQUESTS = (
     {"id": 1, "method": "initialize", "params": {
@@ -75,13 +75,13 @@ def parse_claude(lines: list[str]) -> list[dict[str, Any]]:
     raise LimitsError("Claude Code did not answer the usage request")
 
 
-def parse_antigravity(text: str) -> list[dict[str, Any]]:
+def parse_gemini(text: str) -> list[dict[str, Any]]:
     """The windows in what `agy usage --json` printed, for Antigravity's own models."""
     try:
         groups = json.loads(text)["command"]["data"]["groups"]
-        buckets = next(group["buckets"] for group in groups if str(group.get("name")).startswith(ANTIGRAVITY_GROUP))
-        return [{"name": ANTIGRAVITY_WINDOWS[bucket["window"]], "left": 100 * float(bucket["remaining_fraction"]),
-                 "resets": bucket.get("reset_time")} for bucket in buckets if bucket.get("window") in ANTIGRAVITY_WINDOWS]
+        buckets = next(group["buckets"] for group in groups if str(group.get("name")).startswith(GEMINI_GROUP))
+        return [{"name": GEMINI_WINDOWS[bucket["window"]], "left": 100 * float(bucket["remaining_fraction"]),
+                 "resets": bucket.get("reset_time")} for bucket in buckets if bucket.get("window") in GEMINI_WINDOWS]
     except (ValueError, KeyError, TypeError, StopIteration) as error:
         raise LimitsError(f"`agy usage --json` printed nothing this script reads: {type(error).__name__}") from error
 
@@ -187,7 +187,7 @@ def read(vendor: str) -> list[dict[str, Any]]:
                               stderr=subprocess.DEVNULL, text=True, timeout=READ_SECONDS, cwd=Path.home())
     except (OSError, subprocess.TimeoutExpired) as error:
         raise LimitsError(f"`agy usage` did not answer: {type(error).__name__}") from error
-    return parse_antigravity(done.stdout)
+    return parse_gemini(done.stdout)
 
 
 def left(windows: list[dict[str, Any]], model: str) -> dict[str, Any] | None:

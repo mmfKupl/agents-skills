@@ -690,7 +690,7 @@ class ProjectWatchTests(unittest.TestCase):
 
     def test_a_pair_does_not_wait_for_a_second_review_that_a_limit_stopped(self) -> None:
         self.started_pair()
-        self.end_run(2, "antigravity", "RESOURCE_EXHAUSTED: quota")
+        self.end_run(2, "gemini", "RESOURCE_EXHAUSTED: quota")
 
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             lines = project_watch.cycle(read_tracker=False)
@@ -701,7 +701,7 @@ class ProjectWatchTests(unittest.TestCase):
             project_watch.cycle(read_tracker=False)
 
         # The second review is over for good, with the reason, and nothing takes its place.
-        self.assertRegex(lines[0], r"^UIB-7: review-task run skipped \(the usage limit of antigravity is reached until ")
+        self.assertRegex(lines[0], r"^UIB-7: review-task run skipped \(the usage limit of gemini is reached until ")
         events = self.by_id()
         self.assertEqual([(event["id"], event["state"], event.get("pair")) for event in events.values()],
                          [(1, "finished", None), (2, "skipped", None)])
@@ -718,7 +718,7 @@ class ProjectWatchTests(unittest.TestCase):
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle(read_tracker=False)
         self.assertIn("review Antigravity (gemini-4-neon, high) running", self.news())     # half a pair
-        self.end_run(2, "antigravity", "agy: command not found")
+        self.end_run(2, "gemini", "agy: command not found")
 
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             project_watch.cycle(read_tracker=False)
@@ -808,13 +808,13 @@ class ProjectWatchTests(unittest.TestCase):
     def test_with_enough_of_the_limit_left_or_limits_that_cannot_be_read_runs_start(self) -> None:
         self.shipped_project()
         self.usage["claude"] = [{"name": "seven_day", "left": 40.0, "resets": None}]
-        self.usage["antigravity"] = usage_limits.LimitsError("agy is not signed in")
+        self.usage["gemini"] = usage_limits.LimitsError("agy is not signed in")
         self.checked_move("UIB-1", "review")
 
         lines = project_watch.cycle(read_tracker=False) + project_watch.cycle(read_tracker=False)
 
         self.assertEqual([event["state"] for event in self.by_id().values()], ["started", "started"])
-        self.assertIn("problem: the usage limits of antigravity cannot be read, so runs start whatever is left of them: "
+        self.assertIn("problem: the usage limits of gemini cannot be read, so runs start whatever is left of them: "
                       "agy is not signed in", lines)
         self.assertEqual(yaml.safe_load((self.home / "watch.yaml").read_text())["problems"].count(lines[-1][9:]), 1)
 
@@ -839,7 +839,7 @@ class ProjectWatchTests(unittest.TestCase):
     def test_with_little_of_the_limit_left_the_comparison_of_a_pair_is_held(self) -> None:
         self.started_pair()
         self.end_run(1, "claude")
-        self.end_run(2, "antigravity")
+        self.end_run(2, "gemini")
         self.usage["claude"] = [{"name": "five_hour", "left": 3.0, "resets": None}]
 
         with patch.object(project_watch, "_tell", return_value=None):
@@ -885,9 +885,9 @@ class ProjectWatchTests(unittest.TestCase):
         project_watch.cycle(read_tracker=False)
         self.assertEqual(self.states()["UIB-3"], "started")
 
-    def test_with_little_of_antigravitys_limit_left_the_first_review_of_a_pair_runs_alone(self) -> None:
+    def test_with_little_of_geminis_limit_left_the_first_review_of_a_pair_runs_alone(self) -> None:
         self.shipped_project()
-        self.usage["antigravity"] = [{"name": "five_hour", "left": 0.0, "resets": "2026-12-13T06:00:00Z"},
+        self.usage["gemini"] = [{"name": "five_hour", "left": 0.0, "resets": "2026-12-13T06:00:00Z"},
                                      {"name": "seven_day", "left": 74.5, "resets": "2026-12-15T06:00:00Z"}]
         self.checked_move("UIB-1", "review")
 
@@ -897,7 +897,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual((first["state"], first.get("pair"), second["state"]), ("started", None, "skipped"))
         until = datetime(2026, 12, 13, 6, tzinfo=timezone.utc).astimezone().strftime("%d.%m %H:%M")
         self.assertEqual(first["alone"], f"no second review: the Antigravity limit is reached until {until}")
-        self.assertIn("antigravity has 0% of its five-hour limit left", second["note"])
+        self.assertIn("gemini has 0% of its five-hour limit left", second["note"])
 
     def test_a_second_model_must_be_another_known_model(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
@@ -1402,6 +1402,13 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual([event["ticket"] for event in resumed["new"]], ["UIB-2"])
         self.assertEqual(resumed["problems"], ["UIB-1: GitHub refused the query: 401"])
         self.assertEqual(list(project_watch._read_state(self.home)["baseline"]), ["billing|my review"])
+
+    def test_state_kept_under_the_old_vendor_name_is_read_as_gemini(self) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "watch.yaml").write_text(yaml.safe_dump({"limited": {"antigravity": {"until": "x"}},
+                                                              "usage": {"antigravity": {"at": "y"}}}))
+        state = project_watch._read_state(self.home)
+        self.assertEqual((state["limited"], state["usage"]), ({"gemini": {"until": "x"}}, {"gemini": {"at": "y"}}))
 
     def test_comment_between_turning_on_and_the_first_reading_counts(self) -> None:
         self.project()
@@ -2300,7 +2307,7 @@ run:
             self.assertEqual(project_watch._pair_models("opus", "high"),
                              [("claude-opus-5-5", "high", "Claude"), ("gpt-6.2-sol", "high", "Codex")])
 
-    def test_a_run_on_antigravity_calls_its_skill_with_a_slash(self) -> None:
+    def test_a_run_on_gemini_calls_its_skill_with_a_slash(self) -> None:
         self.project()
         project_watch.cycle(read_tracker=False)
         prompts = {}
@@ -2314,12 +2321,12 @@ run:
         self.assertTrue(prompts["neon"].startswith("/project-scope billing /review-task UIB-7\n"), prompts)
         self.assertTrue(prompts["sol"].startswith("$project-scope billing $review-task UIB-8\n"), prompts)
 
-    def test_a_quota_error_is_a_usage_limit_only_on_antigravity(self) -> None:
+    def test_a_quota_error_is_a_usage_limit_only_on_gemini(self) -> None:
         for text in ("RESOURCE_EXHAUSTED: try later", "You exceeded your current quota", "Rate limit reached"):
-            self.assertTrue(project_watch._limit_reached(text, "antigravity"), text)
+            self.assertTrue(project_watch._limit_reached(text, "gemini"), text)
             self.assertFalse(project_watch._limit_reached(text, "claude"), text)
         self.assertTrue(project_watch._limit_reached("You've hit your weekly limit", "claude"))
-        self.assertFalse(project_watch._limit_reached("authentication failed or timed out", "antigravity"))
+        self.assertFalse(project_watch._limit_reached("authentication failed or timed out", "gemini"))
 
     def test_ticket_numbers_become_links_in_the_copy_of_a_report_and_nowhere_they_would_break(self) -> None:
         links = {"UIB": "https://linear.app/x/issue/"}

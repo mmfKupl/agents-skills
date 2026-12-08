@@ -248,7 +248,7 @@ def _trigger(path: Path) -> dict[str, Any]:
 
 
 def _model_problem(model: Any, effort: Any) -> str | None:
-    if manifest._model_id(str(model)) not in {*manifest.MODEL_ORDER, *manifest.CLAUDE_MODEL_PEERS, *manifest.ANTIGRAVITY_MODELS}:
+    if manifest._model_id(str(model)) not in {*manifest.MODEL_ORDER, *manifest.CLAUDE_MODEL_PEERS, *manifest.GEMINI_MODELS}:
         return f"unknown model {model!r}"
     if effort not in run_chat.EFFORTS:
         return f"`effort` must be one of {', '.join(run_chat.EFFORTS)}"
@@ -781,6 +781,8 @@ def _read_state(root: Path) -> dict[str, Any]:
         # `baseline` and `closed_tickets` were lists in the first version of this file.
         if not isinstance(state.get(key), dict):
             state[key] = {}
+    for key in ("limited", "usage"):
+        state[key] = {manifest.vendor_name(vendor): kept for vendor, kept in state[key].items()}
     return state
 
 
@@ -1191,7 +1193,7 @@ def _alive(pid: int | None, marker: str = "") -> bool:
 LIMIT_TEXT = re.compile(r"hit your (?:[\w-]+ )?limit", re.IGNORECASE)
 # What Antigravity says then is not known yet: this is a guess at a quota error of its
 # API, and it is read only in what Antigravity itself reported.
-ANTIGRAVITY_LIMIT_TEXT = re.compile(r"quota|rate limit|RESOURCE_EXHAUSTED", re.IGNORECASE)
+GEMINI_LIMIT_TEXT = re.compile(r"quota|rate limit|RESOURCE_EXHAUSTED", re.IGNORECASE)
 RESET_TEXT = re.compile(r"resets (\w{3} \d{1,2}), (\d{1,2})(?::(\d\d))?\s*([ap]m)(?: \(([\w/+-]+)\))?", re.IGNORECASE)
 LIMIT_WAIT = timedelta(hours=1)
 
@@ -1215,7 +1217,7 @@ def _reset(text: str, now: datetime) -> datetime:
 
 def _limit_reached(text: str, vendor: str) -> bool:
     """Whether what a step on `vendor` ended with reports the account's usage limit."""
-    return bool(LIMIT_TEXT.search(text) or vendor == "antigravity" and ANTIGRAVITY_LIMIT_TEXT.search(text))
+    return bool(LIMIT_TEXT.search(text) or vendor == "gemini" and GEMINI_LIMIT_TEXT.search(text))
 
 
 def _hit_limit(event: dict[str, Any], text: str, vendor: str) -> None:
@@ -1283,7 +1285,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         summary = {}
     outcome = summary.get("check_outcome")
     stopped = str((summary.get("error") or {}).get("message") or "") if isinstance(summary.get("error"), dict) else ""
-    vendor = str(summary.get("vendor") or "claude")
+    vendor = manifest.vendor_name(str(summary.get("vendor") or "claude"))
     if _limit_reached(stopped, vendor):
         _hit_limit(event, stopped, vendor)  # it stays `checking`
         return
@@ -1411,7 +1413,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
     known = record.get("status") in ("failed", "timed_out")
     reason = str(last.get("error") or "no reason recorded") if known else "the run stopped without a result"
-    vendor = str(record.get("vendor") or "claude")
+    vendor = manifest.vendor_name(str(record.get("vendor") or "claude"))
     if known and _limit_reached(reason, vendor):
         # Not the ticket's failure: the run starts again when the limit ends.
         event["state"] = "waiting"

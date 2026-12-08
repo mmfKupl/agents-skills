@@ -357,7 +357,7 @@ runs as Fable high ([`references/routing.md`](references/routing.md), Fable on C
 Only the user's words change the vendor, and the choice holds for the whole run:
 
 - another vendor's matrix ("матрица Antigravity", "матрица Codex", "run on Claude"):
-  every job runs there, passed as `--vendor antigravity`, `--vendor codex`, or
+  every job runs there, passed as `--vendor gemini`, `--vendor codex`, or
   `--vendor claude`;
 - cross-vendor review ("с кросс-ревью", "cross-review", or the `cross-agent` skill
   named in the request, [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)): every `postflight-review`,

@@ -30,8 +30,8 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 # goes on Opus one effort higher.
 OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
 BINARIES = {"claude": "AGENT_RUNNER_CLAUDE_BIN", "codex": "AGENT_RUNNER_CODEX_BIN",
-            "antigravity": "AGENT_RUNNER_ANTIGRAVITY_BIN"}
-VENDOR_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+            "gemini": "AGENT_RUNNER_ANTIGRAVITY_BIN"}
+VENDOR_NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Antigravity"}
 DEFAULT_TIMEOUT_MINUTES = 180.0
 # A chat's turns get the context budget of a job of this profile, from run_dispatch.BUDGETS.
 DEFAULT_PROFILE = "deep"
@@ -50,7 +50,7 @@ def _now() -> str:
 
 
 def _binary(vendor: str) -> str:
-    if vendor == "antigravity":
+    if vendor == "gemini":
         found, program = manifest.antigravity_binary(), "agy"
     else:
         found, program = os.environ.get(BINARIES[vendor]) or shutil.which(vendor), vendor
@@ -67,7 +67,7 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
     """
     model_id = manifest._model_id(model)
     if vendor == "auto":
-        vendor = "claude" if model_id.startswith("claude-") else "antigravity" if model_id.startswith("gemini-") else "codex"
+        vendor = "claude" if model_id.startswith("claude-") else "gemini" if model_id.startswith("gemini-") else "codex"
     return vendor, run_dispatch.vendor_model(model_id, vendor)
 
 
@@ -137,11 +137,11 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         if access == "message":
             command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config"]
         return command
-    if record["vendor"] == "antigravity":
+    if record["vendor"] == "gemini":
         # Antigravity works in the folder it starts in and has no name for a chat. Without
         # the last flag a run that nobody approves is denied its tools and still exits 0.
         command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
-                   "--model", manifest.antigravity_slug(model, effort)]
+                   "--model", manifest.gemini_slug(model, effort)]
         if not first:
             command += ["--conversation", session]
         return [*command, "--dangerously-skip-permissions"]
@@ -325,11 +325,11 @@ def _parse_codex(text: str) -> dict[str, Any]:
     return {"session": session, "result": result, "error": error, "usage": usage, "cost_usd": None}
 
 
-def _parse_antigravity(text: str) -> dict[str, Any]:
-    last = manifest.antigravity_result(text)
+def _parse_gemini(text: str) -> dict[str, Any]:
+    last = manifest.gemini_result(text)
     if last is None:
         return {"error": "the Antigravity run printed no result"}
-    usage = manifest.antigravity_usage(last.get("usage"))
+    usage = manifest.gemini_usage(last.get("usage"))
     error = None
     if last.get("status") != "SUCCESS":
         # The application's own words, such as "authentication failed or timed out".
@@ -344,7 +344,7 @@ def _parse_antigravity(text: str) -> dict[str, Any]:
     }
 
 
-PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "antigravity": _parse_antigravity}
+PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "gemini": _parse_gemini}
 
 
 def _save(path: Path, record: dict[str, Any]) -> None:
@@ -378,6 +378,7 @@ def _main_answer(session: str, started: str, last: str) -> str:
 
 def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
+    record["vendor"] = manifest.vendor_name(record["vendor"])
     with (run_dir / "chat.lock").open("a+", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -501,7 +502,7 @@ def start(
         "name": name, "access": access, "profile": profile, "session": None, "status": "running",
         "created": _now(), "turns": [],
     }
-    if chosen_vendor == "antigravity" and worktree:
+    if chosen_vendor == "gemini" and worktree:
         record["cwd"] = _make_worktree(str(folder), worktree)
     return _turn_on_opus_past_fable_limit(target, record, prompt, timeout_minutes)
 

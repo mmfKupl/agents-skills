@@ -111,18 +111,18 @@ time.sleep(60)
         self.assertEqual(windows, [{"name": "five_hour", "left": 91.0, "resets": None}])
         self.assertLess(time.monotonic() - started, 30)
 
-    def test_antigravity_windows_are_those_of_its_own_models(self) -> None:
+    def test_gemini_windows_are_those_of_its_own_models(self) -> None:
         text = json.dumps({"command": {"data": {"groups": [
             {"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 0.1, "reset_time": "x"}]},
             {"name": "Gemini Models", "buckets": [
                 {"window": "5h", "remaining_fraction": 0, "reset_time": "2026-12-08T18:00:00Z"},
                 {"window": "weekly", "remaining_fraction": 0.745, "reset_time": "2026-12-14T00:00:00Z"}]}]}}})
 
-        self.assertEqual(usage_limits.parse_antigravity(text), [
+        self.assertEqual(usage_limits.parse_gemini(text), [
             {"name": "five_hour", "left": 0.0, "resets": "2026-12-08T18:00:00Z"},
             {"name": "seven_day", "left": 74.5, "resets": "2026-12-14T00:00:00Z"}])
         with self.assertRaises(usage_limits.LimitsError):
-            usage_limits.parse_antigravity("Not signed in")
+            usage_limits.parse_gemini("Not signed in")
 
 
 if __name__ == "__main__":

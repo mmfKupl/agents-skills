@@ -145,9 +145,9 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(run_chat.chat_route("claude-haiku-5-5", "auto"), ("claude", "claude-haiku-5-5"))
         self.assertEqual(run_chat.chat_route("opus", "codex"), ("codex", "gpt-6.2-sol"))
         self.assertEqual(run_chat.chat_route("terra", "claude"), ("claude", "claude-sonnet-5-5"))
-        self.assertEqual(run_chat.chat_route("carbon", "auto"), ("antigravity", "gemini-4-carbon"))
-        self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("antigravity", "gemini-4-neon"))
-        self.assertEqual(run_chat.chat_route("opus", "antigravity"), ("antigravity", "gemini-4-neon"))
+        self.assertEqual(run_chat.chat_route("carbon", "auto"), ("gemini", "gemini-4-carbon"))
+        self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("gemini", "gemini-4-neon"))
+        self.assertEqual(run_chat.chat_route("opus", "gemini"), ("gemini", "gemini-4-neon"))
         self.assertEqual(run_chat.chat_route("hydrogen", "codex"), ("codex", "gpt-6-luna"))
 
     def test_access_levels_are_limits_of_the_application_and_hold_on_the_next_turn(self) -> None:
@@ -250,11 +250,11 @@ class RunChatTests(unittest.TestCase):
             self.start(model="Sol", worktree="any", run_dir=str(other))
         self.assertEqual(yaml.safe_load((other / "chat.yaml").read_text())["cwd"], str(self.workspace))
 
-    def test_antigravity_chat_starts_and_continues(self) -> None:
+    def test_gemini_chat_starts_and_continues(self) -> None:
         code, summary = self.start(model="carbon", effort="xhigh", name="W review: UIB-1")
         self.assertEqual(code, 0)
         self.assertEqual((summary["vendor"], summary["model"], summary["effort"], summary["session"], summary["status"]),
-                         ("antigravity", "gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
+                         ("gemini", "gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
         self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
         self.assertEqual(summary["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
                                             "cache_write_input_tokens": 0, "output_tokens": 35})
@@ -274,7 +274,17 @@ class RunChatTests(unittest.TestCase):
             "--conversation", "agy-conversation-1", "--dangerously-skip-permissions",
         ])
 
-    def test_antigravity_chat_gets_a_worktree_where_claude_code_would_make_it(self) -> None:
+    def test_chat_record_with_the_old_vendor_name_continues_as_gemini(self) -> None:
+        self.start(model="carbon", effort="xhigh")
+        record_path = self.run_dir / "chat.yaml"
+        record = yaml.safe_load(record_path.read_text())
+        record["vendor"] = "antigravity"
+        record_path.write_text(yaml.safe_dump(record))
+        code, output = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
+        self.assertEqual((code, yaml.safe_load(output)["vendor"]), (0, "gemini"))
+        self.assertEqual(yaml.safe_load(record_path.read_text())["vendor"], "gemini")
+
+    def test_gemini_chat_gets_a_worktree_where_claude_code_would_make_it(self) -> None:
         import subprocess
         git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
         subprocess.run([*git, "init", "-q"], check=True)
@@ -326,7 +336,7 @@ class RunChatTests(unittest.TestCase):
             code, summary = self.start(model="neon", run_dir=str(agy))
         self.assertEqual((code, summary["status"], summary["error"]),
                          (1, "failed", "authentication failed or timed out"))
-        self.assertEqual(run_chat._parse_antigravity("Authentication required\n")["error"],
+        self.assertEqual(run_chat._parse_gemini("Authentication required\n")["error"],
                          "the Antigravity run printed no result")
 
     def test_a_chat_that_fable_limit_stops_starts_over_on_opus(self) -> None:

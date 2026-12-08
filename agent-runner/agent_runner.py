@@ -1358,13 +1358,13 @@ def _execute_claude(
     return _execute_cli_attempts(task, run_attempt)
 
 
-def _is_antigravity_model(model: str) -> bool:
+def _is_gemini_model(model: str) -> bool:
     return model.startswith("gemini-")
 
 
-def _antigravity_configuration(task: dict[str, Any]) -> dict[str, Any]:
+def _gemini_configuration(task: dict[str, Any]) -> dict[str, Any]:
     return {
-        "model": run_manifest.antigravity_slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
+        "model": run_manifest.gemini_slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
         # Antigravity's sandbox still reads the worktree and runs git and grep there
         # (checked on 1.5.26). It does not stop writes in the worktree, so a read-only
         # job is held to reading by its role, as on Codex's chats.
@@ -1377,7 +1377,7 @@ def _antigravity_configuration(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _antigravity_command(agy_bin: str, task: dict[str, Any], configuration: dict[str, Any]) -> list[str]:
+def _gemini_command(agy_bin: str, task: dict[str, Any], configuration: dict[str, Any]) -> list[str]:
     command = [
         agy_bin,
         "--input-format", "stream-json",
@@ -1394,7 +1394,7 @@ def _antigravity_command(agy_bin: str, task: dict[str, Any], configuration: dict
     return command
 
 
-def _execute_antigravity(
+def _execute_gemini(
     task: dict[str, Any],
     configuration: dict[str, Any],
     result: dict[str, Any],
@@ -1426,14 +1426,14 @@ def _execute_antigravity(
         prompt = f"{_developer_instructions(task)}\n{_worker_prompt(task, attempt_number, carry)}"
         try:
             run = _run_cli(
-                _antigravity_command(agy_bin, task, configuration), task, {**os.environ, "AGENT_RUNNER_JOB": "1"},
-                "antigravity", prompt, None, attempt, result, writer, signals,
+                _gemini_command(agy_bin, task, configuration), task, {**os.environ, "AGENT_RUNNER_JOB": "1"},
+                "gemini", prompt, None, attempt, result, writer, signals,
             )
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
-        response = run_manifest.antigravity_result(run.stdout)
+        response = run_manifest.gemini_result(run.stdout)
         if response is not None:
-            usage = run_manifest.antigravity_usage(response.get("usage"))
+            usage = run_manifest.gemini_usage(response.get("usage"))
             attempt["thread_id"] = response.get("conversation_id") or attempt["thread_id"]
             attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": None}
             _aggregate_usage(result)
@@ -1555,13 +1555,13 @@ def _continue_invocation(
         "permissions": dict(task["permissions"]),
         "supervision": dict(task["supervision"]),
     }
-    antigravity_configuration = (
-        _antigravity_configuration(task) if _is_antigravity_model(task["agent"]["model"]) else None
+    gemini_configuration = (
+        _gemini_configuration(task) if _is_gemini_model(task["agent"]["model"]) else None
     )
     if claude_configuration is not None:
         result["effective_configuration"]["claude"] = claude_configuration
-    elif antigravity_configuration is not None:
-        result["effective_configuration"]["antigravity"] = antigravity_configuration
+    elif gemini_configuration is not None:
+        result["effective_configuration"]["gemini"] = gemini_configuration
     else:
         result["effective_configuration"]["sdk"] = {
             "approval_mode": "deny_all",
@@ -1594,8 +1594,8 @@ def _continue_invocation(
         try:
             if claude_configuration is not None:
                 terminal = _execute_claude(task, claude_configuration, result, writer, signal_state)
-            elif antigravity_configuration is not None:
-                terminal = _execute_antigravity(task, antigravity_configuration, result, writer, signal_state)
+            elif gemini_configuration is not None:
+                terminal = _execute_gemini(task, gemini_configuration, result, writer, signal_state)
             else:
                 terminal = asyncio.run(
                     _execute_sdk(task, result, writer, signal_state, sdk_factory)

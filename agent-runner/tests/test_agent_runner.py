@@ -1172,7 +1172,7 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(result["attempts"][0]["checkpoint"]["kind"], "fallback_partial_agent_output")
         self.assertIn("partial durable work", calls[1]["message"]["message"]["content"])
 
-    def test_antigravity_gets_no_steer_and_runs_out_of_attempts_past_hard(self) -> None:
+    def test_gemini_gets_no_steer_and_runs_out_of_attempts_past_hard(self) -> None:
         invocation, result, calls = self.run_script("gemini-4-carbon", [
             [agy_step(65, "first half"), "read", agy_step(75), "wait"],
             [agy_step(75), "wait"],
@@ -1184,7 +1184,7 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
 
 
-def antigravity_stream(output: object = None, **updates: object) -> str:
+def gemini_stream(output: object = None, **updates: object) -> str:
     """What the Antigravity CLI prints in stream-json: its events, the result last."""
     result: dict[str, object] = {
         "conversation_id": "conversation-1", "status": "SUCCESS", "response": "",
@@ -1228,7 +1228,7 @@ class AntigravityEngineTests(RunnerTestCase):
     def test_job_runs_headless_and_returns_the_structured_output(self) -> None:
         evidence = self.root / "evidence"
         evidence.mkdir()
-        invocation, result, call = self.run_agy(antigravity_stream(), read_dirs=[str(evidence)])
+        invocation, result, call = self.run_agy(gemini_stream(), read_dirs=[str(evidence)])
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(result["outcome"], worker_output())
         # Carbon has no xhigh, and a read-only job runs in Antigravity's sandbox.
@@ -1245,7 +1245,7 @@ class AntigravityEngineTests(RunnerTestCase):
             self.assertIn(part, message["message"]["content"])
         self.assertEqual((Path(call["cwd"]).resolve(), call["runner_job"]), (self.workspace.resolve(), "1"))
         self.assertEqual(result["runner"]["antigravity_bin"], str(self.agy_bin.resolve()))
-        self.assertTrue(result["effective_configuration"]["antigravity"]["sandbox"])
+        self.assertTrue(result["effective_configuration"]["gemini"]["sandbox"])
         self.assertNotIn("sdk", result["effective_configuration"])
         self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
         self.assertEqual(result["usage"], {
@@ -1254,17 +1254,17 @@ class AntigravityEngineTests(RunnerTestCase):
         })
 
     def test_a_writer_runs_outside_the_sandbox(self) -> None:
-        invocation, _, call = self.run_agy(antigravity_stream(worker_output("blocked")), "workspace_write", "low")
+        invocation, _, call = self.run_agy(gemini_stream(worker_output("blocked")), "workspace_write", "low")
         self.assertEqual(invocation.status, "blocked")
         self.assertNotIn("--sandbox", call["argv"])
         self.assertIn("gemini-4-carbon-low", call["argv"])
 
     def test_cli_errors_and_bad_output_fail(self) -> None:
         for response, message in (
-            (antigravity_stream(status="ERROR", error="authentication failed or timed out"),
+            (gemini_stream(status="ERROR", error="authentication failed or timed out"),
              "authentication failed or timed out"),
-            (antigravity_stream(status="CANCELED"), "CANCELED"),
-            (antigravity_stream(output={"status": "completed"}), "invalid structured worker output"),
+            (gemini_stream(status="CANCELED"), "CANCELED"),
+            (gemini_stream(output={"status": "completed"}), "invalid structured worker output"),
             ("Authentication required", "did not return a result: Authentication required"),
         ):
             with self.subTest(message=message):
@@ -1279,7 +1279,7 @@ class AntigravityEngineTests(RunnerTestCase):
         # Hide any real CLI, which would otherwise run the job for real.
         with mock.patch.dict(os.environ, {"PATH": str(self.root), "AGENT_RUNNER_ANTIGRAVITY_BIN": ""}), \
                 mock.patch.object(Path, "home", return_value=home):
-            invocation, result, call = self.run_agy(antigravity_stream())
+            invocation, result, call = self.run_agy(gemini_stream())
         self.assertEqual(invocation.status, "failed")
         self.assertIn("Antigravity CLI not found", result["error"]["message"])
         self.assertIsNone(call)

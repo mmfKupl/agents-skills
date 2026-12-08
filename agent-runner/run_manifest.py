@@ -63,7 +63,7 @@ CLAUDE_MODEL_PEERS = {
 PREVIOUS_CLAUDE_MODELS = {"claude-fable-5-1": "gpt-6.2-astra"}
 # The Antigravity peer of each Claude model. Antigravity has no fourth tier, so Fable
 # shares Opus's peer.
-ANTIGRAVITY_MODEL_PEERS = {
+GEMINI_MODEL_PEERS = {
     "claude-haiku-5-5": "gemini-4-hydrogen",
     "claude-sonnet-5-5": "gemini-4-carbon",
     "claude-opus-5-5": "gemini-4-neon",
@@ -71,7 +71,7 @@ ANTIGRAVITY_MODEL_PEERS = {
 }
 # Back from Antigravity to Claude, weakest first. An Antigravity model has the rank of
 # this Claude peer, so the same ceiling covers it too.
-ANTIGRAVITY_MODELS = {
+GEMINI_MODELS = {
     "gemini-4-hydrogen": "claude-haiku-5-5",
     "gemini-4-carbon": "claude-sonnet-5-5",
     "gemini-4-neon": "claude-opus-5-5",
@@ -80,7 +80,7 @@ MODEL_RANK = {model: rank for rank, model in enumerate(MODEL_ORDER)}
 MODEL_RANK.update(
     {model: MODEL_RANK[peer] for model, peer in {**PREVIOUS_CLAUDE_MODELS, **CLAUDE_MODEL_PEERS}.items()}
 )
-MODEL_RANK.update({model: MODEL_RANK[peer] for model, peer in ANTIGRAVITY_MODELS.items()})
+MODEL_RANK.update({model: MODEL_RANK[peer] for model, peer in GEMINI_MODELS.items()})
 LEGACY_MODELS = {"gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"}
 MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
 DEVELOP_TASK_INVOCATION = re.compile(
@@ -166,7 +166,7 @@ def _validate_model_policy(
         if maximum_model is not None:
             raise ManifestError(f"{location}.maximum_model must be null in adaptive mode")
     elif maximum_model not in (set(MODEL_RANK) | (LEGACY_MODELS if allow_historical else set())):
-        supported = ", ".join((*MODEL_ORDER, *CLAUDE_MODEL_PEERS, *ANTIGRAVITY_MODELS))
+        supported = ", ".join((*MODEL_ORDER, *CLAUDE_MODEL_PEERS, *GEMINI_MODELS))
         raise ManifestError(
             f"{location}.maximum_model must be one of {supported} in {mode} mode"
         )
@@ -222,7 +222,7 @@ def _select_model(
         raise ManifestError("cannot validate historical model selection")
     if MODEL_RANK[requested_model] > MODEL_RANK[maximum_model]:
         vendor_models = next(
-            (models for models in (CLAUDE_MODEL_PEERS, ANTIGRAVITY_MODELS) if requested_model in models),
+            (models for models in (CLAUDE_MODEL_PEERS, GEMINI_MODELS) if requested_model in models),
             MODEL_ORDER,
         )
         allowed = [model for model in vendor_models if MODEL_RANK[model] <= MODEL_RANK[maximum_model]]
@@ -534,16 +534,24 @@ def _model_id(value: str | None) -> str | None:
         return None
     aliases = {model.rsplit("-", 1)[-1]: model for model in MODEL_ORDER}
     aliases.update({model.split("-")[1]: model for model in CLAUDE_MODEL_PEERS})
-    aliases.update({model.rsplit("-", 1)[-1]: model for model in ANTIGRAVITY_MODELS})
+    aliases.update({model.rsplit("-", 1)[-1]: model for model in GEMINI_MODELS})
     return aliases.get(value.lower(), value.lower())
 
 
-def antigravity_slug(model: str, effort: str) -> str:
+def gemini_slug(model: str, effort: str) -> str:
     """The name the Antigravity CLI takes for a model at an effort: there the effort is
     part of the model's name. Carbon has no xhigh, so it runs at high instead."""
     if model == "gemini-4-carbon" and effort == "xhigh":
         effort = "high"
     return f"{model}-{effort}"
+
+
+# Records and commands written before the vendor was named after the agent say `antigravity`.
+VENDOR_ALIASES = {"antigravity": "gemini"}
+
+
+def vendor_name(value: str) -> str:
+    return VENDOR_ALIASES.get(value, value)
 
 
 def antigravity_binary() -> str | None:
@@ -559,7 +567,7 @@ def antigravity_binary() -> str | None:
     return str(own) if desktop and os.access(own, os.X_OK) else found
 
 
-def antigravity_result(stdout: str) -> dict[str, Any] | None:
+def gemini_result(stdout: str) -> dict[str, Any] | None:
     """What a stream-json run of the Antigravity CLI ended with: its last `result` event."""
     for line in reversed(stdout.splitlines()):
         with contextlib.suppress(ValueError):
@@ -569,7 +577,7 @@ def antigravity_result(stdout: str) -> dict[str, Any] | None:
     return None
 
 
-def antigravity_usage(value: Any) -> dict[str, int]:
+def gemini_usage(value: Any) -> dict[str, int]:
     """Antigravity's token counts in the shape of a job's usage: input_tokens includes
     the cached input, as for the other agents, and thinking counts as output."""
     usage = value if isinstance(value, dict) else {}
@@ -596,7 +604,7 @@ POLL_SECONDS = 0.1
 
 def stream_message(vendor: str, text: str) -> str:
     """One user message in the stream-json input of the Claude or Antigravity CLI."""
-    if vendor == "antigravity":
+    if vendor == "gemini":
         return json.dumps({"event": "user", "message": {"content": text}}) + "\n"
     return json.dumps({"type": "user", "message": {"role": "user", "content": text},
                        "parent_tool_use_id": None, "session_id": ""}) + "\n"
@@ -606,12 +614,12 @@ def stream_step(vendor: str, event: dict[str, Any]) -> tuple[int | None, str, st
     """Read one stream-json event: the context of a model step, the text it wrote, the
     session it belongs to, and whether it is the run's result. The context is what the
     Codex engine measures: the step's whole input, cached or not, and its output."""
-    if vendor == "antigravity":
+    if vendor == "gemini":
         if event.get("event") == "result":
             result = event.get("result") if isinstance(event.get("result"), dict) else {}
             return None, "", result.get("conversation_id"), True
         step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
-        context = antigravity_usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
+        context = gemini_usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
         text = step.get("text_delta") if isinstance(step.get("text_delta"), str) else ""
         return context, text, step.get("conversation_id") or event.get("conversation_id"), False
     session = event.get("session_id")
@@ -754,7 +762,7 @@ def supervise_cli(
     return CliRun(
         stdout="".join(output), stderr=stderr, returncode=process.returncode,
         stopped=None if stopped == "done" else stopped, session=session, context_peak=peak,
-        text="".join(text) if vendor == "antigravity" else "\n".join(text), steered=steered_at is not None,
+        text="".join(text) if vendor == "gemini" else "\n".join(text), steered=steered_at is not None,
     )
 
 
@@ -1409,7 +1417,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"),
                           help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
-    dispatch.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude", "antigravity"))
+    dispatch.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
+                          choices=("auto", "cross", "codex", "claude", "gemini"))
     dispatch.add_argument("--model", help="override the routed model; needs --reason")
     dispatch.add_argument("--effort", help="override the routed effort; needs --reason")
     dispatch.add_argument("--reason")
@@ -1429,7 +1438,8 @@ def _argument_parser() -> argparse.ArgumentParser:
                          choices=("preflight", "postflight", "diagnosis"))
     routing.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"))
     routing.add_argument("--ceiling", help="cap the model, as subagent mode must at every spawn")
-    routing.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude", "antigravity"))
+    routing.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
+                         choices=("auto", "cross", "codex", "claude", "gemini"))
     usage = commands.add_parser("usage", help="print the agent usage table")
     usage.add_argument("run_manifest", help="absolute path to run.yaml")
     chat = commands.add_parser(
@@ -1439,8 +1449,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--model", required=True, help="any accepted name, such as opus, haiku, or a full id")
     chat.add_argument("--effort", required=True, choices=("low", "medium", "high", "xhigh"))
     chat.add_argument("--prompt-file", required=True, help="the first message of the chat")
-    chat.add_argument("--vendor", default="auto", choices=("auto", "codex", "claude", "antigravity"),
-                      help="auto follows the model's own name")
+    chat.add_argument("--vendor", default="auto", type=vendor_name, choices=("auto", "codex", "claude", "gemini"),
+                      help="auto follows the model's own name; gemini is the old antigravity")
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")
     chat.add_argument("--worktree", help="run in a worktree of its own with this name")

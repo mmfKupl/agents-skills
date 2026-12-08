@@ -102,7 +102,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   to the other vendor.
 - `--lookup [low|medium|high]`: a specialist's bounded factual lookup on Haiku; high to
   correlate several sources, low to pick a check or classify a log.
-- `--vendor auto|cross|codex|claude|antigravity`: the run's vendor choice; pass it to every job. `auto`
+- `--vendor auto|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI), called `antigravity` before. `auto`
   (default) keeps every job on the home vendor, `cross` sends postflight, diagnosis, and
   their specialists to the other vendor, and a vendor name sends every job there. The
   usage-limit fallback reruns a job with `auto`.

@@ -9,8 +9,8 @@ A reviewer from another family of models does not share the blind spots of the o
 that wrote the code. The developer works with one agent and wants the other at hand
 without naming it every time.
 
-The other agent for a chat in Claude Code is Antigravity, Google's `agy` command line
-with the Gemini 4 models. Codex is the other agent only when the request names it,
+The other agent for a chat in Claude Code is the `gemini` vendor: Google's Antigravity,
+the `agy` command line, with the Gemini 4 models (the vendor was called `antigravity` before). Codex is the other agent only when the request names it,
 such as "cross-agent с кодексом". For a chat in Antigravity or in Codex the other agent
 is Claude. Models pair at the same effort:
 
@@ -63,12 +63,12 @@ A job with a role, read-only and one-shot, through `agent-runner`
 
 ```bash
 agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
-  --no-manifest --workspace /absolute/repository --vendor <antigravity|codex|claude>
+  --no-manifest --workspace /absolute/repository --vendor <gemini|codex|claude>
 ```
 
 - Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
   that skill says.
-- Anywhere else, name the other agent with `--vendor antigravity`, `--vendor codex`, or
+- Anywhere else, name the other agent with `--vendor gemini`, `--vendor codex`, or
   `--vendor claude`.
   `cross` moves only postflight and diagnosis jobs, and a `review-task` specialist is
   neither.

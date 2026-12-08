@@ -833,7 +833,7 @@ from pathlib import Path
 
 time.sleep(float(os.environ.get("FAKE_CLAUDE_DELAY", "0")))
 Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
-    {{"argv": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(),
+    {{"argv": sys.argv[1:], "stdin": sys.stdin.readline(), "cwd": os.getcwd(),
       "no_refusal_fallback": os.environ.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"),
       "runner_job": os.environ.get("AGENT_RUNNER_JOB")}}
 ))
@@ -1005,7 +1005,6 @@ class ClaudeEngineTests(RunnerTestCase):
         for response, message in (
             (claude_response(is_error=True, subtype="error_during_execution", result="API down"), "API down"),
             (claude_response(output={"status": "completed"}), "invalid structured worker output"),
-            (claude_response(output=worker_output("checkpoint")), "do not rotate context"),
             ("not json", "did not return a JSON result"),
         ):
             with self.subTest(message=message):
@@ -1081,6 +1080,108 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(invocation.status, "interrupted")
         self.assertEqual(result["error"]["type"], "signal")
         self.assertEqual(ready.with_suffix(".signal").read_text(), "SIGINT")
+
+
+# A Claude or Antigravity CLI that plays one scripted session per call: each step prints
+# an event, reads the next message on its input, or waits to be stopped.
+SCRIPTED_CLI = """#!{python}
+import json, os, sys, time
+calls = os.environ["FAKE_CALLS"]
+number = sum(1 for _ in open(calls)) if os.path.exists(calls) else 0
+record = {{"argv": sys.argv[1:], "cwd": os.getcwd(), "message": json.loads(sys.stdin.readline()),
+          "compact_window": os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), "later": []}}
+with open(calls, "a") as handle:
+    handle.write(json.dumps(record) + "\\n")
+for step in json.load(open(os.environ["FAKE_SCRIPT"]))[number]:
+    if step == "read":
+        line = sys.stdin.readline()
+        with open(calls + f".later-{{number}}", "a") as handle:
+            handle.write(line)
+    elif step == "wait":
+        time.sleep(30)
+    else:
+        print(json.dumps(step), flush=True)
+"""
+
+
+def claude_step(context: int, text: str = "", session: str = "session-1") -> dict[str, object]:
+    return {"type": "assistant", "session_id": session, "message": {
+        "content": [{"type": "text", "text": text}] if text else [],
+        "usage": {"input_tokens": 1, "cache_read_input_tokens": context - 1}}}
+
+
+def agy_step(context: int, text: str = "") -> dict[str, object]:
+    return {"event": "step_update", "step_update": {
+        "conversation_id": "conversation-1", "step_type": "agent_response", "text_delta": text,
+        "usage": {"input_tokens": 1, "cache_read_tokens": context - 1}}}
+
+
+class CliSupervisionTests(RunnerTestCase):
+    """The task's budget is soft 60, hard 70, grace 1 second, two attempts."""
+
+    def run_script(self, model: str, script: list[list[object]], grace: int = 1):
+        cli = self.cli_dir / "scripted"
+        cli.write_text(SCRIPTED_CLI.format(python=sys.executable), encoding="utf-8")
+        cli.chmod(0o755)
+        (self.root / "script.json").write_text(json.dumps(script), encoding="utf-8")
+        calls = self.root / "calls.jsonl"
+        path = self.write_task(self.task_value(
+            agent={"model": model, "reasoning_effort": "high"},
+            supervision={"context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": grace},
+                         "max_attempts": 2}))
+        with mock.patch.dict(os.environ, {
+            "AGENT_RUNNER_CLAUDE_BIN": str(cli), "AGENT_RUNNER_ANTIGRAVITY_BIN": str(cli),
+            "FAKE_CALLS": str(calls), "FAKE_SCRIPT": str(self.root / "script.json"),
+        }):
+            invocation = runner.run_invocation(str(path), sdk_factory=Factory([]))
+        result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
+        calls_made = [json.loads(line) for line in calls.read_text().splitlines()]
+        for number, call in enumerate(calls_made):
+            later = Path(f"{calls}.later-{number}")
+            call["later"] = [json.loads(line) for line in later.read_text().splitlines()] if later.exists() else []
+        return invocation, result, calls_made
+
+    def test_claude_past_soft_is_asked_for_a_checkpoint_that_starts_the_next_attempt(self) -> None:
+        checkpoint = worker_output("checkpoint", summary="checkpoint summary", remaining=["finish it"])
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(65), "read", claude_response(checkpoint)],
+            [claude_step(20), claude_response()],
+        ])
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual([call["later"] for call in calls], [[{
+            "type": "user", "message": {"role": "user", "content": runner.CHECKPOINT_STEER},
+            "parent_tool_use_id": None, "session_id": ""}], []])
+        second = calls[1]["message"]["message"]["content"]
+        self.assertIn("attempt 2", second)
+        self.assertIn("structured_checkpoint", second)
+        self.assertIn("checkpoint summary", second)
+        self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
+        self.assertEqual(result["attempts"][0]["context_peak_tokens"], 65)
+        # Claude's own compaction waits until past the hard limit.
+        self.assertEqual(calls[0]["compact_window"], "20070")
+        self.assertIn("stream-json", calls[0]["argv"][calls[0]["argv"].index("--input-format") + 1])
+
+    def test_claude_past_hard_without_a_checkpoint_is_stopped_and_its_progress_carried(self) -> None:
+        # The grace after the steer is longer than the test, so only the hard limit stops it.
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(55, "partial durable work"), claude_step(75), "wait"],
+            [claude_response()],
+        ], grace=60)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
+        self.assertEqual(result["attempts"][0]["checkpoint"]["kind"], "fallback_partial_agent_output")
+        self.assertIn("partial durable work", calls[1]["message"]["message"]["content"])
+
+    def test_antigravity_gets_no_steer_and_runs_out_of_attempts_past_hard(self) -> None:
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_step(65, "first half"), "read", agy_step(75), "wait"],
+            [agy_step(75), "wait"],
+        ])
+        self.assertEqual(invocation.status, "context_exhausted")
+        self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context"] * 2)
+        self.assertEqual([call["later"] for call in calls], [[], []])
+        self.assertIn("first half", calls[1]["message"]["message"]["content"])
+        self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
 
 
 def antigravity_stream(output: object = None, **updates: object) -> str:
@@ -1164,7 +1265,6 @@ class AntigravityEngineTests(RunnerTestCase):
              "authentication failed or timed out"),
             (antigravity_stream(status="CANCELED"), "CANCELED"),
             (antigravity_stream(output={"status": "completed"}), "invalid structured worker output"),
-            (antigravity_stream(output=worker_output("checkpoint")), "do not rotate context"),
             ("Authentication required", "did not return a result: Authentication required"),
         ):
             with self.subTest(message=message):

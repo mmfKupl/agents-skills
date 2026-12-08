@@ -16,12 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import run_chat
 import run_manifest
+from test_agent_runner import SCRIPTED_CLI, claude_step
 
 # Each fake records how it was called, then prints what the real application prints.
 FAKE_CLAUDE = """#!{python}
 import json, os, sys, time
 log = os.environ["FAKE_LOG"]
-prompt = sys.stdin.read()
+# A chat sends its message as stream-json; other callers send plain text or nothing.
+line = sys.stdin.readline()
+prompt = json.loads(line)["message"]["content"] if line.startswith("{{") else line + sys.stdin.read()
 with open(log, "a") as handle:
     handle.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
 mode = os.environ.get("FAKE_MODE", "ok")
@@ -173,7 +176,8 @@ class RunChatTests(unittest.TestCase):
         first = self.calls()[0]
         self.assertEqual(first["argv"], [
             "-p", "--worktree", "uib-1-review", "--name", "W review: UIB-1",
-            "--output-format", "json", "--model", "claude-opus-5-5", "--effort", "high",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", "claude-opus-5-5", "--effort", "high",
         ])
         self.assertEqual((first["cwd"], first["prompt"]), (str(self.workspace), "/review-task UIB-1"))
         self.assertEqual(Path(summary["result"]).read_text(), "answer to: /review-task UIB-1")
@@ -183,8 +187,8 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual((code, summary["turn"], summary["report"]), (0, 2, "answer to: option A"))
         second = self.calls()[1]
         self.assertEqual(second["argv"], [
-            "-p", "--resume", "claude-session-1", "--output-format", "json",
-            "--model", "claude-opus-5-5", "--effort", "high",
+            "-p", "--resume", "claude-session-1", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--model", "claude-opus-5-5", "--effort", "high",
         ])
         # The fake made no worktree, so the next turn stays in the repository folder.
         self.assertEqual(second["cwd"], str(self.workspace))
@@ -345,6 +349,42 @@ class RunChatTests(unittest.TestCase):
             code, output = run_chat.resume(run_dir=str(other), prompt_file=self.prompt("go on", "answer.md"))
         self.assertEqual((code, yaml.safe_load(output)["model"]), (0, "claude-opus-5-5"))
         self.assertEqual(self.calls()[-1]["argv"][:3], ["-p", "--resume", "claude-session-1"])
+
+    def test_a_claude_turn_past_its_budget_goes_on_in_a_new_session_that_later_turns_continue(self) -> None:
+        def result(text: str, session: str) -> dict:
+            return {"type": "result", "subtype": "success", "is_error": False, "result": text,
+                    "session_id": session, "usage": {}}
+
+        cli = self.root / "scripted"
+        cli.write_text(SCRIPTED_CLI.format(python=sys.executable))
+        cli.chmod(0o755)
+        script, calls = self.root / "script.json", self.root / "scripted.jsonl"
+        # The deep budget: a checkpoint is asked for at 210000 tokens of context.
+        script.write_text(json.dumps([
+            [claude_step(215000, session="session-1"), "read", result("CHECKPOINT\nreviewed a.py", "session-1")],
+            [result("the final review", "session-2")],
+            [result("answer to the next message", "session-2")],
+        ]))
+        with patch.dict(os.environ, {"AGENT_RUNNER_CLAUDE_BIN": str(cli), "FAKE_CALLS": str(calls),
+                                     "FAKE_SCRIPT": str(script)}):
+            code, summary = self.start(name="W review: UIB-1")
+            made = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertEqual((code, summary["status"], summary["session"], summary["report"]),
+                             (0, "completed", "session-2", "the final review"))
+            steer = json.loads((self.root / "scripted.jsonl.later-0").read_text())
+            self.assertEqual(steer["message"]["content"], run_chat.CHECKPOINT_STEER)
+            self.assertEqual(made[0]["compact_window"], "260000")
+            # A new session, with the turn's message first and the checkpoint after it.
+            self.assertNotIn("--resume", made[1]["argv"])
+            handoff = made[1]["message"]["message"]["content"]
+            self.assertTrue(handoff.startswith("/review-task UIB-1\n"))
+            self.assertIn("reviewed a.py", handoff)
+            record = yaml.safe_load((self.run_dir / "chat.yaml").read_text())
+            self.assertEqual(record["turns"][0]["rotated"],
+                             [{"session": "session-1", "context_peak_tokens": 215000, "ended": "checkpoint"}])
+            run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "next.md"))
+        argv = [json.loads(line) for line in calls.read_text().splitlines()][2]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], "session-2")
 
     def test_a_turn_that_runs_too_long_is_stopped(self) -> None:
         with patch.dict(os.environ, {"FAKE_MODE": "slow"}):

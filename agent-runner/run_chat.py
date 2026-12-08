@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,16 @@ BINARIES = {"claude": "AGENT_RUNNER_CLAUDE_BIN", "codex": "AGENT_RUNNER_CODEX_BI
             "antigravity": "AGENT_RUNNER_ANTIGRAVITY_BIN"}
 VENDOR_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 DEFAULT_TIMEOUT_MINUTES = 180.0
+# A chat's turns get the context budget of a job of this profile, from run_dispatch.BUDGETS.
+DEFAULT_PROFILE = "deep"
+# A chat has no structured output, so its checkpoint is a reply that starts with this line.
+CHECKPOINT = "CHECKPOINT"
+CHECKPOINT_STEER = f"""\
+Stop new work now: this session has reached its context budget. Finish any operation that
+cannot safely be left half-applied, then reply with a message whose first line is
+`{CHECKPOINT}`, followed by durable progress, important decisions, and exact continuation
+guidance, so that a fresh session can finish this turn without this conversation's history.
+"""
 
 
 def _now() -> str:
@@ -113,7 +124,9 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
                 command += ["--name", record["name"]]
         else:
             command += ["--resume", session]
-        command += ["--output-format", "json", "--model", model, "--effort", effort]
+        # Stream input lets the runner ask for a checkpoint while the turn runs.
+        command += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--model", model, "--effort", effort]
         access = access_of(record)
         if access != "default":
             command += ["--permission-mode", "bypassPermissions"]
@@ -177,11 +190,61 @@ def _worktree_paths(workspace: str) -> set[str]:
     return {line.split(" ", 1)[1] for line in listing.stdout.splitlines() if line.startswith("worktree ")}
 
 
-def _stdin(record: dict[str, Any], prompt: str) -> str:
-    """What a turn gets on standard input: the prompt, which Antigravity takes as one message in JSON."""
-    if record["vendor"] != "antigravity":
-        return prompt
-    return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
+                files: dict[str, Path], timeout: float) -> tuple[int | None, str, str | None, list[dict[str, Any]], str | None]:
+    """Run one turn of a Claude or Antigravity chat under its context budget, as a job runs:
+    past the soft limit Claude is asked for a checkpoint, and past the hard limit, or the
+    grace after the request, the session stops. A fresh session then goes on from the
+    checkpoint, or from what the stopped one wrote, and becomes the chat's session.
+    Return the last session's exit code, output, and session, the sessions that were
+    rotated, and `timed_out` or `context_exhausted` when the turn ended so."""
+    soft, hard, grace, attempts = run_dispatch.BUDGETS[record.get("profile") or DEFAULT_PROFILE]
+    environment = dict(os.environ)
+    steer = None
+    if record["vendor"] == "claude":
+        # Claude's own compaction waits until past the hard limit, so the rotation comes first.
+        environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(hard + 20000)
+        steer = CHECKPOINT_STEER
+    deadline = time.monotonic() + timeout
+    message, rotated = prompt, []
+    for number in range(1, attempts + 1):
+        # A session after the first one runs in the worktree the first one made.
+        made = Path(record["cwd"]) != Path(record["workspace"])
+        run = manifest.supervise_cli(
+            _command({**record, "worktree": None} if made else record, binary, first), vendor=record["vendor"],
+            cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer, deadline=deadline,
+        )
+        with files["output"].open("a", encoding="utf-8") as out:
+            out.write(run.stdout)
+        with files["stderr"].open("a", encoding="utf-8") as err:
+            err.write(run.stderr)
+        if first and record["vendor"] == "claude" and record["worktree"]:
+            # Claude Code keeps a session with the folder it ran in, so later sessions run in
+            # the worktree it made, when the first one got far enough to make it.
+            copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
+            if copy.is_dir():
+                record["cwd"] = str(copy)
+        if run.stopped == "timeout":
+            return None, run.stdout, run.session, rotated, "timed_out"
+        carry: dict[str, Any] | None = None
+        if run.stopped == "context":
+            carry = {"kind": "fallback_partial_agent_output", "text": run.text.strip(),
+                     "note": "The prior session crossed its context limit before a checkpoint."}
+        elif run.steered:
+            reply = str(PARSERS[record["vendor"]](run.stdout).get("result") or "")
+            if reply.lstrip().startswith(CHECKPOINT):
+                carry = {"kind": "checkpoint", "text": reply.strip()}
+        if carry is None:
+            return run.returncode, run.stdout, run.session, rotated, None
+        rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
+                        "ended": "checkpoint" if carry["kind"] == "checkpoint" else "interrupted_for_context"})
+        # The next session is a new one, in the folder this one worked in; it gets the
+        # turn's message again, so that a skill's command stays its first word.
+        first = True
+        message = (f"{prompt}\n\nA previous session of this chat stopped at its context budget "
+                   f"(attempt {number} of {attempts}). Continue from only this handoff; do not infer "
+                   f"or request its dialogue history:\n{json.dumps(carry, ensure_ascii=False)}")
+    return run.returncode, run.stdout, run.session, rotated, "context_exhausted"
 
 
 def _make_worktree(workspace: str, name: str) -> str:
@@ -212,7 +275,8 @@ def _json_lines(text: str) -> list[dict[str, Any]]:
 
 
 def _parse_claude(text: str) -> dict[str, Any]:
-    events = [event for event in _json_lines(text) if "session_id" in event]
+    # In stream-json every event names the session; the result is the turn's end.
+    events = [event for event in _json_lines(text) if "session_id" in event and event.get("type") == "result"]
     if not events:
         return {"error": "the Claude run printed no result"}
     last = events[-1]
@@ -330,23 +394,30 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
         record["status"] = "running"
         _save(record_path, record)
 
-        command = _command(record, _binary(record["vendor"]), first)
-        managed = first and record["vendor"] == "codex" and bool(record["worktree"])
-        before = _worktree_paths(record["workspace"]) if managed else set()
-        # A first turn starts in the repository folder, or in the worktree made for it.
-        code = _run(command, record["cwd"], _stdin(record, prompt),
-                    files["output"], files["stderr"], timeout_minutes * 60)
-        if managed:
-            # Codex names its managed worktree itself and does not print the path, so
-            # it is the one that appeared during the turn. With none or several, later
-            # turns stay in the repository folder.
-            made = sorted(_worktree_paths(record["workspace"]) - before)
-            if len(made) == 1 and Path(made[0]).is_dir():
-                record["cwd"] = made[0]
-        text = files["output"].read_text(encoding="utf-8", errors="replace")
+        binary = _binary(record["vendor"])
+        ended, rotated = None, []
+        if record["vendor"] == "codex":
+            managed = first and bool(record["worktree"])
+            before = _worktree_paths(record["workspace"]) if managed else set()
+            # A first turn starts in the repository folder, or in the worktree made for it.
+            code = _run(_command(record, binary, first), record["cwd"], prompt,
+                        files["output"], files["stderr"], timeout_minutes * 60)
+            if managed:
+                # Codex names its managed worktree itself and does not print the path, so
+                # it is the one that appeared during the turn. With none or several, later
+                # turns stay in the repository folder.
+                made = sorted(_worktree_paths(record["workspace"]) - before)
+                if len(made) == 1 and Path(made[0]).is_dir():
+                    record["cwd"] = made[0]
+            text, session = files["output"].read_text(encoding="utf-8", errors="replace"), None
+            ended = "timed_out" if code is None else None
+        else:
+            code, text, session, rotated, ended = _supervised(record, binary, first, prompt, files, timeout_minutes * 60)
         parsed = PARSERS[record["vendor"]](text)
-        if code is None:
+        if ended == "timed_out":
             status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
+        elif ended == "context_exhausted":
+            status, error = "context_exhausted", f"every one of {len(rotated)} sessions reached the context budget"
         elif code != 0 or parsed["error"]:
             tail = files["stderr"].read_text(encoding="utf-8", errors="replace").strip()[-500:]
             # What the application wrote on its way out says why, for example a lost login.
@@ -354,17 +425,15 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             status, error = "failed", f"{reason}: {tail}" if code and tail else reason
         else:
             status, error = "completed", None
+        # A session the runner stopped printed no result, but a later turn continues it.
+        parsed["session"] = parsed.get("session") or session
         if record["vendor"] == "claude" and parsed.get("session"):
             parsed["result"] = _main_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
         files["result"].write_text(parsed.get("result") or "", encoding="utf-8")
         if parsed.get("session"):
             record["session"] = parsed["session"]
-        if first and record["vendor"] == "claude" and record["worktree"]:
-            # Claude Code keeps a session with the folder it ran in, so later turns run in
-            # the worktree it made, when the first turn got far enough to make it.
-            copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
-            if copy.is_dir():
-                record["cwd"] = str(copy)
+        if rotated:
+            turn["rotated"] = rotated
         turn.update(finished=_now(), status=status, exit_code=code, usage=parsed.get("usage"),
                     cost_usd=parsed.get("cost_usd"), error=error)
         record["status"] = status
@@ -403,6 +472,7 @@ def start(
     *, workspace: str, model: str, effort: str, prompt_file: str, vendor: str = "auto",
     run_dir: str | None = None, name: str | None = None, worktree: str | None = None,
     unrestricted: bool = False, access: str | None = None, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
+    profile: str = DEFAULT_PROFILE,
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     access = access or ("full" if unrestricted else "default")
@@ -412,6 +482,8 @@ def start(
         raise manifest.ManifestError("the prompt is empty")
     if effort not in EFFORTS:
         raise manifest.ManifestError(f"unsupported effort: {effort!r}; use one of {', '.join(EFFORTS)}")
+    if profile not in run_dispatch.BUDGETS:
+        raise manifest.ManifestError(f"unsupported profile: {profile!r}; use one of {', '.join(run_dispatch.BUDGETS)}")
     folder = Path(workspace).expanduser().resolve()
     if not folder.is_dir():
         raise manifest.ManifestError(f"workspace is not a folder: {folder}")
@@ -426,7 +498,7 @@ def start(
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
         "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
-        "name": name, "access": access, "session": None, "status": "running",
+        "name": name, "access": access, "profile": profile, "session": None, "status": "running",
         "created": _now(), "turns": [],
     }
     if chosen_vendor == "antigravity" and worktree:

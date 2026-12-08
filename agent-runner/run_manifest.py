@@ -10,10 +10,15 @@ import glob
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -583,6 +588,174 @@ def antigravity_usage(value: Any) -> dict[str, int]:
         "reasoning_output_tokens": thinking,
         "total_tokens": input_tokens + output,
     }
+
+
+STOP_GRACE_SECONDS = 5.0
+POLL_SECONDS = 0.1
+
+
+def stream_message(vendor: str, text: str) -> str:
+    """One user message in the stream-json input of the Claude or Antigravity CLI."""
+    if vendor == "antigravity":
+        return json.dumps({"event": "user", "message": {"content": text}}) + "\n"
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text},
+                       "parent_tool_use_id": None, "session_id": ""}) + "\n"
+
+
+def stream_step(vendor: str, event: dict[str, Any]) -> tuple[int | None, str, str | None, bool]:
+    """Read one stream-json event: the context of a model step, the text it wrote, the
+    session it belongs to, and whether it is the run's result. The context is what the
+    Codex engine measures: the step's whole input, cached or not, and its output."""
+    if vendor == "antigravity":
+        if event.get("event") == "result":
+            result = event.get("result") if isinstance(event.get("result"), dict) else {}
+            return None, "", result.get("conversation_id"), True
+        step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+        context = antigravity_usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
+        text = step.get("text_delta") if isinstance(step.get("text_delta"), str) else ""
+        return context, text, step.get("conversation_id") or event.get("conversation_id"), False
+    session = event.get("session_id")
+    if event.get("type") == "result":
+        return None, "", session, True
+    message = event.get("message")
+    # A subagent's steps are its own context, not the session's.
+    if event.get("type") != "assistant" or not isinstance(message, dict) or event.get("parent_tool_use_id"):
+        return None, "", session, False
+    usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+
+    def count(key: str) -> int:
+        raw = usage.get(key)
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    context = sum(count(key) for key in (
+        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+    text = "\n".join(block["text"] for block in message.get("content") or []
+                     if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
+    return context or None, text, session, False
+
+
+@dataclass
+class CliRun:
+    stdout: str
+    stderr: str
+    returncode: int | None
+    # Why the runner stopped the process: "signal", "context", "timeout", or None.
+    stopped: str | None
+    session: str | None
+    context_peak: int
+    text: str
+    steered: bool
+
+
+def supervise_cli(
+    command: list[str], *, vendor: str, cwd: str, env: dict[str, str] | None, prompt: str,
+    limits: tuple[int, int, float], steer: str | None,
+    signal_name: Any = lambda: None, heartbeat: Any = lambda: None, deadline: float | None = None,
+) -> CliRun:
+    """Run a Claude or Antigravity CLI in stream-json and watch its context as the Codex
+    engine does. At the soft limit it sends `steer`, when the CLI takes a message while it
+    runs; at the hard limit, or the grace after the steer, it stops the process. Claude
+    reads further messages while it runs, so its input stays open until the result;
+    Antigravity runs one turn per message after the previous one ends, so it gets only
+    the prompt and no steer."""
+    soft, hard, grace = limits
+    keep_open = steer is not None
+    lines: queue.Queue[str | None] = queue.Queue()
+    output: list[str] = []
+    text: list[str] = []
+    session: str | None = None
+    peak, steered_at, stopped, stopped_at, finished = 0, None, None, None, False
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+            text=True, encoding="utf-8", errors="replace", start_new_session=True,
+        )
+
+        def send(message: str, close: bool) -> None:
+            with contextlib.suppress(OSError, ValueError):
+                process.stdin.write(message)
+                process.stdin.flush()
+                if close:
+                    process.stdin.close()
+
+        def read() -> None:
+            for line in process.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        def stop(reason: str) -> None:
+            nonlocal stopped, stopped_at
+            if stopped is not None and not (reason == "signal" and stopped != "signal"):
+                return
+            stopped, stopped_at = reason, time.monotonic()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGINT if reason == "signal" else signal.SIGTERM)
+
+        # A thread writes the prompt, which may be larger than the pipe holds.
+        writer = threading.Thread(target=send, args=(stream_message(vendor, prompt), not keep_open), daemon=True)
+        reader = threading.Thread(target=read, daemon=True)
+        writer.start()
+        reader.start()
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=POLL_SECONDS)
+                except queue.Empty:
+                    line = ""
+                if line is None:
+                    break
+                if line:
+                    output.append(line)
+                    with contextlib.suppress(ValueError):
+                        event = json.loads(line)
+                        if isinstance(event, dict):
+                            context, said, step_session, final = stream_step(vendor, event)
+                            session = step_session or session
+                            if said:
+                                text.append(said)
+                            if final and not finished:
+                                finished = True
+                                # A steer that the run had no time to read would start
+                                # another turn, so a steered run ends at its result.
+                                if steered_at is not None:
+                                    stop("done")
+                                elif keep_open:
+                                    send("", True)
+                            if context is not None and not finished:
+                                peak = max(peak, context)
+                                if context >= soft and steered_at is None and steer is not None:
+                                    steered_at = time.monotonic()
+                                    send(stream_message(vendor, steer), False)
+                                if context >= hard:
+                                    stop("context")
+                now = time.monotonic()
+                if signal_name():
+                    stop("signal")
+                elif deadline is not None and now >= deadline:
+                    stop("timeout")
+                elif steered_at is not None and not finished and now - steered_at >= grace:
+                    stop("context")
+                if stopped_at is not None and now - stopped_at >= STOP_GRACE_SECONDS:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                heartbeat()
+            process.wait()
+        finally:
+            # Never leave a detached agent running once nobody supervises it.
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            for stream in (process.stdin, process.stdout):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
+        errors.seek(0)
+        stderr = errors.read().decode("utf-8", errors="replace")
+    return CliRun(
+        stdout="".join(output), stderr=stderr, returncode=process.returncode,
+        stopped=None if stopped == "done" else stopped, session=session, context_peak=peak,
+        text="".join(text) if vendor == "antigravity" else "\n".join(text), steered=steered_at is not None,
+    )
 
 
 def _invocation_routing(invocation: Invocation) -> tuple[str, str]:
@@ -1276,6 +1449,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--access", choices=("full", "no_writes", "notes", "message"),
                       help="what a chat that nobody approves may do; see run_chat.ACCESS")
     chat.add_argument("--timeout-minutes", type=float, default=180.0)
+    chat.add_argument("--profile", default="deep", choices=("fast", "standard", "deep", "critical", "exceptional"),
+                      help="the context budget of each turn, as for a job of this profile")
     chat_resume = commands.add_parser("chat-resume", help="send the next message to a recorded chat")
     chat_resume.add_argument("run_dir", help="the folder a chat command printed")
     chat_resume.add_argument("--prompt-file", required=True, help="the next message")
@@ -1354,7 +1529,7 @@ def main(argv: list[str] | None = None) -> int:
                     workspace=args.workspace, model=args.model, effort=args.effort,
                     prompt_file=args.prompt_file, vendor=args.vendor, run_dir=args.run_dir,
                     name=args.name, worktree=args.worktree, unrestricted=args.unrestricted,
-                    access=args.access, timeout_minutes=args.timeout_minutes,
+                    access=args.access, timeout_minutes=args.timeout_minutes, profile=args.profile,
                 )
             else:
                 code, output = run_chat.resume(

@@ -216,6 +216,17 @@ agent-projects stand take bakery workbench back datasource \
   minute for seven hours, and every other chat waited behind it. A script that takes a
   stand in the background ends at the first failure and writes it where the chat reads
   it, and the chat looks at that script's result within its `--minutes`.
+- A stand that needs more memory than the machine has starts one large service at a
+  time, so a full stand with `automation` takes a few minutes longer to come up. When a
+  start fails with a container that ended with 143 or 137, `earlyoom` stopped it for
+  memory: the stand does not fit in what is free. Do not take it again as it is. Name
+  fewer services, or wait until `stand list` shows the other heavy work gone, and tell
+  the developer when the check cannot run on this machine at all. After two failed
+  starts in a row `stand take` starts nothing more for half an hour and says why;
+  `--again` starts it once the cause is fixed. On 2026-12-08 a chat's loop took a stand
+  40 times in a night, 30 of them stopped by `earlyoom`, and reported it to the
+  developer as waiting for other tickets' stands. In a report, say what the last
+  attempt's output says, not what the first one said.
 - Since uibakery/uibakery#7753 the backend of a stand does not start without
   `UI_BAKERY_LICENSE_KEY`, which `npm run secrets:init` writes into `.env.local`. The
   stand script shares the `.env.local` of the main checkout with every worktree. When a

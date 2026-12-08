@@ -227,6 +227,50 @@ class StandTests(unittest.TestCase):
             project_stands.stand_take(["bakery", "workbench", "back", "automation"], "UIB-2: e2e", 60, None, 0, str(other))
         self.assertIn("uibakery-other", [item["name"] for item in self.stands() if item["state"] == "running"])
 
+    def test_a_stand_is_not_started_again_after_two_failed_starts_unless_asked(self) -> None:
+        broken = self.worktree("broken")
+        script = broken / project_stands.SCRIPT
+        script.write_text(FAKE_SCRIPT + '[ "$1" = up ] && exit 1\nexit 0\n')
+        exited = ["uibakery-broken-back-1 Exited (143) 5 seconds ago", "uibakery-broken-bakery-1 Exited (1) 9 seconds ago",
+                  "uibakery-broken-db-1 Up 2 minutes (healthy)"]
+
+        with patch.object(project_stands, "_docker_lines", return_value=exited):
+            for _ in range(project_stands.FAILED_STARTS):
+                with self.assertRaises(ProjectsError) as raised:
+                    project_stands.stand_take(["bakery", "back"], "UIB-1: e2e", 60, None, 0, str(broken))
+            # The message names the container that was stopped from outside, and what does that here.
+            self.assertIn("uibakery-broken-back-1 ended with 143 or 137", str(raised.exception))
+            self.assertIn("earlyoom", str(raised.exception))
+            self.assertNotIn("bakery-1 ended", str(raised.exception))
+            starts = sum(call.startswith("up ") for call in self.calls(broken))
+
+            # A loop's next turn starts nothing and says why.
+            with self.assertRaises(ProjectsError) as raised:
+                project_stands.stand_take(["bakery", "back"], "UIB-1: e2e", 60, None, 0, str(broken))
+            self.assertIn("failed to start 2 times in a row", str(raised.exception))
+            self.assertIn("uibakery-broken-back-1 ended with 143", str(raised.exception))
+            self.assertEqual(sum(call.startswith("up ") for call in self.calls(broken)), starts)
+
+            # The chat fixed the cause and asks for one more start, which works and clears the count.
+            script.write_text(FAKE_SCRIPT)
+            project_stands.stand_take(["bakery", "back"], "UIB-1: e2e", 60, None, 0, str(broken), again=True)
+        [stand] = self.stands()
+        self.assertEqual((stand["state"], stand.get("failed_starts")), ("running", None))
+
+    def test_a_stand_larger_than_the_machine_starts_one_large_service_at_a_time(self) -> None:
+        large, small = self.worktree("large"), self.worktree("small")
+        with patch.object(project_stands, "_total_gb", return_value=16.0):
+            project_stands.stand_take(["bakery", "workbench", "back", "datasource", "automation"], "UIB-1: e2e", 60, None, 0,
+                                      str(large))
+            project_stands.stand_done(False, str(large))
+            project_stands.stand_take(["bakery", "back", "datasource"], "UIB-2: e2e", 60, None, 0, str(small))
+        heap = f" heap={project_stands.HEAP_MB}"
+        # The small services with the largest one, then one more large service at each step.
+        self.assertEqual([call for call in self.calls(large) if call.startswith("up ")], [
+            "up automation back datasource" + heap, "up automation back bakery datasource" + heap,
+            "up automation back bakery datasource workbench" + heap])
+        self.assertEqual([call for call in self.calls(small) if call.startswith("up ")], ["up back bakery datasource" + heap])
+
     def test_sweep_marks_a_grown_stand_with_no_containers_stopped(self) -> None:
         young, old = self.worktree("young"), self.worktree("old")
         for root in (young, old):

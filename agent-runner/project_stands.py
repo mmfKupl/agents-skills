@@ -65,6 +65,18 @@ EXTENDS = 2
 # A stand this long past its end is stopped when another chat waits in line. Its chat
 # may be waiting for a script that hung: one held a stand for seven hours that way.
 OVERDUE_GRACE = timedelta(minutes=5)
+# A stand that needs more memory than the machine has starts one large service at a time,
+# each built before the next begins. Started all at once, the builds of `automation`,
+# `bakery`, and `workbench` peaked together, and on 2026-12-08 `earlyoom` stopped the
+# processes of one full stand 30 times in a row while the machine had 12 GB free.
+LARGE_GB = 3.0
+# After this many failed starts in a row a stand is not started again, unless the chat
+# asks with `--again`: a chat's loop took a stand that could not start 40 times in a night.
+FAILED_STARTS = 2
+FAILED_KEPT = timedelta(minutes=30)
+# A container that ended with one of these was stopped from outside, not by its own error:
+# SIGTERM and SIGKILL, which is how `earlyoom` and the kernel free memory.
+KILLED = re.compile(r"Exited \((143|137)\)")
 # A stand whose chat is gone is stopped at once and removed after this.
 STOPPED_KEPT = timedelta(days=1)
 
@@ -154,6 +166,19 @@ def _service_gb(name: str, sizes: dict[str, dict[str, Any]] | None = None) -> fl
 def _need_gb(services: list[str]) -> float:
     sizes = _sizes()
     return sum(_service_gb(name, sizes) for name in services) + DATABASES_GB
+
+
+def _steps(services: list[str]) -> list[list[str]]:
+    """The services in the order they start: all at once when the machine has the memory
+    for the stand, else the small ones with the largest, then one large service more at
+    each step, so that no two large builds run together."""
+    total, sizes = _total_gb(), _sizes()
+    large = sorted((name for name in services if _service_gb(name, sizes) >= LARGE_GB),
+                   key=lambda name: (-_service_gb(name, sizes), name))
+    if total is None or _need_gb(services) + RESERVE_GB <= total or len(large) < 2:
+        return [services]
+    small = [name for name in services if name not in large]
+    return [sorted([*small, *large[:count]]) for count in range(1, len(large) + 1)]
 
 
 def _is_chat(command: bytes) -> bool:
@@ -317,7 +342,8 @@ def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: d
     return "\n".join(lines)
 
 
-def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, wait: int, cwd: str | None) -> dict[str, Any]:
+def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, wait: int, cwd: str | None,
+               again: bool = False) -> dict[str, Any]:
     """Wait until the machine has the memory for the stand, record it, and start it."""
     if not services:
         raise ProjectsError("name the services the check needs, such as: bakery workbench back datasource")
@@ -334,6 +360,13 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             waiting = _load_queue(queue_path, now)
             mine = next((stand for stand in stands if stand["name"] == name), None)
             others = [stand for stand in stands if stand["name"] != name]
+            failed = int((mine or {}).get("failed_starts") or 0)
+            if failed >= FAILED_STARTS and not again and now - _time(mine["stopped"]) < FAILED_KEPT:
+                raise ProjectsError(
+                    f"this stand failed to start {failed} times in a row, last at {mine['stopped']}, and is not started "
+                    f"again: {mine.get('failure') or 'read the output of that start'}. Fix the cause or name fewer "
+                    "services, then `agent-projects stand take --again ...` starts it once more. Do not wait in a "
+                    "loop for this: tell the developer what stops the stand")
             free = _free(others, now)
             # A stand already up for this worktree takes the memory of its services
             # already; only the services it adds need room.
@@ -377,19 +410,35 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             print(_waiting_text(others, enough, free, now, adding, ahead), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
-    done = _script(root, "up", *entry["services"])
+    steps = _steps(entry["services"])
+    if len(steps) > 1:
+        print(f"the stand needs about {_need_gb(entry['services']):.1f} GB and the machine has {_total_gb():.1f} GB, so it "
+              f"starts in {len(steps)} steps, one large service at a time", file=sys.stderr, flush=True)
+    for step in steps:
+        done = _script(root, "up", *step)
+        if done.returncode != 0:
+            break
     if done.returncode != 0:
+        # Before the containers are stopped here, which ends every one of them with 143.
+        killed = sorted(line.split()[0] for line in _docker_lines(
+            "ps", "-a", "--filter", f"label=com.docker.compose.project={name}", "--format", "{{.Names}} {{.Status}}")
+            if KILLED.search(line))
+        failure = (f"{', '.join(killed)} ended with 143 or 137, which is a process stopped from outside: on this machine "
+                   "`earlyoom` does that when memory runs out (`sudo journalctl -u earlyoom --since -10min` shows it), "
+                   "so the stand does not fit in the memory that is free" if killed else
+                   "the cause is in the output above and in `docker logs` of the container that ended")
         # A stand that did not start must not stay on record as running: a chat's loop
         # took such a stand again every minute for seven hours, the record said its
         # 26 GB were taken, and every other chat waited for memory that was free.
         _remove(name, keep=True)
         with projects._locked(path):
-            _save(path, [{**stand, "state": "stopped", "stopped": _stamp(_now())} if stand["name"] == name else stand
-                         for stand in _load(path)])
-        raise ProjectsError(f"the stand's script failed to start {', '.join(services)} (exit {done.returncode}). This is "
-                            "not a wait for memory: do not run the same command again before the cause in the output "
-                            "above is fixed. The stand's containers are stopped with their logs kept, and its memory "
-                            "is free for other chats; `agent-projects stand done` removes it")
+            _save(path, [{**stand, "state": "stopped", "stopped": _stamp(_now()), "failed_starts": failed + 1,
+                          "failure": failure} if stand["name"] == name else stand for stand in _load(path)])
+        raise ProjectsError(f"the stand's script failed to start {', '.join(step)} (exit {done.returncode}): {failure}. "
+                            "This is not a wait for memory: do not run the same command again before the cause "
+                            "is fixed. The stand's containers are stopped with their logs kept, and its memory "
+                            f"is free for other chats; `agent-projects stand done` removes it. After {FAILED_STARTS} "
+                            "failed starts in a row the stand is not started again without `--again`")
     url = _script(root, "url", capture=True).stdout.strip() if "bakery" in services else ""
     return {"stand": name, "services": entry["services"], "until": entry["until"], **({"url": url} if url else {}),
             **({"not_extended": _refusal(len(others_waiting))} if refused else {}),
@@ -562,6 +611,8 @@ def add_commands(commands: Any) -> None:
     take.add_argument("--ticket")
     take.add_argument("--wait", type=int, default=WAIT_MINUTES, help="how many minutes to wait for memory")
     take.add_argument("--cwd", help="the worktree, when it is not the current folder")
+    take.add_argument("--again", action="store_true",
+                      help="start a stand that failed to start twice in a row, once its cause is fixed")
     done = stand.add_parser("done", help="remove the stand after the work; --keep only stops it")
     done.add_argument("--keep", action="store_true", help="stop the containers and keep the databases")
     done.add_argument("--cwd")
@@ -577,7 +628,7 @@ def add_commands(commands: Any) -> None:
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "take":
-        return stand_take(args.services, args.why, args.minutes, args.ticket, args.wait, args.cwd)
+        return stand_take(args.services, args.why, args.minutes, args.ticket, args.wait, args.cwd, args.again)
     if args.action == "done":
         return stand_done(args.keep, args.cwd, args.name)
     if args.action == "drop":

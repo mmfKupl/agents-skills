@@ -243,6 +243,12 @@ agent-projects stand take bakery workbench back datasource \
   stand runs next to it. Never add it "to be safe" or because an earlier run had it.
   When a check needs it, start `automation back datasource` with only what that check
   opens in the browser, and say in the report why it was needed.
+  When the memory is short even for that, start `automation back datasource` with no
+  frontend at all and check the automation without a browser: call its endpoint or
+  the API that runs the workflow with `curl`, or with a script, and read the answer
+  and the logs. Only `bakery` is published to the host, so make the call from inside
+  the stand's network, through the script's `exec`. Say in the report that the
+  check ran without the frontend and what that leaves unchecked.
 - Name the fewest services the check needs: `back datasource` for an API check,
   `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need

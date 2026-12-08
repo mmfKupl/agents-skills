@@ -121,6 +121,15 @@ Use this map only as a starting point:
 
 ## Validation Hints
 
+Karma unit tests in Docker: run them through the stand script's `exec`, which runs as
+your user (`UI_BAKERY_DEV_UID`), and pass no `--browsers`: the default in
+`front/karma/frontend-config.js` is `ChromeHeadlessLocal`, the only launcher with
+`--no-sandbox`. Plain `ChromeHeadless` has no `--no-sandbox` and fails in the
+container, and `ChromeHeadlessCI` is not defined there. A
+`docker run` on the `uibakery-dev-toolchain` image without the script needs
+`-u "$(id -u):$(id -g)"`, or it leaves `front/dist` owned by root. One review spent two
+attempts on the launcher name and the `front/dist` rights.
+
 The pre-commit hook runs `lint-staged`, which lints every staged `.ts` and `.html` file
 whole with `cd front && npm run lint:ts -- <files>`, so old errors anywhere in a touched
 file block the commit. Run exactly that command on the likely files before preflight, and

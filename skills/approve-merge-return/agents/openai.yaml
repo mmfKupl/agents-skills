@@ -1,0 +1,4 @@
+interface:
+  display_name: "Approve, Merge, and Return"
+  short_description: "Approve a ticket's pull request, squash-merge it, and give the ticket back as done."
+  default_prompt: "Use $approve-merge-return to approve the pull request of the reviewed ticket, merge it with a squash, and move the ticket to done for whoever did the work."

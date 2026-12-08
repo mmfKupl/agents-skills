@@ -19,7 +19,8 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   continuation, and starts what the trigger names for that.
 - The ready trigger `my review` covers the first of these statuses: it starts
   `$review-task` when someone else moved the ticket to `In Review` and the ticket is
-  assigned to the developer.
+  assigned to the developer, twice at once, on Opus and on Fable, with a run that
+  compares the two.
 - Development always runs as `$develop-please $develop-task <ticket>`. `$develop-please`
   lives in the UI Bakery repository and owns the ticket's status, the pull request,
   and the reports in Linear.
@@ -29,6 +30,8 @@ Load this reference only after repository evidence identifies the UI Bakery mono
 - "Return the ticket to its author" after a review means both steps: assign the
   ticket to the author and move it to `In Progress`. When the author moves it back to
   `In Review` for the developer, `my review` starts the next review.
+- A change that the developer accepts with `$approve-merge-return` ends with its ticket
+  assigned to the author in `Done`.
 - Everything an agent writes to Linear here, a comment or a ticket, is in English and
   follows the repository's `.codex/skills/linear-issue-writing/SKILL.md`; read it
   before writing, with `git show origin/dev:<that path>` after `git fetch origin dev`

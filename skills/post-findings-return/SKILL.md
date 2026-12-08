@@ -9,6 +9,7 @@ One command for the end of a review that sends the work back: the findings go to
 ticket, and the ticket goes to the person who did the work, with the findings on it.
 `$post-findings` alone posts and changes nothing else; this command is the
 developer's permission for both steps, on this one ticket.
+`$approve-merge-return` is the other end, for work that is accepted.
 
 ## 1. Post
 

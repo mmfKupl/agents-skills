@@ -59,6 +59,7 @@ run:
   review:
     command: /review-task {ticket}
     model: opus
+    second: fable
     effort: high
   own_request:
     prompt: Do what the developer's request asks, within what this chat can do.
@@ -138,6 +139,13 @@ them as they are, so write them in the developer's language:
   On Codex only `full` holds: it has no rules that forbid a command, so `no_writes`
   is the prompt's word there. A run the developer asks for in the project chat gets
   `no_writes` for `review-task` and `brainstorm-task`, and `full` otherwise.
+- `second` in a run is a second model, such as `second: fable`: the run starts twice at
+  once, on `model` and on `second` at the same effort, as one pair. Neither run reads
+  the other's report, and once both are in, a third run compares them, as
+  `$cross-review` says; the developer hears of the pair when that run is in. It must
+  be another model than `model`, of Claude or of Codex. It is for a review: two
+  runs that write would write the same thing twice. It costs a second run and the
+  comparison on every event.
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,

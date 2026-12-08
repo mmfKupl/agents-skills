@@ -82,7 +82,7 @@ ENTRY_FIELDS = {
     ("github", PULL): {"ticket", "skip", "then", "author", "prefix"},
 }
 TICKET_RULES = {"reviewed_in_current_env": "was reviewed", "worked_on_in_current_env": "was worked on"}
-RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access"}
+RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second"}
 # A run that starts nothing: `skip` records one line, `line` also shows one in the news.
 NO_RUN = ("skip", "line")
 # What a run of a trigger may do, as `run_chat.ACCESS` says; `no_writes` when a run says nothing.
@@ -271,6 +271,14 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
             raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
+        if "second" in run:
+            problem = _model_problem(run["second"], run["effort"])
+            if problem:
+                raise bad(f"run `{key}`: `second`: {problem}")
+            if manifest._model_id(str(run["second"])) == manifest._model_id(str(run["model"])):
+                raise bad(f"run `{key}`: `second` must be another model than `model`: the same model twice is no second opinion")
+            if run.get("access") == "notes" and run_chat.chat_route(run["second"], "auto")[0] != "claude":
+                raise bad(f"run `{key}`: `access: notes` needs a Claude model in `second` too")
     if check is not None:
         if not isinstance(check, dict) or set(check) != {"model", "effort", "prompt"} or not isinstance(check["prompt"], str):
             raise bad("`check` must hold `model`, `effort`, and `prompt`")
@@ -344,7 +352,8 @@ def _starts(run: Any) -> str:
     text = run.get("command") or "a prompt: " + " ".join(run["prompt"].split())
     quiet = "; the project chat is not told" if run.get("quiet") else ""
     access = f"; {run['access']}" if run.get("access") else ""
-    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet})"
+    second = f"; at once a second run on {run['second']}, then a run that compares the two" if run.get("second") else ""
+    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet}{second})"
 
 
 def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, Any]:
@@ -1028,7 +1037,35 @@ def _run(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> Any:
     """What an event starts: what the developer asked for, or the run its trigger names."""
     if "asked" in event:
         return event["asked"]
-    return ((triggers.get(event["trigger"]) or {}).get("run") or {}).get(event.get("run"))
+    run = ((triggers.get(event["trigger"]) or {}).get("run") or {}).get(event.get("run"))
+    # The second run of a trigger's pair is the same run on the trigger's `second` model.
+    return {**run, "model": event["model"]} if event.get("model") and isinstance(run, dict) else run
+
+
+def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None:
+    """Make a pair of each waiting event whose trigger gives its run a `second` model: the
+    same run on that model, queued next to it, so that the two start at once and neither
+    reads the other's report. A run that compares them follows, as for a pair the
+    developer asked for."""
+    for event in list(state["events"]):
+        run = _run(event, triggers)
+        if event["state"] != "waiting" or event.get("pair") or "asked" in event or not isinstance(run, dict) \
+                or not run.get("second"):
+            continue
+        models = [manifest._model_id(str(run[key])) for key in ("model", "second")]
+        vendors = [run_chat.chat_route(model, "auto")[0] for model in models]
+        # Two agents are told apart by their names, two models of one agent by the models'.
+        names = ([_vendor_name(vendor) for vendor in vendors] if vendors[0] != vendors[1]
+                 else [model.split("-")[1].capitalize() if model.startswith("claude-") else model for model in models])
+        state["next_id"] = state.get("next_id", 0) + 1
+        event.update(pair=event["id"], who=names[0])
+        state["events"].append({
+            **{key: value for key, value in event.items() if key in (
+                "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
+            "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
+            "model": str(run["second"]), "who": names[1], "pair": event["id"],
+            # Its start is the start of the pair, which the first run tells.
+            "known": True})
 
 
 def _by(event: dict[str, Any]) -> str:
@@ -2054,7 +2091,7 @@ def _round(state: dict[str, Any], root: Path, project: str, event: dict[str, Any
     return sorted(parts, key=lambda part: part["rank"])
 
 
-def _queue_analyses(state: dict[str, Any], root: Path) -> None:
+def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]]) -> None:
     """Once both reviews of a pair have filed their reports, queue the run that reads the
     two and gives its view, unless the pair has one. The developer hears of the pair
     when that run is in."""
@@ -2075,8 +2112,9 @@ def _queue_analyses(state: dict[str, Any], root: Path) -> None:
         filed = [_filed_by(reports, event) for event in reviews]
         if not all(filed):
             continue
-        lines = [f"- {event['who']} ({event['asked']['model']}, {event['asked']['effort']}): {found[-1]['path']}"
-                 for event, found in zip(reviews, filed)]
+        runs = [_run(event, triggers) for event in reviews]
+        lines = [f"- {event['who']} ({run['model']}, {run['effort']}): {found[-1]['path']}"
+                 for event, run, found in zip(reviews, runs, filed)]
         state["next_id"] = state.get("next_id", 0) + 1
         model, effort = ANALYSIS_RUN
         state["events"].append({
@@ -2484,7 +2522,8 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 lines.append(f"the usage limit of {vendor} has ended; its queue goes again")
         was_limited = {vendor: dict(held) for vendor, held in state["limited"].items()}
         checking = sum(event["state"] == "checking" and bool(event.get("check_pid")) for event in state["events"])
-        _queue_analyses(state, root)
+        _pair_up(state, triggers)
+        _queue_analyses(state, root, triggers)
         for event in state["events"]:
             before = event["state"]
             try:

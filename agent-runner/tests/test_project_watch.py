@@ -5,6 +5,7 @@ import io
 import json
 import re
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,15 @@ import project_messages
 import project_watch
 from test_run_chat import FAKE_CLAUDE
 
-READY_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
+SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
+# The tests are about one run for an event, so they read the ready triggers without the
+# second review that `my review` asks for; the test of that pair reads the file as it ships.
+_READY = tempfile.TemporaryDirectory()
+READY_TRIGGERS = Path(_READY.name) / "project-master" / "triggers"
+shutil.copytree(SHIPPED_TRIGGERS, READY_TRIGGERS)
+shutil.copy(SHIPPED_TRIGGERS.parent / "messages.yaml", READY_TRIGGERS.parent)
+(READY_TRIGGERS / "my-review.yaml").write_text(re.sub(
+    r"(?m)^    second: .*\n", "", (SHIPPED_TRIGGERS / "my-review.yaml").read_text()))
 # The loop reads the real clock, so the tickets are dated from it.
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -451,6 +460,48 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.queries, [])
         self.assertEqual(lines, ["UIB-1: review run started"])
+
+    def test_a_run_with_a_second_model_starts_as_a_pair_that_a_third_run_compares(self) -> None:
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
+        triggers, problems = project_watch.load_triggers()
+        self.assertEqual(problems, [])
+        self.assertEqual(triggers["my review"]["run"]["review"]["second"], "fable")
+        self.watched_project()
+        self.issues = [issue("UIB-1", minutes_ago=30)]
+        project_watch.poll(NOW)
+
+        lines = project_watch.cycle(read_tracker=False)
+        project_watch.cycle(read_tracker=False)                         # the pair is made once
+
+        # The same run twice at once, each on its model, as one pair; its start is told once.
+        events = self.by_id()
+        self.assertEqual([(event["id"], event["state"], event["who"], event["pair"], event.get("model"))
+                          for event in events.values()],
+                         [(1, "started", "Opus", 1, None), (2, "started", "Fable", 1, "fable")])
+        self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
+        with project_watch._state() as state:
+            first, second = state["events"]
+            self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "fable"])
+            self.assertEqual(project_watch._access(second, project_watch._run(second, triggers)), "no_writes")
+            for event in state["events"]:
+                event.update(state="finished", finished=project_watch._stamp())
+        for number in (1, 2):
+            with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(number)}), \
+                    patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
+                self.ok("report", "add", "--project", "billing", "--ticket", "UIB-1", "--kind", "review")
+        with project_watch._state() as state:
+            project_watch._queue_analyses(state, self.home, triggers)
+        analysis = [event for event in self.by_id().values() if event.get("analysis")]
+        self.assertEqual([(event["pair"], event["asked"]["model"]) for event in analysis], [(1, "sonnet")])
+        self.assertEqual([line.split(":")[0] for line in analysis[0]["asked"]["command"].splitlines()[2:]],
+                         ["- Opus (opus, high)", "- Fable (fable, high)"])
+
+    def test_a_second_model_must_be_another_known_model(self) -> None:
+        text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
+        for value, words in (("opus", "another model"), ("nope", "unknown model")):
+            file = self.root / f"second-{value}.yaml"
+            file.write_text(text.replace("second: fable", f"second: {value}"))
+            self.assertIn(words, self.command("trigger", "check", str(file))[2])
 
     def run_with_working_copy(self) -> Path:
         """An ended run whose chat worked in a worktree of the repository."""
@@ -1767,8 +1818,8 @@ run:
                 if event["ticket"] == "UIB-7":
                     event.update(state="finished", finished=project_watch._stamp())
             # Both are in: another run reads the two, so that the project chat does not.
-            project_watch._queue_analyses(state, self.home)
-            project_watch._queue_analyses(state, self.home)                # once
+            project_watch._queue_analyses(state, self.home, {})
+            project_watch._queue_analyses(state, self.home, {})                # once
         analysis = [event for event in self.by_id().values() if event.get("analysis")]
         self.assertEqual([(event["id"], event["pair"], event["asked"]["model"], event["asked"]["effort"]) for event in analysis],
                          [(5, 1, "sonnet", "medium")])

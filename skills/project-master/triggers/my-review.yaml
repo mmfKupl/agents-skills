@@ -3,7 +3,7 @@
 name: my review
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: запускает ревью. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
+about: "Тикет перевели в In Review на тебя, и это сделал не ты: запускает два ревью сразу, на Opus и на Fable, и потом их сравнение. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -53,6 +53,9 @@ run:
   review:
     command: /review-task {ticket}
     model: opus
+    # A second review at once on another model, as develop-task's final review has: neither
+    # reads the other, and a run compares the two.
+    second: fable
     effort: high
     access: no_writes
   own_request:

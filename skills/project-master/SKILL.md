@@ -258,7 +258,8 @@ peer, each with a report of its own that names its run, so that neither reads th
 other. Once both are in, a third run compares them. The board and the news give the
 ticket and its title, then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
-analysis is in. Never start
+analysis is in. A trigger whose run names a `second` model, as `my review` does,
+starts the same kind of pair by itself, on two models. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
 
@@ -536,6 +537,8 @@ says. Write nothing when there was none.
   UIB-123"; do not offer it after each report. Post them as the `post-findings` skill
   says: only the findings and the simpler code and tests, each finding with its title
   and why it matters visible and the rest folded.
+- Approve and merge a pull request only when the developer asks, and then as the
+  `approve-merge-return` skill says: its checks before the merge hold here too.
 - After doing what the developer asked, say what was done, one line for each action,
   with its link: "PR #7692 approved." "UIB-6381 moved to In Progress, Adam Korzun."
   Add no reasons, commits, paths, or reminders of what the reports said.

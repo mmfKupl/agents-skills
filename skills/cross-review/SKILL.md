@@ -12,7 +12,7 @@ an analysis reads both and gives its own view: in a project, a run of its own, s
 the project chat stays short; anywhere else, the chat where the developer asked.
 
 The pair is the model a review usually gets and its peer on the other agent, at the
-same effort: `claude-opus-5-5` and `claude-opus-5-5` at `high`, unless a trigger on this
+same effort: `claude-opus-5-5` and `gpt-6.2-sol` at `high`, unless a trigger on this
 machine gives `$review-task` another. A model the developer names runs with its peer;
 peers pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md).
@@ -52,7 +52,7 @@ Through `agent-runner`
 ```bash
 agent-run-manifest chat --workspace /absolute/repository --model claude-opus-5-5 --effort high \
   --access no_writes --prompt-file /absolute/claude-prompt.md
-agent-run-manifest chat --workspace /absolute/repository --model claude-opus-5-5 --effort high \
+agent-run-manifest chat --workspace /absolute/repository --model gpt-6.2-sol --effort high \
   --access no_writes --prompt-file /absolute/codex-prompt.md
 ```
 
@@ -77,6 +77,10 @@ analysis run writes it: its prompt is `$cross-review analyze <ticket>` with the 
 the two reports. That run checks out the change the reports reviewed in its
 worktree, such as the ticket's pull request, writes the analysis as a report with the
 headings below, and files it with the kind `analysis`, as `$project-scope` says.
+
+The two reports may also come from two models of one agent, when a trigger gave its
+review a `second` model: the analysis is the same, and each review is named by its
+model.
 
 Read both reports, and check against the code each point where they
 part: a finding that only one raised, a finding that one disproved, or verdicts that

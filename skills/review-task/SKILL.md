@@ -51,7 +51,7 @@ the change's own tests, which Tests of the change asks for.
 ## Review Depth
 
 Choose from the user's wording:
-- `standard` (default): the workflow below with focused existing checks.
+- `standard` (default): the workflow below with focused existing checks. A change a user can see in the UI gets visual evidence at every depth, this one included (Runtime And Preview Verification).
 - `deep`: on request for a very detailed review or runtime/preview checks, or for risky changes; add runtime smoke checks and temporary probes when useful.
 - `audit`: only on explicit request; be maximally thorough, but ask before long-running suites, environment setup, or broad CI-equivalent work.
 
@@ -199,6 +199,11 @@ moving to it from other screens of the application with no reload. A page reache
 navigation keeps what earlier screens loaded, such as styles and state, and can
 behave differently: a search that filtered on a fresh load did nothing after another
 screen had been opened first.
+
+A change a user can see in the UI is checked this way and captured at every depth,
+`standard` included: with no preview, on a local stand, and also when the author has
+already attached screenshots or video to the ticket or the PR. The author's media show
+what the author meant to show; they are not this review's check.
 
 In `standalone` mode, capture these checks as
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes, including its

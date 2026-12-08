@@ -252,7 +252,12 @@ agent-projects stand take bakery workbench back datasource \
 - Name the fewest services the check needs: `back datasource` for an API check,
   `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need
-  no dev server. An e2e spec that checks the browser console needs `chat` as well: the
+  no dev server. `exec` does not install packages, only `up` does (its
+  `ensure_front_dependencies`), so in a fresh worktree run
+  `bakery-dev-docker.sh exec bash -lc 'cd front && npm ci'` first: without it a review's first `npm run uibakery-docs:check` failed
+  with `tsx: not found`. Off the stand, on the VM's host, the system `node`
+  (`/usr/bin/node`, v24.14) is older than the Angular CLI accepts: put
+  `~/.local/node-v24.22.1-linux-x64/bin` first in `PATH` for `ng test` and Karma. An e2e spec that checks the browser console needs `chat` as well: the
   app calls it, and its errors fail the spec.
 - Specs that need `[Sample] Postgres`, such as the smart-table ones, do not run on a
   local stand: `chat` and UI Bakery Database share one Postgres there, and after the

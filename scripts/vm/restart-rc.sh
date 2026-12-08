@@ -4,9 +4,10 @@
 # Install: copy claude-rc to ~/bin and agent-projects-watch-memory.conf to
 # ~/.config/systemd/user/agent-projects-watch.service.d/memory.conf, then
 # systemctl --user daemon-reload && systemctl --user restart agent-projects-watch.
-# The restart stops every command the chats run; the message tells them to start again.
+# The restart stops every command the chats run. With POKE=1 each chat gets a message to
+# start again what was stopped; without it the chats come back idle and wait for the developer.
 set -u
-VAR="CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000"
+VAR="CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000"
 CLAUDE=$HOME/.local/bin/claude
 log=$HOME/tmp/restart-rc-$(date -u +%Y%m%d-%H%M).log
 mkdir -p "$HOME/tmp"
@@ -29,8 +30,23 @@ sleep 5
 while IFS=$'\t' read -r index dir start; do
   [ -z "$index" ] && continue
   id=$(printf %s "$start" | grep -o -E -- '--resume [0-9a-f-]+' | cut -d' ' -f2)
-  title=$(printf %s "$start" | sed -E 's/.*--remote-control \\"(.*)\\" --permission-mode.*/\1/')
-  cmd="env $VAR $CLAUDE --resume $id --remote-control $(q "$title") --permission-mode bypassPermissions $(q "$poke"); echo EXITED; sleep 600"
+  # The title is single-quoted when this script started the chat, double-quoted when a
+  # person did; a title that is not found must not become the whole command.
+  title=$(START="$start" python3 - <<'PY'
+import os, re
+s = os.environ["START"]
+m = re.search(r"--remote-control '((?:[^']|'\\'')*)' --permission-mode", s)
+if m:
+    print(m.group(1).replace("'\\''", "'"))
+else:
+    m = re.search(r'--remote-control \\?"(.*?)\\?" --permission-mode', s)
+    print(m.group(1) if m else "")
+PY
+)
+  [ -z "$title" ] && { echo "no title found for $id; left out"; continue; }
+  message=""
+  [ "${POKE:-}" = 1 ] && message=" $(q "$poke")"
+  cmd="env $VAR $CLAUDE --resume $id --remote-control $(q "$title") --permission-mode bypassPermissions$message; echo EXITED; sleep 600"
   tmux new-window -t claude-rc -c "$dir" -n "$title" "$cmd"
   echo "restarted $id | $title"
   sleep 3

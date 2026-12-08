@@ -1309,6 +1309,17 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             f"{sigil}project-scope {event['project']} {text}\n\n{origin}"
             "The developer is not in this chat. Do not wait for an answer: put every question into the report.\n"
         )
+        if event.get("pair") and not event.get("analysis"):
+            # The two reviews of a pair rarely end together, and the later one finds the
+            # report of the earlier one on the ticket's record. A review that read the
+            # other is a repeat of it, so each is told to leave the other alone.
+            prompt += (
+                "Another review of the same change runs at the same time, as a second opinion, and a later run "
+                "compares the two. Work as if it did not exist: do not read its report, its chat, or the files "
+                f"of its run, and that is any review report of {event['ticket']} filed after {_stamp()}; do not "
+                "mention it or compare with it in your report. Reports of earlier reviews are yours to read as "
+                "usual.\n"
+            )
         stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
         pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,

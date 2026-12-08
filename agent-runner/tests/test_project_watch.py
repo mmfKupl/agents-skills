@@ -490,6 +490,12 @@ class ProjectWatchTests(unittest.TestCase):
                           for event in events.values()],
                          [(1, "started", "Claude", 1, None), (2, "started", "Antigravity", 1, "neon")])
         self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
+        # Each is told to leave the other's report alone: the later one would find it on the ticket.
+        self.wait_for_runs()
+        prompts = [item["prompt"] for item in map(json.loads, self.log.read_text().splitlines())
+                   if "/review-task UIB-1" in str(item.get("prompt"))]
+        self.assertTrue(prompts)
+        self.assertTrue(all("Another review of the same change runs at the same time" in prompt for prompt in prompts))
         with project_watch._state() as state:
             first, second = state["events"]
             self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "neon"])
@@ -1602,6 +1608,7 @@ run:
         call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
         self.assertTrue(call["prompt"].startswith("/project-scope billing /review-task UIB-1\n"))
         self.assertIn('Started by the trigger "my review": UIB-1 was moved from In Progress to In Review', call["prompt"])
+        self.assertNotIn("Another review", call["prompt"])
         self.assertIn("bypassPermissions", call["argv"])
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-5")
 

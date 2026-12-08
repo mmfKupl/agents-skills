@@ -264,7 +264,8 @@ analysis is in. A trigger whose run names a `second` model, as `my review` does,
 starts the same kind of pair by itself. Under `my review` a cheap check reads the size
 of the pull request and picks the review: one review on Opus for a small change, with
 no pair; Opus on Claude and Gemini 4 Neon on Antigravity for an ordinary one; Fable on
-Claude and Gemini 4 Neon for a hard one. Never start
+Claude and Gemini 4 Neon for a hard one. Each review of a pair is told in its first message to leave
+the other's report alone, since the later one finds the earlier report on the ticket. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
 

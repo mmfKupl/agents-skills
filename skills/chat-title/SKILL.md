@@ -51,6 +51,20 @@ would not change.
 | Claude project thread | `mcp__hearthbot__rename_thread` | none |
 | Claude desktop app | `mcp__ccd_session_mgmt__set_session_title` with `session_id: "self"` | `mcp__ccd_session_mgmt__get_session` with `"self"` |
 | Claude Code Remote | `mcp__claude-code-remote__set_session_title` with this session's ID | `mcp__claude-code-remote__get_session` without `session_id`, which also gives the ID |
+| Antigravity (`ANTIGRAVITY_CONVERSATION_ID` is set) | the shell command below, `UpdateConversation` | the same command with `GetConversation` and `-d "{\"conversationId\":\"$ANTIGRAVITY_CONVERSATION_ID\"}"` |
+
+Antigravity has no rename tool: the title is set through its local server, with one
+`run_command` call. Its built-in `conversations` skill describes the API.
+
+```bash
+curl -sS -X POST "http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/UpdateConversation" \
+  -H "Content-Type: application/json" -H "Connect-Protocol-Version: 1" \
+  -H "x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN" \
+  -d "{\"conversationId\":\"$ANTIGRAVITY_CONVERSATION_ID\",\"annotations\":{\"title\":\"<title>\"}}"
+```
+
+If the sandbox refuses the call (cannot connect, `Port ... not allowed for HTTP`, or
+403), run the same command once outside the sandbox.
 
 When several exist, use the first that applies, in this order: project thread,
 desktop app, Claude Code Remote. These Claude tools are often deferred: load them

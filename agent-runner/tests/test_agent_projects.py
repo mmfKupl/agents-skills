@@ -28,7 +28,7 @@ class AgentProjectsTests(unittest.TestCase):
 
     def use_chat(self, chat_id: str, variable: str = "CLAUDE_CODE_SESSION_ID") -> None:
         environment = {key: value for key, value in os.environ.items()
-                       if key not in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")}
+                       if key not in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")}
         # No Linear key here, so no command reaches for the network.
         environment.update({agent_projects.HOME_VARIABLE: str(self.home), variable: chat_id,
                             "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.home.parent / "no-linear-key"),
@@ -140,6 +140,12 @@ class AgentProjectsTests(unittest.TestCase):
         self.assertEqual(result["chat"]["id"], "chat-one")
         self.assertEqual(result["chat"]["host"], "claude")
         self.assertEqual(self.ok("project", "show", "billing")["chat"]["title"], "R project: Billing")
+
+    def test_project_chat_records_an_antigravity_chat_as_gemini(self) -> None:
+        self.use_chat("agy-one", variable="ANTIGRAVITY_CONVERSATION_ID")
+        self.create_project()
+        result = self.ok("project", "chat", "billing", "--title", "R project: Billing")
+        self.assertEqual((result["chat"]["id"], result["chat"]["host"]), ("agy-one", "gemini"))
 
     def test_record_commands_do_nothing_without_the_folder(self) -> None:
         for argv in (

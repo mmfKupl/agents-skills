@@ -1,6 +1,6 @@
 ---
 name: develop-draft
-description: "Build a working repository prototype quickly: good code, independent final review, a small validation budget, and a draft PR. Use for `$develop-draft`, `/develop-draft` in Claude Code, or an explicit request for a quick prototype with minimal testing."
+description: "Build a working repository prototype quickly: good code, independent final review, a small validation budget, and a draft PR. Use for `$develop-draft`, `/develop-draft` in Claude Code and Antigravity, or an explicit request for a quick prototype with minimal testing."
 ---
 
 # Develop draft

@@ -110,6 +110,9 @@ step in a chat in the sidebar.
   stop button, the chat starts a turn when the command ends by itself, and it starts
   none when the chat stops the command. The stop button stops the command only,
   never the work.
+- **Antigravity.** Run the command with `run_command` asynchronously and stop it with
+  `manage_task` (names from the audit, not checked here). It has no sidebar, push
+  notification, or message to another chat.
 - **Otherwise.** Skip it. Results arrive as lines all the same.
 
 ## Open the chat of a finished run

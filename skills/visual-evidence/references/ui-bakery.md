@@ -80,7 +80,7 @@ Where to post:
 
 To run an agent against a preview's MCP server, pass the server for that run only:
 `claude -p --mcp-config <file> --strict-mcp-config` or `codex exec -c mcp_servers.<name>.url=...`.
-Never add a preview to `~/.claude.json` or `~/.codex/config.toml`: previews are deleted
+Never add a preview to `~/.claude.json`, `~/.codex/config.toml`, or `~/.gemini/config/mcp_config.json`: previews are deleted
 after inactivity, and a stale entry times out at every session start. If you find an
 entry for a preview that no longer answers, tell the user and propose removing it.
 

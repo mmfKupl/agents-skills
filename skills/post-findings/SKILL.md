@@ -1,6 +1,6 @@
 ---
 name: post-findings
-description: "Post what a review asks the author to do, its findings and its simpler code and tests, as one comment on the ticket or the pull request: each title and why it matters stay visible, the rest is folded. Use only when the user writes `$post-findings` (or `/post-findings` in Claude Code) or asks to post the findings of a review."
+description: "Post what a review asks the author to do, its findings and its simpler code and tests, as one comment on the ticket or the pull request: each title and why it matters stay visible, the rest is folded. Use only when the user writes `$post-findings` (or `/post-findings` in Claude Code and Antigravity) or asks to post the findings of a review."
 ---
 
 # Post Findings

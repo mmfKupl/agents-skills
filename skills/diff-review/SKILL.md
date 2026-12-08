@@ -12,6 +12,9 @@ If you are running in Claude Code rather than Codex, read
 anything else. It maps Codex tools, model names, and delegation to Claude
 Code; every gate and rule in this skill still applies.
 
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
+
 ## Goal
 
 Review the current local diff as independently as possible. Find correctness risks, missing tests, overengineering, scope creep, and simpler approaches before the change is committed or used to resolve a review thread.

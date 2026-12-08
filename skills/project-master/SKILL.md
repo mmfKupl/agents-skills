@@ -1,6 +1,6 @@
 ---
 name: project-master
-description: "Manage one project from one chat: take a ticket and start the right workflow for it as a run of its own, keep every ticket's history in files on the machine, and answer where each task stands. Use only when the user writes `$project-master` (or `/project-master` in Claude Code)."
+description: "Manage one project from one chat: take a ticket and start the right workflow for it as a run of its own, keep every ticket's history in files on the machine, and answer where each task stands. Use only when the user writes `$project-master` (or `/project-master` in Claude Code and Antigravity)."
 ---
 
 # Project Master
@@ -10,6 +10,9 @@ description: "Manage one project from one chat: take a ticket and start the righ
 If you are running in Claude Code rather than Codex, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
 anything else, including the entry task title. It maps `$skill` to `/skill`.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Task title
 

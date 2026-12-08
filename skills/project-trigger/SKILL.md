@@ -1,6 +1,6 @@
 ---
 name: project-trigger
-description: "Show the triggers a machine has, write a new one from the developer's words, or change one, and save it to the agents-skills repository so that it moves between machines. A trigger says which change in the tracker starts which workflow. Use only when the user writes `$project-trigger` (or `/project-trigger` in Claude Code)."
+description: "Show the triggers a machine has, write a new one from the developer's words, or change one, and save it to the agents-skills repository so that it moves between machines. A trigger says which change in the tracker starts which workflow. Use only when the user writes `$project-trigger` (or `/project-trigger` in Claude Code and Antigravity)."
 ---
 
 # Project Trigger
@@ -10,6 +10,9 @@ description: "Show the triggers a machine has, write a new one from the develope
 If you are running in Claude Code rather than Codex, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
 anything else. It maps `$skill` to `/skill`.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## What this does
 
@@ -57,14 +60,14 @@ A trigger in the project files works on this machine only. To move it to other
 machines, when the developer asks or says yes to the offer:
 
 1. Find the agents-skills checkout: the folder that
-   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/project-master` links to, two levels up;
+   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/project-master` links to (Codex and Antigravity have copies, not links), two levels up;
    else ask the developer where it is.
 2. Copy the file into `skills/project-master/triggers/` there and commit it with a
    message that says what the trigger does. Commit nothing else.
 3. Push only when the developer says so.
 4. Delete the copy in the project files, so that the repository's version is the one
    in use, and check with `agent-projects trigger list` that the trigger is still
-   there, as `ready`. Under Codex the skills are copies, so run
+   there, as `ready`. Under Codex and Antigravity the skills are copies, so run
    `scripts/install-skills.sh` first.
 
 ## Rules

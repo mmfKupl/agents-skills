@@ -1,6 +1,6 @@
 ---
 name: develop-task
-description: Engineering workflow for repository implementation with mandatory preflight and postflight gates, model routing, and optional cross-vendor review. Use only when the user explicitly writes `$develop-task` (or `/develop-task` in Claude Code) or asks to run this workflow.
+description: Engineering workflow for repository implementation with mandatory preflight and postflight gates, model routing, and optional cross-vendor review. Use only when the user explicitly writes `$develop-task` (or `/develop-task` in Claude Code and Antigravity) or asks to run this workflow.
 ---
 
 # Develop Task
@@ -11,6 +11,9 @@ If you are running in Claude Code rather than Codex, read
 [`references/claude-code.md`](references/claude-code.md) before
 anything else. It maps Codex tools, model names, and delegation to Claude Code;
 every gate and rule in this skill still applies.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`references/antigravity.md`](references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Task title
 

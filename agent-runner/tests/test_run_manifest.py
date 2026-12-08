@@ -392,6 +392,18 @@ class RunManifestTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         del os.environ["CODEX_THREAD_ID"]
 
+    def test_antigravity_conversation_is_a_session_without_a_claude_transcript(self) -> None:
+        config = self.root / "claude-home"
+        transcript = config / "projects" / "-repo" / "agy-session.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(json.dumps(self.claude_assistant("claude-opus-4-8")) + "\n", encoding="utf-8")
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-session", "CLAUDE_CONFIG_DIR": str(config)}):
+            for name in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+                os.environ.pop(name, None)
+            self.assertEqual(run_manifest._session_id(), "agy-session")
+            with self.assertRaisesRegex(run_manifest.ManifestError, "cannot find rollout"):
+                run_manifest.resolve_main_model()
+
     def claude_user(self, content: object, uuid: str, **extra: object) -> dict[str, object]:
         return {"type": "user", "uuid": uuid, "message": {"content": content}, **extra}
 

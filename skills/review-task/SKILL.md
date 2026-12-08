@@ -1,6 +1,6 @@
 ---
 name: review-task
-description: "Deep read-only audit of an implemented task, diff, branch, PR, or ticket: find credible risks, inspect tests, and run focused checks. Use only when the user writes `$review-task` (or `/review-task` in Claude Code) or asks for a deep review of an implementation. Not for implementing fixes."
+description: "Deep read-only audit of an implemented task, diff, branch, PR, or ticket: find credible risks, inspect tests, and run focused checks. Use only when the user writes `$review-task` (or `/review-task` in Claude Code and Antigravity) or asks for a deep review of an implementation. Not for implementing fixes."
 ---
 
 # Review Task
@@ -12,6 +12,9 @@ If you are running in Claude Code rather than Codex, read
 anything else, including the entry task title. It maps Codex tools, model
 names, task titles, and delegation to Claude Code; every gate and rule in this
 skill still applies.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Task title
 

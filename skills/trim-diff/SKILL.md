@@ -1,6 +1,6 @@
 ---
 name: trim-diff
-description: Shrink an existing diff without changing behavior by removing code and tests nothing justifies. Use for `$trim-diff`, `/trim-diff` in Claude Code, or when asked to remove junk, overengineering, or extra tests from current changes, a branch, or a PR.
+description: Shrink an existing diff without changing behavior by removing code and tests nothing justifies. Use for `$trim-diff`, `/trim-diff` in Claude Code and Antigravity, or when asked to remove junk, overengineering, or extra tests from current changes, a branch, or a PR.
 ---
 
 # Trim Diff
@@ -11,6 +11,9 @@ If you are running in Claude Code rather than Codex, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
 anything else. It maps Codex tools, model names, and delegation to Claude
 Code. Only its spawning and model-map sections apply here.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Goal
 

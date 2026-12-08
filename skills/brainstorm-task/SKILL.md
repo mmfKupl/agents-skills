@@ -1,6 +1,6 @@
 ---
 name: brainstorm-task
-description: Create or revise a repository-grounded engineering scope or feasibility recommendation from notes, an idea, or a spec. Runs without questions by default (autopilot); `interactive` or "с вопросами" asks the developer. Use only when the user explicitly writes `$brainstorm-task` (or `/brainstorm-task` in Claude Code).
+description: Create or revise a repository-grounded engineering scope or feasibility recommendation from notes, an idea, or a spec. Runs without questions by default (autopilot); `interactive` or "с вопросами" asks the developer. Use only when the user explicitly writes `$brainstorm-task` (or `/brainstorm-task` in Claude Code and Antigravity).
 ---
 
 # Brainstorm task
@@ -12,6 +12,9 @@ If you are running in Claude Code rather than Codex, read
 anything else, including the entry task title. It maps Codex tools, model
 names, task titles, and delegation to Claude Code; every gate and rule in this
 skill still applies.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Task title
 
@@ -504,7 +507,7 @@ Models, by question, with `--model`, `--effort`, and `--reason`:
 | every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus in Claude Code), one with `--model claude-sonnet-5-5 --effort high` (Sonnet) |
 
 Every answering job runs on this agent's own vendor, so name no `--vendor`. Only when the user
-writes `$cross-agent` (`/cross-agent` in Claude Code) do the pool and one stand-in, on
+writes `$cross-agent` (`/cross-agent` in Claude Code and Antigravity) do the pool and one stand-in, on
 its route, run on the other agent, with `--vendor`; the other stand-in stays here on its
 route. The developer asked for two stand-ins always on 2026-12-06: one model answering
 for them alone settles a product question nobody checked. When the two stand-ins

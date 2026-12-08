@@ -1,6 +1,6 @@
 ---
 name: project-scope
-description: "Run one workflow as part of a project: `$project-scope <project> <command>`. Files the result where the project chat finds it and records the ticket's history. Use only when the user writes `$project-scope` (or `/project-scope` in Claude Code)."
+description: "Run one workflow as part of a project: `$project-scope <project> <command>`. Files the result where the project chat finds it and records the ticket's history. Use only when the user writes `$project-scope` (or `/project-scope` in Claude Code and Antigravity)."
 ---
 
 # Project Scope
@@ -18,6 +18,9 @@ $project-scope billing $review-task UIB-123
 If you are running in Claude Code rather than Codex, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
 anything else. It maps `$skill` to `/skill`.
+
+In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
+`claude-code.md` for what stays the same.
 
 ## Steps
 

@@ -78,7 +78,7 @@ root_cause_analysis
 - Use `Person discovered incident` from the ticket body as the primary source.
 - If that field is missing, fall back to the issue creator.
 - Split the person into first and last name when possible.
-- Use `mcp__linear__get_user` to resolve email and display name.
+- Use the Linear MCP server's `get_user` to resolve email and display name.
 - If phone or position is unknown, use `Not provided`.
 - Default company to `UI Bakery Inc.` unless the ticket clearly says otherwise.
 

@@ -1,6 +1,6 @@
 ---
 name: project-remove
-description: "Remove one project from this machine: stop it, then delete all the machine keeps for it, its folder with reports and runs, the worktrees of its runs, its events, and the ticket records no other project shares. Without a project it takes the one this chat manages. Asks once before deleting. Use only when the user writes `$project-remove` (or `/project-remove` in Claude Code)."
+description: "Remove one project from this machine: stop it, then delete all the machine keeps for it, its folder with reports and runs, the worktrees of its runs, its events, and the ticket records no other project shares. Without a project it takes the one this chat manages. Asks once before deleting. Use only when the user writes `$project-remove` (or `/project-remove` in Claude Code and Antigravity)."
 ---
 
 # Project Remove

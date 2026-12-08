@@ -1,6 +1,6 @@
 ---
 name: post-findings-return
-description: "Post a review's findings to the ticket, as post-findings does, and then return the ticket to whoever did the work: assign it to them and move it to the team's in-progress status. Use only when the user writes `$post-findings-return` (or `/post-findings-return` in Claude Code)."
+description: "Post a review's findings to the ticket, as post-findings does, and then return the ticket to whoever did the work: assign it to them and move it to the team's in-progress status. Use only when the user writes `$post-findings-return` (or `/post-findings-return` in Claude Code and Antigravity)."
 ---
 
 # Post Findings and Return

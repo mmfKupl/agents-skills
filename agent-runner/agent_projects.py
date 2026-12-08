@@ -105,10 +105,11 @@ def _now() -> str:
 
 
 def _chat(chat_id: str | None = None) -> dict[str, str]:
-    """The calling chat: Codex and Claude Code each export their own session variable."""
+    """The calling chat: Codex, Claude Code, and Antigravity each export their own session variable."""
     codex, claude = os.environ.get("CODEX_THREAD_ID"), os.environ.get("CLAUDE_CODE_SESSION_ID")
-    host = "codex" if codex else "claude" if claude else "unknown"
-    return {"id": chat_id or codex or claude or "unknown", "host": host}
+    antigravity = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    host = "codex" if codex else "claude" if claude else "gemini" if antigravity else "unknown"
+    return {"id": chat_id or codex or claude or antigravity or "unknown", "host": host}
 
 
 def _project_name(value: str) -> str:

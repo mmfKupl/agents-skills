@@ -1,6 +1,6 @@
 ---
 name: project-stop
-description: "Stop one project on this machine: turn off its triggers, drop the events that wait, and end the runs and checks that go, so that nothing of it runs in the background. `$project-stop <project>`, or without a project the one this chat manages; `$project-stop <project> start` turns its triggers on again. Use only when the user writes `$project-stop` (or `/project-stop` in Claude Code)."
+description: "Stop one project on this machine: turn off its triggers, drop the events that wait, and end the runs and checks that go, so that nothing of it runs in the background. `$project-stop <project>`, or without a project the one this chat manages; `$project-stop <project> start` turns its triggers on again. Use only when the user writes `$project-stop` (or `/project-stop` in Claude Code and Antigravity)."
 ---
 
 # Project Stop

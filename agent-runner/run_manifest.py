@@ -275,10 +275,17 @@ def _claude_transcript(session_id: str) -> Path | None:
     return matches[0] if matches else None
 
 
+def _not_claude_session() -> bool:
+    # Codex has a rollout and Antigravity has no Claude transcript.
+    return bool(os.environ.get("CODEX_THREAD_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
+
+
 def _session_id() -> str:
     return _nonempty(
-        os.environ.get("CODEX_THREAD_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
-        "CODEX_THREAD_ID / CLAUDE_CODE_SESSION_ID",
+        os.environ.get("CODEX_THREAD_ID")
+        or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"),
+        "CODEX_THREAD_ID / CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID",
     )
 
 
@@ -399,7 +406,7 @@ def resolve_main_model(
     thread_id: str | None = None, codex_home: Path | None = None
 ) -> str:
     thread_id = thread_id or _session_id()
-    transcript = None if os.environ.get("CODEX_THREAD_ID") else _claude_transcript(thread_id)
+    transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
         models = [m for m in map(_claude_model, _claude_entries(transcript)) if m]
         if not models:
@@ -469,7 +476,7 @@ class Invocation:
 
 def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
     thread_id = _nonempty(source["thread_id"], "source thread_id") if source is not None else _session_id()
-    transcript = None if os.environ.get("CODEX_THREAD_ID") else _claude_transcript(thread_id)
+    transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
         return _claude_invocation(thread_id, transcript, source)
     paths = _rollout_paths(thread_id)

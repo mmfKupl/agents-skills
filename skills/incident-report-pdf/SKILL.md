@@ -19,9 +19,9 @@ Query the ticket with Linear MCP, normalize the ticket into the report payload, 
 ## Workflow
 
 1. Read the ticket and resolution context.
-   - Call `mcp__linear__get_issue` with the ticket ID.
-   - Call `mcp__linear__list_comments` for the same ticket.
-   - Call `mcp__linear__get_user` when you need reporter or assignee details.
+   - Through the Linear MCP server, call `get_issue` with the ticket ID.
+   - Call `list_comments` for the same ticket.
+   - Call `get_user` when you need reporter or assignee details.
 2. Build the final narrative, not just the initial report.
    - Use the ticket description as the initial incident intake.
    - Treat later comments as authoritative when they clarify, downgrade, or invalidate the incident.

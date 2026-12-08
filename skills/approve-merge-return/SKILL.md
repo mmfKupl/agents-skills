@@ -1,6 +1,6 @@
 ---
 name: approve-merge-return
-description: "Accept a reviewed change: approve the ticket's pull request, merge it with a squash, and give the ticket back to whoever did the work in the team's done status. Use only when the user writes `$approve-merge-return` (or `/approve-merge-return` in Claude Code)."
+description: "Accept a reviewed change: approve the ticket's pull request, merge it with a squash, and give the ticket back to whoever did the work in the team's done status. Use only when the user writes `$approve-merge-return` (or `/approve-merge-return` in Claude Code and Antigravity)."
 ---
 
 # Approve, Merge, and Return

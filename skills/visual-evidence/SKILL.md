@@ -102,7 +102,7 @@ who called this skill:
 A defect is closed when its fix passes a new inspection, or when the reviewer or the
 developer accepts it. What the inspector cannot settle, such as taste or an intended
 redesign, goes to the developer as a question with the image. If no fresh agent can open
-images, read the `visual-review` role file in your runtime's `agents` folder, inspect each
+images, read the `visual-review` role file, `${CODEX_HOME:-$HOME/.codex}/agents/visual-review.toml`, inspect each
 file yourself, one by one, the way it describes, and say so.
 
 ## Storybook

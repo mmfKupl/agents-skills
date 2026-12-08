@@ -40,16 +40,16 @@ Do not edit the source script unless the user explicitly asks. For normal runs, 
    - If the user says "мама анализы" or does not provide a path, use the known default archive path.
    - If the user provides files, pass them to the wrapper; it will run the source script on their parent directories so outputs are written beside the originals.
    - If the user provides directories, pass those directories directly.
-2. Run the bundled wrapper:
+2. Run the bundled wrapper from this skill's folder:
 
 ```bash
-bash /Users/kupl/.codex/skills/pdf-analysis-images/scripts/run-pdf-analysis-images.sh "/path/to/folder-or-file"
+bash scripts/run-pdf-analysis-images.sh "/path/to/folder-or-file"
 ```
 
 For the default archive:
 
 ```bash
-bash /Users/kupl/.codex/skills/pdf-analysis-images/scripts/run-pdf-analysis-images.sh --mama-analizy
+bash scripts/run-pdf-analysis-images.sh --mama-analizy
 ```
 
 3. Report the command summary from the script. Mention dependency failures clearly.

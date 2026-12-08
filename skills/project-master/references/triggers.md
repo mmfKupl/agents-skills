@@ -187,7 +187,7 @@ them as they are, so write them in the developer's language:
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,
-  `terra`, `sol`, `astra`. The name decides which application runs the chat. Effort is
+  `terra`, `sol`, `astra`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
 - Write `Start nothing.` in a prompt whose run must not open a pull request or move a
   status. A run read it as "run no tests" and closed review points by the diff alone,

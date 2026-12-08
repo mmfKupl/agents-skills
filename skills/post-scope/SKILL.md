@@ -1,6 +1,6 @@
 ---
 name: post-scope
-description: "Post the scope that brainstorm-task made to its ticket, so that the team and develop-task read it there, and fit the ticket's description to it. Use only when the user writes `$post-scope` (or `/post-scope` in Claude Code) or asks to post a scope to a ticket."
+description: "Post the scope that brainstorm-task made to its ticket, so that the team and develop-task read it there, and fit the ticket's description to it. Use only when the user writes `$post-scope` (or `/post-scope` in Claude Code and Antigravity) or asks to post a scope to a ticket."
 ---
 
 # Post Scope

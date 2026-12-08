@@ -387,7 +387,10 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             waiting = [*others_waiting, place] if len(others_waiting) == len(waiting) else \
                 [place if entry["name"] == name else entry for entry in waiting]
             ahead = waiting[:waiting.index(place)]
-            if not adding or free is None or (not ahead and free >= enough):
+            # A stand that is up and adds a service does not wait behind the line: whoever is
+            # ahead waits for memory that this stand holds, so the two would wait for each
+            # other, as UIB-6869 and UIB-6868 did on 2026-12-08.
+            if not adding or free is None or ((not ahead or running_here) and free >= enough):
                 _save_queue(queue_path, others_waiting)
                 # Taking a running stand again moves its end, so it counts as an extension.
                 extended = int(mine.get("extended") or 0) if running_here else 0

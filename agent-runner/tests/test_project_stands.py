@@ -271,6 +271,20 @@ class StandTests(unittest.TestCase):
             "up automation back bakery datasource workbench" + heap])
         self.assertEqual([call for call in self.calls(small) if call.startswith("up ")], ["up back bakery datasource" + heap])
 
+    def test_a_running_stand_adds_a_service_past_a_chat_that_waits_for_its_memory(self) -> None:
+        mine, other = self.worktree("mine"), self.worktree("other")
+        with patch.object(project_stands, "_total_gb", return_value=16.0):
+            project_stands.stand_take(["automation", "back"], "UIB-1: e2e, first part", 60, None, 0, str(mine))
+            self.free = 6.0
+            # Another chat's stand does not fit while this one is up, so it waits in line.
+            with self.assertRaises(ProjectsError):
+                project_stands.stand_take(["bakery", "workbench", "back"], "UIB-2: e2e", 60, None, 0, str(other))
+            # This stand's next part fits in what is free, and starts though the other chat is first in line.
+            answer = project_stands.stand_take(["chat"], "UIB-1: e2e, second part", 60, None, 0, str(mine))
+        self.assertEqual(answer["services"], ["automation", "back", "chat"])
+        self.assertEqual([entry["name"] for entry in project_stands._load_queue(
+            self.home / project_stands.QUEUE_FILE, project_stands._now())], ["uibakery-other"])
+
     def test_sweep_marks_a_grown_stand_with_no_containers_stopped(self) -> None:
         young, old = self.worktree("young"), self.worktree("old")
         for root in (young, old):

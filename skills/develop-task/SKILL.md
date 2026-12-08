@@ -713,10 +713,13 @@ reviewer that was handed the first report returned only repeats.
   request names `cross-agent`; only this second review goes there by default, and every
   other job stays on the home agent.
 - When the other agent cannot run on this machine, because its command is missing, it is
-  not signed in, or its limit is reached, the second runs on the home agent instead: on
-  Fable when the postflight model is Opus, and on Opus when it is Fable, at the same
-  effort; under a ceiling below Opus, on the ceiling model at the next lower effort. The
-  report says that it did and why.
+  not signed in, or its limit is reached: on the Fast and Standard profiles the final
+  review is the one review on the postflight model; on Deep and above the second runs on
+  the home agent instead, on Fable when the postflight model is Opus and on Opus when it
+  is Fable, at the same effort, or under a ceiling below Opus on the ceiling model at the
+  next lower effort. The report says which it was and why. A second large model of the
+  same family costs more than it finds on a small change, so Fable reviews only where
+  the profile already calls the task hard.
 - Each has a worktree of its own, `<ticket>-final-review-<n>-<model>`, and its prompt
   is the plain `review-task` command and target, without `cross-agent`.
 - Merge their findings and items into one list: a problem both raise is one finding

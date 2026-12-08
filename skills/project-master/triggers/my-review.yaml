@@ -3,7 +3,7 @@
 name: my review
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: запускает два ревью сразу, на Claude (Opus) и на Antigravity (Gemini 4 Neon), и потом их сравнение. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
+about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Небольшое изменение: одно ревью на Opus. Обычное: два ревью сразу, на Claude (Opus) и на Antigravity (Gemini 4 Neon), и потом их сравнение. Сложное: то же, но на Fable и Neon. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -11,7 +11,9 @@ on_any:
     assignee: current_user
     actor: not_current_user
     skip: ticket_taken_in_current_env   # a chat here already works on it
-    then: review
+    # No `then`: the check picks the review by the change. A check that fails must not
+    # lose the review, so the ordinary one starts then.
+    else: review
   # The developer's request to an agent. The prefix tells it from their words to people.
   - source: linear
     event: comment_added
@@ -40,8 +42,28 @@ check:
   model: haiku
   effort: low
   prompt: |
-    Read the comment, the ticket's record on this machine, the last review
-    report, and "Code since the last review". Answer with exactly one outcome:
+    "Event" says what happened, and that decides which outcomes are yours to
+    pick. Answer with exactly one outcome.
+
+    The ticket was moved to In Review, or created in it: pick the review, one
+    of review_small, review, review_deep, and never another outcome. Read "The
+    change" and the ticket, and judge by what the change is, not by its size
+    alone. Risk areas are security, authentication, permissions, billing,
+    persistence and migrations, destructive behavior, concurrency, and public
+    contracts.
+    - review_small: a small local change on an established pattern with a low
+      blast radius, such as texts, styles, docs, config, or a narrow fix, of
+      roughly up to ten files and a couple of hundred lines, that touches none
+      of the risk areas;
+    - review_deep: the change touches several risk areas at once, or it is
+      large, crosses layers, and is hard to validate;
+    - review: everything else, and whenever "The change" says that no pull
+      request was found or that it could not be read, or the choice is unclear.
+
+    A comment or a review on the pull request came in: pick one of
+    author_fixed, author_replied, noise, and never a review outcome. Read the
+    comment, the ticket's record on this machine, the last review report, and
+    "Code since the last review".
     - author_fixed: the author says the review points are fixed or the fixes
       are pushed, or answers review points while "New commits since that
       review" is yes;
@@ -49,12 +71,32 @@ check:
       argues with them, and no new commits came since the review;
     - noise: everything else: thanks, approvals with no text, status chatter,
       bots, agent reports, and talk that is not about the review.
+
+    The developer sent the ticket to the project chat: go by their words.
+    Words about the author's answer pick a comment outcome; anything else
+    picks a review, as for a move.
 run:
+  # The three reviews of a move to In Review; the check picks one. The ordinary one stands
+  # first: a review asked for in the project chat takes its model and effort from the
+  # first run of the skill.
   review:
     command: /review-task {ticket}
     model: opus
     # A second review at once on the other agent, as develop-task's final review has: neither
     # reads the other, and a run compares the two.
+    second: neon
+    effort: high
+    access: no_writes
+  # A small change: one review, so that no second model and no comparison are spent on it.
+  review_small:
+    command: /review-task {ticket}
+    model: opus
+    effort: medium
+    access: no_writes
+  # A hard change: the pair, with Fable in place of Opus.
+  review_deep:
+    command: /review-task {ticket}
+    model: fable
     second: neon
     effort: high
     access: no_writes

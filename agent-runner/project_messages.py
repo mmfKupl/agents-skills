@@ -137,6 +137,8 @@ DEFAULTS: dict[str, Any] = {
     "status_sorting": "check running",
     "status_checking": "comment check running",
     "status_failed": "{step} failed, {note}",
+    "status_skipped": "{step} skipped",
+    "status_dismissed": "{step} dismissed",
     "status_no_report": "{step} ended without a report",
     "status_done": "{step} done",
     # A review's verdict: what it found, by priority, and what to do with the change.
@@ -157,6 +159,9 @@ DEFAULTS: dict[str, Any] = {
     "status_chat": "a chat works on it: {chats}",
     "status_idle": "nothing started here",
     "status_open": "{status}, its chat is open: {chat}",
+    # The second review of a pair did not come, so the first is told alone: why.
+    "second_limit": "no second review: the {vendor} limit is reached until {until}",
+    "second_failed": "no second review: {vendor} failed, {note}",
     # A usage limit stopped the runs of a vendor: one line, not a failure per ticket.
     "limited": "The {vendor} usage limit is reached until {until}. Steps waiting: {count}; they start by themselves then.",
     "burst": "{count} new events are in the queue, and at most {limit} runs go at once. Say which to drop, if any.",

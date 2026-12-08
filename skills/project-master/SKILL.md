@@ -226,7 +226,9 @@ Keep the quotes around `EOF`: without them the shell drops the `$`. The answer h
 event's `id`, the line to show under `say`, and, under `asked`, the model and effort
 of the run. By default they are
 what a trigger on this machine gives the same skill, such as `opus` and `high` for a
-review under `my review`, and `opus` and `high` when no trigger names the skill. Pass
+review under `my review`, and `opus` and `high` when no trigger names the skill. When
+a trigger has several runs of the skill, as `my review` has three reviews, it is the
+first of them, the ordinary review. Pass
 `--model` or `--effort` only when the developer named another. The run starts within
 a minute; when three runs go already, it waits in the queue, and then say so.
 
@@ -259,10 +261,20 @@ other. Once both are in, a third run compares them. The board and the news give 
 ticket and its title, then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
 analysis is in. A trigger whose run names a `second` model, as `my review` does,
-starts the same kind of pair by itself: under `my review`, Opus on Claude and Gemini 4 Neon
-on Antigravity. Never start
+starts the same kind of pair by itself. Under `my review` a cheap check reads the size
+of the pull request and picks the review: one review on Opus for a small change, with
+no pair; Opus on Claude and Gemini 4 Neon on Antigravity for an ordinary one; Fable on
+Claude and Gemini 4 Neon for a hard one. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
+
+A pair does not wait for the review on the other agent. When that agent's usage limit
+stops it, or it fails, such as with no `agy` command or no sign-in, that review is over:
+nothing starts it again, no other model takes its place, and no comparison runs. The
+news then gives the first review as a single review, with one line that says why
+there is no second one. Show that line as it is, and do not start the second review
+again by yourself. The review on Claude still waits in the queue when Claude's limit
+is reached.
 
 ### Through a trigger's check
 

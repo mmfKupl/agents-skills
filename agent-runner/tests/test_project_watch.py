@@ -30,25 +30,31 @@ from test_run_chat import FAKE_CLAUDE
 
 SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
 # The tests are about one run for an event, so they read the ready triggers without the
-# second review that `my review` asks for; the test of that pair reads the file as it ships.
+# second review that `my review` asks for, and with a move to In Review that starts the
+# review with no check; the tests of the check that picks a review and of the pair read
+# the file as it ships.
 _READY = tempfile.TemporaryDirectory()
 READY_TRIGGERS = Path(_READY.name) / "project-master" / "triggers"
 shutil.copytree(SHIPPED_TRIGGERS, READY_TRIGGERS)
 shutil.copy(SHIPPED_TRIGGERS.parent / "messages.yaml", READY_TRIGGERS.parent)
+_SHIPPED_REVIEW = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
+assert _SHIPPED_REVIEW.count("    else: review\n") == 1, "the fixture below no longer fits the shipped trigger"
 (READY_TRIGGERS / "my-review.yaml").write_text(re.sub(
-    r"(?m)^    second: .*\n", "", (SHIPPED_TRIGGERS / "my-review.yaml").read_text()))
+    r"(?m)^    second: .*\n", "", _SHIPPED_REVIEW.replace("    else: review\n", "    then: review\n")))
 # The loop reads the real clock, so the tickets are dated from it.
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def issue(identifier: str, *, status: str = "In Review", assignee: str | None = "me", actor: str | None = "other",
-          minutes_ago: float = 600, moved_to: str | None = None, move_id: str | None = None) -> dict:
+          minutes_ago: float = 600, moved_to: str | None = None, move_id: str | None = None,
+          pull: str | None = None) -> dict:
     """A ticket as Linear returns it, with one move into its status and one later edit."""
     moved = (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     return {
         "identifier": identifier, "title": f"Title of {identifier}", "url": f"https://linear.app/x/{identifier}",
         "description": f"Description of {identifier}", "state": {"name": status},
         "assignee": {"id": assignee, "name": assignee} if assignee else None,
+        "attachments": {"nodes": [{"url": pull}] if pull else []},
         "history": {"nodes": [
             {"id": f"{identifier}-edit", "createdAt": NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
              "actor": {"id": "other", "name": "Other"}, "botActor": None, "fromState": None, "toState": None},
@@ -83,14 +89,16 @@ def commented(identifier: str, comments: list[dict], *, pull: str | None = None,
 
 
 class FakeCheck:
-    """Stands in for the check job: it writes the summary the job would print."""
+    """Stands in for the check job: it writes the summary the job would print. With
+    several outcomes, the checks get them in the order they start; the last one repeats."""
 
-    def __init__(self, outcome: str) -> None:
-        self.outcome, self.commands = outcome, []
+    def __init__(self, *outcomes: str) -> None:
+        self.outcomes, self.commands = outcomes, []
 
     def __call__(self, command: list[str], **options) -> SimpleNamespace:
         self.commands.append(command)
-        options["stdout"].write(yaml.safe_dump({"check_outcome": self.outcome}).encode())
+        outcome = self.outcomes[min(len(self.commands), len(self.outcomes)) - 1]
+        options["stdout"].write(yaml.safe_dump({"check_outcome": outcome}).encode())
         return SimpleNamespace(pid=990_000 + len(self.commands), poll=lambda: 0)
 
 
@@ -219,9 +227,9 @@ class ProjectWatchTests(unittest.TestCase):
                 self.ok("report", "add", "--project", "billing", "--ticket", ticket, "--kind", "review")
             self.ok("ticket", "release", ticket)
 
-    def run_check(self, outcome: str) -> tuple[FakeCheck, list[str]]:
+    def run_check(self, *outcomes: str) -> tuple[FakeCheck, list[str]]:
         """Two rounds of the loop: the first starts the check, the second reads its answer."""
-        check = FakeCheck(outcome)
+        check = FakeCheck(*outcomes)
         with patch.object(project_watch.subprocess, "Popen", check):
             project_watch.cycle(read_tracker=False)
             lines = project_watch.cycle(read_tracker=False)
@@ -254,10 +262,12 @@ class ProjectWatchTests(unittest.TestCase):
             "a comment_added entry needs `ticket`": good.replace(
                 "    ticket: reviewed_in_current_env     # a review of it is on record here\n", ""),
             "an entry with no `then` needs a `check`": good[:good.index("check:")] + good[good.index("run:"):],
-            "`check` must hold": good.replace("  effort: low\n  prompt: |\n    Read the comment", "  prompt: |\n    Read the comment"),
+            "`check` must hold": good.replace("  effort: low\n  prompt: |\n", "  prompt: |\n"),
             "`skip` of a comment_added entry": good.replace("skip: agent_comment", "skip: ticket_taken_in_current_env", 1),
             "`then` must name": good.replace("then: review", "then: revew"),
             "`then` must name an entry": good.replace("then: review", "then: [review]"),
+            "`else` goes with no `then`": good.replace("then: review", "then: review\n    else: review"),
+            "must name an entry of `run` that starts a run": _SHIPPED_REVIEW.replace("else: review", "else: noise"),
             "a field has the wrong kind of value": good.replace("ticket: reviewed_in_current_env", "ticket: [a]", 1),
             "unknown model": good.replace("model: opus", "model: gpt-9"),
             "`effort` must be": good.replace("effort: high", "effort: huge"),
@@ -469,6 +479,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.watched_project()
         self.issues = [issue("UIB-1", minutes_ago=30)]
         project_watch.poll(NOW)
+        self.assertEqual(self.run_check("review")[1], ["UIB-1: check picked review, now waiting"])
 
         lines = project_watch.cycle(read_tracker=False)
         project_watch.cycle(read_tracker=False)                         # the pair is made once
@@ -495,6 +506,221 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual([(event["pair"], event["asked"]["model"]) for event in analysis], [(1, "sonnet")])
         self.assertEqual([line.split(":")[0] for line in analysis[0]["asked"]["command"].splitlines()[2:]],
                          ["- Claude (opus, high)", "- Antigravity (neon, high)"])
+
+    def shipped_project(self) -> None:
+        """A watched project that reads `my review` as it ships: a move to In Review goes to the check."""
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
+        self.watched_project()
+
+    def test_a_move_goes_to_the_check_with_the_size_of_its_pull_request(self) -> None:
+        self.shipped_project()
+        self.issues = [issue("UIB-1", minutes_ago=30, pull="https://github.com/acme/app/pull/7"),
+                       issue("UIB-2", minutes_ago=30)]
+        pull = {"baseRefName": "main", "changedFiles": 90, "additions": 40, "deletions": 5,
+                "files": {"nodes": [{"path": "src/limits.py"}, {"path": "docs/limits.md"}]}}
+
+        with patch.object(project_watch, "github", return_value={"repository": {"pullRequest": pull}}) as github:
+            new = project_watch.poll(NOW)["new"]
+
+        self.assertEqual([(event["ticket"], event["state"], event["run"]) for event in new],
+                         [("UIB-1", "checking", None), ("UIB-2", "checking", None)])
+        self.assertEqual(github.call_args.kwargs, {"owner": "acme", "name": "app", "number": 7})
+        self.assertIn("files(first: 60)", github.call_args.args[0])
+        packet = Path(new[0]["check_dir"], "packet.md").read_text()
+        self.assertIn("Outcomes, answer with exactly one: review, review_small, review_deep, author_fixed, author_replied, noise",
+                      packet)
+        self.assertRegex(packet, r"## The change\n\n<<<([0-9a-f]{12})\n"
+                                 r"Pull request #7 into `main`: 90 changed files, 40 lines added, 5 lines deleted\.\n"
+                                 r"Changed paths \(the first 2 of 90\):\n- src/limits\.py\n- docs/limits\.md\n\1>>>")
+        self.assertIn("No pull request was found on the ticket.", Path(new[1]["check_dir"], "packet.md").read_text())
+
+    def test_a_move_reaches_the_check_when_github_cannot_be_read(self) -> None:
+        self.shipped_project()
+        self.issues = [issue("UIB-1", minutes_ago=30, pull="https://github.com/acme/app/pull/7")]
+
+        with patch.object(project_watch, "github", side_effect=agent_projects.ProjectsError("GitHub refused the query: no")):
+            event = project_watch.poll(NOW)["new"][0]
+
+        self.assertEqual(event["state"], "checking")
+        self.assertIn("The pull request https://github.com/acme/app/pull/7 could not be read: GitHub refused the query: no",
+                      Path(event["check_dir"], "packet.md").read_text())
+
+    def test_the_check_picks_one_review_for_a_small_change_and_a_pair_on_fable_for_a_hard_one(self) -> None:
+        self.shipped_project()
+        triggers, _ = project_watch.load_triggers()
+        self.issues = [issue("UIB-1", minutes_ago=30), issue("UIB-2", minutes_ago=30)]
+        project_watch.poll(NOW)
+        self.run_check("review_small", "review_deep")
+
+        project_watch.cycle(read_tracker=False)
+
+        with project_watch._state() as state:
+            started = [(event["ticket"], event["state"], event["run"], event.get("who"),
+                        project_watch._run(event, triggers)["model"], project_watch._run(event, triggers)["effort"],
+                        project_watch._access(event, project_watch._run(event, triggers))) for event in state["events"]]
+        self.assertEqual(started, [
+            ("UIB-1", "started", "review_small", None, "opus", "medium", "no_writes"),
+            ("UIB-2", "started", "review_deep", "Claude", "fable", "high", "no_writes"),
+            ("UIB-2", "started", "review_deep", "Antigravity", "neon", "high", "no_writes")])
+        self.wait_for_runs()
+        calls = [item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"]]
+        self.assertEqual(sorted(call["prompt"].splitlines()[0] for call in calls),
+                         ["/project-scope billing /review-task UIB-1", "/project-scope billing /review-task UIB-2"])
+        # A step asked for in the project chat gets what the ordinary review has, not the small one.
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            asked = self.ok("watch", "add", "billing", "UIB-7")["events"][0]["asked"]
+        self.assertEqual((asked["model"], asked["effort"]), ("opus", "high"))
+
+    def test_a_move_whose_check_fails_starts_the_ordinary_review(self) -> None:
+        self.shipped_project()
+        self.issues = [issue("UIB-1", minutes_ago=30)]
+        project_watch.poll(NOW)
+
+        _, lines = self.run_check("unclear")
+
+        event = self.by_id()[1]
+        self.assertEqual((event["state"], event["run"]), ("waiting", "review"))
+        self.assertRegex(lines[0], r"^UIB-1: check picked review, now waiting \(the check picked no outcome of the trigger "
+                                   r"\(it answered 'unclear'\)")
+
+        self.issues = [issue("UIB-2", minutes_ago=30)]
+        project_watch.poll(NOW)
+        with project_watch._state() as state:
+            state["events"][0]["state"] = "dismissed"               # only the new move is looked at
+        with patch.object(project_watch.subprocess, "Popen", side_effect=OSError("no python")):
+            project_watch.cycle(read_tracker=False)
+        event = self.by_id()[2]
+        self.assertEqual((event["state"], event["run"], event["note"]),
+                         ("waiting", "review", "the check could not start: no python"))
+
+    def test_a_move_that_goes_to_the_check_is_still_skipped_or_held_and_told_as_new(self) -> None:
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
+        self.project()
+        self.issues = [issue("UIB-1")]
+        with patch.object(project_watch, "_tell", return_value=None) as tell, \
+                patch.object(project_watch.subprocess, "Popen", FakeCheck("review_small")):
+            project_watch.cycle()                                    # matched before watching began: checked, then held
+            project_watch.cycle(read_tracker=False)
+            self.assertEqual(self.boards(tell), [])
+        self.assertEqual((self.by_id()[1]["state"], self.by_id()[1]["run"]), ("held", "review_small"))
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "review-chat"}):
+            self.ok("ticket", "take", "UIB-2", "--workflow", "review")
+        self.issues.append(issue("UIB-2", minutes_ago=30))
+        self.assertEqual(project_watch.poll(NOW)["new"][0]["state"], "skipped")
+
+        self.issues.append(issue("UIB-3", minutes_ago=30))
+        with patch.object(project_watch, "_tell", return_value=None) as tell:
+            with patch.object(project_watch.subprocess, "Popen", FakeCheck("review_small")):
+                project_watch.cycle()
+                self.assertEqual(self.news()[0], "[`UIB-3`](https://linear.app/x/UIB-3) — new, check running — _Title of UIB-3_")
+                project_watch.cycle(read_tracker=False)
+            project_watch.cycle(read_tracker=False)
+            self.assertEqual(self.states()["UIB-3"], "started")
+            # The move is told once, when it comes in; the start of what the check picked gets no line of its own.
+            self.assertEqual([call.args[3] for call in tell.call_args_list], ["Tickets changed in billing. New: UIB-3."])
+
+    def started_pair(self) -> None:
+        """Two reviews of UIB-7 at once, on Claude (event 1) and on Antigravity (event 2), both going."""
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            self.ok("watch", "add", "billing", "UIB-7", "--pair", "--title", "Limits")
+        with project_watch._state() as state:
+            for event in state["events"]:
+                event.update(state="started", started=project_watch._stamp(), run_dir=str(self.root / f"run-{event['id']}"))
+                Path(event["run_dir"]).mkdir()
+        # A run goes until `end_run` writes what it ended with.
+        patch.object(project_watch, "_alive", lambda pid, marker="": not Path(marker, "chat.yaml").is_file()).start()
+
+    def end_run(self, number: int, vendor: str, error: str | None = None) -> None:
+        """The run of an event has ended: with its report filed, or with an error."""
+        if error is None:
+            with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(number)}), \
+                    patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
+                self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", "review")
+        (self.root / f"run-{number}" / "chat.yaml").write_text(yaml.safe_dump({
+            "vendor": vendor, "status": "failed" if error else "completed", "turns": [{"error": error}]}))
+
+    def test_a_pair_does_not_wait_for_a_second_review_that_a_limit_stopped(self) -> None:
+        self.started_pair()
+        self.end_run(2, "antigravity", "RESOURCE_EXHAUSTED: quota")
+
+        with patch.object(project_watch, "_tell", return_value=None) as tell:
+            lines = project_watch.cycle(read_tracker=False)
+            tell.assert_not_called()                                 # the first review is not in yet
+            self.assertEqual(self.news(), ["Nothing new."])
+            self.end_run(1, "claude")
+            project_watch.cycle(read_tracker=False)
+            project_watch.cycle(read_tracker=False)
+
+        # The second review is over for good, with the reason, and nothing takes its place.
+        self.assertRegex(lines[0], r"^UIB-7: review-task run skipped \(the usage limit of antigravity is reached until ")
+        events = self.by_id()
+        self.assertEqual([(event["id"], event["state"], event.get("pair")) for event in events.values()],
+                         [(1, "finished", None), (2, "skipped", None)])
+        self.assertIn("a pair does not wait for its second review", events[2]["note"])
+        # The first review is told as one review, with why it has no second one.
+        day = project_watch._stamp()[:10]
+        self.assertRegex(self.news()[0], rf"^`UIB-7` — no second review: the Antigravity limit is reached until "
+                                         rf"\d\d\.\d\d \d\d:\d\d, \[review Claude \(claude-opus-5-5, high\): nothing found\]"
+                                         rf"\(\.agent-reports/{day}-UIB-7-review\.md\) — _Limits_$")
+
+    def test_a_pair_does_not_start_a_failed_second_review_again_and_tells_the_first_alone(self) -> None:
+        self.started_pair()
+        self.end_run(1, "claude")
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+        self.assertIn("review Antigravity (gemini-4-neon, high) running", self.news())     # half a pair
+        self.end_run(2, "antigravity", "agy: command not found")
+
+        with patch.object(project_watch, "_tell", return_value=None) as tell:
+            project_watch.cycle(read_tracker=False)
+            project_watch.cycle(read_tracker=False)
+
+        # The first review was in already, so it is news now; the failure gets no line of its own.
+        self.assertEqual(len(tell.call_args_list), 1)
+        self.assertIn("UIB-7: the second review of the pair will not come (agy: command not found;", tell.call_args.args[3])
+        self.assertEqual([(event["id"], event["state"], event.get("pair")) for event in self.by_id().values()],
+                         [(1, "finished", None), (2, "skipped", None)])
+        news = self.news()
+        day = project_watch._stamp()[:10]
+        self.assertEqual(news[0], "`UIB-7` — no second review: Antigravity failed, agy: command not found, [review Claude "
+                                  f"(claude-opus-5-5, high): nothing found](.agent-reports/{day}-UIB-7-review.md) — _Limits_")
+        self.assertIn("- notify: UIB-7: review-task (Claude) report is ready", news)
+
+    def test_a_dismissed_review_of_a_pair_is_shown_as_dismissed(self) -> None:
+        self.started_pair()
+        self.ok("watch", "dismiss", "2")
+        self.end_run(1, "claude")
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.news()[2], "review Antigravity (gemini-4-neon, high) dismissed")
+
+    def test_the_first_review_of_a_pair_still_waits_for_the_limit_of_its_own_agent(self) -> None:
+        self.started_pair()
+        self.end_run(1, "claude", "You've hit your weekly limit")
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        first = self.by_id()[1]
+        self.assertEqual((first["state"], first["pair"]), ("waiting", 1))
+        self.assertIn("claude", yaml.safe_load((self.home / "watch.yaml").read_text())["limited"])
+
+    def test_a_second_review_on_the_same_agent_as_the_first_fails_like_any_run(self) -> None:
+        self.started_pair()
+        with project_watch._state() as state:
+            state["events"][1]["asked"]["model"] = "sonnet"
+        self.end_run(2, "claude", "boom")
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        second = self.by_id()[2]
+        self.assertEqual((second["state"], second["pair"], second["note"]), ("failed", 1, "boom"))
 
     def test_a_second_model_must_be_another_known_model(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
@@ -566,7 +792,8 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual([(event["ticket"], event["state"], event["run"]) for event in found], [("UIB-1", "checking", None)])
         self.assertIn("commented on by Other at", found[0]["what"])
         packet = Path(found[0]["check_dir"], "packet.md").read_text()
-        self.assertIn("Outcomes, answer with exactly one: author_fixed, author_replied, noise", packet)
+        self.assertIn("Outcomes, answer with exactly one: review_small, review_deep, author_fixed, author_replied, noise", packet)
+        self.assertNotIn("## The change", packet)                    # the size of the change is for a move
         self.assertRegex(packet, r"<<<([0-9a-f]{12})\nFixed both points, please look again\n\1>>>")
         self.assertIn("Written from the current user's own account: no", packet)
         self.assertIn("review report text", packet)
@@ -756,7 +983,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(list(row["starts_directly"]), ["review", "own_request"])
         self.assertEqual(row["starts_directly"]["review"], "/review-task {ticket} (opus, high; no_writes)")
         self.assertEqual(row["check"]["runs_on"], "haiku, low")
-        self.assertEqual(list(row["check"]["outcomes"]), ["author_fixed", "author_replied", "noise"])
+        self.assertEqual(list(row["check"]["outcomes"]), ["review_small", "review_deep", "author_fixed", "author_replied", "noise"])
         self.assertEqual(row["check"]["outcomes"]["author_replied"], "nothing; one line in the news, with no notification")
         self.assertEqual(row["check"]["outcomes"]["noise"], "nothing; one line is recorded")
 
@@ -873,6 +1100,33 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.states(), {"UIB-1": "failed"})
         self.assertEqual(self.ok("status")["tickets"][0]["taken"], [])
+
+    def test_run_that_died_before_its_first_answer_gives_the_ticket_back_and_leaves_other_chats(self) -> None:
+        self.watched_project()
+        self.issues = [issue("UIB-1", minutes_ago=30)]
+        project_watch.poll(NOW)
+        run_dir = self.home / "project-billing" / "runs" / "2026-12-07-uib-1-review-1"
+        run_dir.mkdir(parents=True)
+        with project_watch._state() as state:
+            state["events"][0].update(state="started", started=project_watch._stamp(), run_dir=str(run_dir))
+        # The run took the ticket from its worktree and died with no session on record.
+        self.ok("ticket", "take", "UIB-1", "--workflow", "review", "--chat", "run-chat", "--title", "review: UIB-1",
+                "--cwd", str(self.repo / ".claude" / "worktrees" / "uib-1-review-1"))
+        self.ok("ticket", "take", "UIB-1", "--workflow", "develop", "--chat", "other-chat", "--cwd", str(self.repo))
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.states(), {"UIB-1": "failed"})
+        self.assertEqual([entry["id"] for entry in self.ok("status")["tickets"][0]["taken"]], ["other-chat"])
+        self.assertIn('released by "review: UIB-1" (claude): the run stopped without a report',
+                      (self.home / "tickets" / "UIB-1.md").read_text())
+        # Another chat still works on the ticket, so the next move is skipped; once it lets go, a review starts.
+        self.issues = [issue("UIB-1", minutes_ago=20, move_id="second-move")]
+        self.assertEqual(project_watch.poll(NOW)["new"][0]["state"], "skipped")
+        self.ok("ticket", "release", "UIB-1", "--chat", "other-chat")
+        self.issues = [issue("UIB-1", minutes_ago=10, move_id="third-move")]
+        self.assertEqual(project_watch.poll(NOW)["new"][0]["state"], "waiting")
 
     def test_usage_limit_puts_the_runs_back_in_the_queue_until_it_ends_and_says_so_once(self) -> None:
         self.watched_project()

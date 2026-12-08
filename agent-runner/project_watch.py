@@ -78,7 +78,7 @@ STATUS, COMMENT, PULL = "status_changed", "comment_added", "pr_review_or_comment
 HAND = "sent_by_hand"
 # The fields an entry of each kind may hold, besides `source` and `event`.
 ENTRY_FIELDS = {
-    ("linear", STATUS): {"to", "from", "assignee", "actor", "skip", "then"},
+    ("linear", STATUS): {"to", "from", "assignee", "actor", "skip", "then", "else"},
     ("linear", COMMENT): {"ticket", "skip", "then", "author", "prefix"},
     ("github", PULL): {"ticket", "skip", "then", "author", "prefix"},
 }
@@ -147,6 +147,18 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }
 """
+# How large a pull request is, for a check that picks a run by the change.
+CHANGE_PATHS = 60
+CHANGE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      baseRefName changedFiles additions deletions
+      files(first: %d) { nodes { path } }
+    }
+  }
+}
+""" % CHANGE_PATHS
 ISSUES_QUERY = """
 query($filter: IssueFilter, $after: String) {
   issues(filter: $filter, first: 25, after: $after) {
@@ -155,6 +167,7 @@ query($filter: IssueFilter, $after: String) {
       creator { id name }
       state { name }
       assignee { id name }
+      attachments(first: 20) { nodes { url } }
       history(first: 25) {
         nodes { id createdAt actor { id name } botActor { name } fromState { name } toState { name } }
       }
@@ -303,6 +316,9 @@ def _read_trigger(path: Path) -> dict[str, Any]:
                     raise bad(f"`{field}` must be {' or '.join(WHO)}")
             if entry.get("skip", "ticket_taken_in_current_env") != "ticket_taken_in_current_env":
                 raise bad("`skip` of a status_changed entry must be ticket_taken_in_current_env")
+            if "else" in entry and ("then" in entry or not isinstance(entry["else"], str)
+                                    or not isinstance(runs.get(entry["else"]), dict)):
+                raise bad("`else` goes with no `then` and must name an entry of `run` that starts a run")
         else:
             if entry.get("ticket") not in TICKET_RULES:
                 raise bad(f"a {kind[1]} entry needs `ticket`: {' or '.join(TICKET_RULES)}")
@@ -342,7 +358,8 @@ def _when(entry: dict[str, Any]) -> str:
             parts.append(f"it starts with `{entry['prefix'].strip()}`")
         if entry.get("skip"):
             parts.append("agent reports and bot commands do not count")
-    return "; ".join(parts) + (f" -> starts `{entry['then']}`" if "then" in entry else " -> the check decides")
+    return "; ".join(parts) + (f" -> starts `{entry['then']}`" if "then" in entry else " -> the check decides"
+                               + (f", and `{entry['else']}` starts when it fails" if "else" in entry else ""))
 
 
 def _starts(run: Any) -> str:
@@ -590,6 +607,31 @@ def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     return items, head
 
 
+def _pull_url(issue: dict[str, Any]) -> str | None:
+    """The address of the ticket's pull request, from its attachments in Linear."""
+    return next((node["url"] for node in issue["attachments"]["nodes"] if PULL_URL.fullmatch(node.get("url") or "")), None)
+
+
+def _change(issue: dict[str, Any]) -> str:
+    """How large the ticket's pull request is, as text for the check; when there is none
+    or GitHub cannot be read, one line that says so, and the event goes to the check anyway."""
+    url = _pull_url(issue)
+    if url is None:
+        return "No pull request was found on the ticket."
+    owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
+    try:
+        pull = (github(CHANGE_QUERY, owner=owner, name=name, number=int(number)).get("repository") or {}).get("pullRequest")
+        if not pull:
+            raise ProjectsError("GitHub has no such pull request")
+    except ProjectsError as error:
+        return f"The pull request {url} could not be read: {error}"
+    paths = [str(node.get("path")) for node in (pull.get("files") or {}).get("nodes") or []]
+    more = f"the first {len(paths)} of {pull['changedFiles']}" if pull["changedFiles"] > len(paths) else "all"
+    return "\n".join([f"Pull request #{number} into `{pull['baseRefName']}`: {pull['changedFiles']} changed files, "
+                      f"{pull['additions']} lines added, {pull['deletions']} lines deleted.",
+                      f"Changed paths ({more}):", *(f"- {path}" for path in paths)])
+
+
 def _asking(text: str, prefix: str) -> str | None:
     """What a comment asks an agent for, when it starts with the prefix; the case and the
     spaces around the prefix do not matter."""
@@ -641,7 +683,7 @@ def _owner(ticket: str, issue: dict[str, Any], facts: dict[str, Any], trigger_na
 
 
 def _packet(trigger: dict[str, Any], event: dict[str, Any], issue: dict[str, Any], items: list[dict[str, Any]],
-            root: Path, head: dict[str, str] | None = None) -> str:
+            root: Path, head: dict[str, str] | None = None, change: str | None = None) -> str:
     """Everything the check may read: it has no tracker and no network."""
     thens = {entry.get("then") for entry in trigger["on_any"]}
     outcomes = [key for key in trigger["run"] if key not in thens]
@@ -682,6 +724,9 @@ def _packet(trigger: dict[str, Any], event: dict[str, Any], issue: dict[str, Any
             f"Written from the current user's own account: {'yes' if item['mine'] else 'no'}",
             fenced(item["text"][:6000 // len(items)]),
         ]
+    if change:
+        # Read by the script, because the check has no network: what a move brings to review.
+        parts += ["## The change", fenced(change)]
     parts += ["## The ticket", fenced(f"{event['ticket']}: {event.get('title')}\n\n"
                                      f"{(issue.get('description') or 'no description')[:4000]}"),
               "## Status history of the ticket in the tracker, newest first", "\n".join(moves) or "none",
@@ -827,13 +872,15 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                 "run": entry.get("then"), "ticket": ticket, "title": issue.get("title"), "url": issue.get("url"),
                 **({"urgent": True} if issue.get("priority") == URGENT else {}), "what": what, "found": _stamp(now), "state": verdict, **({"note": note} if note else {}),
                 "entry": entry["event"], **({"words": words} if words else {}),
+                **({"else": entry["else"]} if "else" in entry else {}),
             }
             if "then" not in entry:
                 # Also for a skipped event: the developer may still send it to the check.
                 stem = re.sub(r"[^a-z0-9-]+", "-", f"{ticket}-check-{event['id']}".lower())
                 folder = _fresh(projects._project_dir(root, name) / "runs" / f"{_stamp(now)[:10]}-{stem}")
                 folder.mkdir(parents=True)
-                (folder / "packet.md").write_text(_packet(trigger, event, issue, items, root, head), encoding="utf-8")
+                change = _change(issue) if entry["event"] == STATUS else None
+                (folder / "packet.md").write_text(_packet(trigger, event, issue, items, root, head, change), encoding="utf-8")
                 event.update(check_dir=str(folder), **({"hold": True} if held and verdict == "checking" else {}))
             state["events"].append(event)
             known.add(key)
@@ -947,8 +994,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                             continue
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
-                        url = next((node["url"] for node in issue["attachments"]["nodes"]
-                                    if PULL_URL.fullmatch(node.get("url") or "")), None)
+                        url = _pull_url(issue)
                         if url and url not in pulls and (entry["event"] == PULL or "then" not in entry):
                             try:
                                 pulls[url] = _pull_items(url)
@@ -1186,6 +1232,15 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
     folder = Path(event["check_dir"])
     trigger = triggers.get(event["trigger"]) or {}
     check, runs = trigger.get("check"), trigger.get("run") or {}
+
+    def failed(note: str) -> None:
+        # Nobody is told of a check that failed, so a move whose entry names a run for
+        # that case starts it: the review must not be lost with the check.
+        if isinstance(runs.get(event.get("else")), dict):
+            event.update(run=event["else"], note=note, state="held" if event.pop("hold", False) else "waiting")
+        else:
+            event.update(state="failed", note=note)
+
     if not event.get("check_pid"):
         try:
             if not check:
@@ -1202,7 +1257,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=log,
                                            start_new_session=True, env=environment)
         except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
-            event.update(state="failed", note=f"the check could not start: {error}")
+            failed(f"the check could not start: {error}")
             return
         _children[process.pid] = process
         event["check_pid"] = process.pid
@@ -1223,8 +1278,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
     # Only what the check may pick: a run that an entry names with `then` is not its to start.
     direct = {entry.get("then") for entry in trigger.get("on_any") or []}
     if not isinstance(outcome, str) or outcome not in runs or outcome in direct:
-        event.update(state="failed", note=f"the check picked no outcome of the trigger (it answered "
-                                          f"{str(outcome)[:60]!r}); its files are in {folder}")
+        failed(f"the check picked no outcome of the trigger (it answered {str(outcome)[:60]!r}); its files are in {folder}")
         return
     event["run"] = outcome
     if runs[outcome] in NO_RUN:
@@ -1287,6 +1341,18 @@ def _quiet(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
     return isinstance(run, dict) and run.get("quiet") is True
 
 
+def _release_run(event: dict[str, Any], root: Path, record: dict[str, Any], why: str | None) -> None:
+    """Take the record of the event's own run off the ticket's `taken`, with `why` in the
+    ticket's history, and leave the records of other chats. A run that died before its
+    first answer has no session on record, so its chat is also known by the worktree
+    that only this run works in."""
+    copy = f"/.claude/worktrees/{Path(event['run_dir']).name[11:]}/"
+    taken = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]["taken"]
+    for entry in taken:
+        if (record.get("session") and entry.get("id") == str(record["session"])) or copy in f"{entry.get('cwd')}/":
+            projects.ticket_release(event["ticket"], why, None, str(entry["id"]))
+
+
 def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     """Close a started event once its run has ended, and return the line for the project
     chat. The script sends it, because a run on a cheap model may skip that step. A
@@ -1305,9 +1371,9 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     path = projects._ticket_path(root, event["ticket"])
     try:
         # A run that died still holds the ticket, and the next move would be skipped for it.
-        if record.get("session"):
-            projects.ticket_release(event["ticket"], None if completed else "the run ended without releasing it",
-                                    None, str(record["session"]))
+        # So does one that a usage limit put back in the queue: its move is on record and
+        # starts nothing twice, and the run takes the ticket again when it starts.
+        _release_run(event, root, record, None if completed else "the run stopped without a report")
         reports = _filed_by(projects._load_ticket(path, event["ticket"])[0]["reports"], event)
     except (ProjectsError, OSError, KeyError):
         reports = []
@@ -2003,8 +2069,9 @@ def _status(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str:
         return say("status_failed", step=step, note=note if len(note) <= 80 else note[:79].rstrip() + "…")
     if event["state"] == "finished":
         return say("status_no_report" if event.get("note") else "status_done", step=step)
-    return say({"held": "status_held", "waiting": "status_queued", "started": "status_running"}.get(
-        event["state"], "status_queued"), step=step)
+    # Every other state by its own name: one that is over must never read as queued.
+    return say({"held": "status_held", "waiting": "status_queued", "started": "status_running",
+                "skipped": "status_skipped", "dismissed": "status_dismissed"}[event["state"]], step=step)
 
 
 def _short(title: Any) -> str:
@@ -2067,6 +2134,48 @@ def _partners(state: dict[str, Any], event: dict[str, Any]) -> list[dict[str, An
     return sorted((other for other in state["events"]
                    if other.get("pair") == event["pair"] and other["project"] == event["project"]),
                   key=lambda other: other["id"])
+
+
+def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """When the event is the review of a pair on another agent than the first, and it
+    brought no report and will not by itself: the first review, the note for the event,
+    and the words for the developer. A pair never waits for such a review and never
+    starts it again: the other agent's limit or sign-in is not the ticket's to wait for."""
+    if not event.get("pair") or event.get("analysis"):
+        return None
+    first = next((other for other in state["events"] if other["id"] == event["pair"]
+                  and other["project"] == event["project"]), None)
+    vendor = _vendor(event, triggers)
+    if first is None or vendor is None or _vendor(first, triggers) in (None, vendor):
+        return None
+    limit = event.get("limited") or (state["limited"].get(vendor) if event["state"] == "waiting" else None)
+    if limit:
+        return {"first": first, "note": f"the usage limit of {vendor} is reached until {limit['until']}, and a pair "
+                                        "does not wait for its second review",
+                "words": say("second_limit", vendor=_vendor_name(vendor), until=_clock_local(state, limit["until"]))}
+    if event["state"] == "failed" or event["state"] == "finished" and event.get("note"):
+        note = str(event.get("note") or "no reason recorded")
+        return {"first": first, "note": f"{note}; a pair does not start its second review again",
+                "words": say("second_failed", vendor=_vendor_name(vendor), note=note)}
+    return None
+
+
+def _review_alone(state: dict[str, Any], root: Path, event: dict[str, Any], lost: dict[str, Any]) -> str | None:
+    """End the second review of a pair for good and make the first a single review, which
+    carries the words about the second. Return the report of the first when it is in
+    already: it is news now, because the comparison it waited for will not come."""
+    first = lost["first"]
+    event.update(state="skipped", note=lost["note"])
+    for key in ("limited", "pair"):
+        event.pop(key, None)
+    first.pop("pair", None)
+    first["alone"] = lost["words"]
+    try:
+        reports = projects._load_ticket(projects._ticket_path(root, first["ticket"]), first["ticket"])[0]["reports"]
+    except (ProjectsError, KeyError):
+        return None
+    filed = _filed_by(reports, first) if first["state"] == "finished" else []
+    return str(filed[-1]["path"]) if filed else None
 
 
 def _round(state: dict[str, Any], root: Path, project: str, event: dict[str, Any],
@@ -2302,6 +2411,8 @@ def news(project: str) -> str:
                 needs = _section(text, "Needs from you")
                 asked = max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs))) if _says_something(needs) else 0
                 entry = row(item["ticket"], run)
+                if run is not None and run.get("alone"):
+                    add(entry, run["alone"])                      # why this review has no second one
                 if asked:
                     entry["asks"] = [{"event": run, "status": status, "path": path, "count": asked}]
                 else:
@@ -2521,7 +2632,10 @@ def cycle(read_tracker: bool = True) -> list[str]:
         # than the limit run. Checks have a queue of their own with the same limit.
         # A ticket that came under a trigger is told to its project chat in one message
         # with the tickets that left, and the start of its run needs no line of its own.
-        arrived = {event["id"] for event in found.get("new", []) if event.get("entry") == STATUS and event["state"] == "waiting"}
+        # A move that a check sorts first has come in as well; one held for the developer has not.
+        new_moves = {event["id"] for event in found.get("new", []) if event.get("entry") == STATUS}
+        arrived = {event["id"] for event in state["events"] if event["id"] in new_moves
+                   and (event["state"] == "waiting" or event["state"] == "checking" and not event.get("hold"))}
         for event in state["events"]:
             if event["id"] in arrived:
                 event["known"] = True
@@ -2560,7 +2674,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 elif before == "started":
                     line = _finish(event, root, _quiet(event, triggers))
                     running -= event["state"] != "started"
-                    if line:
+                    if line and not _second_lost(state, event, triggers):
                         to_tell.append((event["project"], line))
                         # A report that was filed is news already, from the moment it was filed.
                         ended = "failed" if event["state"] == "failed" else "no_report" if event.get("note") else None
@@ -2568,6 +2682,14 @@ def cycle(read_tracker: bool = True) -> list[str]:
             except Exception as error:  # noqa: BLE001 - one broken event must not stop the rest
                 event.update(state="failed", note=f"the watching script failed on this event: "
                                                   f"{type(error).__name__}: {error}"[:300])
+            lost = _second_lost(state, event, triggers)
+            if lost:
+                report = _review_alone(state, root, event, lost)
+                if report:
+                    to_tell.append((event["project"], f"{event['ticket']}: the second review of the pair will not come "
+                                                      f"({event['note']}). The first review stands alone: {report}"))
+                    fresh_news.append((event["project"], {"kind": "ready", "ticket": event["ticket"],
+                                                          "event": lost["first"]["id"], "report": report}))
             reached = event.pop("limited", None)
             if reached:
                 known = state["limited"].get(reached["vendor"])
@@ -2857,12 +2979,11 @@ def _stop_event(event: dict[str, Any]) -> bool:
         ran = True
     if event["state"] == "started" and event.get("run_dir"):
         try:
-            session = str(projects._load_mapping(Path(event["run_dir"]) / "chat.yaml").get("session") or "")
+            record = projects._load_mapping(Path(event["run_dir"]) / "chat.yaml")
         except (ProjectsError, OSError):
-            session = ""
-        if session:
-            with contextlib.suppress(ProjectsError, OSError):
-                projects.ticket_release(event["ticket"], "the run was stopped with its project", None, session)
+            record = {}
+        with contextlib.suppress(ProjectsError, OSError, KeyError):
+            _release_run(event, projects.home(), record, "the run was stopped with its project, without a report")
         event["finished"] = _stamp()
     for key in ("pid", "check_pid", "hold", "known"):
         event.pop(key, None)

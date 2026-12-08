@@ -19,8 +19,10 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   continuation, and starts what the trigger names for that.
 - The ready trigger `my review` covers the first of these statuses: it starts
   `$review-task` when someone else moved the ticket to `In Review` and the ticket is
-  assigned to the developer, twice at once, on Opus and on Fable, with a run that
-  compares the two.
+  assigned to the developer. A cheap check picks the review by the pull request: one
+  review on Opus for a small change; two at once, on Opus and on Gemini 4 Neon, with a
+  run that compares the two, for an ordinary one; Fable and Gemini 4 Neon for a hard
+  one.
 - Development always runs as `$develop-please $develop-task <ticket>`. `$develop-please`
   lives in the UI Bakery repository and owns the ticket's status, the pull request,
   and the reports in Linear.

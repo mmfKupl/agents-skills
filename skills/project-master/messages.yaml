@@ -155,6 +155,8 @@ status_running: "{step} running"
 status_sorting: "check running"
 status_checking: "comment check running"
 status_failed: "{step} failed, {note}"
+status_skipped: "{step} skipped"
+status_dismissed: "{step} dismissed"
 status_no_report: "{step} ended without a report"
 status_done: "{step} done"
 # Вердикт обзора: что нашёл, по приоритетам, и что делать с изменением,
@@ -176,6 +178,9 @@ status_moved: "moved to {status}, {assignee}"
 status_chat: "a chat works on it: {chats}"
 status_idle: "nothing started here"
 status_open: "{status}, its chat is open: {chat}"
+# Второе ревью пары не пришло, и первое показано одно: почему.
+second_limit: "второго ревью нет: лимит {vendor} исчерпан до {until}"
+second_failed: "второго ревью нет: {vendor} не отработал, {note}"
 # Лимит использования исчерпан: одна строка вместо ошибки на каждый тикет.
 limited: "**Лимит {vendor} исчерпан до {until}.** Ждут в очереди: {count}; начнутся сами после сброса."
 burst: "В очереди {count} новых событий, а одновременно идёт не больше {limit}. Скажи, какие снять, если они не нужны."

@@ -27,7 +27,7 @@ match. This file holds the format and how to show triggers to the developer.
 
 ```yaml
 name: my review
-about: "a ticket was moved to In Review for you by someone else: starts a review"
+about: "a ticket was moved to In Review for you by someone else: a check picks the review by the change"
 on_any:
   - source: linear
     event: status_changed
@@ -35,7 +35,7 @@ on_any:
     assignee: current_user
     actor: not_current_user
     skip: ticket_taken_in_current_env
-    then: review
+    else: review
   - source: linear
     event: comment_added
     ticket: reviewed_in_current_env
@@ -51,7 +51,12 @@ check:
   model: haiku
   effort: low
   prompt: |
-    Read the comment and the last review report. Answer with exactly one outcome:
+    Answer with exactly one outcome.
+    The ticket was moved to In Review: read "The change" and pick the review.
+    - review_small: a small local change that touches no risk area;
+    - review_deep: several risk areas at once, or large and hard to validate;
+    - review: everything else, and when the pull request could not be read.
+    A comment came in: read it and the last review report.
     - author_fixed: the author says the points are fixed, or new commits came;
     - author_replied: the author answers the points, and no new commits came;
     - noise: thanks, status chatter, bots, agent reports.
@@ -59,6 +64,15 @@ run:
   review:
     command: /review-task {ticket}
     model: opus
+    second: neon
+    effort: high
+  review_small:
+    command: /review-task {ticket}
+    model: opus
+    effort: medium
+  review_deep:
+    command: /review-task {ticket}
+    model: fable
     second: neon
     effort: high
   own_request:
@@ -117,10 +131,27 @@ them as they are, so write them in the developer's language:
   itself again. The exception is an entry with `author: current_user` and a
   `prefix`: no agent writes the prefix, so it is the developer's request. Such an
   entry needs the prefix.
+- `else`, in a status entry with no `then`, names the entry of `run` that starts when
+  the check fails or answers with no outcome of the trigger. Nobody is told of a check
+  that failed, so without `else` such a move starts nothing. The check may pick that
+  run too.
 - `check` is a short job on a cheap model. It gets the event, the ticket, its status
   history, the ticket's record on this machine, and the last report, and answers with
   exactly one outcome. The outcomes are the entries of `run` that no `then` names;
-  the prompt says what each means.
+  the prompt says what each means. One check sorts every entry with no `then`, so
+  when a move and a comment go to it, the prompt says which outcomes belong to which
+  event.
+- The check has no network, so the script reads what it needs and writes it into the
+  check's packet. For a status entry that is "The change": the number of the ticket's
+  pull request, its base branch, how many files changed, the lines added and deleted,
+  and up to 60 changed paths. When the ticket has no pull request or GitHub cannot be
+  read, the packet says so in one line and the event goes to the check anyway, so the
+  prompt names the outcome for that case. For a comment entry it is "Code since the
+  last review": the pull request's newest commit and whether it came after the last
+  review report.
+- Several runs may call the same skill, as the three reviews above do. Put the
+  ordinary one first: a step the developer asks for in the project chat takes its
+  model and effort from the first run of its skill.
 - `run` holds one entry per outcome. `command` is a skill call and `prompt` is plain
   instructions; `{ticket}` becomes the ticket's id. `model` and `effort` are separate
   fields. `skip` means: record one line and start nothing. `line` also starts nothing,
@@ -145,7 +176,13 @@ them as they are, so write them in the developer's language:
   `$cross-review` says; the developer hears of the pair when that run is in. It must
   be another model than `model`, of Claude, of Antigravity, or of Codex. It is for a review: two
   runs that write would write the same thing twice. It costs a second run and the
-  comparison on every event.
+  comparison on every event. A pair never waits for a second review on another agent
+  than the first and never starts it again: when that agent's usage limit stops it, or
+  it fails for any reason, such as a missing command or a sign-in, it is over, no other
+  model takes its place, and no comparison runs. The first review is then told as a
+  single review, as soon as it is in, with one line that says why it has no second
+  one. The first review, and a second one on the same agent, still wait for the limit
+  of their own agent to end.
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,

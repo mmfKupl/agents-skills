@@ -82,19 +82,21 @@ role.
 
 ## Model map
 
-The skills name Claude models. A job that runs on Codex, under `cross-agent` or a
-vendor the user named, takes the GPT peer of its model at the same effort (`low`,
-`medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
+The skills name Claude models. A job that runs on Antigravity or on Codex, under
+`cross-agent` or a vendor the user named, takes the peer of its model there at the same
+effort (`low`, `medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
 
-| Name in the skill | Claude Agent `model` | Runner `agent.model` | GPT peer on Codex |
-| --- | --- | --- | --- |
-| `claude-haiku-5-5`, Haiku | `haiku` | `claude-haiku-5-5` | `gpt-6-luna` |
-| `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gpt-6.1-terra` |
-| `claude-opus-5-5`, Opus | `opus` | `claude-opus-5-5` | `gpt-6.2-sol` |
-| `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gpt-6.2-astra` |
+| Name in the skill | Claude Agent `model` | Runner `agent.model` | Peer on Antigravity | GPT peer on Codex |
+| --- | --- | --- | --- | --- |
+| `claude-haiku-5-5`, Haiku | `haiku` | `claude-haiku-5-5` | `gemini-4-hydrogen` | `gpt-6-luna` |
+| `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gemini-4-carbon` | `gpt-6.1-terra` |
+| `claude-opus-5-5`, Opus | `opus` | `claude-opus-5-5` | `gemini-4-neon` | `gpt-6.2-sol` |
+| `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gemini-4-neon` | `gpt-6.2-astra` |
 
-The GPT names Luna, Terra, Sol, and Astra still work wherever a model is named, in a
-ceiling or in `--model`, and mean their peers.
+The GPT names Luna, Terra, Sol, and Astra and the Antigravity names Hydrogen, Carbon,
+and Neon work wherever a model is named, in a ceiling or in `--model`, and mean their
+peers. The Antigravity command line takes the effort inside the model's name, such as
+`gemini-4-neon-high`; the runner builds it. Carbon has no `xhigh` and runs it at `high`.
 
 One exception: an Opus xhigh route runs on Claude as `fable` high when the ceiling
 allows it, and a Fable job that a refusal or Fable's own usage limit stops reruns on

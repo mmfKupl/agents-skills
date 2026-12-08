@@ -98,7 +98,8 @@ install_tree() {
 # previously installed copy.
 install_global_rules() {
   local source="${repo_root}/global/AGENTS.md"
-  local target="${codex_home}/AGENTS.md"
+  local target="${1:-${codex_home}/AGENTS.md}"
+  mkdir -p "$(dirname "${target}")"
 
   if [[ -s "${target}" ]] && ! cmp -s "${target}" "${source}" && ! grep -q "^# Global rules$" "${target}"; then
     echo "Kept your ${target}; add ${source} to it by hand" >&2
@@ -112,6 +113,12 @@ install_global_rules
 rm -f "${codex_home}/agents/openspec-steward.toml"
 install_tree "${repo_root}/skills" "${codex_home}/skills" "skills"
 install_tree "${repo_root}/agents" "${codex_home}/agents" "agents"
+# The Antigravity CLI (`agy`) reads global skills and rules from ~/.gemini/config. Each
+# skill is a slash command there, as in Claude Code. Only on a machine that has the CLI.
+if command -v agy >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/agy" ]]; then
+  install_global_rules "${HOME}/.gemini/config/AGENTS.md"
+  install_tree "${repo_root}/skills" "${HOME}/.gemini/config/skills" "skills for Antigravity"
+fi
 # AGENT_RUNNER_SKIP=1 keeps the installed runner: scripts/update-machine.sh sets it when
 # agent-runner did not change, so that runs going on keep their venv.
 if [[ "${AGENT_RUNNER_SKIP:-}" == 1 ]]; then

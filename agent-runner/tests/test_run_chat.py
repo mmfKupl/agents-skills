@@ -80,6 +80,22 @@ print("not json noise")
 for event in events:
     print(json.dumps(event))
 """
+FAKE_AGY = """#!{python}
+import json, os, sys
+prompt = sys.stdin.read()
+with open(os.environ["FAKE_LOG"], "a") as handle:
+    handle.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
+result = {{"conversation_id": "agy-conversation-1", "status": "SUCCESS",
+          "response": "answer to: " + json.loads(prompt)["message"]["content"], "num_turns": 1,
+          "usage": {{"input_tokens": 400, "output_tokens": 30, "thinking_tokens": 5, "cache_read_tokens": 100,
+                    "total_tokens": 430}}}}
+if os.environ.get("FAKE_MODE") == "error":
+    result.update(status="ERROR", response="", error="authentication failed or timed out")
+print("Authentication required" if os.environ.get("FAKE_MODE") == "error" else "not json noise")
+for event in ({{"event": "init", "conversation_id": "agy-conversation-1", "init": {{}}}},
+              {{"event": "step_update", "step_update": {{}}}}, {{"event": "result", "result": result}}):
+    print(json.dumps(event))
+"""
 
 
 class RunChatTests(unittest.TestCase):
@@ -92,13 +108,14 @@ class RunChatTests(unittest.TestCase):
         self.run_dir = self.root / "chat"
         self.log = self.root / "calls.jsonl"
         binaries = {}
-        for name, text in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
+        for name, text in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("agy", FAKE_AGY)):
             binaries[name] = self.root / f"fake-{name}"
             binaries[name].write_text(text.format(python=sys.executable))
             binaries[name].chmod(0o755)
         environment = patch.dict(os.environ, {
             "AGENT_RUNNER_CLAUDE_BIN": str(binaries["claude"]),
             "AGENT_RUNNER_CODEX_BIN": str(binaries["codex"]),
+            "AGENT_RUNNER_ANTIGRAVITY_BIN": str(binaries["agy"]),
             "FAKE_LOG": str(self.log), "FAKE_MODE": "ok", "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
         })
         environment.start()
@@ -125,6 +142,10 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(run_chat.chat_route("claude-haiku-5-5", "auto"), ("claude", "claude-haiku-5-5"))
         self.assertEqual(run_chat.chat_route("opus", "codex"), ("codex", "gpt-6.2-sol"))
         self.assertEqual(run_chat.chat_route("terra", "claude"), ("claude", "claude-sonnet-5-5"))
+        self.assertEqual(run_chat.chat_route("carbon", "auto"), ("antigravity", "gemini-4-carbon"))
+        self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("antigravity", "gemini-4-neon"))
+        self.assertEqual(run_chat.chat_route("opus", "antigravity"), ("antigravity", "gemini-4-neon"))
+        self.assertEqual(run_chat.chat_route("hydrogen", "codex"), ("codex", "gpt-6-luna"))
 
     def test_access_levels_are_limits_of_the_application_and_hold_on_the_next_turn(self) -> None:
         self.start(access="no_writes")
@@ -136,6 +157,8 @@ class RunChatTests(unittest.TestCase):
         self.assertIn("Bash(git push:*)", self.calls()[1]["argv"])     # a later turn keeps the level
         with self.assertRaisesRegex(run_manifest.ManifestError, "access notes needs a Claude model"):
             self.start(model="sol", access="notes", run_dir=str(self.root / "other"))
+        with self.assertRaisesRegex(run_manifest.ManifestError, "access message needs a Claude model: Antigravity"):
+            self.start(model="neon", access="message", run_dir=str(self.root / "other"))
 
     def test_claude_chat_starts_records_and_continues(self) -> None:
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")
@@ -223,6 +246,47 @@ class RunChatTests(unittest.TestCase):
             self.start(model="Sol", worktree="any", run_dir=str(other))
         self.assertEqual(yaml.safe_load((other / "chat.yaml").read_text())["cwd"], str(self.workspace))
 
+    def test_antigravity_chat_starts_and_continues(self) -> None:
+        code, summary = self.start(model="carbon", effort="xhigh", name="W review: UIB-1")
+        self.assertEqual(code, 0)
+        self.assertEqual((summary["vendor"], summary["model"], summary["effort"], summary["session"], summary["status"]),
+                         ("antigravity", "gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
+        self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
+        self.assertEqual(summary["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
+                                            "cache_write_input_tokens": 0, "output_tokens": 35})
+        self.assertIsNone(summary["cost_usd"])
+        first = self.calls()[0]
+        # Carbon has no xhigh, and nobody approves a tool call here, whatever the access.
+        self.assertEqual(first["argv"], [
+            "--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-carbon-high",
+            "--dangerously-skip-permissions",
+        ])
+        self.assertEqual(first["prompt"], '{"event": "user", "message": {"content": "/review-task UIB-1"}}\n')
+        self.assertEqual(first["cwd"], str(self.workspace))
+        code, output = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
+        self.assertEqual((code, yaml.safe_load(output)["report"]), (0, "answer to: go on"))
+        self.assertEqual(self.calls()[1]["argv"], [
+            "--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-carbon-high",
+            "--conversation", "agy-conversation-1", "--dangerously-skip-permissions",
+        ])
+
+    def test_antigravity_chat_gets_a_worktree_where_claude_code_would_make_it(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+        copy = self.workspace / ".claude" / "worktrees" / "uib-1-review"
+        self.start(model="neon", worktree="uib-1-review")
+        self.assertEqual(self.calls()[0]["cwd"], str(copy))
+        branch = subprocess.run([*git, "-C", str(copy), "branch", "--show-current"], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(branch.stdout.strip(), "worktree-uib-1-review")
+        run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
+        self.assertEqual(self.calls()[1]["cwd"], str(copy))
+        # The name is taken, so a second chat does not start in the first one's worktree.
+        with self.assertRaisesRegex(run_manifest.ManifestError, "cannot make the worktree"):
+            self.start(model="neon", worktree="uib-1-review", run_dir=str(self.root / "chat-two"))
+        self.assertEqual(len(self.calls()), 2)
+
     def test_worktree_paths_lists_the_repository_copies(self) -> None:
         self.assertEqual(run_chat._worktree_paths(str(self.workspace)), set())
         import subprocess
@@ -252,6 +316,14 @@ class RunChatTests(unittest.TestCase):
         with patch.dict(os.environ, {"FAKE_MODE": "error"}):
             code, summary = self.start(model="gpt-6.2-sol", run_dir=str(codex))
         self.assertEqual((code, summary["status"], summary["error"]), (1, "failed", "usage limit reached"))
+
+        agy = self.root / "chat-agy"
+        with patch.dict(os.environ, {"FAKE_MODE": "error"}):
+            code, summary = self.start(model="neon", run_dir=str(agy))
+        self.assertEqual((code, summary["status"], summary["error"]),
+                         (1, "failed", "authentication failed or timed out"))
+        self.assertEqual(run_chat._parse_antigravity("Authentication required\n")["error"],
+                         "the Antigravity run printed no result")
 
     def test_a_chat_that_fable_limit_stops_starts_over_on_opus(self) -> None:
         with patch.dict(os.environ, {"FAKE_MODE": "fable_limit"}):

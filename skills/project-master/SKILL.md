@@ -253,7 +253,7 @@ must stay short, and only a run of its own can be opened later as a chat.
 When the developer asks for a review by both agents, such as `/cross-review UIB-123`,
 «двойное ревью» or «ревью от кодекса и от клода», add `--pair` to `watch add` for
 `$review-task`, as [`../cross-review/SKILL.md`](../cross-review/SKILL.md) says. Both
-reviews start at once, Claude and Codex, on the model a review usually gets and its
+reviews start at once, Claude and Antigravity, on the model a review usually gets and its
 peer, each with a report of its own that names its run, so that neither reads the
 other. Once both are in, a third run compares them. The board and the news give the
 ticket and its title, then each review a line with its model and its questions, the

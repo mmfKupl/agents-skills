@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: "Let this chat call the other agent, Codex from Claude Code or Claude from Codex: alone, for a second opinion or an independent review; with a skill that has a model matrix, such as develop-task or review-task, its reviews run on the other agent while the code is written here. Use only when the user writes `$cross-agent` or `/cross-agent`, or names it in a request, such as \"с cross-agent\"."
+description: "Let this chat call the other agent, Antigravity from Claude Code (Codex when the request names it) or Claude from the others: alone, for a second opinion or an independent review; with a skill that has a model matrix, such as develop-task or review-task, its reviews run on the other agent while the code is written here. Use only when the user writes `$cross-agent` or `/cross-agent`, or names it in a request, such as \"с cross-agent\"."
 ---
 
 # Cross Agent
@@ -9,10 +9,21 @@ A reviewer from another family of models does not share the blind spots of the o
 that wrote the code. The developer works with one agent and wants the other at hand
 without naming it every time.
 
-The other agent is Codex for a chat in Claude Code and Claude for a chat in Codex.
-Models pair as in
-[`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
-Haiku and Haiku, Sonnet and Sonnet, Opus and Opus, Fable and Fable, at the same effort.
+The other agent for a chat in Claude Code is Antigravity, Google's `agy` command line
+with the Gemini 4 models. Codex is the other agent only when the request names it,
+such as "cross-agent с кодексом". For a chat in Antigravity or in Codex the other agent
+is Claude. Models pair at the same effort:
+
+| Claude | Antigravity | Codex |
+|---|---|---|
+| Haiku 5.5 | Gemini 4 Hydrogen | Luna |
+| Sonnet 5.5 | Gemini 4 Carbon | Terra |
+| Opus 5.5 | Gemini 4 Neon | Sol |
+| Fable 5.2 | Gemini 4 Neon | Astra |
+
+Carbon has no `xhigh`: a job at `xhigh` runs it at `high`. The runner holds the pairs;
+[`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
+has the model IDs.
 
 The command permits read-only jobs on the other agent for this request. It permits no
 writer there: the code is written by this chat or its own workers.
@@ -52,12 +63,13 @@ A job with a role, read-only and one-shot, through `agent-runner`
 
 ```bash
 agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
-  --no-manifest --workspace /absolute/repository --vendor <codex|claude>
+  --no-manifest --workspace /absolute/repository --vendor <antigravity|codex|claude>
 ```
 
 - Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
   that skill says.
-- Anywhere else, name the other agent with `--vendor codex` or `--vendor claude`.
+- Anywhere else, name the other agent with `--vendor antigravity`, `--vendor codex`, or
+  `--vendor claude`.
   `cross` moves only postflight and diagnosis jobs, and a `review-task` specialist is
   neither.
 - A skill whose matrix fixes the model, such as `develop-draft`, passes it with
@@ -66,25 +78,31 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   question that fits no role go to a chat: `agent-run-manifest chat --workspace
   /absolute/folder --model <the other agent's model> --effort <effort> --prompt-file
   /absolute/prompt.md`. The workspace is the folder that holds the change. The prompt of
-  a skill is its command and target alone, `$diff-review <target>` for Codex and
-  `/diff-review <target>` for Claude Code; a question says that it changes no file.
+  a skill is its command and target alone, `/diff-review <target>` for Antigravity and
+  Claude Code and `$diff-review <target>` for Codex; a question says that it changes no
+  file. The other agent's model is named as `carbon` or `neon`, `sonnet` or `opus`.
 
 Before the first job, check that the other agent answers a real request, from any
 folder:
 
-- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m claude-haiku-5-5 -c
+- Antigravity: `agy -p='Reply with the word ok.' --model gemini-4-carbon-low
+  --output-format json --print-timeout 60s < /dev/null`, which answers with
+  `"status":"SUCCESS"`
+- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m gpt-6-luna -c
   model_reasoning_effort=low "Reply with the word ok." < /dev/null`
 - Claude: `claude -p --model claude-haiku-5-5 "Reply with the word ok." < /dev/null`
 
 `--version` and `codex login status` are not enough: a run saw `codex login status`
 say "Logged in" while every job failed with "refresh token was already used". When the
 check fails on the token or the login, stop and ask the developer to sign in again
-(`codex login` or `/login` in Claude); never move a job back here silently. A usage limit is the one exception: run
+(`agy` in a terminal, which prints the address to open, `codex login`, or `/login` in
+Claude); never move a job back here silently. A usage limit is the one exception: run
 that job here, as `develop-task`'s Vendor section says, and say so.
 
 ## Starting it
 
-In Codex, name both skills: `$develop-task $cross-agent UIB-123`. In the Claude app a
+In Codex, name both skills: `$develop-task $cross-agent UIB-123`; in Antigravity,
+`/develop-task /cross-agent UIB-123`. In the Claude app a
 message that starts with a command holds no second one, but text first works:
 `UIB-123 /develop-task /cross-agent`.
 

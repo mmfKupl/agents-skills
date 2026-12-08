@@ -1083,5 +1083,124 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(ready.with_suffix(".signal").read_text(), "SIGINT")
 
 
+def antigravity_stream(output: object = None, **updates: object) -> str:
+    """What the Antigravity CLI prints in stream-json: its events, the result last."""
+    result: dict[str, object] = {
+        "conversation_id": "conversation-1", "status": "SUCCESS", "response": "",
+        "structured_output": worker_output() if output is None else output,
+        "usage": {"input_tokens": 400, "output_tokens": 20, "thinking_tokens": 5,
+                  "cache_read_tokens": 100, "total_tokens": 420},
+    }
+    result.update(updates)
+    events = ({"event": "init", "conversation_id": "conversation-1", "init": {}},
+              {"event": "step_update", "step_update": {}}, {"event": "result", "result": result})
+    return "\n".join(json.dumps(event) for event in events) + "\n"
+
+
+class AntigravityEngineTests(RunnerTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # The fake only records its call and prints the given answer, so it serves here too.
+        self.agy_bin = self.cli_dir / "agy"
+        self.agy_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
+        self.agy_bin.chmod(0o755)
+        self.log = self.root / "agy-call.json"
+        env_patch = mock.patch.dict(os.environ, {
+            "FAKE_CLAUDE_LOG": str(self.log), "AGENT_RUNNER_ANTIGRAVITY_BIN": str(self.agy_bin)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+    def run_agy(self, response: str, sandbox_mode: str = "read_only", effort: str = "xhigh", **workspace: object):
+        path = self.write_task(self.task_value(
+            agent={"model": "gemini-4-carbon", "reasoning_effort": effort, "developer_instructions": "You review."},
+            workspace={"cwd": str(self.workspace), **workspace},
+            permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never",
+                         "network_access": sandbox_mode == "danger_full_access"},
+        ))
+        factory = Factory([])
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": response}):
+            invocation = runner.run_invocation(str(path), sdk_factory=factory)
+        self.assertEqual(factory.instances, [])
+        result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
+        return invocation, result, json.loads(self.log.read_text()) if self.log.exists() else None
+
+    def test_job_runs_headless_and_returns_the_structured_output(self) -> None:
+        evidence = self.root / "evidence"
+        evidence.mkdir()
+        invocation, result, call = self.run_agy(antigravity_stream(), read_dirs=[str(evidence)])
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(result["outcome"], worker_output())
+        # Carbon has no xhigh, and a read-only job runs in Antigravity's sandbox.
+        self.assertEqual(call["argv"], [
+            "--input-format", "stream-json", "--output-format", "stream-json",
+            "--json-schema", json.dumps(runner.WORKER_OUTPUT_SCHEMA), "--model", "gemini-4-carbon-high",
+            "--dangerously-skip-permissions", "--sandbox", "--add-dir", str(evidence),
+        ])
+        lines = call["stdin"].splitlines()
+        self.assertEqual(len(lines), 1)
+        message = json.loads(lines[0])
+        self.assertEqual(message["event"], "user")
+        for part in ("You review.", "Do not create subagents", "Do one focused thing."):
+            self.assertIn(part, message["message"]["content"])
+        self.assertEqual((Path(call["cwd"]).resolve(), call["runner_job"]), (self.workspace.resolve(), "1"))
+        self.assertEqual(result["runner"]["antigravity_bin"], str(self.agy_bin.resolve()))
+        self.assertTrue(result["effective_configuration"]["antigravity"]["sandbox"])
+        self.assertNotIn("sdk", result["effective_configuration"])
+        self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
+        self.assertEqual(result["usage"], {
+            "input_tokens": 500, "cached_input_tokens": 100, "cache_write_input_tokens": 0,
+            "output_tokens": 25, "reasoning_output_tokens": 5, "total_tokens": 525,
+        })
+
+    def test_a_writer_runs_outside_the_sandbox(self) -> None:
+        invocation, _, call = self.run_agy(antigravity_stream(worker_output("blocked")), "workspace_write", "low")
+        self.assertEqual(invocation.status, "blocked")
+        self.assertNotIn("--sandbox", call["argv"])
+        self.assertIn("gemini-4-carbon-low", call["argv"])
+
+    def test_cli_errors_and_bad_output_fail(self) -> None:
+        for response, message in (
+            (antigravity_stream(status="ERROR", error="authentication failed or timed out"),
+             "authentication failed or timed out"),
+            (antigravity_stream(status="CANCELED"), "CANCELED"),
+            (antigravity_stream(output={"status": "completed"}), "invalid structured worker output"),
+            (antigravity_stream(output=worker_output("checkpoint")), "do not rotate context"),
+            ("Authentication required", "did not return a result: Authentication required"),
+        ):
+            with self.subTest(message=message):
+                invocation, result, _ = self.run_agy(response)
+                self.assertEqual(invocation.status, "failed")
+                self.assertIn(message, result["error"]["message"])
+                self.assertEqual(result["attempts"][0]["status"], "failed")
+
+    def test_missing_cli_fails(self) -> None:
+        home = self.root / "home"
+        home.mkdir()
+        # Hide any real CLI, which would otherwise run the job for real.
+        with mock.patch.dict(os.environ, {"PATH": str(self.root), "AGENT_RUNNER_ANTIGRAVITY_BIN": ""}), \
+                mock.patch.object(Path, "home", return_value=home):
+            invocation, result, call = self.run_agy(antigravity_stream())
+        self.assertEqual(invocation.status, "failed")
+        self.assertIn("Antigravity CLI not found", result["error"]["message"])
+        self.assertIsNone(call)
+
+    def test_the_cli_wins_over_the_launcher_of_the_desktop_application(self) -> None:
+        home = self.root / "home"
+        launcher, own = home / ".antigravity" / "antigravity" / "bin" / "agy", home / ".local" / "bin" / "agy"
+        for path in (launcher, own):
+            path.parent.mkdir(parents=True)
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o755)
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": "", "PATH": str(launcher.parent)}):
+            self.assertEqual(runner.run_manifest.antigravity_binary(), str(own))
+            with mock.patch.dict(os.environ, {"PATH": str(self.cli_dir)}):
+                self.assertEqual(runner.run_manifest.antigravity_binary(), str(self.agy_bin))
+            own.unlink()
+            self.assertEqual(runner.run_manifest.antigravity_binary(), str(launcher))
+            with mock.patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": "/named/agy"}):
+                self.assertEqual(runner.run_manifest.antigravity_binary(), "/named/agy")
+
+
 if __name__ == "__main__":
     unittest.main()

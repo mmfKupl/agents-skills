@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-shot foreground runner for a single Codex or Claude Code agent task."""
+"""One-shot foreground runner for a single Codex, Claude Code, or Antigravity agent task."""
 
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ from openai_codex import (
     Sandbox,
     __version__ as CODEX_SDK_VERSION,
 )
+
+import run_manifest
 
 
 RUNNER_VERSION = "1.9.0"
@@ -1174,7 +1176,7 @@ def _claude_refused(stdout: str) -> bool:
     return False
 
 
-def _communicate_claude(
+def _communicate_cli(
     process: subprocess.Popen[str],
     signals: SignalState,
     heartbeat: Callable[[], None],
@@ -1197,14 +1199,8 @@ def _communicate_claude(
         heartbeat()
 
 
-def _execute_claude(
-    task: dict[str, Any],
-    configuration: dict[str, Any],
-    result: dict[str, Any],
-    writer: AtomicResultWriter,
-    signals: SignalState,
-) -> AttemptResult:
-    """Run one headless Claude Code turn. Claude compacts its own context, so there is no rotation."""
+def _single_attempt(result: dict[str, Any]) -> dict[str, Any]:
+    """Record the one attempt of a job that a CLI runs."""
     attempt = {
         "number": 1,
         "thread_id": None,
@@ -1218,6 +1214,67 @@ def _execute_claude(
         "checkpoint": None,
     }
     result["attempts"].append(attempt)
+    return attempt
+
+
+def _run_cli(
+    command: list[str],
+    task: dict[str, Any],
+    environment: dict[str, str],
+    stdin_text: str,
+    attempt: dict[str, Any],
+    result: dict[str, Any],
+    writer: AtomicResultWriter,
+    signals: SignalState,
+) -> tuple[str, str, bool, int]:
+    """Run a headless CLI to its end; return what it printed, whether a signal stopped
+    it, and its exit code."""
+    last_heartbeat = time.monotonic()
+
+    def heartbeat() -> None:
+        nonlocal last_heartbeat
+        if time.monotonic() - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+            _touch(result, writer)
+            last_heartbeat = time.monotonic()
+
+    # A file, not a pipe: communicate() with a timeout stops writing a large
+    # prompt after its first timeout and would leave the CLI waiting for EOF.
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as stdin_file:
+        stdin_file.write(stdin_text)
+        stdin_file.flush()
+        stdin_file.seek(0)
+        process = subprocess.Popen(
+            command,
+            cwd=task["workspace"]["cwd"],
+            env=environment,
+            stdin=stdin_file,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            attempt["status"] = "running"
+            _touch(result, writer)
+            stdout, stderr, interrupted = _communicate_cli(process, signals, heartbeat)
+        finally:
+            # Never leave a detached worker running once the runner stops supervising it.
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    return stdout, stderr, interrupted, process.returncode
+
+
+def _execute_claude(
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    result: dict[str, Any],
+    writer: AtomicResultWriter,
+    signals: SignalState,
+) -> AttemptResult:
+    """Run one headless Claude Code turn. Claude compacts its own context, so there is no rotation."""
+    attempt = _single_attempt(result)
 
     def fail(kind: str, message: str) -> AttemptResult:
         attempt.update({"finished_at": attempt["finished_at"] or _utc_now(), "status": "failed"})
@@ -1234,25 +1291,12 @@ def _execute_claude(
     claude_bin = str(Path(claude_bin).resolve())
     result["runner"]["claude_bin"] = claude_bin
     fable = task["agent"]["model"].startswith("claude-fable-")
-    last_heartbeat = time.monotonic()
 
-    def heartbeat() -> None:
-        nonlocal last_heartbeat
-        if time.monotonic() - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
-            _touch(result, writer)
-            last_heartbeat = time.monotonic()
-
-    # A file, not a pipe: communicate() with a timeout stops writing a large
-    # prompt after its first timeout and would leave the CLI waiting for EOF.
     with contextlib.ExitStack() as stack:
         scratch = None
         if task["permissions"]["sandbox_mode"] == "workspace_write":
             scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))
             scratch = str(Path(scratch).resolve())
-        prompt_file = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8"))
-        prompt_file.write(_worker_prompt(task, 1, None))
-        prompt_file.flush()
-        prompt_file.seek(0)
         # AGENT_RUNNER_JOB tells user hooks, such as the chat-title reminder, that this
         # is a worker, not a chat with the user.
         environment = {**os.environ, "AGENT_RUNNER_JOB": "1"}
@@ -1261,28 +1305,12 @@ def _execute_claude(
             # fallback would quietly finish it on a model and effort no route chose.
             environment["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
         try:
-            process = subprocess.Popen(
-                _claude_command(claude_bin, task, configuration, scratch),
-                cwd=task["workspace"]["cwd"],
-                env=environment,
-                stdin=prompt_file,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
+            stdout, stderr, interrupted, returncode = _run_cli(
+                _claude_command(claude_bin, task, configuration, scratch), task, environment,
+                _worker_prompt(task, 1, None), attempt, result, writer, signals,
             )
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
-        try:
-            attempt["status"] = "running"
-            _touch(result, writer)
-            stdout, stderr, interrupted = _communicate_claude(process, signals, heartbeat)
-        finally:
-            # Never leave a detached worker running once the runner stops supervising it.
-            if process.poll() is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
     attempt["finished_at"] = _utc_now()
     _log_event(writer, stdout)
     response = _claude_final_event(stdout)
@@ -1309,7 +1337,7 @@ def _execute_claude(
     if fable and _claude_refused(stdout):
         return fail("refusal", "a safety refusal stopped the Claude run")
     if not isinstance(response, dict):
-        detail = (stderr or stdout).strip()[-2000:] or f"exit code {process.returncode}"
+        detail = (stderr or stdout).strip()[-2000:] or f"exit code {returncode}"
         return fail("claude_cli", f"Claude Code did not return a JSON result: {detail}")
     if response.get("is_error") or response.get("subtype") != "success":
         return fail("worker_turn", str(response.get("result") or response.get("subtype") or "Claude Code run failed"))
@@ -1320,6 +1348,105 @@ def _execute_claude(
     if output["status"] == "checkpoint":
         attempt["checkpoint"] = output
         return fail("worker_turn", "Claude worker returned a checkpoint, but Claude jobs do not rotate context")
+    attempt["status"] = output["status"]
+    _touch(result, writer)
+    return AttemptResult(output["status"], outcome=output)
+
+
+def _is_antigravity_model(model: str) -> bool:
+    return model.startswith("gemini-")
+
+
+def _antigravity_configuration(task: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": run_manifest.antigravity_slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
+        # Antigravity's sandbox still reads the worktree and runs git and grep there
+        # (checked on 1.5.26). It does not stop writes in the worktree, so a read-only
+        # job is held to reading by its role, as on Codex's chats.
+        "sandbox": task["permissions"]["sandbox_mode"] == "read_only",
+        "permission_prompts": "skipped",
+        "context_rotation": False,
+    }
+
+
+def _antigravity_command(agy_bin: str, task: dict[str, Any], configuration: dict[str, Any]) -> list[str]:
+    command = [
+        agy_bin,
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--json-schema", json.dumps(WORKER_OUTPUT_SCHEMA),
+        "--model", configuration["model"],
+        # Without it a headless run is denied its tools and still exits 0.
+        "--dangerously-skip-permissions",
+    ]
+    if configuration["sandbox"]:
+        command.append("--sandbox")
+    for directory in task["workspace"].get("read_dirs", []):
+        command += ["--add-dir", directory]
+    return command
+
+
+def _execute_antigravity(
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    result: dict[str, Any],
+    writer: AtomicResultWriter,
+    signals: SignalState,
+) -> AttemptResult:
+    """Run one headless turn of the Antigravity CLI, with no context rotation, as on Claude."""
+    attempt = _single_attempt(result)
+
+    def fail(kind: str, message: str) -> AttemptResult:
+        attempt.update({"finished_at": attempt["finished_at"] or _utc_now(), "status": "failed"})
+        _touch(result, writer)
+        return AttemptResult("failed", error=_error(kind, message))
+
+    agy_bin = run_manifest.antigravity_binary()
+    if not agy_bin:
+        return fail(
+            "FileNotFoundError",
+            "Antigravity CLI not found; install it, add `agy` to PATH, or set AGENT_RUNNER_ANTIGRAVITY_BIN.",
+        )
+    agy_bin = str(Path(agy_bin).resolve())
+    result["runner"]["antigravity_bin"] = agy_bin
+    # The CLI has no option for instructions of its own, so they lead its one message.
+    message = {"content": f"{_developer_instructions(task)}\n{_worker_prompt(task, 1, None)}"}
+    try:
+        stdout, stderr, interrupted, returncode = _run_cli(
+            _antigravity_command(agy_bin, task, configuration), task, {**os.environ, "AGENT_RUNNER_JOB": "1"},
+            json.dumps({"event": "user", "message": message}) + "\n", attempt, result, writer, signals,
+        )
+    except OSError as exc:
+        return fail(type(exc).__name__, str(exc))
+    attempt["finished_at"] = _utc_now()
+    _log_event(writer, stdout)
+    response = run_manifest.antigravity_result(stdout)
+    if response is not None:
+        usage = run_manifest.antigravity_usage(response.get("usage"))
+        attempt["thread_id"] = response.get("conversation_id")
+        attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": None}
+        _aggregate_usage(result)
+
+    if interrupted:
+        attempt["status"] = "interrupted"
+        _touch(result, writer)
+        return AttemptResult(
+            "interrupted",
+            error=_error("signal", f"received {signals.triggered or 'termination signal'}"),
+        )
+    if response is None:
+        detail = (stderr or stdout).strip()[-2000:] or f"exit code {returncode}"
+        return fail("antigravity_cli", f"Antigravity did not return a result: {detail}")
+    if response.get("status") != "SUCCESS":
+        # The CLI's own words, such as "authentication failed or timed out" or a quota error.
+        return fail("worker_turn", str(response.get("error") or response.get("status") or "Antigravity run failed"))
+    try:
+        output = validate_worker_output(response.get("structured_output"))
+    except TaskValidationError as exc:
+        return fail("worker_turn", f"invalid structured worker output: {exc}")
+    if output["status"] == "checkpoint":
+        attempt["checkpoint"] = output
+        return fail("worker_turn", "Antigravity worker returned a checkpoint, but its jobs do not rotate context")
     attempt["status"] = output["status"]
     _touch(result, writer)
     return AttemptResult(output["status"], outcome=output)
@@ -1431,8 +1558,13 @@ def _continue_invocation(
         "permissions": dict(task["permissions"]),
         "supervision": dict(task["supervision"]),
     }
+    antigravity_configuration = (
+        _antigravity_configuration(task) if _is_antigravity_model(task["agent"]["model"]) else None
+    )
     if claude_configuration is not None:
         result["effective_configuration"]["claude"] = claude_configuration
+    elif antigravity_configuration is not None:
+        result["effective_configuration"]["antigravity"] = antigravity_configuration
     else:
         result["effective_configuration"]["sdk"] = {
             "approval_mode": "deny_all",
@@ -1465,6 +1597,8 @@ def _continue_invocation(
         try:
             if claude_configuration is not None:
                 terminal = _execute_claude(task, claude_configuration, result, writer, signal_state)
+            elif antigravity_configuration is not None:
+                terminal = _execute_antigravity(task, antigravity_configuration, result, writer, signal_state)
             else:
                 terminal = asyncio.run(
                     _execute_sdk(task, result, writer, signal_state, sdk_factory)

@@ -347,19 +347,22 @@ Never select a model above a ceiling and never ask the user to raise it.
 
 ## Vendor
 
-The home vendor hosts main: GPT in Codex, Claude in Claude Code. By default every job
-runs on it, with the matrix model mapped to its peer there (Haiku and Haiku, Sonnet and
-Sonnet, Opus and Opus, Fable and Fable) at the same effort; on Claude, a Opus xhigh route
+The home vendor hosts main: Claude in Claude Code, Gemini in Antigravity, GPT in Codex.
+By default every job runs on it, with the matrix model mapped to its peer there (the
+table is in [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)) at the same effort; on Claude, a Opus xhigh route
 runs as Fable high ([`references/routing.md`](references/routing.md), Fable on Claude).
 
 Only the user's words change the vendor, and the choice holds for the whole run:
 
-- another vendor's matrix ("матрица Codex", "run on Claude"): every job runs there,
-  passed as `--vendor codex` or `--vendor claude`;
+- another vendor's matrix ("матрица Antigravity", "матрица Codex", "run on Claude"):
+  every job runs there, passed as `--vendor antigravity`, `--vendor codex`, or
+  `--vendor claude`;
 - cross-vendor review ("с кросс-ревью", "cross-review", or the `cross-agent` skill
   named in the request, [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)): every `postflight-review`,
   `diagnosis-review`, and Reduction Pass job, and every specialist that postflight or
-  diagnosis requests, runs on the other vendor, passed as `--vendor cross`. A reviewer
+  diagnosis requests, runs on the other vendor, passed as `--vendor cross`: Antigravity
+  for a chat in Claude Code, or Codex when the request names Codex, passed as
+  `--vendor codex` for those jobs. A reviewer
   from another family does not share the writer's blind spots; this never raises the
   review tier.
 
@@ -685,7 +688,8 @@ session that knows nothing of this run:
 - Runner mode: `agent-run-manifest chat` with a worktree of its own, as
   [`references/agent-runner.md`](references/agent-runner.md) says. The prompt is the
   skill's command and its target, the PR or the branch with its base, and the ticket:
-  `$review-task <target>` for Codex, `/review-task <target>` for Claude Code. After it
+  `/review-task <target>` for Claude Code and Antigravity, `$review-task <target>` for
+  Codex. After it
   comes only a `Decisions` list, when there is one: each point the developer already
   decided or accepted as a risk, in this run or in the ticket, one line each with where
   they said it. The review takes those as settled. One question that waited for the
@@ -704,8 +708,9 @@ reviewer that was handed the first report returned only repeats.
 - The first runs on the profile's postflight model. The second runs on Fable when that
   model is Opus, and on Opus when it is Fable, at the same effort; under a ceiling
   below Opus, on the ceiling model at the next lower effort.
-- When the request names the `cross-agent` skill, the second is Codex instead, with the
-  postflight model mapped to its peer.
+- When the request names the `cross-agent` skill, the second is the other agent instead,
+  Antigravity unless the request names Codex, with the postflight model mapped to its
+  peer.
 - Each has a worktree of its own, `<ticket>-final-review-<n>-<model>`, and its prompt
   is the plain `review-task` command and target, without `cross-agent`.
 - Merge their findings and items into one list: a problem both raise is one finding

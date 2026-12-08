@@ -1773,18 +1773,18 @@ run:
         # Both are queued at once, on the model a review usually gets and its peer, as one pair.
         self.assertEqual([(event["id"], event["asked"]["model"], event["asked"]["effort"], event["who"], event["pair"])
                           for event in added["events"]],
-                         [(1, "claude-opus-5-5", "high", "Claude", 1), (2, "gpt-6.2-sol", "high", "Codex", 1)])
+                         [(1, "claude-opus-5-5", "high", "Claude", 1), (2, "gemini-4-neon", "high", "Antigravity", 1)])
         self.assertEqual(added["say"].splitlines(), [
             '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Claude) is starting, on claude-opus-5-5, '
             "high. The outcome will come here.",
-            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Codex) is starting, on gpt-6.2-sol, '
+            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Antigravity) is starting, on gemini-4-neon, '
             "high. The outcome will come here."])
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-8\n")):
             self.assertIn("has no peer", self.command("watch", "add", "billing", "UIB-8", "--pair", "--model", "nope")[2])
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-9\n")):
             named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "astra", "--effort", "xhigh")
         self.assertEqual([(event["asked"]["model"], event["asked"]["effort"]) for event in named["events"]],
-                         [("claude-fable-5-2", "xhigh"), ("gpt-6.2-astra", "xhigh")])
+                         [("claude-fable-5-2", "xhigh"), ("gemini-4-neon", "xhigh")])
 
         # Each run knows its event, and a report filed there names it.
         seen = {}
@@ -1809,7 +1809,7 @@ run:
         first, second, third = (f".agent-reports/{day}-UIB-7-review.md", f".agent-reports/{day}-UIB-7-review-2.md",
                                 f".agent-reports/{day}-UIB-7-analysis.md")
         shown = self.command("news", "billing")[1]
-        self.assertIn(f"[`UIB-7`]({url}) — _Limits_\n[review Codex (gpt-6.2-sol, high): 1 P2, fix first]({first})\n"
+        self.assertIn(f"[`UIB-7`]({url}) — _Limits_\n[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first})\n"
                       "review Claude (claude-opus-5-5, high) running", shown)
         self.assertNotIn("notify", shown)
         review(1, "### Verdict\nready: nothing found.\n\n### Needs from you\n1. Accept UTF-16?\n2. Docs?\n")
@@ -1826,7 +1826,7 @@ run:
         self.assertEqual(analysis[0]["asked"]["command"].splitlines(), [
             "$cross-review analyze UIB-7", "The two reports:",
             f"- Claude (claude-opus-5-5, high): {self.home}/project-billing/reports/{day}-UIB-7-review-2.md",
-            f"- Codex (gpt-6.2-sol, high): {self.home}/project-billing/reports/{day}-UIB-7-review.md"])
+            f"- Antigravity (gemini-4-neon, high): {self.home}/project-billing/reports/{day}-UIB-7-review.md"])
         self.assertEqual(project_watch._access(analysis[0], analysis[0]["asked"]), "no_writes")
         shown = self.command("news", "billing")[1]
         self.assertIn("analysis (sonnet, medium) queued", shown)
@@ -1840,18 +1840,18 @@ run:
             state["events"][-1].update(state="finished", finished=project_watch._stamp())
         # Done: a line for each review, the worse verdict first with its own questions, then the analysis.
         both = [f"[`UIB-7`]({url}) — _Limits_",
-                f"[review Codex (gpt-6.2-sol, high): 1 P2, fix first]({first}) — 1 question",
+                f"[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first}) — 1 question",
                 f"[review Claude (claude-opus-5-5, high): nothing found]({second}) — 2 questions",
                 f"[analysis (sonnet, medium): fix first]({third})"]
         news = self.news()
         self.assertEqual(news[:4], both)
-        self.assertIn("- notify: UIB-7: review Codex (gpt-6.2-sol, high): 1 P2, fix first · review Claude (claude-opus-5-5, "
+        self.assertIn("- notify: UIB-7: review Antigravity (gemini-4-neon, high): 1 P2, fix first · review Claude (claude-opus-5-5, "
                       "high): nothing found · analysis (sonnet, medium): fix first, your answer is needed", news)
         self.assertIn("- " + project_watch.REPORT_AS_IS, news)
         self.assertIn("\n".join(both), self.command("board", "billing")[1])
         card = self.command("board", "billing", "UIB-7")[1]
         self.assertIn("waits for your answers: 3", card.splitlines()[0])
-        self.assertLess(card.index("**review Codex (gpt-6.2-sol, high)**"), card.index("1. Fix it?"))
+        self.assertLess(card.index("**review Antigravity (gemini-4-neon, high)**"), card.index("1. Fix it?"))
         self.assertLess(card.index("1. Fix it?"), card.index("**review Claude (claude-opus-5-5, high)**"))
         self.assertLess(card.index("**review Claude"), card.index("1. Accept UTF-16?"))
         self.assertLess(card.index("1. Accept UTF-16?"), card.index("**analysis (sonnet, medium)**"))
@@ -1859,6 +1859,35 @@ run:
         time.sleep(1.1)
         self.ok("ticket", "note", "UIB-7", "decision: fix UTF-16")
         self.assertNotIn("1 question", self.command("board", "billing")[1])
+
+
+    def test_a_pair_goes_to_codex_when_cross_review_is_set_back_to_it(self) -> None:
+        self.assertEqual(project_watch._pair_models("gemini-4-carbon", "xhigh"),
+                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-carbon", "xhigh", "Antigravity")])
+        with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
+            self.assertEqual(project_watch._pair_models("opus", "high"),
+                             [("claude-opus-5-5", "high", "Claude"), ("gpt-6.2-sol", "high", "Codex")])
+
+    def test_a_run_on_antigravity_calls_its_skill_with_a_slash(self) -> None:
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        prompts = {}
+        for ticket, model in (("UIB-7", "neon"), ("UIB-8", "sol")):
+            with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
+                self.ok("watch", "add", "billing", ticket, "--model", model)
+        with patch.object(project_watch, "_spawn_chat",
+                          side_effect=lambda repository, model, effort, prompt, *rest, **options:
+                          prompts.update({model: prompt}) or 1):
+            project_watch.cycle(read_tracker=False)
+        self.assertTrue(prompts["neon"].startswith("/project-scope billing /review-task UIB-7\n"), prompts)
+        self.assertTrue(prompts["sol"].startswith("$project-scope billing $review-task UIB-8\n"), prompts)
+
+    def test_a_quota_error_is_a_usage_limit_only_on_antigravity(self) -> None:
+        for text in ("RESOURCE_EXHAUSTED: try later", "You exceeded your current quota", "Rate limit reached"):
+            self.assertTrue(project_watch._limit_reached(text, "antigravity"), text)
+            self.assertFalse(project_watch._limit_reached(text, "claude"), text)
+        self.assertTrue(project_watch._limit_reached("You've hit your weekly limit", "claude"))
+        self.assertFalse(project_watch._limit_reached("authentication failed or timed out", "antigravity"))
 
     def test_ticket_numbers_become_links_in_the_copy_of_a_report_and_nowhere_they_would_break(self) -> None:
         links = {"UIB": "https://linear.app/x/issue/"}

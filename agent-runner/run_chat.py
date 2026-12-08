@@ -28,7 +28,9 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 # Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
 # goes on Opus one effort higher.
 OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
-BINARIES = {"claude": "AGENT_RUNNER_CLAUDE_BIN", "codex": "AGENT_RUNNER_CODEX_BIN"}
+BINARIES = {"claude": "AGENT_RUNNER_CLAUDE_BIN", "codex": "AGENT_RUNNER_CODEX_BIN",
+            "antigravity": "AGENT_RUNNER_ANTIGRAVITY_BIN"}
+VENDOR_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 DEFAULT_TIMEOUT_MINUTES = 180.0
 
 
@@ -37,9 +39,12 @@ def _now() -> str:
 
 
 def _binary(vendor: str) -> str:
-    found = os.environ.get(BINARIES[vendor]) or shutil.which(vendor)
+    if vendor == "antigravity":
+        found, program = manifest.antigravity_binary(), "agy"
+    else:
+        found, program = os.environ.get(BINARIES[vendor]) or shutil.which(vendor), vendor
     if not found:
-        raise manifest.ManifestError(f"cannot find `{vendor}`; add it to PATH or set {BINARIES[vendor]}")
+        raise manifest.ManifestError(f"cannot find `{program}`; add it to PATH or set {BINARIES[vendor]}")
     return found
 
 
@@ -51,7 +56,7 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
     """
     model_id = manifest._model_id(model)
     if vendor == "auto":
-        vendor = "claude" if model_id.startswith("claude-") else "codex"
+        vendor = "claude" if model_id.startswith("claude-") else "antigravity" if model_id.startswith("gemini-") else "codex"
     return vendor, run_dispatch.vendor_model(model_id, vendor)
 
 
@@ -64,7 +69,8 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 #   worktree and the project files: Bash runs in Claude's sandbox, and the tools that
 #   change files are not there;
 # - message: send one message to another chat, and nothing else.
-# Codex has no deny rules, so there only `full` and `no_writes` run, both unlimited.
+# Codex and Antigravity have no deny rules, so there only `full` and `no_writes` run, both
+# unlimited.
 ACCESS = ("full", "no_writes", "notes", "message")
 LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
 LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
@@ -118,6 +124,14 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         if access == "message":
             command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config"]
         return command
+    if record["vendor"] == "antigravity":
+        # Antigravity works in the folder it starts in and has no name for a chat. Without
+        # the last flag a run that nobody approves is denied its tools and still exits 0.
+        command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
+                   "--model", manifest.antigravity_slug(model, effort)]
+        if not first:
+            command += ["--conversation", session]
+        return [*command, "--dangerously-skip-permissions"]
     command = [binary, "exec"] if first else [binary, "exec", "resume", session]
     command += ["--json", "--skip-git-repo-check", "-m", model, "-c", f'model_reasoning_effort="{effort}"']
     if first:
@@ -126,7 +140,7 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
             command.append("--worktree")
     if access_of(record) != "default":
         command.append("--dangerously-bypass-approvals-and-sandbox")
-    # Both applications read the prompt from standard input, so its length and quoting do not matter.
+    # Every application reads the prompt from standard input, so its length and quoting do not matter.
     return [*command, "-"] if record["vendor"] == "codex" else command
 
 
@@ -161,6 +175,25 @@ def _worktree_paths(workspace: str) -> set[str]:
     if listing.returncode != 0:
         return set()
     return {line.split(" ", 1)[1] for line in listing.stdout.splitlines() if line.startswith("worktree ")}
+
+
+def _stdin(record: dict[str, Any], prompt: str) -> str:
+    """What a turn gets on standard input: the prompt, which Antigravity takes as one message in JSON."""
+    if record["vendor"] != "antigravity":
+        return prompt
+    return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+
+
+def _make_worktree(workspace: str, name: str) -> str:
+    """Make the worktree of a chat on Antigravity, which makes none itself: where Claude
+    Code would put it and on the branch it would name, so that cleaning finds it the same way."""
+    copy = Path(workspace) / ".claude" / "worktrees" / name
+    made = subprocess.run(["git", "-C", workspace, "worktree", "add", "-b", f"worktree-{name}", str(copy)],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if made.returncode != 0:
+        raise manifest.ManifestError(
+            f"cannot make the worktree {copy}: {(made.stdout.strip().splitlines() or ['git failed'])[-1]}")
+    return str(copy)
 
 
 def _json_lines(text: str) -> list[dict[str, Any]]:
@@ -228,6 +261,28 @@ def _parse_codex(text: str) -> dict[str, Any]:
     return {"session": session, "result": result, "error": error, "usage": usage, "cost_usd": None}
 
 
+def _parse_antigravity(text: str) -> dict[str, Any]:
+    last = manifest.antigravity_result(text)
+    if last is None:
+        return {"error": "the Antigravity run printed no result"}
+    usage = manifest.antigravity_usage(last.get("usage"))
+    error = None
+    if last.get("status") != "SUCCESS":
+        # The application's own words, such as "authentication failed or timed out".
+        error = str(last.get("error") or last.get("status") or "error")[:500]
+    return {
+        "session": last.get("conversation_id"),
+        "result": last.get("response") or "",
+        "error": error,
+        "usage": {key: usage[key] for key in (
+            "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")},
+        "cost_usd": None,
+    }
+
+
+PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "antigravity": _parse_antigravity}
+
+
 def _save(path: Path, record: dict[str, Any]) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(yaml.safe_dump(record, sort_keys=False, allow_unicode=True), encoding="utf-8")
@@ -278,7 +333,8 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
         command = _command(record, _binary(record["vendor"]), first)
         managed = first and record["vendor"] == "codex" and bool(record["worktree"])
         before = _worktree_paths(record["workspace"]) if managed else set()
-        code = _run(command, record["cwd"] if not first else record["workspace"], prompt,
+        # A first turn starts in the repository folder, or in the worktree made for it.
+        code = _run(command, record["cwd"], _stdin(record, prompt),
                     files["output"], files["stderr"], timeout_minutes * 60)
         if managed:
             # Codex names its managed worktree itself and does not print the path, so
@@ -288,7 +344,7 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             if len(made) == 1 and Path(made[0]).is_dir():
                 record["cwd"] = made[0]
         text = files["output"].read_text(encoding="utf-8", errors="replace")
-        parsed = _parse_claude(text) if record["vendor"] == "claude" else _parse_codex(text)
+        parsed = PARSERS[record["vendor"]](text)
         if code is None:
             status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
         elif code != 0 or parsed["error"]:
@@ -360,8 +416,9 @@ def start(
     if not folder.is_dir():
         raise manifest.ManifestError(f"workspace is not a folder: {folder}")
     chosen_vendor, chosen_model = chat_route(model, vendor)
-    if chosen_vendor == "codex" and access in ("notes", "message"):
-        raise manifest.ManifestError(f"access {access} needs a Claude model: Codex cannot hold a chat to it")
+    if chosen_vendor != "claude" and access in ("notes", "message"):
+        raise manifest.ManifestError(
+            f"access {access} needs a Claude model: {VENDOR_NAMES[chosen_vendor]} cannot hold a chat to it")
     target = Path(run_dir).expanduser().resolve() if run_dir else Path(tempfile.mkdtemp(prefix="agent-chat-"))
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
@@ -372,6 +429,8 @@ def start(
         "name": name, "access": access, "session": None, "status": "running",
         "created": _now(), "turns": [],
     }
+    if chosen_vendor == "antigravity" and worktree:
+        record["cwd"] = _make_worktree(str(folder), worktree)
     return _turn_on_opus_past_fable_limit(target, record, prompt, timeout_minutes)
 
 

@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Codex, as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
+description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Antigravity (or Codex when the request names it), as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
 ---
 
 # Cross Review
@@ -12,11 +12,16 @@ an analysis reads both and gives its own view: in a project, a run of its own, s
 the project chat stays short; anywhere else, the chat where the developer asked.
 
 The pair is the model a review usually gets and its peer on the other agent, at the
-same effort: `claude-opus-5-5` and `gpt-6.2-sol` at `high`, unless a trigger on this
+same effort: `claude-opus-5-5` and `gemini-4-neon` at `high`, unless a trigger on this
 machine gives `$review-task` another. A model the developer names runs with its peer;
 peers pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md).
 Never pick a stronger model yourself: the developer asks for one when they want it.
+
+The other agent is Antigravity, Google's `agy` command line. When the developer asks
+for Codex, such as «ревью от кодекса и от клода», the second review runs there on the
+GPT peer: name its model, such as `--model sol`, in the commands below; a pair in a
+project then needs the two runs queued by hand, each with its own `--model`.
 
 ## In a project chat
 
@@ -52,8 +57,8 @@ Through `agent-runner`
 ```bash
 agent-run-manifest chat --workspace /absolute/repository --model claude-opus-5-5 --effort high \
   --access no_writes --prompt-file /absolute/claude-prompt.md
-agent-run-manifest chat --workspace /absolute/repository --model gpt-6.2-sol --effort high \
-  --access no_writes --prompt-file /absolute/codex-prompt.md
+agent-run-manifest chat --workspace /absolute/repository --model gemini-4-neon --effort high \
+  --access no_writes --prompt-file /absolute/other-prompt.md
 ```
 
 `--access no_writes` is the level a project gives its reviews. Nobody is there to
@@ -62,12 +67,12 @@ allow is refused; with it the review may run anything on the machine but write n
 to GitHub or Linear.
 
 Each prompt is the review command and its target alone, `/review-task <target>` for
-Claude and `$review-task <target>` for Codex, with the developer's own words below it.
+Claude and Antigravity and `$review-task <target>` for Codex, with the developer's own words below it.
 Do not review here meanwhile, and do not pass one review's findings to the other. Each
 answer gives the chat's last message, its report.
 
-Before you start, check that both command lines answer (`claude --version` and
-`codex --version`). When one is missing or not logged in, stop and ask; never run that
+Before you start, check that both command lines answer a real request, as
+[`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says under "How to call it". When one is missing or not logged in, stop and ask; never run that
 review here instead.
 
 ## Analysis
@@ -90,7 +95,7 @@ headings, kept in English:
 
 ```markdown
 ### Verdict
-<ready | ready after fixes | not ready | cannot tell>: <what you would do with the change, such as "fix the P2 from the Codex review, then merge">
+<ready | ready after fixes | not ready | cannot tell>: <what you would do with the change, such as "fix the P2 from the Antigravity review, then merge">
 
 ### Where they agree
 <one or two lines>

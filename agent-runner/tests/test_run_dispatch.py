@@ -105,11 +105,20 @@ class RouteTests(unittest.TestCase):
             route("preflight-review", "deep", slice_kind="visual")
 
     def test_route_command(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": ""}), patch("builtins.print") as printed:
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}), patch("builtins.print") as printed:
             code = run_manifest.main(["route", "--role", "postflight-review", "--profile", "standard",
                                       "--vendor", "cross"])
             self.assertEqual(code, 0)
+            self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard postflight; antigravity vendor)")
+            run_manifest.main(["route", "--role", "postflight-review", "--profile", "standard", "--vendor", "codex"])
             self.assertEqual(printed.call_args[0][0], "gpt-6.2-sol medium (standard postflight; codex vendor)")
+            # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it.
+            for ceiling, capped in (("Sonnet", "gemini-4-carbon"), ("Luna", "gemini-4-hydrogen"), ("neon", "gemini-4-neon")):
+                run_manifest.main(["route", "--role", "postflight-review", "--profile", "standard",
+                                   "--vendor", "antigravity", "--ceiling", ceiling])
+                self.assertEqual(printed.call_args[0][0], f"{capped} medium (standard postflight; antigravity vendor)")
+            run_manifest.main(["route", "--role", "preflight-review", "--profile", "deep", "--ceiling", "carbon"])
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep preflight; claude vendor)")
             run_manifest.main(["route", "--role", "preflight-review", "--profile", "deep", "--ceiling", "Sonnet"])
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep preflight; claude vendor)")
 
@@ -118,6 +127,7 @@ class RouteTests(unittest.TestCase):
         critical = run_dispatch.route("preflight-review", "critical")
         self.assertEqual(run_dispatch.resolve(*critical, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
         self.assertEqual(run_dispatch.resolve(*critical, "codex", adaptive)[:2], ("gpt-6.2-sol", "xhigh"))
+        self.assertEqual(run_dispatch.resolve(*critical, "antigravity", adaptive)[:2], ("gemini-4-neon", "xhigh"))
         for ceiling in ("Opus", "Sol", "Terra"):
             model, effort, _ = run_dispatch.resolve(*critical, "claude", run_dispatch.ceiling_policy(ceiling))
             self.assertEqual((run_dispatch.capped(model, ceiling), effort),
@@ -134,19 +144,52 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 xhigh (critical preflight; claude vendor)")
 
     def test_vendor(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": ""}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
             self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "auto"), "claude")
             self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "postflight", "auto"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "codex")
-            self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "postflight", "cross"), "codex")
+            self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "antigravity")
+            self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "postflight", "cross"), "antigravity")
             self.assertEqual(run_dispatch.target_vendor("preflight-review", "preflight", "cross"), "claude")
             self.assertEqual(run_dispatch.target_vendor("implementation-worker", "preflight", "codex"), "codex")
-        with patch.dict(os.environ, {"CLAUDECODE": ""}):
-            self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "auto"), "codex")
-            self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("preflight-review", "preflight", "claude"), "claude")
-        self.assertEqual(run_dispatch.vendor_model("gpt-6.2-sol", "claude"), "claude-opus-5-5")
-        self.assertEqual(run_dispatch.vendor_model("gpt-6.1-terra", "codex"), "gpt-6.1-terra")
+            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "preflight", "antigravity"), "antigravity")
+            # One variable sends cross review back to Codex.
+            with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
+                self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "codex")
+            with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "claude"}):
+                with self.assertRaisesRegex(run_manifest.ManifestError, "codex or antigravity"):
+                    run_dispatch.target_vendor("postflight-review", "preflight", "cross")
+            with patch.dict(os.environ, {"CLAUDECODE": ""}):
+                self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "auto"), "codex")
+                self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("preflight-review", "preflight", "claude"), "claude")
+            # A runner that the Antigravity CLI started is at home there, and its cross review is Claude's.
+            with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+                self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "auto"), "antigravity")
+                self.assertEqual(run_dispatch.target_vendor("postflight-review", "preflight", "cross"), "claude")
+
+    def test_vendor_model_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
+        tiers = (
+            ("claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"),
+            ("claude-sonnet-5-5", "gpt-6.1-terra", "gemini-4-carbon"),
+            ("claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon"),
+        )
+        for tier in tiers:
+            for named in tier:
+                self.assertEqual(tuple(run_dispatch.vendor_model(named, vendor)
+                                       for vendor in ("claude", "codex", "antigravity")), tier, named)
+        # Antigravity has no fourth tier: Fable and Astra take Opus's peer there.
+        self.assertEqual(run_dispatch.vendor_model("claude-fable-5-2", "antigravity"), "gemini-4-neon")
+        self.assertEqual(run_dispatch.vendor_model("gpt-6.2-astra", "antigravity"), "gemini-4-neon")
+        self.assertEqual(run_dispatch.vendor_model("gpt-6.2-astra", "claude"), "claude-fable-5-2")
+        self.assertEqual(run_dispatch.vendor_model("claude-fable-5-2", "codex"), "gpt-6.2-astra")
+        self.assertEqual(run_dispatch.vendor_model("gpt-6-sol", "codex"), "gpt-6-sol")
+        self.assertEqual(run_manifest._model_id("Neon"), "gemini-4-neon")
+
+    def test_antigravity_takes_the_effort_in_the_model_name(self) -> None:
+        self.assertEqual(run_manifest.antigravity_slug("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(run_manifest.antigravity_slug("gemini-4-hydrogen", "low"), "gemini-4-hydrogen-low")
+        self.assertEqual(run_manifest.antigravity_slug("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
+        self.assertEqual(run_manifest.antigravity_slug("gemini-4-carbon", "medium"), "gemini-4-carbon-medium")
 
 
 class DispatchTests(unittest.TestCase):
@@ -345,10 +388,16 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
 
     def test_dispatch_without_manifest_applies_ceiling_and_vendor(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": ""}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
             code, summary = self.dispatch(
                 role="postflight-review", profile="deep", workspace=str(self.workspace),
                 ceiling="Terra", vendor="cross",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual((summary["vendor"], summary["model"]), ("antigravity", "gemini-4-carbon"))
+            code, summary = self.dispatch(
+                role="postflight-review", profile="deep", workspace=str(self.workspace),
+                ceiling="Terra", vendor="codex",
             )
         self.assertEqual(code, 0)
         self.assertEqual(summary["vendor"], "codex")

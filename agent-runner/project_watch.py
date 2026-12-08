@@ -32,6 +32,7 @@ import agent_projects as projects
 import project_messages as messages
 import project_stands
 import run_chat
+import run_dispatch
 import run_manifest as manifest
 from agent_projects import ProjectsError
 from project_messages import say
@@ -225,7 +226,7 @@ def _trigger(path: Path) -> dict[str, Any]:
 
 
 def _model_problem(model: Any, effort: Any) -> str | None:
-    if manifest._model_id(str(model)) not in {*manifest.MODEL_ORDER, *manifest.CLAUDE_MODEL_PEERS}:
+    if manifest._model_id(str(model)) not in {*manifest.MODEL_ORDER, *manifest.CLAUDE_MODEL_PEERS, *manifest.ANTIGRAVITY_MODELS}:
         return f"unknown model {model!r}"
     if effort not in run_chat.EFFORTS:
         return f"`effort` must be one of {', '.join(run_chat.EFFORTS)}"
@@ -1130,6 +1131,9 @@ def _alive(pid: int | None, marker: str = "") -> bool:
 # your weekly limit · resets Nov 29, 6am (UTC)". Every run on that vendor fails at once
 # until then, so nothing more starts on it.
 LIMIT_TEXT = re.compile(r"hit your (?:[\w-]+ )?limit", re.IGNORECASE)
+# What Antigravity says then is not known yet: this is a guess at a quota error of its
+# API, and it is read only in what Antigravity itself reported.
+ANTIGRAVITY_LIMIT_TEXT = re.compile(r"quota|rate limit|RESOURCE_EXHAUSTED", re.IGNORECASE)
 RESET_TEXT = re.compile(r"resets (\w{3} \d{1,2}), (\d{1,2})(?::(\d\d))?\s*([ap]m)(?: \(([\w/+-]+)\))?", re.IGNORECASE)
 LIMIT_WAIT = timedelta(hours=1)
 
@@ -1149,6 +1153,11 @@ def _reset(text: str, now: datetime) -> datetime:
         return moment.astimezone(timezone.utc)
     except (ValueError, KeyError):
         return now + LIMIT_WAIT
+
+
+def _limit_reached(text: str, vendor: str) -> bool:
+    """Whether what a step on `vendor` ended with reports the account's usage limit."""
+    return bool(LIMIT_TEXT.search(text) or vendor == "antigravity" and ANTIGRAVITY_LIMIT_TEXT.search(text))
 
 
 def _hit_limit(event: dict[str, Any], text: str, vendor: str) -> None:
@@ -1207,8 +1216,9 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         summary = {}
     outcome = summary.get("check_outcome")
     stopped = str((summary.get("error") or {}).get("message") or "") if isinstance(summary.get("error"), dict) else ""
-    if LIMIT_TEXT.search(stopped):
-        _hit_limit(event, stopped, str(summary.get("vendor") or "claude"))  # it stays `checking`
+    vendor = str(summary.get("vendor") or "claude")
+    if _limit_reached(stopped, vendor):
+        _hit_limit(event, stopped, vendor)  # it stays `checking`
         return
     # Only what the check may pick: a run that an entry names with `then` is not its to start.
     direct = {entry.get("then") for entry in trigger.get("on_any") or []}
@@ -1230,7 +1240,8 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         if not isinstance(run, dict):
             raise ProjectsError(f"the trigger {event['trigger']!r} no longer has the run {event['run']!r}")
         vendor, _ = run_chat.chat_route(run["model"], "auto")
-        sigil = "/" if vendor == "claude" else "$"
+        # A skill is a slash command in Claude Code and in Antigravity; only Codex takes `$`.
+        sigil = "$" if vendor == "codex" else "/"
         text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
         if "command" in run:
             text = sigil + text.lstrip("/$")
@@ -1311,11 +1322,12 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
     known = record.get("status") in ("failed", "timed_out")
     reason = str(last.get("error") or "no reason recorded") if known else "the run stopped without a result"
-    if known and LIMIT_TEXT.search(reason):
+    vendor = str(record.get("vendor") or "claude")
+    if known and _limit_reached(reason, vendor):
         # Not the ticket's failure: the run starts again when the limit ends.
         event["state"] = "waiting"
         event.pop("finished", None)
-        _hit_limit(event, reason, str(record.get("vendor") or "claude"))
+        _hit_limit(event, reason, vendor)
         return None
     event["state"] = "failed"
     # The reason may quote what the run printed, so it is kept short and on one line.
@@ -1572,7 +1584,7 @@ def _dated(text: str, state: dict[str, Any], stamp: str | None = None) -> str:
 
 
 def _vendor_name(vendor: str) -> str:
-    return {"claude": "Claude", "codex": "Codex"}.get(vendor, vendor)
+    return run_chat.VENDOR_NAMES.get(vendor, vendor)
 
 
 def _clock_local(state: dict[str, Any], stamp: str) -> str:
@@ -2049,7 +2061,7 @@ def _filed_by(reports: list[dict[str, Any]], event: dict[str, Any], project: str
 
 def _partners(state: dict[str, Any], event: dict[str, Any]) -> list[dict[str, Any]]:
     """The runs of the pair the event is one of, in the order they were asked for, such as
-    the reviews of one ticket on Claude and on Codex; the event alone when it is in none."""
+    the reviews of one ticket on Claude and on the other agent; the event alone when it is in none."""
     if not event.get("pair"):
         return [event]
     return sorted((other for other in state["events"]
@@ -3109,13 +3121,16 @@ def add_sorted(project: str, ticket: str, words: str, trigger: str, title: str |
 
 def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
     """The two runs of a pair, Claude first: each agent's model and effort, and its name.
-    The model runs with its peer of the other agent, at the same effort."""
-    chosen = manifest._model_id(model)
-    peers = manifest.CLAUDE_MODEL_PEERS
-    claude = chosen if chosen in peers else next((name for name, peer in peers.items() if peer == chosen), None)
-    if claude is None:
-        raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or its GPT peer")
-    return [(claude, effort, "Claude"), (peers[claude], effort, "Codex")]
+    The model runs with its peer of the other agent, the one cross review goes to, at
+    the same effort."""
+    try:
+        other = run_dispatch.cross_vendor()
+    except manifest.ManifestError as error:
+        raise ProjectsError(str(error)) from error
+    claude = run_dispatch.vendor_model(manifest._model_id(model), "claude")
+    if claude not in manifest.CLAUDE_MODEL_PEERS:
+        raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
+    return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other), effort, _vendor_name(other))]
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,
@@ -3124,7 +3139,7 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
     trigger's run does: out of the sidebar, in a worktree of its own, and the line
     about its end goes to the project chat. `text` is the skill call and, on the lines
     below it, the developer's own words. With `pair`, the step runs twice at once, on
-    Claude and on Codex, as two independent runs whose reports the board shows together."""
+    Claude and on the other agent, as two independent runs whose reports the board shows together."""
     root = projects._require_home()
     _, document = projects._load_project(root, project)
     ticket = projects._ticket_id(ticket)
@@ -3410,7 +3425,7 @@ def add_commands(commands: Any, project: Any) -> None:
     adding.add_argument("--about", help="a few words on what this run does, when the ticket has had this step "
                                         "before or the run does a part of the ticket; shown with the step")
     adding.add_argument("--pair", action="store_true",
-                        help="run the step twice at once, on Claude and on Codex, each with a report of its own that the "
+                        help="run the step twice at once, on Claude and on the other agent, each with a report of its own that the "
                              "board shows next to the other; the model, given or the usual one, runs with its peer "
                              "on the other agent at the same effort")
     adding.add_argument("--title", help="the ticket's title, for the board")

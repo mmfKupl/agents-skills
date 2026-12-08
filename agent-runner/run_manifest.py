@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -55,10 +56,26 @@ CLAUDE_MODEL_PEERS = {
 }
 # Earlier Claude models keep their rank so `M` and older runs still resolve; new jobs use the peers.
 PREVIOUS_CLAUDE_MODELS = {"claude-fable-5-1": "gpt-6.2-astra"}
+# The Antigravity peer of each Claude model. Antigravity has no fourth tier, so Fable
+# shares Opus's peer.
+ANTIGRAVITY_MODEL_PEERS = {
+    "claude-haiku-5-5": "gemini-4-hydrogen",
+    "claude-sonnet-5-5": "gemini-4-carbon",
+    "claude-opus-5-5": "gemini-4-neon",
+    "claude-fable-5-2": "gemini-4-neon",
+}
+# Back from Antigravity to Claude, weakest first. An Antigravity model has the rank of
+# this Claude peer, so the same ceiling covers it too.
+ANTIGRAVITY_MODELS = {
+    "gemini-4-hydrogen": "claude-haiku-5-5",
+    "gemini-4-carbon": "claude-sonnet-5-5",
+    "gemini-4-neon": "claude-opus-5-5",
+}
 MODEL_RANK = {model: rank for rank, model in enumerate(MODEL_ORDER)}
 MODEL_RANK.update(
     {model: MODEL_RANK[peer] for model, peer in {**PREVIOUS_CLAUDE_MODELS, **CLAUDE_MODEL_PEERS}.items()}
 )
+MODEL_RANK.update({model: MODEL_RANK[peer] for model, peer in ANTIGRAVITY_MODELS.items()})
 LEGACY_MODELS = {"gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"}
 MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
 DEVELOP_TASK_INVOCATION = re.compile(
@@ -144,7 +161,7 @@ def _validate_model_policy(
         if maximum_model is not None:
             raise ManifestError(f"{location}.maximum_model must be null in adaptive mode")
     elif maximum_model not in (set(MODEL_RANK) | (LEGACY_MODELS if allow_historical else set())):
-        supported = ", ".join((*MODEL_ORDER, *CLAUDE_MODEL_PEERS))
+        supported = ", ".join((*MODEL_ORDER, *CLAUDE_MODEL_PEERS, *ANTIGRAVITY_MODELS))
         raise ManifestError(
             f"{location}.maximum_model must be one of {supported} in {mode} mode"
         )
@@ -199,7 +216,10 @@ def _select_model(
             return requested_model, None
         raise ManifestError("cannot validate historical model selection")
     if MODEL_RANK[requested_model] > MODEL_RANK[maximum_model]:
-        vendor_models = CLAUDE_MODEL_PEERS if requested_model in CLAUDE_MODEL_PEERS else MODEL_ORDER
+        vendor_models = next(
+            (models for models in (CLAUDE_MODEL_PEERS, ANTIGRAVITY_MODELS) if requested_model in models),
+            MODEL_ORDER,
+        )
         allowed = [model for model in vendor_models if MODEL_RANK[model] <= MODEL_RANK[maximum_model]]
         return max(allowed, key=MODEL_RANK.__getitem__), mode
     return requested_model, None
@@ -509,7 +529,60 @@ def _model_id(value: str | None) -> str | None:
         return None
     aliases = {model.rsplit("-", 1)[-1]: model for model in MODEL_ORDER}
     aliases.update({model.split("-")[1]: model for model in CLAUDE_MODEL_PEERS})
+    aliases.update({model.rsplit("-", 1)[-1]: model for model in ANTIGRAVITY_MODELS})
     return aliases.get(value.lower(), value.lower())
+
+
+def antigravity_slug(model: str, effort: str) -> str:
+    """The name the Antigravity CLI takes for a model at an effort: there the effort is
+    part of the model's name. Carbon has no xhigh, so it runs at high instead."""
+    if model == "gemini-4-carbon" and effort == "xhigh":
+        effort = "high"
+    return f"{model}-{effort}"
+
+
+def antigravity_binary() -> str | None:
+    """The Antigravity CLI. Another `agy`, in `~/.antigravity` or in an application
+    bundle, opens the desktop application instead, so the CLI's own place wins over
+    such a hit on PATH."""
+    named = os.environ.get("AGENT_RUNNER_ANTIGRAVITY_BIN")
+    if named:
+        return named
+    found = shutil.which("agy")
+    own = Path.home() / ".local" / "bin" / "agy"
+    desktop = found is None or ".app/" in found or "/.antigravity/" in found
+    return str(own) if desktop and os.access(own, os.X_OK) else found
+
+
+def antigravity_result(stdout: str) -> dict[str, Any] | None:
+    """What a stream-json run of the Antigravity CLI ended with: its last `result` event."""
+    for line in reversed(stdout.splitlines()):
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict):
+                return event["result"]
+    return None
+
+
+def antigravity_usage(value: Any) -> dict[str, int]:
+    """Antigravity's token counts in the shape of a job's usage: input_tokens includes
+    the cached input, as for the other agents, and thinking counts as output."""
+    usage = value if isinstance(value, dict) else {}
+
+    def count(key: str) -> int:
+        raw = usage.get(key)
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    cached, thinking = count("cache_read_tokens"), count("thinking_tokens")
+    input_tokens, output = count("input_tokens") + cached, count("output_tokens") + thinking
+    return {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached,
+        "cache_write_input_tokens": 0,
+        "output_tokens": output,
+        "reasoning_output_tokens": thinking,
+        "total_tokens": input_tokens + output,
+    }
 
 
 def _invocation_routing(invocation: Invocation) -> tuple[str, str]:
@@ -1163,7 +1236,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"),
                           help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
-    dispatch.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude"))
+    dispatch.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude", "antigravity"))
     dispatch.add_argument("--model", help="override the routed model; needs --reason")
     dispatch.add_argument("--effort", help="override the routed effort; needs --reason")
     dispatch.add_argument("--reason")
@@ -1183,7 +1256,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                          choices=("preflight", "postflight", "diagnosis"))
     routing.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"))
     routing.add_argument("--ceiling", help="cap the model, as subagent mode must at every spawn")
-    routing.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude"))
+    routing.add_argument("--vendor", default="auto", choices=("auto", "cross", "codex", "claude", "antigravity"))
     usage = commands.add_parser("usage", help="print the agent usage table")
     usage.add_argument("run_manifest", help="absolute path to run.yaml")
     chat = commands.add_parser(
@@ -1193,7 +1266,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--model", required=True, help="any accepted name, such as opus, haiku, or a full id")
     chat.add_argument("--effort", required=True, choices=("low", "medium", "high", "xhigh"))
     chat.add_argument("--prompt-file", required=True, help="the first message of the chat")
-    chat.add_argument("--vendor", default="auto", choices=("auto", "codex", "claude"),
+    chat.add_argument("--vendor", default="auto", choices=("auto", "codex", "claude", "antigravity"),
                       help="auto follows the model's own name")
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")

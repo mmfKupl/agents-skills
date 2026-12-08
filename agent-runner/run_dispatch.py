@@ -56,7 +56,7 @@ SLUGS = {
     "first-read-check": "first-read",
     "developer-stand-in": "stand-in",
 }
-# The default matrix in Claude names; a job on Codex takes the GPT peer.
+# The default matrix in Claude names; a job on Codex or Antigravity takes that agent's peer.
 HAIKU, SONNET, OPUS, FABLE = manifest.CLAUDE_MODEL_PEERS
 PREFLIGHT = {
     "fast": (OPUS, "medium"),
@@ -94,6 +94,9 @@ BUDGETS = {
 }
 GPT_PEER = {gpt: claude for claude, gpt in manifest.CLAUDE_MODEL_PEERS.items()}
 GPT_PEER.update({"gpt-6-sol": "claude-opus-5-5", "gpt-6.1-sol": "claude-opus-5-5", "gpt-6-astra": "claude-fable-5-2"})
+# The agent that cross review goes to from Claude. AGENT_RUNNER_CROSS_VENDOR=codex
+# switches it back to Codex.
+CROSS_VENDOR = "antigravity"
 # On Claude, Fable high replaces Opus xhigh: it scores higher at about the same cost per
 # task. Its safeguards refuse much security work, so a routed Fable job that a safety
 # refusal stops reruns on the strongest Opus route.
@@ -210,26 +213,44 @@ def route(
 def home_vendor() -> str:
     if os.environ.get("CODEX_THREAD_ID"):
         return "codex"
+    # The Antigravity CLI sets this for every command its agent runs (seen on 1.5.26).
+    if os.environ.get("ANTIGRAVITY_AGENT") == "1":
+        return "antigravity"
     return "claude" if os.environ.get("CLAUDECODE") == "1" else "codex"
+
+
+def cross_vendor() -> str:
+    """The agent that reviews Claude's work in cross review."""
+    vendor = os.environ.get("AGENT_RUNNER_CROSS_VENDOR") or CROSS_VENDOR
+    if vendor not in ("codex", "antigravity"):
+        raise manifest.ManifestError(f"AGENT_RUNNER_CROSS_VENDOR must be codex or antigravity, not {vendor!r}")
+    return vendor
 
 
 def target_vendor(role: str, gate: str, vendor: str) -> str:
     """Run every job on the host vendor unless the user named a vendor or cross review."""
     home = home_vendor()
-    if vendor in ("codex", "claude"):
+    if vendor in ("codex", "claude", "antigravity"):
         return vendor
     cross = role in ("postflight-review", "diagnosis-review") or gate in (
         "postflight", "diagnosis"
     )
     if vendor == "cross" and cross:
-        return "codex" if home == "claude" else "claude"
+        return cross_vendor() if home == "claude" else "claude"
     return home
 
 
 def vendor_model(model: str, vendor: str) -> str:
+    """Return the vendor's own model for a model named in any vendor's ids."""
+    claude = GPT_PEER.get(model) or manifest.ANTIGRAVITY_MODELS.get(model) or model
     if vendor == "claude":
-        return GPT_PEER.get(model, model)
-    return manifest.CLAUDE_MODEL_PEERS.get(model, model)
+        return claude
+    if vendor == "antigravity":
+        own, peers = manifest.ANTIGRAVITY_MODELS, manifest.ANTIGRAVITY_MODEL_PEERS
+    else:
+        own, peers = manifest.MODEL_ORDER, manifest.CLAUDE_MODEL_PEERS
+    # A model the vendor already has stays as named, such as an earlier Sol.
+    return model if model in own else peers.get(claude, model)
 
 
 def ceiling_policy(ceiling: str | None) -> dict[str, Any]:

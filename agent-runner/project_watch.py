@@ -60,6 +60,9 @@ KEEP_DAYS = 30
 # When the project chat is closed, a new one is started at most this often.
 RESEND_HOURS = 1
 TAKEOVER_HOURS = 6
+# A chat that died never releases its record of a ticket. One taken longer ago than this
+# no longer keeps a trigger from the ticket.
+TAKEN_HOURS = 12
 # Status types that mean a ticket is over: Done, Canceled, Won't do, Duplicate.
 CLOSED_TYPES = ("completed", "canceled", "duplicate")
 # `develop-please` moves a ticket under the developer's account as soon as an agent takes
@@ -857,7 +860,10 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
             ticket = projects._ticket_id(issue["identifier"])
             path = projects._ticket_path(root, ticket)
             try:
-                holders = [projects._who(holder) for holder in projects._load_ticket(path, ticket)[0]["taken"]]
+                fresh = _stamp(now - timedelta(hours=TAKEN_HOURS))
+                # A record with no time on it counts, as it always did.
+                holders = [projects._who(holder) for holder in projects._load_ticket(path, ticket)[0]["taken"]
+                           if str(holder.get("since") or fresh) >= fresh]
             except (ProjectsError, KeyError) as error:
                 holders = []
                 problems.append(f"{ticket}: its record on this machine cannot be read: {error}")

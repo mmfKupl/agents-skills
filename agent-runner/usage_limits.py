@@ -14,14 +14,15 @@ import json
 import os
 import subprocess
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import run_chat
 import run_manifest as manifest
 
 # The agents whose limits are read here; the limit of any other is not known.
-VENDORS = ("claude", "antigravity")
+VENDORS = ("claude", "antigravity", "codex")
 READ_SECONDS = 25
 # Claude Code answers these two control requests without starting a turn.
 CLAUDE_REQUESTS = (
@@ -33,6 +34,15 @@ CLAUDE_ARGUMENTS = ("-p", "--input-format", "stream-json", "--output-format", "s
 # Antigravity counts its own models apart from the others it resells.
 ANTIGRAVITY_GROUP = "Gemini"
 ANTIGRAVITY_WINDOWS = {"5h": "five_hour", "weekly": "seven_day"}
+# `codex app-server` speaks JSON-RPC over its standard streams, one object per line.
+CODEX_REQUESTS = (
+    {"id": 1, "method": "initialize", "params": {
+        "clientInfo": {"name": "agent-runner", "version": "1.0.0"},
+        "capabilities": {"experimentalApi": False, "requestAttestation": False, "optOutNotificationMethods": []}}},
+    {"id": 2, "method": "account/rateLimits/read"},
+)
+# Codex names a window by its length in minutes.
+CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}
 
 
 class LimitsError(Exception):
@@ -76,26 +86,41 @@ def parse_antigravity(text: str) -> list[dict[str, Any]]:
         raise LimitsError(f"`agy usage --json` printed nothing this script reads: {type(error).__name__}") from error
 
 
-def _claude_lines(command: list[str], environment: dict[str, str]) -> list[str]:
-    """What Claude Code prints up to its answer to the `usage` request. It waits for more
-    requests after that, so it is stopped here, and after `READ_SECONDS` in any case."""
+def parse_codex(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """The windows in Codex's answer to `account/rateLimits/read`."""
+    if not isinstance(message.get("result"), dict):
+        # The error quotes the whole answer of Codex's server; its first words say what it is.
+        reason = str((message.get("error") or {}).get("message") or "no result").split(";")[0]
+        raise LimitsError(f"Codex did not give its limits: {reason[:160]}")
+    by_limit = message["result"].get("rateLimitsByLimitId") or {}
+    # Before limits had ids, the answer held the one snapshot.
+    snapshot = by_limit.get("codex") or next(iter(by_limit.values()), None) or message["result"].get("rateLimits") or {}
+    windows = []
+    for window in (snapshot.get("primary"), snapshot.get("secondary")):
+        if isinstance(window, dict) and window.get("windowDurationMins") in CODEX_WINDOWS:
+            resets = window.get("resetsAt")
+            windows.append({"name": CODEX_WINDOWS[window["windowDurationMins"]], "left": 100 - float(window["usedPercent"]),
+                            "resets": datetime.fromtimestamp(resets, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            if resets else None})
+    return windows
+
+
+@contextlib.contextmanager
+def _talking(command: list[str], environment: dict[str, str]) -> Iterator[subprocess.Popen[str]]:
+    """A CLI that answers requests on its standard streams and then waits for more: it
+    is stopped on the way out, and after `READ_SECONDS` in any case."""
+    program = Path(command[0]).name
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    text=True, cwd=Path.home(), env=environment)
     except OSError as error:
-        raise LimitsError(f"`claude` did not start: {error}") from error
+        raise LimitsError(f"`{program}` did not start: {error}") from error
     timer = threading.Timer(READ_SECONDS, process.kill)
     timer.start()
-    lines = []
     try:
-        process.stdin.write("".join(json.dumps(request) + "\n" for request in CLAUDE_REQUESTS))  # type: ignore[union-attr]
-        process.stdin.flush()  # type: ignore[union-attr]
-        for line in process.stdout:  # type: ignore[union-attr]
-            lines.append(line)
-            if _usage_response(line):
-                break
+        yield process
     except OSError as error:
-        raise LimitsError(f"`claude` did not take the usage request: {error}") from error
+        raise LimitsError(f"`{program}` did not take the request for its limits: {error}") from error
     finally:
         timer.cancel()
         process.kill()
@@ -103,7 +128,45 @@ def _claude_lines(command: list[str], environment: dict[str, str]) -> list[str]:
         for pipe in (process.stdin, process.stdout):
             with contextlib.suppress(OSError):
                 pipe.close()  # type: ignore[union-attr]
+
+
+def _send(process: subprocess.Popen[str], *messages: dict[str, Any]) -> None:
+    process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))  # type: ignore[union-attr]
+    process.stdin.flush()  # type: ignore[union-attr]
+
+
+def _claude_lines(command: list[str], environment: dict[str, str]) -> list[str]:
+    """What Claude Code prints up to its answer to the `usage` request."""
+    lines = []
+    with _talking(command, environment) as process:
+        _send(process, *CLAUDE_REQUESTS)
+        for line in process.stdout:  # type: ignore[union-attr]
+            lines.append(line)
+            if _usage_response(line):
+                break
     return lines
+
+
+def _codex_answer(command: list[str]) -> dict[str, Any]:
+    """Codex's answer to the request for its limits, asked once it has answered the first."""
+    with _talking(command, dict(os.environ)) as process:
+        for request in CODEX_REQUESTS:
+            _send(process, request)
+            for line in process.stdout:  # type: ignore[union-attr]
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(message, dict) or "id" not in message:
+                    continue  # a notification
+                if "method" in message:
+                    # The server asks its client for something; this one can do nothing.
+                    _send(process, {"id": message["id"], "error": {"code": -32601, "message": "Unsupported server request"}})
+                elif message["id"] == request["id"]:
+                    break
+            else:
+                raise LimitsError("`codex app-server` stopped before it answered")
+    return message
 
 
 def read(vendor: str) -> list[dict[str, Any]]:
@@ -117,6 +180,8 @@ def read(vendor: str) -> list[dict[str, Any]]:
         # With an API key the CLI would answer for the key, which has no such limits.
         environment = {key: value for key, value in os.environ.items() if key != "ANTHROPIC_API_KEY"}
         return parse_claude(_claude_lines([binary, *CLAUDE_ARGUMENTS], environment))
+    if vendor == "codex":
+        return parse_codex(_codex_answer([binary, "app-server"]))
     try:
         done = subprocess.run([binary, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=READ_SECONDS, cwd=Path.home())

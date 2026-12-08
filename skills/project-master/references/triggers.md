@@ -110,7 +110,8 @@ them as they are, so write them in the developer's language:
   - `source: linear`, `event: status_changed`: needs `to`, a status name. Optional:
     `from`; `assignee` and `actor`, each `current_user` or `not_current_user`;
     `skip: ticket_taken_in_current_env`, which leaves out a ticket that a chat on this
-    machine already works on.
+    machine already works on. A chat that took the ticket more than 12 hours ago does
+    not count: one that died never releases its record.
   - `source: linear`, `event: comment_added`: a comment in Linear.
   - `source: github`, `event: pr_review_or_comment`: a review or a comment on the
     ticket's pull request.

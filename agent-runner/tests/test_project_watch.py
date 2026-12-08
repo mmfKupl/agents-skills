@@ -372,6 +372,30 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertIn("W review: UIB-1 Limits", event["note"])
         self.assertEqual(project_watch.events(None, False)["events"], [])
 
+    def test_record_of_a_chat_taken_over_twelve_hours_ago_does_not_keep_a_trigger_from_the_ticket(self) -> None:
+        self.watched_project()
+        for chat in ("old-chat", "new-chat"):
+            self.ok("ticket", "take", "UIB-1", "--workflow", "review", "--chat", chat, "--title", chat)
+        self.issues = [issue("UIB-1", minutes_ago=30)]
+
+        # Both records are 11 hours old, then one is 13: the trigger skips for the younger one alone.
+        event = project_watch.poll(NOW + timedelta(hours=11))["new"][0]
+        self.assertEqual((event["state"], event["note"]),
+                         ("skipped", 'a chat here already works on it: "old-chat" (claude), "new-chat" (claude)'))
+        path = self.home / "tickets" / "UIB-1.md"
+        meta, body = agent_projects._load_ticket(path, "UIB-1")
+        meta["taken"][0]["since"] = project_watch._stamp(NOW - timedelta(hours=2, minutes=1))
+        agent_projects._save_ticket(path, meta, body)
+        self.issues = [issue("UIB-1", minutes_ago=20, move_id="second-move")]
+        event = project_watch.poll(NOW + timedelta(hours=11))["new"][0]
+        self.assertEqual((event["state"], event["note"]),
+                         ("skipped", 'a chat here already works on it: "new-chat" (claude)'))
+
+        # Thirteen hours after both: neither counts, and the records stay as they were.
+        self.issues = [issue("UIB-1", minutes_ago=10, move_id="third-move")]
+        self.assertEqual(project_watch.poll(NOW + timedelta(hours=13))["new"][0]["state"], "waiting")
+        self.assertEqual([entry["id"] for entry in self.ok("status")["tickets"][0]["taken"]], ["old-chat", "new-chat"])
+
     def test_poll_reports_a_missing_key_and_an_unknown_trigger(self) -> None:
         self.project()
         self.key.unlink()
@@ -825,6 +849,22 @@ class ProjectWatchTests(unittest.TestCase):
         analysis = self.by_id()[3]
         self.assertEqual((analysis["analysis"], analysis["state"], analysis["pair"]), (True, "held", 1))
         self.assertIn("claude has 3% of its five-hour limit left", analysis["note"])
+
+    def test_a_run_on_codex_is_held_with_little_of_codexs_limit_left(self) -> None:
+        self.write_trigger(self.root / "mine", (READY_TRIGGERS / "my-review.yaml").read_text().replace(
+            "model: opus", "model: sol", 1), "my-review.yaml")
+        self.usage["codex"] = [{"name": "seven_day", "left": 12.0, "resets": None}]
+        self.watched_project()
+        self.issues = [issue("UIB-1", minutes_ago=30)]
+        project_watch.poll(NOW)
+
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        event = self.by_id()[1]
+        self.assertEqual((event["state"], event["note"]), (
+            "held", "not started by itself: codex has 12% of its weekly limit left, less than the reserve of 15%"))
+        self.assertIn("- notify: UIB-1: review not started, Codex has 12% of its weekly limit left", self.news())
 
     def test_the_cap_of_one_model_holds_only_the_runs_on_that_model(self) -> None:
         self.shipped_project()

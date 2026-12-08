@@ -465,8 +465,8 @@ when; show it as it is. The event stays held when the limit comes back:
 `watch add` or a start of a held event, starts whatever is left. Under a pair, a
 second review on Antigravity with little of its limit left does not run, and the first
 runs alone. The comparison of a pair is held like any run. The limits are read from
-`claude` and `agy` themselves; Codex's is not read, and when a limit cannot be read,
-runs start as before and `problems` says so. `agent-projects watch reserve <percent>`
+`claude`, `agy`, and `codex` themselves. When a limit cannot be read, such as with a
+sign-in that has expired, runs on that agent start as before and `problems` says so. `agent-projects watch reserve <percent>`
 changes the 15, and `0` turns the rule off.
 
 Once a day each project chat can get a summary: the state of the project, the same

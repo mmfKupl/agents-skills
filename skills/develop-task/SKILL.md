@@ -772,9 +772,19 @@ Postflight Relay does, and go on without waiting.
 
 **One fix round.** Fix everything that is to be fixed as one round, by this workflow's
 usual rules: a new contract revision with a fresh preflight when a fix is more than
-mechanical, the authorized writer, validation, the Reduction Pass, postflight approval,
+mechanical, the authorized writer, validation, postflight approval,
 then commits and push by whoever owns them. When nothing is to be fixed, there is no
 fix round and no second review.
+
+Small fixes ride along at no extra gate. A small fix is a P3 finding or an item of
+`Simpler code and tests` whose fix stays inside the files the change already touches
+and changes no behavior a requirement or a test names: a rename, a removed branch,
+helper, or test that proves nothing, a merged duplicate, a clearer check. Small fixes
+need no contract revision and no preflight of their own; they go to the same writer in
+the same round, and the round's one postflight checks them with the rest. The fix round
+has no Reduction Pass: its small fixes are that reduction already. A round of small
+fixes alone counts as a round that changed no production logic for the second review
+below, but its postflight still checks that each fix keeps the behavior.
 
 **The second review.** Whether it runs depends on what the fix round changed. Of 32
 later reviews in one week, 23 found nothing worth having, yet the two worst regressions
@@ -787,8 +797,9 @@ changed.
   (`git diff <reviewed head>..HEAD`), and this task: list every caller of each function
   or check the fix round changed, and check each one. Reviews that looked at the fix
   alone missed all five defects in their reach.
-- The fix round changed only tests, documentation, comments, or wording: no second
-  review. The postflight of the fix round is its check; say so in the report.
+- The fix round changed only tests, documentation, comments, or wording, or made
+  only small fixes: no second review. The postflight of the fix round is its check;
+  say so in the report.
 - Never review a head that a review of this run already read.
 
 When the pull request changed between the reviews, such as a new one opened against

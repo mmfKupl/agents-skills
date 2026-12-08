@@ -43,8 +43,8 @@ approve it nor answer its questions.
 
 Read-only: do not edit product code, tests, configuration, tickets, or
 external systems, implement, write an implementation plan, or invoke an
-implementation workflow. Write a scope document only if asked after scoping;
-`$post-scope` posts the scope to its ticket.
+implementation workflow. The one file it writes is the scope file under
+`.agent-reports/`, as Report says; `$post-scope` posts the scope to its ticket.
 Invocation authorizes read-only delegation to `repo-practice-review`,
 `best-practice-review`, `test-review`, the `code-simplicity-review` cost check, and
 `first-read-check`. Never delegate to a writer.
@@ -164,20 +164,7 @@ tasks.
 Keep a decision ledger of confirmed, assumed, open, rejected, and later-work
 items; show it only at checkpoints or on request.
 
-## Revising an existing scope
-
-The baseline is the latest complete version of the spec, scope, or prior
-result that the user supplied, referenced, or approved, recovered exactly from
-the source or conversation history, not a summary; if none is accessible, ask
-for it before claiming an exact comparison. Focus on the changes and what they
-invalidate. Keep unchanged confirmed decisions unless a new detail contradicts
-one, changes its consequences, or makes its evidence stale.
-
-Keep a baseline-to-current change ledger of meaningful requirement and
-contract changes: Added, Changed (old and new value), Removed, ignoring
-wording, order, formatting, and section moves. An omitted baseline item is
-removed only when the user removes it or an approved decision makes it
-impossible.
+Revising an existing scope, with its baseline and change ledger, and cutting one task into delivery slices: read [`references/revision-and-slices.md`](references/revision-and-slices.md) when you revise a scope or split delivery.
 
 ## The goal before the solution
 
@@ -221,7 +208,7 @@ and a part that a sibling covers goes into Out of scope with that ticket named.
   be followed or challenged.
 
 In autopilot these checks do not run on their own: their focused questions go
-into the first batch of Answering agents, whose pool holds the same roles. A run
+into the batch of Answering agents, whose pool holds the same roles. A run
 showed that a practice check run before the batch only repeats what the pool
 then says.
 
@@ -244,20 +231,23 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
 - `--model`, `--effort`, and `--reason` go together. Without them the job takes
   the model of a `$develop-task` gate for that profile, which is stronger than
   discovery needs.
-- Name the model by its Claude ID. When a job runs on Codex, `dispatch` starts the GPT
-  peer of that model by itself.
+- Name the model by its Claude ID. When a job runs on Antigravity or Codex,
+  `dispatch` starts the peer of that model there by itself (the Model map of
+  [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)).
 - The same command starts `best-practice-review`, `test-review`, and the
   `code-simplicity-review` cost check. `first-read-check` has a model of its
   own: `--role first-read-check --profile fast`, with no `--model`.
 - A job reads only its workspace. Add `--read-dir <folder>` for every file the
   packet names that lies outside it. When the scope or a baseline is in
-  `.agent-reports/` of the repository's main folder, as The scope file says for a
+  `.agent-reports/` of the repository's main folder, as The scope file in
+  [`references/report-and-scope.md`](references/report-and-scope.md) says for a
   chat in a worktree, every job whose packet names it gets `--read-dir` with that
   folder: in one run four jobs could not read the scope without it.
 
 [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
 says how to wait for a job and read its result. With the `subagents` backend,
-start the same roles as subagents on the same models.
+start the same roles as subagents on the same models, and on Antigravity or Codex on
+their peers from that Model map at the same effort.
 
 If a required role is unavailable, stop and name it; never imitate it. A
 missing optional one does not block.
@@ -278,9 +268,10 @@ reuse/update/add, and the focused check that proves completion. A green suite
 does not cover a scenario it lacks, such as a new variant missing from the
 story matrix; extend the established feature matrix for it unasked.
 
-Require `test-review` before scope completion when changed behavior involves
+Run `test-review` once, on the draft scope, only when changed behavior involves
 permissions or billing rules, a UI flow has multiple affected supported
-variants, or coverage adequacy remains uncertain after inspection. Give it the
+variants, or coverage adequacy remains uncertain after inspection; it is not in
+the Bounded answering pool. Give it the
 intent, affected behavior, coverage, and proposed checks, and ask for
 omissions and the smallest sufficient validation, not new behavior. Reuse a
 prior test-review when behavior, variants, and evidence are unchanged; main
@@ -304,58 +295,11 @@ their order, and the smallest useful first task; keep the rest as later work. In
 task (one interview question) and repeat affected research when the boundary
 changes; in autopilot, choose it and say why.
 
-## Define delivery slices
-
-Separate user outcomes are separate tasks. Within one coherent task, define
-slices only when implementation spans separable responsibilities that must
-land in dependency order. Each states:
-
-- `Outcome`: the independently understandable result it establishes;
-- `Consumes`: exact behavior or contracts required from earlier slices;
-- `Produces`: exact behavior or contracts later slices may rely on;
-- `Depends on`: earlier slices, or `none`;
-- `Validation`: observable evidence that the slice delivered its contract.
-
-Describe contracts with exact approved names, values, formats, and
-relationships, not 2-5 minute coding steps, files, helpers, or code shape
-unless the user approved them as a real constraint. Omit slices for one small
-coherent implementation.
-
 ## Brainstorm mode
 
-### 1. Confirm understanding
+Interactive runs follow the stages 1 to 3 and the checkpoints in [`references/interactive.md`](references/interactive.md): read it when the run is interactive. Autopilot skips them and uses the rest of this section.
 
-The first response is only a short readback in the user's terms asking to
-confirm or correct it: no repository inspection, substantive question, design
-fork, or solution. Wait; a correction replaces the understanding.
-
-### 2. Classify, research, and compare
-
-Name the path and one concrete reason, then research; this is not an approval
-gate, and the user may correct it at the next checkpoint. A Spike asks one
-intent question only if necessary, returns findings and a recommendation, and
-stops unless the user turns it into a build request. For Bounded or
-Architectural work, show the comparison and wait for the user's reaction
-before the interview, without solution options.
-
-The exception is Bounded work where the repository has a clear pattern and
-general practice agrees with it: do not spend a turn on the comparison. Send one
-message with the finding in two or three sentences, including what the request
-missed, such as more affected cases; then the first interview question from the
-template; then where the problem is in the code.
-
-### 3. Interview one decision at a time
-
-Interview even when the description seems detailed: one focused question per
-message (this limits decisions, not explanation), no repeated settled facts.
-Establish every relevant high-impact decision among:
-
-- desired outcome and affected users;
-- observable behavior and important current behavior to preserve;
-- required scope, optional scope, and explicit exclusions;
-- compatibility, data, permissions, rollout, failure, and operational
-  constraints, only where the task touches them;
-- observable evidence that would prove the task complete.
+### Question template
 
 Ask only what the user can answer from the current message. Write every message
 that asks for a decision from this template, in this order, so the question is
@@ -388,12 +332,6 @@ the first thing the user reads:
 
 When several decisions are open at once, use the template once per question,
 numbered. A reply such as "all good except 2" accepts the rest.
-
-Ask another question only when its answer can change the goal, boundary,
-approach, risk, or acceptance criteria, but always at least one to confirm the
-highest-impact assumption. If an answer changes the boundary or the
-comparison's basis, redo the affected research and show the corrected
-comparison before options.
 
 ### 4. Compare approaches
 
@@ -447,42 +385,29 @@ recover them with history tools), not from summaries. The latest explicit
 correction wins. Keep exact contract decisions such as numeric limits, literal
 UI copy, filenames, permissions, error behavior, and complete field or item
 lists.
-
-For Bounded and Architectural work, then dispatch a read-only
-`code-simplicity-review` on the draft Goal, Requirements, and Validation with
-the research evidence. Ask which requirements describe a mechanism instead of
-an outcome, which have no reachable failure without them, and which add most of
-the size, each with a simpler alternative. Show the user a short minimal design
-with its rough production and test size, and put each expensive requirement to
-them as a numbered question with what dropping it would change. Never drop a
-requirement yourself. A requirement the user already decided in this
+For Architectural work, and for Bounded work only when it has more than one
+component or non-obvious requirements, run the cost check once, here, on the
+draft scope: a read-only `code-simplicity-review` on the draft Goal,
+Requirements, and Validation with the research evidence. Ask which requirements
+describe a mechanism instead of an outcome, which have no reachable failure
+without them, and which add most of the size, each with a simpler alternative.
+Show the user a short minimal design with its rough production and test size,
+and put each expensive requirement to them as a numbered question with what
+dropping it would change. In autopilot, put those tradeoffs into Needs from you
+instead of numbered questions to the user, and keep the requirement. Never drop
+a requirement yourself. A requirement the user already decided in this
 conversation is not asked again: note its cost in one line.
 
 Before approval, map every confirmed decision to a canonical section or
 Rejected (internally unless asked) and resolve contradictions. Research facts,
 risks, and rejected ideas are not requirements merely because they surfaced.
 
-- Bounded: one compact checkpoint with Goal, Requirements, Validation, and any
-  necessary Output contract or open technical direction. No second checkpoint.
-- Architectural: that checkpoint, then a technical direction checkpoint only
-  when an unresolved implementation choice or hard technical constraint could
-  materially change the result, with only the evidence it needs.
-
-Lay a checkpoint message out in this order: the open questions, each from the
-template, or one line saying that nothing is open; the scope; then the minimal
-design and its rough size in two or three lines. Nothing comes before the first
-question.
-
-Never drop an exact decision for length; an Output contract may grow to the
-detail implementation needs. A requirements change invalidates
-dependent technical decisions. After approval, re-audit decisions changed
-during it, build the canonical scope from the audited ledger, and return it as
-Report says. No handoff prompt, no implementation.
+Checkpoints, the canonical scope after approval, and what a checkpoint message holds: read [`references/interactive.md`](references/interactive.md) when the run is interactive. In autopilot the scope is built from the audited ledger and returned as Report says. No handoff prompt, no implementation.
 
 ## Autopilot mode
 
 Run every stage internally, including the viability filter, coverage plan,
-required test-review, and final synthesis audit against the original user
+test-review where Plan validation requires it, and final synthesis audit against the original user
 messages. Other agents answer the interview in the developer's place, as
 Answering agents says; re-run research when an answer changes the boundary.
 
@@ -510,9 +435,8 @@ put to the developer go to agents that did not write them.
    goes out: a choice between options, a product rule, a default, what is in or
    out of the task, who gets it, and how it reaches users, such as the base
    branch or the order of a rollout.
-2. At each point where brainstorm mode would ask, after the research and after
-   the comparison of approaches, collect the open questions into one batch.
-   Write each from the interview template, numbered, with the evidence you
+2. Collect the open questions into one batch, sent after the comparison of
+   approaches; the questions the research raised join it. Write each from the interview template, numbered, with the evidence you
    have, and mark it `technical` or `product`. A question about how to build it
    is technical; a question about what users, callers, or the team get is
    product. When a question rests on a service outside the repository, such as
@@ -523,13 +447,15 @@ put to the developer go to agents that did not write them.
    In one run four jobs answered about Cloudflare Turnstile from memory, and the
    checked facts came only later.
 3. Technical questions go to the pool, each a read-only job with the same
-   batch and packet. For Spike and Architectural work the pool is
-   `repo-practice-review`, `best-practice-review`, `code-simplicity-review`, and
-   `test-review`. For Bounded work it is `repo-practice-review` and
-   `test-review`, plus `best-practice-review` when the repository has no clear
-   pattern for the place the change touches, so that someone can judge the
-   pattern itself; a run found three of four roles answering the same Bounded
-   batch alike. Ask each to answer from its own
+   batch and packet. For Architectural work the pool is `repo-practice-review`,
+   `best-practice-review`, and `test-review`; `code-simplicity-review` is not in
+   it, because the cost check of Approve the scope reviews the same draft once.
+   For Bounded work it is `repo-practice-review`, plus `best-practice-review`
+   when the repository has no clear pattern for the place the change touches, so
+   that someone can judge the pattern itself; a run found three of four roles
+   answering the same Bounded batch alike, and `test-review` runs on the draft
+   scope when Plan validation requires it. A Spike has no pool by default: at
+   most one role whose answer can change the feasibility verdict. Ask each to answer from its own
    side, to say `no view` for a question outside it, and to name any question
    the batch misses.
 4. Product questions go to two read-only `developer-stand-in` jobs on different
@@ -542,8 +468,11 @@ put to the developer go to agents that did not write them.
    as what a datasource supports today, and ask the stand-ins to check every
    premise of a question against the code before they answer: a run's packet
    lacked them, and only one stand-in found them by itself.
-5. For Bounded and Architectural work, add a challenger to the first batch: one
-   `approach-planner` job in `Mode: fresh`, on the model of a hard decision. Its
+5. For Architectural work, and for Bounded work only when the repository has no
+   clear analog or the request prescribes a mechanism or workaround, add a
+   challenger to the batch: one `approach-planner` job in `Mode: fresh`, started
+   as the roles above with `--profile standard`, on the model of a hard
+   decision. Its
    packet holds the goal, the class of the problem, the sibling tickets, and the hard
    constraints, and neither your approach nor your questions. Ask how it would reach
    the goal. When its approach acts at another place than yours, compare the two on the
@@ -556,11 +485,12 @@ put to the developer go to agents that did not write them.
    agent said. A stand-in answer marked as one the developer must see goes
    there too, however clear it is. Nothing waits for the developer: build the
    rest of the scope on the taken answer.
-7. Redo the research a settled answer changes, and ask its new questions the
-   same way. A question the agents name as missed goes into the next batch, to the
-   agents it belongs to and not to those who raised it: a technical one to the pool, a
-   product one to the stand-ins, with the first batch's settled answers in the packet as
-   facts. In one run the agents of one kind raised two questions for the other kind,
+7. Redo the research a settled answer changes. Only when an answer changes the
+   boundary or the requirements, send at most one follow-up batch, and only to
+   the agents a missed or changed question belongs to, not to those who raised
+   it: a technical one to the pool, a product one to the stand-ins, with the
+   settled answers in the packet as facts. Any other missed question is settled
+   by step 6. In one run the agents of one kind raised two questions for the other kind,
    about the branch an anonymous visitor gets and the values of `user.role` for one,
    and the other kind never saw them.
 
@@ -586,126 +516,7 @@ How the brainstorm ran lists the answering jobs with model and effort.
 
 ## Report
 
-The answer that returns the result, in both modes, has two parts: the report in
-the chat, and the scope in a file. The result is the approved scope, the
-autopilot result, or the Spike findings. The report is where the developer
-understands the task: they read it between other tasks and rarely open the
-file. So the report explains, as Explaining says, and the file holds the lists:
-the requirements, the validation, and the full technical approach.
-
-**The scope file.** Write the canonical scope, and before it the revision
-summary when a baseline exists, to
-`.agent-reports/<date>-<ticket or two-word name>-scope.md` in the chat's working
-directory, with the file tool. Each section of the scope is a heading there.
-Add `.agent-reports/` to `.git/info/exclude` when it is not there, so that the
-file is never committed.
-
-When the working directory is a worktree of the chat's own, which is any
-path under `.claude/worktrees/`, write the file to `.agent-reports/` of the
-repository's main folder instead, and link that path. This skill changes no
-file of the repository, so such a worktree is removed when the chat ends, and the
-scope would go with it. The main folder is the parent of what
-`git rev-parse --path-format=absolute --git-common-dir` prints, and the
-`info/exclude` to add the line to is in that git directory. Write one file, not
-a copy in each place.
-
-Under `$project-scope`, also keep the file in the
-project's folder as that skill says for the files of a report. Where the scope
-is saved to the ticket or to the repository as well, the same text goes there:
-the file is a copy for reading, not a second source. A Spike with no scope has
-no file.
-
-**The report in the chat.** Write it from this template, which follows the
-report of `$review-task`. Keep every heading and field in this order, in English
-as written, whatever language the text is in, and write `none` where a section
-has nothing. A field marked `only when` is left out when it does not apply.
-Before you send it, run the First-read check below.
-
-```markdown
-### What the task is
-<how it works today, on one example with real values, and what a user, an operator, or a caller will get after the task>
-
-### Why it is needed
-<what is wrong today, on the same example: who is harmed or blocked, and how it happens, step by step; then who ran into it or asked>
-
-### How it will work
-<the path in order, on the same example: what starts it, what happens at each step, and where the result ends up. For each new thing the task adds: who makes it and when, where it is kept, and who reads it and how. Then what happens to the data and the installs that exist today>
-
-**Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off, what the research found that changes the plan; or none>
-
-### Verdict
-<ready to develop | ready after your answers | not worth doing | cannot tell>: <the reason in one or two sentences, the rough size in production and test lines, and whether the developer approved the scope or it is the agent's conclusion>
-
-### Needs from you
-<nothing, or each decision as a numbered question written from the interview template (Question, I suggest, Example, Why, Otherwise). Every assumption that is the developer's to decide is a question here, not a line in the file only>
-
-### What has to be done
-1. **<a change, in plain words>.** <what this part of the system does today, when the developer may not know it; then what it will do; then the place in the code>
-2. <the next change, the same way>
-
-- **Migration:** <which one and why, or none and why not>
-- **Configuration:** <only when a setting, an environment variable, or a feature flag is added or changed: its name, its default, and what it does when unset>
-- **Contracts:** <only when something changes for other code or clients: what, and how old callers keep working>
-- **Rollout:** <only when the order of steps or the way back matters: the steps, and what going back does>
-
-### Why this way
-- **The problem behind it:** <the cause this task is one case of, where else it shows, and the sibling tickets with what each covers; or that it stands alone>
-- **Not <another way, in plain words>.** <what it would be, in one sentence; then what goes wrong with it, as a concrete case>
-
-**Does not solve:** <what stays as it is after the task, and what can break during or after the rollout, each as a concrete case; or none>
-
-### Checked and not checked
-- **Checked:** <what the plan and the questions rest on: what was read or run, in two or three lines>
-- **Not checked:** <what, why, and what would check it; or none>
-
-### Details
-- **Scope:** <a link to the scope file, then one line: how many requirements and validation scenarios it has, the delivery slices if any, and what is out of scope; for a revision, what changed from the previous version in one or two lines>
-- **How the brainstorm ran:** <the model and effort of this chat, as its runtime names them, then the agents used with model and effort>
-
-### Suggestions
-<as the Suggestions section says, or none>
-```
-
-Rules for it:
-
-- The first three sections are what the developer reads to understand the task.
-  Write them for someone who knows the product but has not seen this code and
-  does not remember the ticket. They take as many lines as the explanation
-  needs.
-- Every section speaks about the same task in the same words and on the same
-  example: a thing named in What the task is keeps that name in How it will
-  work, in the questions, and in the scope file.
-- How it will work is the mechanism, not the work list. A developer who reads
-  only it can retell how the feature behaves after the task: what makes each
-  new thing, where it lives, and how it is read back.
-- What has to be done is the scope's Technical approach, said simply. Each
-  change says what its part does today before what changes in it, so that no
-  line rests on a name alone. Name at most the three or four places in the code
-  that matter; the rest stays in the file.
-- Why this way names the other ways a developer would ask about: the one the
-  ticket or the developer suggested when the plan departs from it, the simplest
-  obvious way, and the way a neighboring feature does it. Start each with
-  "Not", so that nobody reads a way that was dropped as the plan. Leave out a
-  way nobody would think of. Never write that there is one approach without naming
-  what was dropped and why; when nothing was, name the existing analog the plan
-  repeats.
-- Put no requirement list and no validation list into the chat. They are in the
-  file. A requirement appears in the chat only inside a question about it.
-- A finding of the research goes where it is used: into How it will work when
-  it shapes the mechanism, into Not obvious when it would surprise, into Why
-  this way when it rules out another way, into a question when the developer
-  must decide. A finding that is used nowhere stays out.
-- Checked and not checked names what the plan and the questions rest on, not
-  every file that was read.
-- A question in Needs from you follows the interview rules too, also in
-  autopilot, where nobody has seen the research: before asking about a
-  mechanism, a term, or a part of the code, say in plain words what it is and
-  how it works today, and show the Example with real values. A question such
-  as "keep the vector check?" or "which key to pass?" with no word on what the
-  vector or the key is was asked again by the developer three times out of
-  four.
-- A checkpoint during the interview is not this report: it keeps its own
-  layout.
+The answer that returns the result, in both modes, is the report in the chat plus the scope in a file under `.agent-reports/`. Read [`references/report-and-scope.md`](references/report-and-scope.md) once, before drafting the report: it holds where the scope file goes, the report template and its rules, and the canonical scope format. Run the First-read check below before sending the report.
 
 ## First-read check
 
@@ -751,81 +562,3 @@ says: what this run showed could be better in this skill, the repository's instr
 or its checks, or `none`. It is the last section of the report and never part of the
 scope: keep it out of a checkpoint, the scope file, and a ticket. Under embedded discovery the outer
 workflow writes it.
-
-## Revision summary
-
-Show `Changes from previous version` from the audited change ledger, not a
-prose diff: meaningful Added, Changed (`old -> new`), and Removed items with
-exact names, values, limits, and contract details, omitting empty categories,
-or say nothing material changed. The scope stays authoritative; the summary
-holds no requirement missing from it.
-
-## Canonical scope
-
-The canonical scope is an implementation task specification, not a research
-record. Always include Goal, Requirements, and Validation; add the others only
-when their condition applies:
-
-```text
-Goal:
-Requirements:
-Validation:
-Technical approach:
-Output contract:            [only for a substantial exact artifact or contract]
-Implementation constraints: [only for approved constraints that prevent a wrong implementation]
-Delivery slices:            [only for one coherent task with separable dependent responsibilities]
-Out of scope:               [only for explicit or credible boundary ambiguities]
-Later work:                 [only for explicitly deferred work]
-Open questions:             [only when unresolved]
-Assumptions:                [only in autopilot or when a decision could not be obtained]
-```
-
-A requirement states an observable outcome, not a mechanism. How data is
-matched, stored, locked, cached, batched, or kept consistent is a requirement
-only when the user chose it, and then it goes in Implementation constraints.
-Every requirement names the reachable scenario that would break without it.
-Protection against a hypothetical race, an optimization, and a fix for an
-existing bug next to the task go in Later work or a separate ticket unless the
-user explicitly asks for them now.
-
-- Goal: one outcome sentence with no mechanism in it, as The goal before the
-  solution says.
-- Requirements: user-visible behavior, permissions, compatibility rules,
-  boundaries, and other accepted behavior.
-- Validation: the agreed exact scenarios and artifacts, required test levels,
-  permission matrices, and edge cases, not "add tests"; include stories or
-  fixtures for a new supported variant, but no coverage table or
-  justification of excluded test levels.
-- Technical approach: how the task will be built, at the level of the system's
-  parts, not of files. It is the plan `develop-task` starts from: there a fresh plan
-  from the requirements and a check of this one against the code are compared with
-  it, and an important difference goes to the developer before any code. Unlike
-  Implementation constraints it binds nothing by itself. Always these five points,
-  each `none` with the reason when nothing changes:
-  - **Parts that change**: the backend, a service, the frontend, a build, a job, a
-    library, each with what changes in it in one line; and a part a reader would
-    expect to change but that does not;
-  - **Data and migrations**: whether the schema or stored data changes; when it does,
-    which migration, schema or data, why it is needed, whether it can be undone, and
-    how long it runs on a large table; when it does not, why not;
-  - **Configuration**: new or changed settings, environment variables, and feature
-    flags, with the default and what it does when unset;
-  - **Contracts**: what changes in an API, an event, a stored format, or a type that
-    other code or clients use, and how old callers keep working;
-  - **Rollout**: the order of deploys and steps, what works while old and new
-    versions run together, and how to roll back.
-
-  At most the three or four places in the code that matter, as in What has to be
-  done. Not a file list and not code.
-- Implementation constraints: only approved technical rules whose omission
-  could cause a materially wrong solution. An owner, file, class, helper, or
-  test location only when the user required it or it is part of the approved
-  boundary.
-- Out of scope: only explicit user decisions or credible ambiguities raised
-  during the brainstorm.
-
-Leave out repository evidence, practice commentary, rejected approaches,
-generic risks, and untouched files or subsystems, apart from what Technical
-approach says. State each decision once, in
-the most specific section, apart from assumptions. The scope must be
-reviewable without the discovery conversation.

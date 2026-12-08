@@ -1,0 +1,43 @@
+# Revising a scope and delivery slices
+
+Read when revising an existing scope, or when splitting one task into delivery slices.
+
+## Revising an existing scope
+
+The baseline is the latest complete version of the spec, scope, or prior
+result that the user supplied, referenced, or approved, recovered exactly from
+the source or conversation history, not a summary; if none is accessible, ask
+for it before claiming an exact comparison. Focus on the changes and what they
+invalidate. Keep unchanged confirmed decisions unless a new detail contradicts
+one, changes its consequences, or makes its evidence stale.
+
+Keep a baseline-to-current change ledger of meaningful requirement and
+contract changes: Added, Changed (old and new value), Removed, ignoring
+wording, order, formatting, and section moves. An omitted baseline item is
+removed only when the user removes it or an approved decision makes it
+impossible.
+
+## Define delivery slices
+
+Separate user outcomes are separate tasks. Within one coherent task, define
+slices only when implementation spans separable responsibilities that must
+land in dependency order. Each states:
+
+- `Outcome`: the independently understandable result it establishes;
+- `Consumes`: exact behavior or contracts required from earlier slices;
+- `Produces`: exact behavior or contracts later slices may rely on;
+- `Depends on`: earlier slices, or `none`;
+- `Validation`: observable evidence that the slice delivered its contract.
+
+Describe contracts with exact approved names, values, formats, and
+relationships, not 2-5 minute coding steps, files, helpers, or code shape
+unless the user approved them as a real constraint. Omit slices for one small
+coherent implementation.
+
+## Revision summary
+
+Show `Changes from previous version` from the audited change ledger, not a
+prose diff: meaningful Added, Changed (`old -> new`), and Removed items with
+exact names, values, limits, and contract details, omitting empty categories,
+or say nothing material changed. The scope stays authoritative; the summary
+holds no requirement missing from it.

@@ -237,6 +237,12 @@ agent-projects stand take bakery workbench back datasource \
   then `agent-projects stand drop bakery` and `agent-projects stand take workbench` for
   the builder. The databases and the other services keep running between the parts, and
   adding a service to a running stand needs room for that service only.
+- `automation` goes in a stand only when the check itself runs an automation, a
+  workflow, or a server action. It takes more memory than `bakery` and `workbench`
+  together, and with it the stand takes nearly all of the machine's 16 GB, so no other
+  stand runs next to it. Never add it "to be safe" or because an earlier run had it.
+  When a check needs it, start `automation back datasource` with only what that check
+  opens in the browser, and say in the report why it was needed.
 - Name the fewest services the check needs: `back datasource` for an API check,
   `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need

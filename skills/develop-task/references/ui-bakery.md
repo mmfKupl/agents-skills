@@ -325,8 +325,12 @@ agent-projects stand take bakery workbench back datasource \
   `bakery-dev-docker.sh exec bash -lc 'cd front && npm ci'` first: without it a review's first `npm run uibakery-docs:check` failed
   with `tsx: not found`. Off the stand, on the VM's host, the system `node`
   (`/usr/bin/node`, v24.14) is older than the Angular CLI accepts: put
-  `~/.local/node-v24.22.1-linux-x64/bin` first in `PATH` for `ng test` and Karma. An e2e spec that checks the browser console needs `chat` as well: the
-  app calls it, and its errors fail the spec.
+  `~/.local/node-v24.22.1-linux-x64/bin` first in `PATH` for `ng test` and Karma. Include `chat`
+  in `stand take` for any `vibe` / Custom App e2e spec (`workspacePage.createVibeProject()`,
+  `createVibeProjectWithPlanning()`, and `createVibeModule()` await `/message` from the `chat`
+  service during project creation, even when the test itself is about server actions, auth, or
+  runtime) as well as any e2e spec that checks the browser console (the app calls `chat`, and
+  its errors fail the spec).
 - Specs that need `[Sample] Postgres`, such as the smart-table ones, do not run on a
   local stand: `chat` and UI Bakery Database share one Postgres there, and after the
   migrations of `chat` the sample datasource is not created. Run them in CI or on the

@@ -61,7 +61,7 @@ idle() {
   out=$($projects watch list 2>/dev/null) || return 1
   [ "$(echo "$out" | awk '/^  running:/{print $2}')" = "0" ] &&
     [ "$(echo "$out" | awk '/^  waiting:/{print $2}')" = "0" ] &&
-    ! pgrep -f run_manifest >/dev/null
+    ! pgrep -f '/agent-run-manifest([[:space:]]|$)' >/dev/null
 }
 
 report() {

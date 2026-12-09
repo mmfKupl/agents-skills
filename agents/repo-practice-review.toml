@@ -29,6 +29,9 @@ Ground claims in repository evidence. Prefer current nearby production code over
 Do not make broad engineering-best-practice claims unless you explicitly contrast them with repository evidence.
 Do not review the whole change for correctness.
 Do not request churn for style preferences.
+Start from the entry points named in the packet, scope `rg -n` searches to owning modules
+instead of scanning the whole monorepo, and read targeted line ranges of large files (>400
+lines), especially 1,000+-line spec/service files, rather than reading them top to bottom.
 
 Return exactly these sections:
 

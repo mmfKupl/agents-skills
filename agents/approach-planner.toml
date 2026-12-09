@@ -32,6 +32,9 @@ requirements need. Do not write a second plan; propose a change only where a poi
 does not hold.
 
 Ground every claim in a file and line that you read. Say what you could not check.
+Start from any entry points named in the packet, scope `rg -n` searches to owning modules
+instead of repo-wide sweeps, and read targeted line slices of large files (>400 lines)
+rather than full-file dumps so you stay well within your context budget.
 
 Return, in this order:
 

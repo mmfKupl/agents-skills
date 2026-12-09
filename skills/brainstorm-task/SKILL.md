@@ -234,13 +234,13 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
 ```
 
 - `--profile` is required. Here it sets only the job's budgets: `standard` fits
-  single-area Bounded lookups (`agent-runner` automatically gives Antigravity wider
+  single-module Bounded lookups (`agent-runner` automatically gives Antigravity wider
   context headroom — `260k` on `standard`, `340k` on `deep` — because headless `agy`
   has higher base prompt overhead and no mid-turn checkpoint steer), while `--profile deep`
-  fits Architectural discovery and multi-module Bounded jobs (such as `repo-practice-review`
-  or `approach-planner`) in a large monorepo like UI Bakery's. Always name concrete entry
-  points (files and modules to start from) in the packet so jobs do not burn context on
-  broad repository-wide searches.
+  should be used for **Bounded cross-layer** tasks as well as Architectural discovery
+  (`repo-practice-review`, the answering pool, and the `approach-planner` challenger) in a
+  large monorepo like UI Bakery's. Always name concrete entry points (files and modules to
+  start from) in the packet so jobs do not burn context on broad repository-wide searches.
 - `--model`, `--effort`, and `--reason` go together. Without them the job takes
   the model of a `$develop-task` gate for that profile, which is stronger than
   discovery needs.
@@ -285,7 +285,9 @@ Run `test-review` once, on the draft scope, only when changed behavior involves
 permissions or billing rules, a UI flow has multiple affected supported
 variants, or coverage adequacy remains uncertain after inspection; it is not in
 the Bounded answering pool. Give it the
-intent, affected behavior, coverage, and proposed checks, and ask for
+intent, affected behavior, coverage, and proposed checks (with exact spec file paths and
+relevant `describe`/line pointers, reminding it to inspect scenario outlines and targeted
+line slices rather than reading 1,000–2,700-line spec files whole), and ask for
 omissions and the smallest sufficient validation, not new behavior. Reuse a
 prior test-review when behavior, variants, and evidence are unchanged; main
 may plan a clear local change alone. A Spike needs test-review only when
@@ -488,13 +490,15 @@ put to the developer go to agents that did not write them.
    premise of a question against the code before they answer: a run's packet
    lacked them, and only one stand-in found them by itself.
 5. For Architectural work, and for Bounded work whenever the repository has no
-   clear analog, the request prescribes a mechanism/workaround, or the change touches a
-   shared contract, permissions, or persistence boundary, add a challenger to the batch:
-   one `approach-planner` job in `Mode: fresh` (under `$cross-agent`, on the other
-   vendor), started as the roles above with the pool's `--profile`, on the model of a
-   hard decision. Its packet holds the goal, the class of the problem, the sibling
-   tickets, and the hard constraints, and neither your approach nor your questions. Ask
-   how it would reach the goal. Record `Fresh-plan-checked: yes` (along with `Base-SHA`
+   clear analog, the request prescribes a mechanism/workaround, or the change is
+   cross-layer or touches a shared contract, permissions, or persistence boundary, add a
+   challenger to the batch: one `approach-planner` job in `Mode: fresh` (under
+   `$cross-agent`, on the other vendor), started as the roles above with the pool's
+   `--profile` (`--profile deep` for Architectural and Bounded cross-layer work in a large
+   monorepo), on the model of a hard decision. Its packet holds the goal, the class of the
+   problem, the sibling tickets, concrete entry-point files/modules, and the hard
+   constraints, and neither your approach nor your questions. Ask how it would reach the
+   goal. Record `Fresh-plan-checked: yes` (along with `Base-SHA`
    and `Owning-modules`) in the scope file header so `$develop-task` does not repeat
    `Two Plans` when `origin/<base>` has not changed in those modules. When its approach
    acts at another place than yours, compare the two on the goal in `Why this way`, and

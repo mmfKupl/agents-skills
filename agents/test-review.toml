@@ -41,6 +41,10 @@ Check:
 
 Do not run expensive tests unless explicitly asked. You may inspect files and identify commands.
 Do not review the whole implementation for architecture or style.
+Never read a large test or spec file (>300 lines, often 1,000-2,700 lines in monorepos)
+from top to bottom: first inspect its scenario outline (`rg -n "describe\\(|it\\(|test\\(|@Test" <file>`)
+and top setup/imports (lines 1-80), then read only the targeted 50-120-line slices around
+the affected behaviors.
 
 Return exactly these sections:
 

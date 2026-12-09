@@ -15,14 +15,12 @@ READ_ONLY_TOOLS = "Read, Grep, Glob, Bash, WebFetch, WebSearch"
 
 CLAUDE_RUNTIME_NOTE = """## Claude Code runtime
 
-These instructions were written for Codex. In Claude Code:
+These instructions apply across Codex, Claude Code, and Antigravity. In Claude Code:
 - read `CLAUDE.md` files as well as `AGENTS.md` files;
-- GPT model names map to Claude models: Luna / `gpt-6-luna` -> `haiku`,
-  Terra / `gpt-6.1-terra` -> `sonnet`, Sol / `gpt-6.2-sol` / `gpt-6.1-sol` / `gpt-6-sol` -> `opus`,
-  Astra / `gpt-6.2-astra` / `gpt-6-astra` -> `fable`; effort levels are unchanged. Name Claude
-  models for Claude jobs and GPT models for postflight and diagnosis, which run
-  on GPT through the runner under cross-vendor review;
-- there is no runner backend: you were started as a Claude Code subagent;
+- model tiers map across vendors at the same effort: `T1` (`haiku` / `gemini-4-hydrogen` / `gpt-6-luna`),
+  `T2` (`sonnet` / `gemini-4-hydrogen` / `gpt-6.1-terra`), `T3` (`opus` / `gemini-4-neon` / `gpt-6.2-sol`),
+  `T4` (`fable` / `gemini-4-neon` `xhigh` / `gpt-6.2-astra`);
+- there is no runner backend inside this subagent turn: you were started as a Claude Code subagent;
 - do not start further subagents."""
 
 

@@ -36,10 +36,10 @@ later `sed` or `cat` on the empty path waits on stdin forever. On success it pri
 absolute `run.yaml` path in a new private temporary directory; keep it for every later
 call.
 
-In Antigravity there is no log to read, so main writes the user's `$develop-task` message
-verbatim to a file and runs `agent-run-manifest init --workspace <path> --invocation-file
-<file> --main-model <its own model id>`; both flags are required there, the runner takes
-them on trust, and it refuses them in Claude and Codex.
+In Antigravity, `init --workspace <path>` reads the Antigravity session transcript
+automatically when `ANTIGRAVITY_CONVERSATION_ID` is set and the transcript is on disk;
+if no transcript is available, write the user's `$develop-task` message verbatim to a
+file and pass `--invocation-file <file> --main-model <its own model id>`.
 
 `init` reads the latest unquoted develop-task invocation from real user messages, in
 the rollouts for `CODEX_THREAD_ID` or the Claude transcript for
@@ -87,11 +87,21 @@ flags (and `--ceiling`) and prints the route without running anything.
   `review-task`). Composed discovery uses these
   roles too, with no approving preflight.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
-  and probes to check a review finding. It therefore runs only with `--no-manifest` and a
-  `--workspace` that is a disposable copy of the change, never a run's worktree or the
-  checkout you are in; the helper refuses both. It has no network. Two writing jobs cannot
-  share one copy: the second fails with `worktree_locked`, so give each verifier that
-  runs at the same time its own copy. It takes the postflight route of the profile.
+  and probes to check a review finding. Pass `--no-manifest --workspace /absolute/repo
+  --ephemeral-copy` so `dispatch` creates an isolated detached git worktree copy (with
+  uncommitted edits overlaid and `node_modules` linked), preserves any `probes/` scripts
+  under `probes_dir`, and removes the copy automatically on exit (or pass a separate
+  manual disposable copy as `--workspace`). It has no network and takes the postflight
+  route of the profile.
+- `--include-diff <base | base..head>`: attaches `git diff --stat` and the filtered patch
+  (working tree + untracked new files against `<base>`, or committed `<base>..<head>`,
+  excluding lockfiles/snapshots and spilling patches `> 60 KB` to an attached `--read-dir`
+  file) directly in Python so main never copies diffs through `Write`.
+- `--requirements-file <path>` and `--attach-report <job_id_or_path>` (repeatable): attach
+  source requirements and prior gate/worker reports directly in Python without reading or
+  rewriting 20–40 KB reports through main's context. Note that `dispatch` saves each full
+  report to `report_path` (`.report.md`), extracts gate decision fields under `decisions`,
+  and truncates stdout `report` past 1,200 chars unless `--print-report` is passed.
 - `--read-dir <directory>`: a directory outside the worktree the job may read, repeatable.
   A job reads only its worktree, so pass the folder of every file that the packet names
   and that lies outside it: a saved diff, a log, a report, a file in the chat's
@@ -198,39 +208,24 @@ command:
 
 ```bash
 agent-run-manifest chat --workspace /absolute/repository --model <postflight model> \
-  --effort <postflight effort> --prompt-file /absolute/review-prompt.md \
-  --run-dir /absolute/final-review-<n> \
-  --worktree <ticket>-final-review-<n> --name "<ticket> final review <n>" --timeout-minutes 90
+  --effort <postflight effort> --vendor <auto|cross> --access no_writes \
+  --prompt-file /absolute/review-prompt.md --run-dir /absolute/final-review-<n> \
+  --worktree <ticket>-final-review-<n> --ephemeral-worktree \
+  --name "<ticket> final review <n>" --timeout-minutes 90
 ```
 
-- The prompt is the review command and its target alone: `/review-task <PR or branch>`
-  for Claude Code, `$review-task <PR or branch>` for Codex, then the ticket. The second
-  review adds the path of the first report.
-- `--workspace` is the repository's main folder, so that `--worktree` makes a fresh
-  worktree beside it at the review's head; `<n>` is 1 or 2. Under `cross-agent`
-  start two such commands in parallel, one per vendor, as Final Review says: the names
-  end in `-claude` and `-codex`, and `--model` is the postflight model for one and its
-  peer for the other.
-- `--run-dir` is a folder outside the worktree where the chat keeps its record, one
-  folder per review; the command makes it. The review report is the file `result-1.md`
-  in it. Without `--run-dir` the record goes to a temporary folder.
-- The answer prints the chat's folder as `chat`, its status, the report's file as
-  `result`, and the report itself as `report`. Read the report from the file: a command
-  that ran in the background, or whose output was cut, shows only part of it.
-  `status: failed` or `timed_out` means no report: see Final Review for what follows.
-  A review that Fable's usage limit stopped has already run again on Opus by itself, and
-  its answer names the stopped turn under `fable_limit`; say so in the report.
-- Clean up after each review: it commits nothing, so remove its worktree and its
-  branch. For Claude Code they are `.claude/worktrees/<name>` and `worktree-<name>`;
-  for Codex, the worktree the answer's chat record names under `cwd`. Claude Code leaves
-  its worktree locked, and git removes a locked one only with `--force` twice:
-
-  ```bash
-  git -C /absolute/repository worktree remove --force --force .claude/worktrees/<name>
-  git -C /absolute/repository branch -D worktree-<name>
-  ```
-
-  Remove the branch only when `git log <base>..worktree-<name>` is empty.
+- The prompt is the review command and its target alone (`/review-task <PR or branch>`
+  for Claude Code and Antigravity, `$review-task <PR or branch>` for Codex), then
+  `For: develop-task`, `Paired review: primary` (or `secondary`), and any settled
+  `Decisions`.
+- `--ephemeral-worktree` creates the worktree in Python (so Claude runs in `cwd` without
+  the `--worktree` Bash git-substring guard) and removes the worktree and branch
+  automatically on exit.
+- `--vendor cross` automatically checks the machine's usage reserve (`15%` by default):
+  if the other vendor has less than the reserve left, `chat` returns exit `0` with
+  `status: skipped_reserve` and starts nothing there. Read the full report of completed
+  reviews from `result` (`result-1.md`), since stdout `report` is truncated past 2,000
+  chars.
 
 ## Record Approved Requirement Changes
 

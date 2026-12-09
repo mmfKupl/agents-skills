@@ -8,6 +8,7 @@ import base64
 import contextlib
 import fcntl
 import io
+import json
 import os
 import re
 import shutil
@@ -25,6 +26,9 @@ import yaml
 HOME_VARIABLE = "AGENT_PROJECTS_HOME"
 # The event whose run a chat is: the watching script sets it, and a report filed there names it.
 EVENT_VARIABLE = "AGENT_PROJECTS_EVENT"
+# The pair id shared by two parallel reviews of one ticket, so neither mistakes the other
+# for an unintended duplicate or peeks at its partner's filed report.
+PAIR_VARIABLE = "AGENT_PROJECTS_PAIR"
 WORKFLOWS = ("review", "brainstorm", "develop", "draft", "other")
 TRACKERS = ("linear", "files")
 SKIPPED = "skipped: the agent-projects folder does not exist"
@@ -307,6 +311,20 @@ def project_chat(name: str, title: str | None, chat_id: str | None) -> dict[str,
     return {"project": name, "chat": document["chat"]}
 
 
+def _prune_removed_worktrees(meta: dict[str, Any], body: str) -> str:
+    """Release stale ticket holders whose `.claude/worktrees/` folder existed at take time
+    and has since been deleted from disk."""
+    kept: list[dict[str, Any]] = []
+    for entry in meta.get("taken") or []:
+        cwd = str(entry.get("cwd") or "")
+        if entry.get("cwd_existed") and cwd and "/.claude/worktrees/" in f"{cwd}/" and not Path(cwd).is_dir():
+            body = _event(body, f"released by {_who(entry)}: worktree removed")
+            continue
+        kept.append(entry)
+    meta["taken"] = kept
+    return body
+
+
 def ticket_take(
     ticket: str, workflow: str, project: str | None, title: str | None, cwd: str | None, chat_id: str | None,
 ) -> dict[str, Any] | str:
@@ -319,14 +337,24 @@ def ticket_take(
     path = _ticket_path(root, ticket)
     path.parent.mkdir(parents=True, exist_ok=True)
     chat = _chat(chat_id)
+    pair_raw = os.environ.get(PAIR_VARIABLE, "")
+    my_pair = int(pair_raw) if pair_raw.isdigit() else None
+    actual_cwd = cwd or os.getcwd()
     with _locked(path):
         meta, body = _load_ticket(path, ticket)
+        body = _prune_removed_worktrees(meta, body)
         mine = next((entry for entry in meta["taken"] if entry.get("id") == chat["id"]), None)
         if mine is None:
             mine = {**chat, "since": _now()}
             meta["taken"].append(mine)
         changed = mine.get("workflow") != workflow
-        mine.update({"workflow": workflow, "cwd": cwd or os.getcwd(), **({"title": title} if title else {})})
+        mine.update({
+            "workflow": workflow,
+            "cwd": actual_cwd,
+            **({"cwd_existed": True} if Path(actual_cwd).is_dir() else {}),
+            **({"title": title} if title else {}),
+            **({"pair": my_pair} if my_pair is not None else {}),
+        })
         # A worktree that Claude Code made for the chat is remembered after the
         # release too, so that it can be removed once the ticket is closed.
         copies = meta.setdefault("copies", [])
@@ -337,11 +365,23 @@ def ticket_take(
         if changed:
             body = _event(body, f"taken for {workflow} by {_who(mine)}")
         _save_ticket(path, meta, body)
-    others = [
-        {key: entry.get(key) for key in ("title", "host", "workflow", "since", "id")}
-        for entry in meta["taken"] if entry.get("id") != chat["id"]
-    ]
-    return {"ticket": ticket, "file": str(path), "taken_by_this_chat": True, "also_taken_by": others}
+    others = []
+    paired_with = []
+    for entry in meta["taken"]:
+        if entry.get("id") == chat["id"]:
+            continue
+        public = {key: entry.get(key) for key in ("title", "host", "workflow", "since", "id")}
+        if my_pair is not None and entry.get("pair") == my_pair:
+            paired_with.append(public)
+        else:
+            others.append(public)
+    return {
+        "ticket": ticket,
+        "file": str(path),
+        "taken_by_this_chat": True,
+        "also_taken_by": others,
+        **({"paired_with": paired_with} if paired_with else {}),
+    }
 
 
 def ticket_release(ticket: str, result: str | None, pull_request: str | None, chat_id: str | None) -> dict[str, Any] | str:
@@ -386,7 +426,27 @@ def ticket_show(ticket: str) -> str:
     path = _ticket_path(_require_home(), ticket)
     if not path.is_file():
         return _dump({"ticket": ticket, "file": None, "history": "none"})
-    return f"file: {path}\n{path.read_text(encoding='utf-8')}"
+    pair_raw = os.environ.get(PAIR_VARIABLE, "")
+    if not pair_raw.isdigit():
+        return f"file: {path}\n{path.read_text(encoding='utf-8')}"
+    # Hide the partner's report of the same active pair so a slower blind reviewer cannot read it.
+    my_pair = int(pair_raw)
+    event_raw = os.environ.get(EVENT_VARIABLE, "")
+    my_event = int(event_raw) if event_raw.isdigit() else None
+    meta, body = _load_ticket(path, ticket)
+    hidden_paths = {
+        str(item.get("path"))
+        for item in meta.get("reports") or []
+        if item.get("pair") == my_pair and item.get("event") != my_event
+    }
+    if not hidden_paths:
+        return f"file: {path}\n{path.read_text(encoding='utf-8')}"
+    filtered_meta = {
+        **meta,
+        "reports": [item for item in meta.get("reports") or [] if str(item.get("path")) not in hidden_paths],
+    }
+    filtered_lines = [line for line in body.splitlines() if not any(hp in line for hp in hidden_paths)]
+    return f"file: {path}\n---\n{_dump(filtered_meta)}---\n\n" + "\n".join(filtered_lines) + "\n"
 
 
 def ticket_wait(ticket: str) -> str:
@@ -436,8 +496,12 @@ def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict
         _atomic_write(target, text if text.endswith("\n") else f"{text}\n")
         meta, body = _load_ticket(path, ticket)
         event = os.environ.get(EVENT_VARIABLE, "")
+        pair_env = os.environ.get(PAIR_VARIABLE, "")
         # Two runs on one ticket at once, such as the two reviews of a pair, each find their own.
-        mine = {"event": int(event)} if event.isdigit() else {}
+        mine = {
+            **({"event": int(event)} if event.isdigit() else {}),
+            **({"pair": int(pair_env)} if pair_env.isdigit() else {}),
+        }
         meta["reports"].append({"path": str(target), "kind": kind, "project": project, "at": _now(), **mine})
         if project not in meta["projects"]:
             meta["projects"].append(project)
@@ -598,6 +662,8 @@ def status(project: str | None) -> dict[str, Any]:
             continue
         taken = []
         for entry in meta["taken"]:
+            if entry.get("cwd_existed") and "/.claude/worktrees/" in f"{entry.get('cwd', '')}/" and not Path(str(entry["cwd"])).is_dir():
+                continue
             # A chat that died never releases its record, so the age tells a stale one apart.
             try:
                 since = datetime.strptime(entry["since"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -694,12 +760,219 @@ def _argument_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("status", help="print every ticket with who holds it and its last event").add_argument(
         "--project")
+
+    gh_read = commands.add_parser(
+        "gh-read", help="strictly read-only GitHub PR comments, review threads, and check runs (safe in no_writes)"
+    ).add_subparsers(dest="action", required=True)
+    for sub_name, sub_help in (
+        ("pr-comments", "read inline review comments, reviews, and issue comments of a PR"),
+        ("review-threads", "read GraphQL reviewThreads with isResolved status for a PR"),
+        ("check-runs", "read commit check-runs and failure annotations for a PR or commit SHA"),
+    ):
+        sub = gh_read.add_parser(sub_name, help=sub_help)
+        sub.add_argument("target", help="PR number (or commit SHA for check-runs)")
+        sub.add_argument("--repo", help="owner/repo; inferred from git origin in --cwd when omitted")
+        sub.add_argument("--cwd", help="git worktree to infer owner/repo from")
+
+    validation = commands.add_parser(
+        "validation", help="record or inspect deterministic clean-HEAD test validation receipts"
+    ).add_subparsers(dest="action", required=True)
+    val_record = validation.add_parser("record", help="record a passed test command on a clean HEAD commit")
+    val_record.add_argument("--command", dest="check_command", required=True, help="exact command that passed")
+    val_record.add_argument("--summary", default="passed", help="short result summary")
+    val_record.add_argument("--cwd", help="worktree where the check passed on a clean git tree")
+    val_record.add_argument("--ticket", help="optional ticket id")
+    val_check = validation.add_parser("show", help="show recorded clean-HEAD validations for a commit SHA or HEAD")
+    val_check.add_argument("--sha", help="commit SHA; defaults to HEAD in --cwd")
+    val_check.add_argument("--cwd", help="worktree to resolve HEAD and git common dir")
+
     import project_stands
     import project_watch
 
     project_watch.add_commands(commands, project)
     project_stands.add_commands(commands)
     return parser
+
+
+REPO_SLUG = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?$")
+REVIEW_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number
+      headRefOid
+      reviewDecision
+      reviewThreads(first: 100) {
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          comments(first: 20) {
+            nodes { author { login } body createdAt url }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _infer_github_repo(repo: str | None, cwd: str | None) -> tuple[str, str]:
+    if repo:
+        owner, sep, name = repo.strip().partition("/")
+        if sep and re.fullmatch(r"[\w.-]+", owner) and re.fullmatch(r"[\w.-]+", name):
+            return owner, name
+        raise ProjectsError(f"--repo must be owner/name, got {repo!r}")
+    remote = subprocess.run(
+        ["git", "-C", cwd or os.getcwd(), "remote", "get-url", "origin"],
+        capture_output=True, text=True,
+    )
+    match = REPO_SLUG.search(remote.stdout.strip()) if remote.returncode == 0 else None
+    if not match:
+        raise ProjectsError("cannot infer GitHub owner/repo from git remote origin; pass --repo owner/name")
+    return match.group(1), match.group(2)
+
+
+def _gh_api_get(endpoint: str) -> Any:
+    done = subprocess.run(
+        ["gh", "api", "--method", "GET", endpoint],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+    )
+    if done.returncode != 0:
+        raise ProjectsError(f"gh api GET {endpoint} failed: {(done.stderr or done.stdout).strip()}")
+    return json.loads(done.stdout) if done.stdout.strip() else []
+
+
+def gh_read_run(action: str, target: str, repo: str | None, cwd: str | None) -> dict[str, Any]:
+    owner, name = _infer_github_repo(repo, cwd)
+    if action in ("pr-comments", "review-threads"):
+        if not target.isdigit():
+            raise ProjectsError(f"{action} requires a numeric PR number, got {target!r}")
+        pr_num = int(target)
+        if action == "pr-comments":
+            return {
+                "repo": f"{owner}/{name}",
+                "pr": pr_num,
+                "reviews": _gh_api_get(f"repos/{owner}/{name}/pulls/{pr_num}/reviews?per_page=100"),
+                "inline_comments": _gh_api_get(f"repos/{owner}/{name}/pulls/{pr_num}/comments?per_page=100"),
+                "issue_comments": _gh_api_get(f"repos/{owner}/{name}/issues/{pr_num}/comments?per_page=100"),
+            }
+        done = subprocess.run(
+            [
+                "gh", "api", "graphql",
+                "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={pr_num}",
+                "-f", f"query={REVIEW_THREADS_QUERY}",
+            ],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        if done.returncode != 0:
+            raise ProjectsError(f"gh api graphql failed: {(done.stderr or done.stdout).strip()}")
+        payload = json.loads(done.stdout)
+        pr_data = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+        return {"repo": f"{owner}/{name}", "pr": pr_num, "pull_request": pr_data}
+    ref = target.strip()
+    if ref.isdigit():
+        pr_obj = _gh_api_get(f"repos/{owner}/{name}/pulls/{int(ref)}")
+        ref = str((pr_obj.get("head") or {}).get("sha") or ref)
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", ref):
+        raise ProjectsError(f"check-runs target must be a PR number or commit SHA, got {target!r}")
+    runs_resp = _gh_api_get(f"repos/{owner}/{name}/commits/{ref}/check-runs?per_page=100")
+    check_runs = runs_resp.get("check_runs") if isinstance(runs_resp, dict) else []
+    summarized = []
+    for item in check_runs or []:
+        entry = {
+            key: item.get(key)
+            for key in ("id", "name", "status", "conclusion", "html_url", "details_url")
+        }
+        if item.get("conclusion") not in (None, "success", "skipped", "neutral") and item.get("id"):
+            with contextlib.suppress(ProjectsError):
+                entry["annotations"] = _gh_api_get(
+                    f"repos/{owner}/{name}/check-runs/{item['id']}/annotations?per_page=50"
+                )
+        summarized.append(entry)
+    return {"repo": f"{owner}/{name}", "sha": ref, "check_runs": summarized}
+
+
+def _validation_paths(sha: str, cwd: str | None) -> list[Path]:
+    paths: list[Path] = []
+    root = home()
+    if root.is_dir():
+        paths.append(root / "validations" / f"validation-{sha}.json")
+    common = subprocess.run(
+        ["git", "-C", cwd or os.getcwd(), "rev-parse", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if common.returncode == 0 and common.stdout.strip():
+        common_dir = (Path(cwd or os.getcwd()).resolve() / common.stdout.strip()).resolve()
+        candidate = common_dir / "agent-validations" / f"validation-{sha}.json"
+        if candidate not in paths:
+            paths.append(candidate)
+    return paths
+
+
+def validation_record(check_command: str, summary_text: str, cwd: str | None, ticket: str | None) -> dict[str, Any]:
+    work = Path(cwd or os.getcwd()).resolve()
+    dirty = subprocess.run(["git", "-C", str(work), "status", "--porcelain"], capture_output=True, text=True)
+    if dirty.returncode != 0:
+        raise ProjectsError(f"{work} is not a git worktree")
+    if dirty.stdout.strip():
+        raise ProjectsError(
+            "validation record requires a clean git working tree (commit first so the receipt matches exact HEAD)"
+        )
+    head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode != 0 or not head.stdout.strip():
+        raise ProjectsError("cannot resolve git HEAD")
+    sha = head.stdout.strip()
+    targets = _validation_paths(sha, str(work))
+    if not targets:
+        raise ProjectsError("cannot determine storage directory for validation receipt")
+    existing: dict[str, Any] = {"head_sha": sha, "checks": []}
+    for path in targets:
+        if path.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("checks"), list):
+                    existing = loaded
+                    break
+    entry = {
+        "command": check_command.strip(),
+        "summary": summary_text.strip(),
+        "recorded_at": _now(),
+        "worktree": str(work),
+        **({"ticket": _ticket_id(ticket)} if ticket else {}),
+        "chat": _chat(),
+    }
+    existing["head_sha"] = sha
+    existing["checks"].append(entry)
+    serialized = json.dumps(existing, indent=2, ensure_ascii=False) + "\n"
+    written: list[str] = []
+    for path in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, serialized)
+        written.append(str(path))
+    return {"head_sha": sha, "recorded": entry, "files": written}
+
+
+def validation_show(sha: str | None, cwd: str | None) -> dict[str, Any]:
+    work = Path(cwd or os.getcwd()).resolve()
+    resolved = (sha or "").strip()
+    if not resolved:
+        head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True)
+        if head.returncode != 0 or not head.stdout.strip():
+            raise ProjectsError("cannot resolve git HEAD; pass --sha")
+        resolved = head.stdout.strip()
+    elif len(resolved) < 40:
+        full = subprocess.run(["git", "-C", str(work), "rev-parse", resolved], capture_output=True, text=True)
+        if full.returncode == 0 and full.stdout.strip():
+            resolved = full.stdout.strip()
+    for path in _validation_paths(resolved, str(work)):
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            return {"found": True, "file": str(path), **loaded}
+    return {"found": False, "head_sha": resolved, "checks": []}
 
 
 def run(args: argparse.Namespace) -> dict[str, Any] | str:
@@ -711,6 +984,12 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
         import project_stands
 
         return project_stands.run(args)
+    if args.command == "gh-read":
+        return gh_read_run(args.action, args.target, args.repo, args.cwd)
+    if args.command == "validation":
+        if args.action == "record":
+            return validation_record(args.check_command, args.summary, args.cwd, args.ticket)
+        return validation_show(args.sha, args.cwd)
     if args.command == "init":
         return init()
     if args.command == "status":

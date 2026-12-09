@@ -14,12 +14,14 @@ the `agy` command line, with the Gemini 4 models (the vendor was called `antigra
 such as "cross-agent с кодексом". For a chat in Antigravity or in Codex the other agent
 is Claude. Models pair at the same effort:
 
-| Claude | Antigravity | Codex |
-|---|---|---|
-| Haiku 5.5 | Gemini 4 Hydrogen | Luna |
-| Sonnet 5.5 | Gemini 4 Hydrogen | Terra |
-| Opus 5.5 | Gemini 4 Neon | Sol |
-| Fable 5.2 | Gemini 4 Neon | Astra |
+| Tier | Claude | Antigravity (`gemini`) | Codex | Typical role |
+|---|---|---|---|---|
+| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Luna (`gpt-6-luna`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, `Reduction Pass`, `first-read-check` |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | Gates (`preflight`, `postflight`), Deep/Critical writer, `review-task`, `developer-stand-in` |
+| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional gates/reviews |
+
+*(Keep `T1`–`T4` internal to skill routing and `--model` CLI calls; in user-facing reports always name the concrete model and effort that ran.)*
 
 The pairs follow modelmenu.dev (November 2026): Hydrogen is close to Sonnet on code and agent benchmarks and is
 the cheapest Gemini model. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
@@ -76,13 +78,16 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   neither.
 - A skill whose matrix fixes the model, such as `develop-draft`, passes it with
   `--model <model> --effort <effort> --reason "<skill> matrix"`.
-- A skill run by the other agent, such as `review-task`'s fresh diff pass, and a
-  question that fits no role go to a chat: `agent-run-manifest chat --workspace
-  /absolute/folder --model <the other agent's model> --effort <effort> --prompt-file
-  /absolute/prompt.md`. The workspace is the folder that holds the change. The prompt of
-  a skill is its command and target alone, `/diff-review <target>` for Antigravity and
-  Claude Code and `$diff-review <target>` for Codex; a question says that it changes no
-  file. The other agent's model is named as `hydrogen` or `neon`, `sonnet` or `opus`.
+- `review-task`'s fresh diff pass has its own role (`diff-review`), so dispatch it via
+  `agent-run-manifest dispatch --no-manifest --role diff-review ...`, not via `chat`.
+- A full skill run on the other agent (such as a paired `review-task`) or an open question
+  that fits no role goes to `agent-run-manifest chat --workspace /absolute/folder --model
+  <model> --effort <effort> --access no_writes --respect-reserve --prompt-file
+  /absolute/prompt.md` (add `--worktree <name> --ephemeral-worktree` when running in
+  parallel with another chat on the same repository). When `--vendor cross` or
+  `--respect-reserve` reports `status: skipped_reserve` because the other vendor has less
+  than the machine's reserve (15% by default) of its usage limit left, do not force a run
+  there: proceed with the home vendor alone and note why in the report.
 
 Before the first job, check that the other agent answers a real request, from any
 folder:

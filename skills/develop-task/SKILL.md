@@ -49,10 +49,12 @@ For every implementation task, including a Fast change:
 
 1. Obtain `preflight-review` approval before the first implementation edit. It
    covers one exact implementation-contract revision. Obtain a fresh preflight
-   before every later fix that postflight classifies as `substantive` or `replan`.
-2. Run the Reduction Pass on the resulting diff and apply its cut list.
-3. Run `postflight-review` on the reduced diff before accepting, committing,
-   pushing, or submitting the work.
+   before every later fix that postflight classifies as `substantive` (using compact
+   `Mode: delta-fix` when inside the approved boundary and contracts) or `replan`
+   (full preflight).
+2. Run the Reduction Pass on the resulting diff (unless skipped on a small `<= 40`-line
+   local diff with no new files, helpers, options, or fallback branches) and apply its cut list.
+3. Run `postflight-review` on the diff before accepting, committing, pushing, or submitting.
 
 If either gate or the reduction reviewer is unavailable, fail closed: stop and
 report the component. A run without them is not an approved `develop-task`
@@ -107,9 +109,16 @@ where a scope was saved earlier. The developer saw that plan, but a plan made ag
 requirements alone sometimes finds a better or more important place to change, and
 the code may have moved since the plan was written.
 
-So when the requirements come with a Technical approach and the profile is Standard or
-higher, before preflight start two read-only `approach-planner` jobs in parallel, on
-the preflight model and effort of the profile (`dispatch` routes them so):
+When the requirements come with a Technical approach and the profile is Standard or
+higher:
+
+- **Fresh Scope shortcut:** if the Scope records `base_sha`, `owning_modules`, and
+  `fresh_plan_checked: yes` (from `brainstorm-task`'s own `approach-planner`), and
+  `git diff --name-only <base_sha>..origin/<base> -- <owning_modules>` is empty, skip
+  re-running Two Plans and pass the Scope's Technical approach directly to preflight as
+  the hypothesis.
+- Otherwise, before preflight start two read-only `approach-planner` jobs in parallel, on
+  the preflight model and effort of the profile (`dispatch` routes them so):
 
 - `Mode: fresh`: the goal, requirements, validation, and the developer's decisions,
   without the Technical approach. It plans the task anew. Requirements often carry the
@@ -239,44 +248,43 @@ tests and artifacts across layers, complete missing supported variants in an exi
 story or fixture matrix when the requested behavior needs them, and reuse adequate
 coverage. A passing suite without the new scenario is not adequate evidence.
 
-Tests are sized by what they prove, never by a share of the production lines: in four
-changes 61% of the test lines were the only proof of a requirement, and a cap would
-have cut them.
+Tests are sized by what they prove, never by a share of the production lines:
 
-- Requirements, the scope, and the size budget name behaviors to prove, not tests. A
-  scope that listed forty cases by name could not be cut later, because "validation
-  names them".
-- A test stays only when breaking the production line it guards turns it red. The
-  writer does this for each test it adds, break, see it fail, restore, and names the
-  line in its report; the Reduction Pass and the reviewers cut a test that stays green.
-  In one change 137 green tests let 3 of 8 trial breaks through.
-- The expected value of a test comes from the requirement, never from what the code
-  returns. Two tests of one change fixed a defect as the expected result: 200 without
-  login, where the requirement meant 403.
-- Set up with an existing harness, fixture, or helper, or say in the report why none
-  fits. Setup was 29% of the test lines, and one change wrote the same HTTP harness
-  three times.
+- Requirements, the scope, and the size budget name behaviors to prove (each at the
+  lowest layer that actually exercises the rule without mocking away the boundary under
+  test), not test case lists.
+- A test's expected value comes from the requirement, never from what the code happened
+  to return. When fixing a bug with a regression test, verify the test fails on the
+  unfixed cause.
+- Set up with an existing harness, fixture, or helper, or say in the report why none fits.
 - A requirement of the kind "unchanged for callers A, B, and C" gets one control for
-  each kind of caller. One control for the owner alone let two P1 regressions through.
+  each kind of caller.
 
 ## Reduction Pass
 
-A dedicated step that only removes code. It is mandatory for every implementation
-task and never adds behavior, tests, or validation. Run it after the writer stops
-and focused validation has run, before the first postflight, and again before any
-postflight that follows a `substantive` or `replan` fix:
+A dedicated step before postflight that only removes unjustified code or duplicate tests
+and never adds behavior or tests.
 
-1. Dispatch a fresh `code-simplicity-review` job on the postflight vendor at the
-   postflight minimum model/effort, with the requirements and amendments with IDs,
-   the requirements revision, the full task diff against base inline (a sandboxed
-   reviewer may be unable to run `git`), the worker report, and validation results. Do not give it the hypothesis or prior reasoning.
-2. Return a non-empty cut list to the same writer responsibility as a `reduction`
-   change: apply exactly the listed cuts, add no new code except a call to the named
-   helper, and rerun affected validation. Main may decline a cut only with concrete
-   evidence that it changes required behavior or breaks a check.
-3. Never apply a requirement-changing cut. Report it to the user only when it would
-   materially shrink the change.
-4. Pass the ledger, applied cuts, and declined cuts with their evidence to postflight.
+- **When to run:** run it before the first postflight and after any `replan` or large
+  `substantive` fix (`> 40` changed lines or new files/helpers). Skip the standalone
+  Reduction Pass (and rely directly on postflight's `reduction` check) when the diff
+  against base has `<= 40` changed lines (`added + removed`) with no new files, helpers,
+  options, or fallback branches, and on Final Review fix rounds.
+- **How to run:**
+  1. Dispatch a fresh `code-simplicity-review` job (`--for postflight`; on Standard and
+     Deep pass `--model t2 --effort high --reason "reduction pass"`, keeping the gate's
+     route on Critical/Exceptional), attaching the diff via `--include-diff <base>`,
+     the requirements via `--requirements-file` (or inline), preflight's required
+     behaviors/test invariants (so required negative or boundary assertions are never cut),
+     the worker report (`--attach-report`), and validation results. Do not give it the
+     hypothesis.
+  2. Apply a non-empty cut list with the same writer as a `reduction` change (no new code
+     except a call to a named existing helper) and rerun affected validation. Decline a
+     cut only with concrete evidence that it changes required behavior, removes a
+     preflight-required invariant, or breaks a check.
+  3. Never apply a requirement-changing cut; report it to the developer only when it
+     would materially shrink the change.
+  4. Attach the ledger of applied and declined cuts to postflight.
 
 A `reduction` change needs no fresh preflight, keeps the contract revision, and
 consumes no review round. One pass per candidate is enough. If a cut breaks
@@ -468,9 +476,14 @@ confirmed` with no unresolved Blocking specialist request. `upgrade required` me
 
 Postflight classifies the next mutation, and its role file defines each class: `none`
 (required for `Approval: yes`), `mechanical` and `reduction` go back to the same writer on
-the same revision, and `substantive` and `replan` need a new revision and fresh preflight.
-Main may add a preflight but never waive one. Return a missing or inconsistent
-classification to postflight for correction.
+the same revision, `substantive` (an accepted in-boundary non-trivial fix) uses a new
+contract revision with `preflight-review` in `Mode: delta-fix` (escalating to full
+preflight if `preflight` returns `Escalation: escalate_to_full_preflight`), and `replan`
+uses a new revision with full `preflight-review`. If main doubts whether a postflight
+finding is real, challenge postflight through postflight's own Challenge loop (using
+`finding-verifier --ephemeral-copy` when a runtime/test probe settles it) rather than
+asking `delta-fix` preflight to overrule postflight. Main may add a preflight but never
+waive one. Return a missing or inconsistent classification to postflight for correction.
 
 Revision 1 covers the initial implementation. Return a first `mechanical` fix to the
 same writer responsibility and tier. A later fix in runner mode is a fresh job with the
@@ -524,14 +537,14 @@ Pass, so a gate requests it there only for a new question).
     the budget on its own.
 13. Recalculate the postflight floor from the request, profile, actual diff, deviations,
     and validation gaps.
-14. After all slices finish, dispatch `postflight-review` on the combined change with the task packet, preflight
-    decision, writer result, changed files, the diff inline, validation, cycle, shared round count,
-    contract revision, approving preflight, prior findings and fixes, the Reduction Pass
-    record, the full requirements and amendments, and the worker's coverage. Require
-    independent source-to-diff verification. The packet always has a Main-run checks
-    section: each check the writer did not run, plus the commit hook, PR CI, and preview
-    e2e, each with main's result or why it cannot run before commit or push. Run the
-    commit hook's commands locally rather than defer them.
+14. After all slices finish, dispatch `postflight-review` on the combined change using
+    `--include-diff <base>`, `--requirements-file` (or inline excerpts), and
+    `--attach-report` for the preflight and worker reports instead of rewriting large
+    diffs and reports through `Write`. Include validation, cycle, shared round count,
+    contract revision, approving preflight, prior findings/fixes, any Reduction Pass
+    ledger, and a Main-run checks section (each check the writer did not run, plus the
+    commit hook, PR CI, and preview e2e, each with main's result or why it runs post-push).
+    Run the commit hook's commands locally rather than deferring them.
 15. Return requested specialist results to postflight. A Blocking request still open
     makes approval impossible.
 16. Relay postflight findings in the main chat before any writer resumes (Postflight
@@ -541,8 +554,11 @@ Pass, so a gate requests it there only for a new question).
 18. If a fix leaves the same failure unresolved, follow Repeated Failure Diagnosis.
     Otherwise promote or replan after a repeated conceptual failure, low confidence, or
     unexpected scope or risk growth.
-19. After approval, make logical commits and a draft PR for standalone work unless the
-    user asked to stay local. In embedded mode, defer lifecycle to the outer workflow.
+19. After approval, make logical commits and a PR (standalone draft PR, or the repository
+    lifecycle in `references/ui-bakery.md`) unless the user asked to stay local. Right
+    after committing on a clean tree, record passed local test suites via
+    `agent-projects validation record --command "<exact command>"` so Final Review can
+    verify and reuse them without rerunning heavy suites.
 20. Run the Final Review and what it leads to.
 21. Report the final state.
 
@@ -690,52 +706,41 @@ that it was skipped and why.
 **The review.** It is the whole `review-task` skill in `standalone` mode, in a fresh
 session that knows nothing of this run:
 
-- Runner mode: `agent-run-manifest chat` with a worktree of its own, as
-  [`references/agent-runner.md`](references/agent-runner.md) says. The prompt is the
-  skill's command and its target, the PR or the branch with its base, and the ticket:
-  `/review-task <target>` for Claude Code and Antigravity, `$review-task <target>` for
-  Codex. The next line is `For: develop-task`, so that the report leaves out what this
-  run already knows of the change. After it
-  comes only a `Decisions` list, when there is one: each point the developer already
-  decided or accepted as a risk, in this run or in the ticket, one line each with where
-  they said it. The review takes those as settled. One question that waited for the
-  developer was raised by eight reviews in a row. Nothing else goes in: no plan, no
-  contract, no summary of what was done.
+- Runner mode: `agent-run-manifest chat` with `--access no_writes --worktree <name>
+  --ephemeral-worktree`, as [`references/agent-runner.md`](references/agent-runner.md)
+  says. The prompt is the skill's command and target (`/review-task <target>` for Claude
+  Code and Antigravity, `$review-task <target>` for Codex), followed by `For: develop-task`
+  (so `review-task` skips duplicate `code-simplicity-review` since Reduction Pass and
+  postflight already trimmed the diff), `Paired review: primary` (or `secondary` when two
+  reviewers run), and only a settled `Decisions` list when there is one. Nothing else goes
+  in: no plan, no contract, no summary of what was done.
 - Subagent mode: a fresh general agent with no conversation history, told to read
   `review-task`'s `SKILL.md` and run it in `standalone` mode on that target, with
   `For: develop-task`.
 - Model: the profile's postflight model and effort, under the run's ceiling.
 - Add its usage to the Agent Usage table as a row of its own.
 
-**Two reviewers.** The first final review is two reviews by two different agents,
-started in parallel on the same target, neither given the other's report. In a week of
-runs two independent reviewers of one head shared 3 of 17 findings, while a second
-reviewer that was handed the first report returned only repeats.
+**One or two reviewers (with 15% usage reserve protection).**
 
-- The first runs on the profile's postflight model. The second runs on the other agent,
-  passed as `--vendor cross`: Antigravity from Claude Code, Codex only when the request
-  names it, with the postflight model mapped to its peer at the same effort
-  ([`../cross-agent/SKILL.md`](../cross-agent/SKILL.md)). This holds whether or not the
-  request names `cross-agent`; only this second review goes there by default, and every
-  other job stays on the home agent.
-- When the other agent cannot run on this machine, because its command is missing, it is
-  not signed in, or its limit is reached: on the Fast and Standard profiles the final
-  review is the one review on the postflight model; on Deep and above the second runs on
-  the home agent instead, on Fable when the postflight model is Opus and on Opus when it
-  is Fable, at the same effort, or under a ceiling below Opus on the ceiling model at the
-  next lower effort. The report says which it was and why. A second large model of the
-  same family costs more than it finds on a small change, so Fable reviews only where
-  the profile already calls the task hard.
-- Each has a worktree of its own, `<ticket>-final-review-<n>-<model>`, and its prompt
-  is the plain `review-task` command and target, without `cross-agent`.
-- Merge their findings and items into one list: a problem both raise is one finding
-  that names both, the higher priority of the two; a problem one alone raises stays,
-  with its reviewer named.
-- Sort and fix that list as below, in one fix round.
-- When one of them cannot run, go on with the other's report and say which one ran and
-  why the other did not.
-- Each review is a row of its own in the Agent Usage table, and the report says per
-  finding which reviewer raised it.
+- **Bounded non-critical `Standard` changes (`<= 300` changed lines, zero critical risk
+  flags):** run **one** cross-vendor Final Review (`--vendor cross`; if `--vendor cross`
+  returns `status: skipped_reserve` or the other CLI is unavailable, run that one review
+  on the home vendor instead and note why).
+- **Larger `Standard` (`> 300` lines), `Deep`, `Critical`, and `Exceptional`:** start
+  **two** blind reviews in parallel on the same head, neither given the other's report:
+  1. Primary (`Paired review: primary`) on the home vendor's postflight model/effort;
+  2. Secondary (`Paired review: secondary`) on `--vendor cross` (Antigravity from Claude,
+     Claude from Antigravity/Codex, or Codex when requested) at the peer model/effort.
+- **Usage reserve rule (15%):** `agent-run-manifest chat --vendor cross` automatically
+  checks `usage_limits`: if the other vendor has less than the machine's reserve (`15%` by
+  default) of its usage limit left, `chat` returns `status: skipped_reserve` without
+  starting a turn. When `status: skipped_reserve` (or missing login/CLI/quota limit) stops
+  the cross-vendor review, **do not spawn a duplicate review on the low-quota vendor or
+  repeat the exact same model twice**: proceed cleanly with the single completed review and
+  record the reason (`skipped_reserve` with remaining `%`) in `Final review`.
+- Merge findings from two completed reviews into one list (deduplicating shared findings at
+  the higher priority with both reviewers named, keeping unique findings with their
+  reviewer named), and fix actionable defects in one fix round.
 
 **Up to date with the base.** Right before each final review, whoever owns commits and
 push fetches the base and checks whether the branch is behind it
@@ -982,7 +987,7 @@ not read it. So the chat gets only this, in the developer's language, about a sc
 - Leave How to see it, Checked and not checked, Accepted risks, and Details to the file,
   unless a check failed that the developer must know about now: then one line under
   State.
-- Under `$develop-please`, its five handoff lines go into State, as
+- In UI Bakery, include the Linear/PR/checks handoff lines in `State`, as
   [`references/ui-bakery.md`](references/ui-bakery.md) says.
 
 Suggestions are only for friction this run showed: a command or context that was hard to

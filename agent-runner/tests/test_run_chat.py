@@ -116,10 +116,12 @@ class RunChatTests(unittest.TestCase):
             binaries[name].write_text(text.format(python=sys.executable))
             binaries[name].chmod(0o755)
         environment = patch.dict(os.environ, {
+            **{key: "" for key in run_manifest.VENDOR_SESSION_VARS},
             "AGENT_RUNNER_CLAUDE_BIN": str(binaries["claude"]),
             "AGENT_RUNNER_CODEX_BIN": str(binaries["codex"]),
             "AGENT_RUNNER_ANTIGRAVITY_BIN": str(binaries["agy"]),
             "FAKE_LOG": str(self.log), "FAKE_MODE": "ok", "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
+            "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -149,6 +151,10 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("gemini", "gemini-4-neon"))
         self.assertEqual(run_chat.chat_route("opus", "gemini"), ("gemini", "gemini-4-neon"))
         self.assertEqual(run_chat.chat_route("hydrogen", "codex"), ("codex", "gpt-6-luna"))
+        with patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertEqual(run_chat.chat_route("opus", "cross"), ("gemini", "gemini-4-neon"))
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+            self.assertEqual(run_chat.chat_route("neon", "cross"), ("claude", "claude-opus-5-5"))
 
     def test_access_levels_are_limits_of_the_application_and_hold_on_the_next_turn(self) -> None:
         self.start(access="no_writes")
@@ -257,7 +263,7 @@ class RunChatTests(unittest.TestCase):
                          ("gemini", "gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
         self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
         self.assertEqual(summary["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
-                                            "cache_write_input_tokens": 0, "output_tokens": 35})
+                                            "cache_write_input_tokens": 0, "output_tokens": 30})
         self.assertIsNone(summary["cost_usd"])
         first = self.calls()[0]
         # Carbon has no xhigh, and nobody approves a tool call here, whatever the access.
@@ -435,6 +441,32 @@ class RunChatTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
             code = run_manifest.main(["chat-resume", str(self.root / "nowhere"), "--prompt-file", self.prompt("x", "b.md")])
         self.assertEqual(code, 2)
+
+    def test_cross_or_respect_reserve_skips_vendor_below_reserve(self) -> None:
+        import usage_limits
+        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0,
+                    "window": "seven_day", "resets": None, "reserve": 15}
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
+                patch.object(usage_limits, "below_reserve", return_value=low_info):
+            code, summary = self.start(model="neon", vendor="cross")
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["status"], "skipped_reserve")
+        self.assertEqual(summary["vendor"], "claude")
+        self.assertEqual(summary["reserve"]["left"], 4.0)
+        self.assertFalse(self.log.exists())
+
+    def test_ephemeral_worktree_runs_claude_without_worktree_flag_and_cleans_up(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+        copy = self.workspace / ".claude" / "worktrees" / "ephem-1"
+        code, summary = self.start(worktree="ephem-1", ephemeral_worktree=True, access="no_writes")
+        self.assertEqual((code, summary["status"]), (0, "completed"))
+        first = self.calls()[0]
+        self.assertNotIn("--worktree", first["argv"])
+        self.assertEqual(first["cwd"], str(copy))
+        self.assertFalse(copy.exists())
 
 
 if __name__ == "__main__":

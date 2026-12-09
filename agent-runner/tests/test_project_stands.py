@@ -343,9 +343,11 @@ class StandTests(unittest.TestCase):
         chats = [home + b"/.local/bin/claude\0-p\0--model\0opus",
                  home + b"/.local/share/claude/versions/2.1.330\0--print",
                  home + b"/.local/bin/codex\0exec",
+                 home + b"/.local/bin/agy\0--input-format\0stream-json",
                  b"codex\0app-server"]
         others = [b"/bin/bash\0-c\0" + home + b"/.codex/tools/agent-runner/bin/agent-projects stand take back",
                   b"bash\0" + home + b"/tmp/check.sh",
+                  home + b"/.antigravity-hub-server/bin/language_server_linux_x64\0--port",
                   home + b"/.codex/tools/agent-runner/bin/python\0" + home + b"/.codex/tools/agent-runner/bin/agent-run-manifest",
                   home + b"/.codex/bin/codex-code-mode-host\0--listen",
                   b"sshd: codex-ivan [priv]",
@@ -363,6 +365,40 @@ class StandTests(unittest.TestCase):
         with patch.object(project_stands, "_running", return_value={"uibakery-x": "/w/x"}):
             listed = project_stands.stand_list()
         self.assertEqual((listed["memory_free_gb"], listed["not_recorded"]), (20.0, [{"name": "uibakery-x", "worktree": "/w/x"}]))
+
+    def test_clean_worktrees_on_the_same_commit_share_one_stand_and_refcount_done(self) -> None:
+        first = self.worktree("rev-a")
+        git = ["git", "-C", str(first), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        (first / ".gitignore").write_text(".codex/skills/run-bakery-dev-in-docker/scripts/calls.log\n", encoding="utf-8")
+        subprocess.run([*git, "add", ".gitignore", str(project_stands.SCRIPT)], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "clean-head"], check=True)
+        second = self.folder / "rev-b"
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(second), "HEAD"], check=True)
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "reviewer-1"}):
+            one = project_stands.stand_take(["bakery", "back"], "UIB-9: review 1", 30, "UIB-9", 0, str(first))
+        self.assertEqual(one["stand"], "uibakery-rev-a")
+        self.assertNotIn("shared", one)
+
+        self.free = 1.0  # not enough memory for a second stand, yet shared attach needs 0 extra GB
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "reviewer-2"}):
+            two = project_stands.stand_take(["bakery", "back"], "UIB-9: review 2", 30, "UIB-9", 0, str(second))
+        self.assertTrue(two["shared"])
+        self.assertEqual((two["stand"], two["stand_worktree"], two["url"]),
+                         ("uibakery-rev-a", str(first), "http://127.0.0.1:4321"))
+        second_calls = (second / project_stands.SCRIPT).parent.joinpath("calls.log")
+        if second_calls.exists():
+            self.assertNotIn("up ", second_calls.read_text(encoding="utf-8"))
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "reviewer-1"}):
+            detached = project_stands.stand_done(False, str(first))
+        self.assertIn("kept running for 1 other holder", detached["state"])
+        self.assertEqual(len(self.stands()), 1)
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "reviewer-2"}):
+            removed = project_stands.stand_done(False, str(second))
+        self.assertEqual(removed["state"], "removed")
+        self.assertEqual(self.stands(), [])
 
 
 if __name__ == "__main__":

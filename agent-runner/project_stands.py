@@ -39,7 +39,11 @@ SCRIPT = Path(".codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.
 # What each service takes, in gigabytes, once it has run for a while: measured on the
 # UI Bakery VM on 2026-11-27, with the heap of an Angular dev server capped at `HEAP_MB`.
 # `automation` runs with a 16 GB heap of its own and took 6.4 GB; `chat` was not measured.
-SERVICE_GB = {"bakery": 4.5, "workbench": 4.5, "back": 1.5, "datasource": 0.5, "chat": 1.0, "automation": 7.0}
+SERVICE_GB = {
+    "bakery": 4.5, "workbench": 4.5, "back": 1.5, "datasource": 0.5,
+    "chat": 1.0, "automation": 7.0, "jvm-tests": 2.5,
+}
+MEMORY_ONLY_SERVICES = {"jvm-tests"}
 DATABASES_GB = 0.5
 # Memory left free after a stand starts, for the chats, tests, and the system.
 RESERVE_GB = 2.0
@@ -80,9 +84,9 @@ KILLED = re.compile(r"Exited \((143|137)\)")
 # A stand whose chat is gone is stopped at once and removed after this.
 STOPPED_KEPT = timedelta(days=1)
 
-# The program of a chat's process: the `claude` or `codex` binary, or Claude Code started
+# The program of a chat's process: the `claude`, `codex`, or `agy` binary, or Claude Code started
 # by its version file, as Remote Control starts it: `.../claude/versions/2.1.330`.
-CHAT_PROGRAM = re.compile(r"(?:^|/)(?:claude|codex)$|/claude/versions/[^/]+$")
+CHAT_PROGRAM = re.compile(r"(?:^|/)(?:claude|codex|agy)$|/claude/versions/[^/]+$")
 
 
 def _now() -> datetime:
@@ -165,7 +169,9 @@ def _service_gb(name: str, sizes: dict[str, dict[str, Any]] | None = None) -> fl
 
 def _need_gb(services: list[str]) -> float:
     sizes = _sizes()
-    return sum(_service_gb(name, sizes) for name in services) + DATABASES_GB
+    docker_services = [name for name in services if name not in MEMORY_ONLY_SERVICES]
+    db_gb = DATABASES_GB if docker_services else 0.0
+    return sum(_service_gb(name, sizes) for name in services) + db_gb
 
 
 def _steps(services: list[str]) -> list[list[str]]:
@@ -212,25 +218,44 @@ def _owner() -> dict[str, Any]:
 
 
 def _alive(stand: dict[str, Any]) -> bool:
-    """Whether the chat that took the stand still runs. Without a process on record the
+    """Whether any chat that holds the stand still runs. Without a process on record the
     answer is yes: nothing says otherwise."""
-    pid = stand.get("pid")
+    holders = stand.get("holders")
+    if isinstance(holders, list) and len(holders) > 1:
+        return any(_holder_alive(holder) for holder in holders)
+    return _holder_alive(stand)
+
+
+def _holder_alive(holder: dict[str, Any]) -> bool:
+    worktree = holder.get("worktree")
+    if worktree and "/.claude/worktrees/" in f"{worktree}/" and not Path(worktree).is_dir():
+        return False
+    pid = holder.get("pid")
     if not pid:
         return True
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except OSError:
         return False
-    return fields[19] == str(stand.get("pid_start"))
+    return fields[19] == str(holder.get("pid_start"))
 
 
-def _worktree(cwd: str | None) -> Path:
+def _clean_head(root: Path) -> str | None:
+    """Return the exact 40-char HEAD SHA when `root` has a clean working tree, else None."""
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True)
+    if status.returncode != 0 or status.stdout.strip():
+        return None
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return head.stdout.strip() if head.returncode == 0 and head.stdout.strip() else None
+
+
+def _worktree(cwd: str | None, *, require_script: bool = True) -> Path:
     found = subprocess.run(["git", "-C", cwd or os.getcwd(), "rev-parse", "--show-toplevel"],
                            capture_output=True, text=True)
     if found.returncode != 0:
         raise ProjectsError(f"{cwd or os.getcwd()} is not inside a git worktree")
     root = Path(found.stdout.strip())
-    if not (root / SCRIPT).is_file():
+    if require_script and not (root / SCRIPT).is_file():
         raise ProjectsError(f"{root} has no {SCRIPT}; this command starts only the stands that script makes")
     return root
 
@@ -344,21 +369,42 @@ def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: d
 
 def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, wait: int, cwd: str | None,
                again: bool = False) -> dict[str, Any]:
-    """Wait until the machine has the memory for the stand, record it, and start it."""
+    """Wait until the machine has the memory for the stand, record it, and start it.
+    Two clean worktrees on the exact same HEAD commit share one running Docker stand."""
     if not services:
         raise ProjectsError("name the services the check needs, such as: bakery workbench back datasource")
-    root = _worktree(cwd)
-    name = _name(root)
+    memory_only = set(services) <= MEMORY_ONLY_SERVICES
+    caller_root = _worktree(cwd, require_script=not memory_only)
+    caller_name = f"mem-{caller_root.name}" if memory_only else _name(caller_root)
+    head_sha = None if memory_only else _clean_head(caller_root)
+    owner = _owner()
+    holder_record = {**owner, "worktree": str(caller_root)}
     path = _path()
     queue_path = _queue_path()
     deadline = time.monotonic() + wait * 60
     told = 0.0
+    shared_attach = False
+    wait_for_starting = False
     while True:
         with projects._locked(path):
             now = _now()
             stands = _load(path)
             waiting = _load_queue(queue_path, now)
-            mine = next((stand for stand in stands if stand["name"] == name), None)
+            mine = next((stand for stand in stands if stand["name"] == caller_name), None)
+            if mine is None and head_sha:
+                mine = next(
+                    (
+                        stand for stand in stands
+                        if stand.get("state") == "running"
+                        and stand.get("head_sha") == head_sha
+                        and Path(str(stand.get("worktree", ""))).is_dir()
+                    ),
+                    None,
+                )
+                if mine is not None:
+                    shared_attach = True
+            name = mine["name"] if mine is not None else caller_name
+            root = Path(mine["worktree"]) if mine is not None and shared_attach else caller_root
             others = [stand for stand in stands if stand["name"] != name]
             failed = int((mine or {}).get("failed_starts") or 0)
             if failed >= FAILED_STARTS and not again and now - _time(mine["stopped"]) < FAILED_KEPT:
@@ -368,38 +414,53 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                     "services, then `agent-projects stand take --again ...` starts it once more. Do not wait in a "
                     "loop for this: tell the developer what stops the stand")
             free = _free(others, now)
-            # A stand already up for this worktree takes the memory of its services
-            # already; only the services it adds need room.
+            # A stand already up for this worktree (or shared clean HEAD) takes the memory of
+            # its services already; only the services it adds need room.
             running_here = mine is not None and mine.get("state") == "running"
             adding = [service for service in services if not running_here or service not in mine["services"]]
-            need = _need_gb(adding) - (DATABASES_GB if running_here else 0)
+            had_docker = running_here and any(s not in MEMORY_ONLY_SERVICES for s in (mine or {}).get("services") or [])
+            adding_docker = any(s not in MEMORY_ONLY_SERVICES for s in adding)
+            need = _need_gb(adding) - (DATABASES_GB if had_docker and adding_docker else 0)
             # A stand larger than the memory ever free on the machine ran before, with
             # swap, while it was the only one. So alone it waits only until most of the
             # memory is free, not for all it will take.
             alone = not any(stand.get("state") == "running" for stand in others)
             total = _total_gb()
             enough = need + RESERVE_GB if not alone or total is None else min(need + RESERVE_GB, total * ALONE_SHARE)
-            place = next((entry for entry in waiting if entry["name"] == name), None)
-            place = {**(place or {"since": _stamp(now), **_owner()}), "name": name, "why": why, "services": adding,
+            place = next((entry for entry in waiting if entry["name"] == caller_name), None)
+            place = {**(place or {"since": _stamp(now), **owner}), "name": caller_name, "why": why, "services": adding,
                      "need_gb": round(enough, 1), "seen": _stamp(now)}
-            others_waiting = [entry for entry in waiting if entry["name"] != name]
+            others_waiting = [entry for entry in waiting if entry["name"] != caller_name]
             # The line keeps its order; this chat keeps the place it had.
             waiting = [*others_waiting, place] if len(others_waiting) == len(waiting) else \
-                [place if entry["name"] == name else entry for entry in waiting]
+                [place if entry["name"] == caller_name else entry for entry in waiting]
             ahead = waiting[:waiting.index(place)]
-            # A stand that is up and adds a service does not wait behind the line: whoever is
-            # ahead waits for memory that this stand holds, so the two would wait for each
-            # other, as UIB-6869 and UIB-6868 did on 2026-12-08.
             if not adding or free is None or ((not ahead or running_here) and free >= enough):
                 _save_queue(queue_path, others_waiting)
                 # Taking a running stand again moves its end, so it counts as an extension.
-                extended = int(mine.get("extended") or 0) if running_here else 0
-                refused = running_here and bool(others_waiting) and extended >= EXTENDS
-                entry = {"name": name, "worktree": str(root), "services": sorted(set(services) | set((mine or {}).get("services") or [])),
-                         "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
-                         "started": (mine or {}).get("started") if running_here else _stamp(now),
-                         "until": mine["until"] if refused else _stamp(now + timedelta(minutes=minutes)),
-                         "extended": extended + (1 if running_here and others_waiting and not refused else 0), **_owner()}
+                extended = int(mine.get("extended") or 0) if running_here and not shared_attach else 0
+                refused = running_here and not shared_attach and bool(others_waiting) and extended >= EXTENDS
+                existing_holders = [
+                    h for h in ((mine or {}).get("holders") or ([{key: mine[key] for key in ("id", "host", "pid", "pid_start", "worktree") if key in mine}] if running_here and mine else []))
+                    if _holder_alive(h) and not (h.get("worktree") == str(caller_root) and h.get("id") == owner.get("id"))
+                ]
+                holders = [*existing_holders, holder_record]
+                wait_for_starting = bool(shared_attach and not adding and (mine or {}).get("starting"))
+                new_until = _stamp(now + timedelta(minutes=minutes))
+                if running_here and mine and mine.get("until", "") > new_until:
+                    new_until = mine["until"]
+                entry = {
+                    "name": name, "worktree": str(root),
+                    "services": sorted(set(services) | set((mine or {}).get("services") or ([] if not running_here else []))),
+                    "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
+                    **({"head_sha": head_sha} if head_sha and (not running_here or (mine or {}).get("head_sha") == head_sha) else {}),
+                    **({"starting": True} if adding and not memory_only else ({"starting": True} if wait_for_starting else {})),
+                    "holders": holders,
+                    "started": (mine or {}).get("started") if running_here else _stamp(now),
+                    "until": mine["until"] if refused else new_until,
+                    "extended": extended + (1 if running_here and not shared_attach and others_waiting and not refused else 0),
+                    **(holders[0] if holders else owner),
+                }
                 _save(path, [*others, entry])
                 break
             _save_queue(queue_path, waiting)
@@ -413,59 +474,113 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             print(_waiting_text(others, enough, free, now, adding, ahead), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
-    steps = _steps(entry["services"])
-    if len(steps) > 1:
-        print(f"the stand needs about {_need_gb(entry['services']):.1f} GB and the machine has {_total_gb():.1f} GB, so it "
-              f"starts in {len(steps)} steps, one large service at a time", file=sys.stderr, flush=True)
-    for step in steps:
-        done = _script(root, "up", *step)
-        if done.returncode != 0:
-            break
-    if done.returncode != 0:
-        # Before the containers are stopped here, which ends every one of them with 143.
-        killed = sorted(line.split()[0] for line in _docker_lines(
-            "ps", "-a", "--filter", f"label=com.docker.compose.project={name}", "--format", "{{.Names}} {{.Status}}")
-            if KILLED.search(line))
-        failure = (f"{', '.join(killed)} ended with 143 or 137, which is a process stopped from outside: on this machine "
-                   "`earlyoom` does that when memory runs out (`sudo journalctl -u earlyoom --since -10min` shows it), "
-                   "so the stand does not fit in the memory that is free" if killed else
-                   "the cause is in the output above and in `docker logs` of the container that ended")
-        # A stand that did not start must not stay on record as running: a chat's loop
-        # took such a stand again every minute for seven hours, the record said its
-        # 26 GB were taken, and every other chat waited for memory that was free.
-        _remove(name, keep=True)
+
+    if wait_for_starting:
+        while time.monotonic() < deadline:
+            current = next((s for s in _load(path) if s["name"] == name), None)
+            if current is None or current.get("state") != "running":
+                raise ProjectsError(f"shared stand {name} failed while starting: {(current or {}).get('failure') or 'stopped'}")
+            if not current.get("starting"):
+                break
+            time.sleep(2.0)
+
+    docker_to_start = [s for s in entry["services"] if s not in MEMORY_ONLY_SERVICES]
+    if adding and docker_to_start:
+        steps = _steps(docker_to_start)
+        if len(steps) > 1:
+            print(f"the stand needs about {_need_gb(docker_to_start):.1f} GB and the machine has {_total_gb():.1f} GB, so it "
+                  f"starts in {len(steps)} steps, one large service at a time", file=sys.stderr, flush=True)
+        done = None
+        for step in steps:
+            done = _script(root, "up", *step)
+            if done.returncode != 0:
+                break
+        if done is not None and done.returncode != 0:
+            # Before the containers are stopped here, which ends every one of them with 143.
+            killed = sorted(line.split()[0] for line in _docker_lines(
+                "ps", "-a", "--filter", f"label=com.docker.compose.project={name}", "--format", "{{.Names}} {{.Status}}")
+                if KILLED.search(line))
+            failure = (f"{', '.join(killed)} ended with 143 or 137, which is a process stopped from outside: on this machine "
+                       "`earlyoom` does that when memory runs out (`sudo journalctl -u earlyoom --since -10min` shows it), "
+                       "so the stand does not fit in the memory that is free" if killed else
+                       "the cause is in the output above and in `docker logs` of the container that ended")
+            _remove(name, keep=True)
+            with projects._locked(path):
+                _save(path, [{k: v for k, v in {**stand, "state": "stopped", "stopped": _stamp(_now()),
+                              "failed_starts": failed + 1, "failure": failure}.items() if k != "starting"}
+                             if stand["name"] == name else stand for stand in _load(path)])
+            raise ProjectsError(f"the stand's script failed to start {', '.join(step)} (exit {done.returncode}): {failure}. "
+                                "This is not a wait for memory: do not run the same command again before the cause "
+                                "is fixed. The stand's containers are stopped with their logs kept, and its memory "
+                                f"is free for other chats; `agent-projects stand done` removes it. After {FAILED_STARTS} "
+                                "failed starts in a row the stand is not started again without `--again`")
         with projects._locked(path):
-            _save(path, [{**stand, "state": "stopped", "stopped": _stamp(_now()), "failed_starts": failed + 1,
-                          "failure": failure} if stand["name"] == name else stand for stand in _load(path)])
-        raise ProjectsError(f"the stand's script failed to start {', '.join(step)} (exit {done.returncode}): {failure}. "
-                            "This is not a wait for memory: do not run the same command again before the cause "
-                            "is fixed. The stand's containers are stopped with their logs kept, and its memory "
-                            f"is free for other chats; `agent-projects stand done` removes it. After {FAILED_STARTS} "
-                            "failed starts in a row the stand is not started again without `--again`")
-    url = _script(root, "url", capture=True).stdout.strip() if "bakery" in services else ""
-    return {"stand": name, "services": entry["services"], "until": entry["until"], **({"url": url} if url else {}),
-            **({"not_extended": _refusal(len(others_waiting))} if refused else {}),
-            "next": "run `agent-projects stand done` right after the last check that needs the stand"}
+            _save(path, [{k: v for k, v in stand.items() if k != "starting"} if stand["name"] == name else stand
+                         for stand in _load(path)])
+    url = _script(root, "url", capture=True).stdout.strip() if "bakery" in entry["services"] and not memory_only else ""
+    return {
+        "stand": name,
+        "services": entry["services"],
+        "until": entry["until"],
+        **({"shared": True, "stand_worktree": str(root)} if shared_attach else {}),
+        **({"url": url} if url else {}),
+        **({"not_extended": _refusal(len(others_waiting))} if refused else {}),
+        "next": "run `agent-projects stand done` right after the last check that needs the stand",
+    }
 
 
 def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str, Any]:
-    """Remove the stand after the work, or only stop it with `keep`."""
+    """Remove the stand after the work, or detach this holder when another paired chat shares it."""
     path = _path()
+    caller_root: Path | None = None
+    owner = _owner()
     if name is None:
-        root = _worktree(cwd)
-        name = _name(root)
-        # The repository's own clean-up first: it knows its stand best.
-        _script(root, "down" if keep else "cleanup")
+        caller_root = _worktree(cwd, require_script=False)
+        with projects._locked(path):
+            stands = _load(path)
+            shared = next(
+                (
+                    s for s in stands
+                    if any(h.get("worktree") == str(caller_root) for h in (s.get("holders") or []))
+                ),
+                None,
+            )
+            if shared is not None:
+                remaining = [
+                    h for h in (shared.get("holders") or [])
+                    if _holder_alive(h) and h.get("worktree") != str(caller_root)
+                ]
+                if remaining and shared.get("state") == "running":
+                    shared["holders"] = remaining
+                    for key in ("id", "host", "pid", "pid_start"):
+                        if key in remaining[0]:
+                            shared[key] = remaining[0][key]
+                    _save(path, stands)
+                    return {
+                        "stand": shared["name"],
+                        "state": f"shared: detached this worktree; kept running for {len(remaining)} other holder(s)",
+                    }
+                name = shared["name"]
+                stand_root = Path(shared["worktree"])
+                memory_only = set(shared.get("services") or []) <= MEMORY_ONLY_SERVICES
+            else:
+                memory_only = not (caller_root / SCRIPT).is_file()
+                name = f"mem-{caller_root.name}" if memory_only else _name(caller_root)
+                stand_root = caller_root
+        if not memory_only and (stand_root / SCRIPT).is_file():
+            # The repository's own clean-up first: it knows its stand best.
+            _script(stand_root, "down" if keep else "cleanup")
     _remove(name, keep)
     with projects._locked(path):
         queue_path = _queue_path()
         waiting = _load_queue(queue_path, _now())
-        if any(entry["name"] == name for entry in waiting):
-            _save_queue(queue_path, [entry for entry in waiting if entry["name"] != name])
+        drop_names = {name, *({f"mem-{caller_root.name}", _name(caller_root)} if caller_root and (caller_root / SCRIPT).is_file() else set())}
+        if any(entry["name"] in drop_names for entry in waiting):
+            _save_queue(queue_path, [entry for entry in waiting if entry["name"] not in drop_names])
         stands = _load(path)
         kept = [stand for stand in stands if stand["name"] != name]
         if keep:
-            kept += [{**stand, "state": "stopped", "stopped": _stamp(_now())} for stand in stands if stand["name"] == name]
+            kept += [{**stand, "state": "stopped", "stopped": _stamp(_now()), "holders": []} for stand in stands if stand["name"] == name]
         _save(path, kept)
     return {"stand": name, "state": "stopped, its databases kept" if keep else "removed"}
 

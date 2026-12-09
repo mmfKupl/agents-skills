@@ -68,6 +68,15 @@ report() {
   git log --oneline -1
   echo "service: $(systemctl --user is-active $service)"
   $projects init | grep -E "^(watching|messages):"
+  local uib="${UIBAKERY_DIR:-$HOME/uibakery}"
+  if [ -d "$uib/.git" ]; then
+    local s1 s2
+    s1=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/SKILL.md 2>/dev/null | sha256sum | awk '{print $1}')
+    s2=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/references/linear.md 2>/dev/null | sha256sum | awk '{print $1}')
+    if [ -n "$s1" ] && { [ "$s1" != "ddf7bc383eb588a36680ab8b72c9131a2508b1cd40c2168fd4fb86db95de8abd" ] || [ "$s2" != "b95b4e76fcb75d346d18aee7a5c0a654d3baff8f7e369e69cc7eb627d6a1c06a" ]; }; then
+      echo "warning: uibakery origin/dev .codex/skills/develop-please changed; check skills/develop-task/references/ui-bakery.md for drift"
+    fi
+  fi
 }
 
 main "$@"

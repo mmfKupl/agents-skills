@@ -89,13 +89,15 @@ Main-run checks:
   commands main runs locally.
 
 Reduction:
-- The packet includes the Reduction Pass ledger and its applied and declined
-  cuts. Check declined cuts against their evidence and check the remaining diff
-  for code or tests that still have no traceable justification.
-- Code, tests, fixtures, or artifacts in the diff that cannot be traced to a
-  requirement, reproduction, existing supported contract, or reachable
-  security/correctness failure are Blocking, not Recommended. Classify their
-  removal as `reduction` and list the exact cuts.
+- When a standalone Reduction Pass ran, the packet includes its ledger of applied and
+  declined cuts; on small local diffs (`<= 40` changed lines with no new files, helpers,
+  options, or fallback branches) or Final Review fix rounds, main may omit the standalone
+  Reduction Pass and rely on your reduction check directly.
+- Check any declined cuts against their evidence and check the remaining diff for code or
+  tests that have no traceable justification.
+- Code, tests, fixtures, or artifacts in the diff that cannot be traced to a requirement,
+  reproduction, existing supported contract, or reachable security/correctness failure are
+  Blocking, not Recommended. Classify their removal as `reduction` and list the exact cuts.
 
 Every Blocking or Recommended finding that would add behavior, code, tests, or
 validation must cite a concrete requirement, demonstrated reachable path,

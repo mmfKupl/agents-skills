@@ -1112,6 +1112,7 @@ def _claude_command(
         "--permission-prompts", configuration["permission_prompts"],
         "--strict-mcp-config",
         "--no-session-persistence",
+        "--disable-slash-commands",
     ]
     if configuration["settings"] is not None:
         command += ["--settings", json.dumps(configuration["settings"])]
@@ -1303,8 +1304,12 @@ def _execute_claude(
     # AGENT_RUNNER_JOB tells user hooks, such as the chat-title reminder, that this
     # is a worker, not a chat with the user. Claude's own compaction waits until past
     # the hard limit, so the runner's rotation comes first.
+    base_env = run_manifest.scrub_vendor_env(os.environ)
+    path_prefix = base_env.get("AGENT_RUNNER_PATH_PREFIX")
+    if path_prefix:
+        base_env["PATH"] = f"{path_prefix}{os.pathsep}{base_env.get('PATH', '')}".rstrip(os.pathsep)
     environment = {
-        **os.environ, "AGENT_RUNNER_JOB": "1",
+        **base_env, "AGENT_RUNNER_JOB": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(task["supervision"]["context"]["hard_limit_tokens"] + 20000),
     }
     if fable:
@@ -1343,6 +1348,13 @@ def _execute_claude(
                 "last": usage,
                 "total": usage,
                 "model_context_window": window if isinstance(window, int) and window > 0 else None,
+            }
+            _aggregate_usage(result)
+        elif run.usage is not None:
+            attempt["token_usage"] = {
+                "last": run.usage,
+                "total": run.usage,
+                "model_context_window": None,
             }
             _aggregate_usage(result)
         if run.stopped is None:
@@ -1386,6 +1398,7 @@ def _gemini_command(agy_bin: str, task: dict[str, Any], configuration: dict[str,
         "--model", configuration["model"],
         # Without it a headless run is denied its tools and still exits 0.
         "--dangerously-skip-permissions",
+        "--disable-slash-commands",
     ]
     if configuration["sandbox"]:
         command.append("--sandbox")
@@ -1424,9 +1437,13 @@ def _execute_gemini(
 
         # The CLI has no option for instructions of its own, so they lead its one message.
         prompt = f"{_developer_instructions(task)}\n{_worker_prompt(task, attempt_number, carry)}"
+        base_env = run_manifest.scrub_vendor_env(os.environ)
+        path_prefix = base_env.get("AGENT_RUNNER_PATH_PREFIX")
+        if path_prefix:
+            base_env["PATH"] = f"{path_prefix}{os.pathsep}{base_env.get('PATH', '')}".rstrip(os.pathsep)
         try:
             run = _run_cli(
-                _gemini_command(agy_bin, task, configuration), task, {**os.environ, "AGENT_RUNNER_JOB": "1"},
+                _gemini_command(agy_bin, task, configuration), task, {**base_env, "AGENT_RUNNER_JOB": "1"},
                 "gemini", prompt, None, attempt, result, writer, signals,
             )
         except OSError as exc:
@@ -1437,6 +1454,21 @@ def _execute_gemini(
             attempt["thread_id"] = response.get("conversation_id") or attempt["thread_id"]
             attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": None}
             _aggregate_usage(result)
+        elif run.usage is not None:
+            attempt["token_usage"] = {"last": run.usage, "total": run.usage, "model_context_window": None}
+            _aggregate_usage(result)
+        if (
+            run.stopped == "context"
+            and task["permissions"]["sandbox_mode"] == "read_only"
+            and not run.text.strip()
+        ):
+            attempt["status"] = "interrupted_for_context"
+            attempt["checkpoint"] = _fallback_carry(run.text)
+            _touch(result, writer)
+            return AttemptResult(
+                "context_exhausted",
+                error=_error("context_exhausted", "Antigravity read-only job reached hard context limit with no handoff text"),
+            )
         if run.stopped is None:
             if response is None:
                 detail = (run.stderr or run.stdout).strip()[-2000:] or f"exit code {run.returncode}"

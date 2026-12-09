@@ -33,97 +33,66 @@ is saved to the ticket or to the repository as well, the same text goes there:
 the file is a copy for reading, not a second source. A Spike with no scope has
 no file.
 
-**The report in the chat.** Write it from this template, which follows the
-report of `$review-task`. Keep every heading and field in this order, in English
-as written, whatever language the text is in, and write `none` where a section
-has nothing. A field marked `only when` is left out when it does not apply.
-Before you send it, run the First-read check below.
+**The report in the chat.** Write it from this condensed 6-section template so the
+developer can read and decide in a single pass without the same mechanism being retold
+across four overlapping blocks. Keep every heading in English as written, in this exact
+order (`### Verdict` first, answer-first!), with the body in the developer's language, and
+write `none` where a section has nothing. Use concrete examples with real values wherever
+a concept is non-trivial (give a couple of examples if one does not make a tricky rule
+clear, without padding simple points). Before sending, run the First-read check.
 
 ```markdown
-### What the task is
-<how it works today, on one example with real values, and what a user, an operator, or a caller will get after the task>
-
-### Why it is needed
-<what is wrong today, on the same example: who is harmed or blocked, and how it happens, step by step; then who ran into it or asked>
-
-### How it will work
-<the path in order, on the same example: what starts it, what happens at each step, and where the result ends up. For each new thing the task adds: who makes it and when, where it is kept, and who reads it and how. Then what happens to the data and the installs that exist today>
-
-**Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off, what the research found that changes the plan; or none>
-
 ### Verdict
-<ready to develop | ready after your answers | not worth doing | cannot tell>: <the reason in one or two sentences, the rough size in production and test lines, and whether the developer approved the scope or it is the agent's conclusion>
+<ready to develop | ready after your answers | not worth doing | cannot tell>: <one or two sentences on the conclusion, rough production and test lines, whether user-approved or autopilot conclusion, and a clickable link to the `.agent-reports/...-scope.md` file>
 
-### Needs from you
-<nothing, or each decision as a numbered question written from the interview template (Question, I suggest, Example, Why, Otherwise). Every assumption that is the developer's to decide is a question here, not a line in the file only>
+### Problem and how it will work
+<one cohesive explanation without repetition, using concrete real-value example(s):
+1. Today vs problem: how it works today, what breaks or blocks whom, and why.
+2. How it will work & what changes: end-to-end flow on the same example (for any new field/state/job/setting: who writes it, where it lives, who reads it, and what happens to existing data/installs), naming the 2–4 key places in the codebase that change.
+Include bullet lines for **Migration**, **Configuration**, **Contracts**, or **Rollout** ONLY when the task actually changes them.>
 
-### What has to be done
-1. **<a change, in plain words>.** <what this part of the system does today, when the developer may not know it; then what it will do; then the place in the code>
-2. <the next change, the same way>
-
-- **Migration:** <which one and why, or none and why not>
-- **Configuration:** <only when a setting, an environment variable, or a feature flag is added or changed: its name, its default, and what it does when unset>
-- **Contracts:** <only when something changes for other code or clients: what, and how old callers keep working>
-- **Rollout:** <only when the order of steps or the way back matters: the steps, and what going back does>
+- **Closest analog in repo:** <how the nearest neighboring feature solves this today in 1–2 sentences, and whether this plan reuses or departs from it>
+- **Not obvious:** <only what would genuinely surprise a careful reader; omit when nothing is surprising>
 
 ### Why this way
-- **The problem behind it:** <the cause this task is one case of, where else it shows, and the sibling tickets with what each covers; or that it stands alone>
-- **Not <another way, in plain words>.** <what it would be, in one sentence; then what goes wrong with it, as a concrete case>
+- **Problem class & siblings:** <broader cause if any, and open/recent sibling tickets with what they cover, or `stands alone`>
+- **Not <dropped alternative, in plain words>:** <one sentence on what it would be, and the concrete case that breaks or costs too much with it>
+- **Does not solve:** <only concrete remaining boundaries or rollout caveats that matter; or `none`>
 
-**Does not solve:** <what stays as it is after the task, and what can break during or after the rollout, each as a concrete case; or none>
+### Needs from you
+<If decisions are needed, numbered `1.`, `2.` from the interview template (`Question`, `I suggest`, `Example`, `Why`, `Otherwise`). If no blocking decisions are needed, write `No blocking decisions.` (or `none` when there are no `+N` items either).
+When costly agent-proposed edge cases or safeguards were kept out of the default Scope, list them right below under **Skipped by default (reply `+1`, `+2` to include in Scope):**
+- **+1:** <what it would handle and rough cost — why we skip it by default>>
 
 ### Checked and not checked
-- **Checked:** <what the plan and the questions rest on: what was read or run, in two or three lines>
-- **Not checked:** <what, why, and what would check it; or none>
-
-### Details
-- **Scope:** <a link to the scope file, then one line: how many requirements and validation scenarios it has, the delivery slices if any, and what is out of scope; for a revision, what changed from the previous version in one or two lines>
-- **How the brainstorm ran:** <the model and effort of this chat, as its runtime names them, then the agents used with model and effort>
+- **Checked:** <2–3 lines on the key code paths, docs, or probes verified>
+- **Not checked:** <what could not be verified and what would check it, or `none`>
+- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; main model/effort + answering jobs with model/effort>
 
 ### Suggestions
-<as the Suggestions section says, or none>
+<as the Suggestions section says, or `none`>
 ```
 
 Rules for it:
 
-- The first three sections are what the developer reads to understand the task.
-  Write them for someone who knows the product but has not seen this code and
-  does not remember the ticket. They take as many lines as the explanation
-  needs.
-- Every section speaks about the same task in the same words and on the same
-  example: a thing named in What the task is keeps that name in How it will
-  work, in the questions, and in the scope file.
-- How it will work is the mechanism, not the work list. A developer who reads
-  only it can retell how the feature behaves after the task: what makes each
-  new thing, where it lives, and how it is read back.
-- What has to be done is the scope's Technical approach, said simply. Each
-  change says what its part does today before what changes in it, so that no
-  line rests on a name alone. Name at most the three or four places in the code
-  that matter; the rest stays in the file.
-- Why this way names the other ways a developer would ask about: the one the
-  ticket or the developer suggested when the plan departs from it, the simplest
-  obvious way, and the way a neighboring feature does it. Start each with
-  "Not", so that nobody reads a way that was dropped as the plan. Leave out a
-  way nobody would think of. Never write that there is one approach without naming
-  what was dropped and why; when nothing was, name the existing analog the plan
-  repeats.
-- Put no requirement list and no validation list into the chat. They are in the
-  file. A requirement appears in the chat only inside a question about it.
-- A finding of the research goes where it is used: into How it will work when
-  it shapes the mechanism, into Not obvious when it would surprise, into Why
-  this way when it rules out another way, into a question when the developer
-  must decide. A finding that is used nowhere stays out.
-- Checked and not checked names what the plan and the questions rest on, not
-  every file that was read.
-- A question in Needs from you follows the interview rules too, also in
-  autopilot, where nobody has seen the research: before asking about a
-  mechanism, a term, or a part of the code, say in plain words what it is and
-  how it works today, and show the Example with real values. A question such
-  as "keep the vector check?" or "which key to pass?" with no word on what the
-  vector or the key is was asked again by the developer three times out of
-  four.
-- A checkpoint during the interview is not this report: it keeps its own
-  layout.
+- `Verdict` stands first so the developer immediately sees readiness, size, and the scope
+  file link.
+- `Problem and how it will work` tells the story **once** from today's failure to the new
+  mechanism and the 2–4 key code locations — never split and retell the same flow four
+  times. Take as many lines and examples as a non-obvious concept needs, and cut filler
+  that would fit another ticket.
+- Keep the full requirement list and validation list in the `*-scope.md` file, not in the
+  chat message.
+- `Why this way` names only realistic alternatives the developer would actually ask about
+  (what the ticket suggested if departed from, the simplest obvious shortcut, or the
+  neighboring analog if not chosen), each starting with `Not ...`.
+- In `Needs from you`, keep real product/architecture choices numbered (`1.`, `2.`), and
+  put expensive agent-invented edge-case protections under `+1`, `+2` (`Skipped by
+  default`) so the default Scope stays lean unless the developer opts in.
+- Before asking about any term or mechanism in `Needs from you`, make sure `Problem and
+  how it will work` (or the question's `Example`) already explained what it does today
+  with real values.
+- A checkpoint during an interactive interview is not this report: it keeps its own layout.
 
 ## Canonical scope
 
@@ -132,6 +101,9 @@ record. Always include Goal, Requirements, Validation, and Technical approach; a
 others only when their condition applies:
 
 ```text
+Base-SHA:                   [git rev-parse origin/<base> at discovery time]
+Owning-modules:             [comma-separated top-level owning module directories]
+Fresh-plan-checked:         [yes | no — whether approach-planner Mode: fresh ran]
 Goal:
 Requirements:
 Validation:
@@ -140,6 +112,7 @@ Output contract:            [only for a substantial exact artifact or contract]
 Implementation constraints: [only for approved constraints that prevent a wrong implementation]
 Delivery slices:            [only for one coherent task with separable dependent responsibilities]
 Out of scope:               [only for explicit or credible boundary ambiguities]
+Skipped by default (+N):    [optional agent-identified edge cases excluded unless developer replies +N]
 Later work:                 [only for explicitly deferred work]
 Open questions:             [only when unresolved]
 Assumptions:                [only in autopilot or when a decision could not be obtained]

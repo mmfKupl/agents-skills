@@ -403,10 +403,16 @@ describe a mechanism instead of an outcome, which have no reachable failure
 without them, and which add most of the size, each with a simpler alternative.
 Show the user a short minimal design with its rough production and test size,
 and put each expensive requirement to them as a numbered question with what
-dropping it would change. In autopilot, put those tradeoffs into Needs from you
-instead of numbered questions to the user, and keep the requirement. Never drop
-a requirement yourself. A requirement the user already decided in this
-conversation is not asked again: note its cost in one line.
+dropping it would change. In autopilot:
+- Any requirement **explicitly stated in the ticket or by the developer** stays in the
+  Scope (if disproportionately costly, ask as a numbered question in `Needs from you`
+  with the simpler alternative).
+- Any costly edge-case protection, legacy fallback, or extra safeguard **invented by
+  agents during research** stays **OUT** of the default Scope's `Requirements` and goes
+  into `Needs from you` under `Skipped by default (reply +1, +2 to include)` (`+1`, `+2`,
+  with one line on what it adds, its rough cost, and why it is skipped by default). When
+  the developer replies `+1` (or `+1, +3`) in chat, add those numbered items into the
+  canonical `*-scope.md` file before `$post-scope` or `$develop-task`.
 
 Before approval, map every confirmed decision to a canonical section or
 Rejected (internally unless asked) and resolve contradictions. Research facts,
@@ -478,17 +484,18 @@ put to the developer go to agents that did not write them.
    as what a datasource supports today, and ask the stand-ins to check every
    premise of a question against the code before they answer: a run's packet
    lacked them, and only one stand-in found them by itself.
-5. For Architectural work, and for Bounded work only when the repository has no
-   clear analog or the request prescribes a mechanism or workaround, add a
-   challenger to the batch: one `approach-planner` job in `Mode: fresh`, started
-   as the roles above with the pool's `--profile`, on the model of a hard
-   decision. Its
-   packet holds the goal, the class of the problem, the sibling tickets, and the hard
-   constraints, and neither your approach nor your questions. Ask how it would reach
-   the goal. When its approach acts at another place than yours, compare the two on the
-   goal in Why this way, and put the choice into Needs from you when it could change
-   the decision. The pool answers how to build what you chose; only this job asks
-   whether to build that.
+5. For Architectural work, and for Bounded work whenever the repository has no
+   clear analog, the request prescribes a mechanism/workaround, or the change touches a
+   shared contract, permissions, or persistence boundary, add a challenger to the batch:
+   one `approach-planner` job in `Mode: fresh` (under `$cross-agent`, on the other
+   vendor), started as the roles above with the pool's `--profile`, on the model of a
+   hard decision. Its packet holds the goal, the class of the problem, the sibling
+   tickets, and the hard constraints, and neither your approach nor your questions. Ask
+   how it would reach the goal. Record `Fresh-plan-checked: yes` (along with `Base-SHA`
+   and `Owning-modules`) in the scope file header so `$develop-task` does not repeat
+   `Two Plans` when `origin/<base>` has not changed in those modules. When its approach
+   acts at another place than yours, compare the two on the goal in `Why this way`, and
+   put the choice into `Needs from you` when it could change the decision.
 6. Weigh the answers against the evidence. A question is settled when the
    answers agree and rest on sources. Otherwise take your recommendation and
    put the question in Needs from you as "I took X; otherwise Y", with what each
@@ -511,7 +518,7 @@ Models, by question, with `--model`, `--effort`, and `--reason`:
 | a fact the pool must look up | `claude-haiku-5-5` medium, through `--lookup medium` |
 | a decision | `claude-sonnet-5-5` high |
 | a decision that is novel, cross-layer, high-risk, or hard to validate | `claude-opus-5-5` high |
-| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus in Claude Code), one with `--model claude-sonnet-5-5 --effort high` (Sonnet) |
+| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus / Neon / Sol), one with `--model claude-sonnet-5-5 --effort high --reason "second stand-in"` |
 
 Every answering job runs on this agent's own vendor, so name no `--vendor`. Only when the user
 writes `$cross-agent` (`/cross-agent` in Claude Code and Antigravity) do the pool and one stand-in, on
@@ -520,9 +527,9 @@ route. The developer asked for two stand-ins always on 2026-12-06: one model ans
 for them alone settles a product question nobody checked. When the two stand-ins
 answer a question differently, it always goes to Needs from you.
 
-In the report, every decision in What has to be done and Needs from you says
-who made it: the developer's words, the code, the pool, or the stand-in, and
-How the brainstorm ran lists the answering jobs with model and effort.
+In the report, every decision in `Problem and how it will work` and `Needs from you`
+says briefly who settled it (the developer's words, the code, the pool, or the stand-in),
+and `Checked and not checked` lists the scope link and answering jobs with model and effort.
 
 ## Report
 

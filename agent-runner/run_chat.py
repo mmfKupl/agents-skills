@@ -24,6 +24,7 @@ import yaml
 
 import run_dispatch
 import run_manifest as manifest
+import usage_limits
 
 EFFORTS = ("low", "medium", "high", "xhigh")
 # Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
@@ -66,7 +67,10 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
     decides, so that a trigger file means the same thing whoever starts it.
     """
     model_id = manifest._model_id(model)
-    if vendor == "auto":
+    vendor = manifest.vendor_name(vendor)
+    if vendor == "cross":
+        vendor = run_dispatch.cross_vendor() if run_dispatch.home_vendor() == "claude" else "claude"
+    elif vendor == "auto":
         vendor = "claude" if model_id.startswith("claude-") else "gemini" if model_id.startswith("gemini-") else "codex"
     return vendor, run_dispatch.vendor_model(model_id, vendor)
 
@@ -131,11 +135,12 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         if access != "default":
             command += ["--permission-mode", "bypassPermissions"]
         if access in ("no_writes", "notes"):
-            command += ["--disallowedTools", *DENIED]
+            extra_denied = ["Read(*/reports/*-review*.md)"] if os.environ.get("AGENT_PROJECTS_PAIR") else []
+            command += ["--disallowedTools", *DENIED, *extra_denied]
         if access == "notes":
             command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
         if access == "message":
-            command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config"]
+            command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
         return command
     if record["vendor"] == "gemini":
         # Antigravity works in the folder it starts in and has no name for a chat. Without
@@ -157,11 +162,21 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
     return [*command, "-"] if record["vendor"] == "codex" else command
 
 
+def _child_env() -> dict[str, str]:
+    env = manifest.scrub_vendor_env(os.environ)
+    env["AGENT_RUNNER_HEADLESS_CHAT"] = "1"
+    path_prefix = env.get("AGENT_RUNNER_PATH_PREFIX")
+    if path_prefix:
+        env["PATH"] = f"{path_prefix}{os.pathsep}{env.get('PATH', '')}".rstrip(os.pathsep)
+    return env
+
+
 def _run(command: list[str], cwd: str, prompt: str, stdout: Path, stderr: Path, timeout: float) -> int | None:
     """Run one turn; return its exit code, or None when it was stopped for running too long."""
+    environment = _child_env()
     with stdout.open("wb") as out, stderr.open("wb") as err:
         process = subprocess.Popen(
-            command, cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True,
+            command, cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True,
         )
         try:
             process.communicate(prompt.encode("utf-8"), timeout=timeout)
@@ -190,16 +205,17 @@ def _worktree_paths(workspace: str) -> set[str]:
     return {line.split(" ", 1)[1] for line in listing.stdout.splitlines() if line.startswith("worktree ")}
 
 
-def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
-                files: dict[str, Path], timeout: float) -> tuple[int | None, str, str | None, list[dict[str, Any]], str | None]:
+def _supervised(
+    record: dict[str, Any], binary: str, first: bool, prompt: str, files: dict[str, Path], timeout: float
+) -> tuple[int | None, str, str | None, list[dict[str, Any]], str | None, dict[str, int] | None]:
     """Run one turn of a Claude or Antigravity chat under its context budget, as a job runs:
     past the soft limit Claude is asked for a checkpoint, and past the hard limit, or the
     grace after the request, the session stops. A fresh session then goes on from the
     checkpoint, or from what the stopped one wrote, and becomes the chat's session.
     Return the last session's exit code, output, and session, the sessions that were
-    rotated, and `timed_out` or `context_exhausted` when the turn ended so."""
+    rotated, `timed_out` or `context_exhausted` when the turn ended so, and fallback step usage."""
     soft, hard, grace, attempts = run_dispatch.BUDGETS[record.get("profile") or DEFAULT_PROFILE]
-    environment = dict(os.environ)
+    environment = _child_env()
     steer = None
     if record["vendor"] == "claude":
         # Claude's own compaction waits until past the hard limit, so the rotation comes first.
@@ -207,6 +223,7 @@ def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
         steer = CHECKPOINT_STEER
     deadline = time.monotonic() + timeout
     message, rotated = prompt, []
+    last_usage: dict[str, int] | None = None
     for number in range(1, attempts + 1):
         # A session after the first one runs in the worktree the first one made.
         made = Path(record["cwd"]) != Path(record["workspace"])
@@ -214,20 +231,26 @@ def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
             _command({**record, "worktree": None} if made else record, binary, first), vendor=record["vendor"],
             cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer, deadline=deadline,
         )
+        if run.usage is not None:
+            last_usage = run.usage
         with files["output"].open("a", encoding="utf-8") as out:
             out.write(run.stdout)
         with files["stderr"].open("a", encoding="utf-8") as err:
             err.write(run.stderr)
-        if first and record["vendor"] == "claude" and record["worktree"]:
+        if first and record["vendor"] == "claude" and record["worktree"] and not made:
             # Claude Code keeps a session with the folder it ran in, so later sessions run in
             # the worktree it made, when the first one got far enough to make it.
             copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
             if copy.is_dir():
                 record["cwd"] = str(copy)
         if run.stopped == "timeout":
-            return None, run.stdout, run.session, rotated, "timed_out"
+            return None, run.stdout, run.session, rotated, "timed_out", last_usage
         carry: dict[str, Any] | None = None
         if run.stopped == "context":
+            if record["vendor"] == "gemini" and not run.text.strip() and access_of(record) != "full":
+                rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
+                                "ended": "interrupted_for_context"})
+                return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
             carry = {"kind": "fallback_partial_agent_output", "text": run.text.strip(),
                      "note": "The prior session crossed its context limit before a checkpoint."}
         elif run.steered:
@@ -235,7 +258,7 @@ def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
             if reply.lstrip().startswith(CHECKPOINT):
                 carry = {"kind": "checkpoint", "text": reply.strip()}
         if carry is None:
-            return run.returncode, run.stdout, run.session, rotated, None
+            return run.returncode, run.stdout, run.session, rotated, None, last_usage
         rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
                         "ended": "checkpoint" if carry["kind"] == "checkpoint" else "interrupted_for_context"})
         # The next session is a new one, in the folder this one worked in; it gets the
@@ -244,12 +267,12 @@ def _supervised(record: dict[str, Any], binary: str, first: bool, prompt: str,
         message = (f"{prompt}\n\nA previous session of this chat stopped at its context budget "
                    f"(attempt {number} of {attempts}). Continue from only this handoff; do not infer "
                    f"or request its dialogue history:\n{json.dumps(carry, ensure_ascii=False)}")
-    return run.returncode, run.stdout, run.session, rotated, "context_exhausted"
+    return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
 
 
 def _make_worktree(workspace: str, name: str) -> str:
-    """Make the worktree of a chat on Antigravity, which makes none itself: where Claude
-    Code would put it and on the branch it would name, so that cleaning finds it the same way."""
+    """Make the worktree of a chat in Python, where Claude Code would put it and on the
+    branch it would name, so that cleaning finds it the same way."""
     copy = Path(workspace) / ".claude" / "worktrees" / name
     made = subprocess.run(["git", "-C", workspace, "worktree", "add", "-b", f"worktree-{name}", str(copy)],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -257,6 +280,19 @@ def _make_worktree(workspace: str, name: str) -> str:
         raise manifest.ManifestError(
             f"cannot make the worktree {copy}: {(made.stdout.strip().splitlines() or ['git failed'])[-1]}")
     return str(copy)
+
+
+def _remove_ephemeral_worktree(workspace: str, copy: str, name: str) -> None:
+    """Remove an ephemeral worktree created for a one-shot chat."""
+    subprocess.run(["git", "-C", workspace, "worktree", "unlock", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", workspace, "worktree", "remove", "--force", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", workspace, "branch", "-D", f"worktree-{name}"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+REPORT_STDOUT_LIMIT = 2000
 
 
 def _json_lines(text: str) -> list[dict[str, Any]]:
@@ -376,7 +412,9 @@ def _main_answer(session: str, started: str, last: str) -> str:
     return main if not last.strip() or last.strip() in main else f"{main}\n\n---\n\n{last}"
 
 
-def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float) -> tuple[int, str]:
+def _turn(
+    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float, *, print_report: bool = False
+) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
     record["vendor"] = manifest.vendor_name(record["vendor"])
     with (run_dir / "chat.lock").open("a+", encoding="utf-8") as lock:
@@ -396,12 +434,14 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
         _save(record_path, record)
 
         binary = _binary(record["vendor"])
-        ended, rotated = None, []
+        ended, rotated, step_usage = None, [], None
         if record["vendor"] == "codex":
-            managed = first and bool(record["worktree"])
+            precreated = Path(record["cwd"]) != Path(record["workspace"])
+            managed = first and bool(record["worktree"]) and not precreated
             before = _worktree_paths(record["workspace"]) if managed else set()
             # A first turn starts in the repository folder, or in the worktree made for it.
-            code = _run(_command(record, binary, first), record["cwd"], prompt,
+            cmd_record = {**record, "worktree": None} if precreated else record
+            code = _run(_command(cmd_record, binary, first), record["cwd"], prompt,
                         files["output"], files["stderr"], timeout_minutes * 60)
             if managed:
                 # Codex names its managed worktree itself and does not print the path, so
@@ -413,8 +453,15 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             text, session = files["output"].read_text(encoding="utf-8", errors="replace"), None
             ended = "timed_out" if code is None else None
         else:
-            code, text, session, rotated, ended = _supervised(record, binary, first, prompt, files, timeout_minutes * 60)
+            code, text, session, rotated, ended, step_usage = _supervised(
+                record, binary, first, prompt, files, timeout_minutes * 60
+            )
         parsed = PARSERS[record["vendor"]](text)
+        if not parsed.get("usage") and step_usage is not None:
+            parsed["usage"] = {
+                key: step_usage.get(key, 0)
+                for key in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+            }
         if ended == "timed_out":
             status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
         elif ended == "context_exhausted":
@@ -428,10 +475,11 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
             status, error = "completed", None
         # A session the runner stopped printed no result, but a later turn continues it.
         parsed["session"] = parsed.get("session") or session
-        if record["vendor"] == "claude" and parsed.get("session"):
+        if record["vendor"] == "claude" and parsed.get("session") and access_of(record) != "message":
             parsed["result"] = _main_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
-        files["result"].write_text(parsed.get("result") or "", encoding="utf-8")
-        if parsed.get("session"):
+        full_report = parsed.get("result") or ""
+        files["result"].write_text(full_report, encoding="utf-8")
+        if parsed.get("session") and access_of(record) != "message":
             record["session"] = parsed["session"]
         if rotated:
             turn["rotated"] = rotated
@@ -439,21 +487,31 @@ def _turn(run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: f
                     cost_usd=parsed.get("cost_usd"), error=error)
         record["status"] = status
         _save(record_path, record)
+    shown_report = full_report
+    truncated = False
+    if not print_report and len(full_report) > REPORT_STDOUT_LIMIT:
+        shown_report = (
+            full_report[:REPORT_STDOUT_LIMIT].rstrip()
+            + f"\n\n... [truncated {len(full_report) - REPORT_STDOUT_LIMIT} chars; full report saved at {turn['result']}]"
+        )
+        truncated = True
     summary = {
         "chat": str(run_dir), "vendor": record["vendor"], "model": record["model"],
         "effort": record["effort"], "session": record["session"], "turn": number,
         "status": status, "result": turn["result"], "usage": turn["usage"],
-        "cost_usd": turn["cost_usd"], "error": error, "report": parsed.get("result") or "",
+        "cost_usd": turn["cost_usd"], "error": error, "report": shown_report,
+        **({"report_truncated": True} if truncated else {}),
     }
     return (0 if status == "completed" else 1), yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
 
 
-def _turn_on_opus_past_fable_limit(run_dir: Path, record: dict[str, Any], prompt: str,
-                                   timeout_minutes: float) -> tuple[int, str]:
+def _turn_on_opus_past_fable_limit(
+    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float, *, print_report: bool = False
+) -> tuple[int, str]:
     """Run one turn; when Fable's own usage limit stops it, send the same message again on
     Opus. A stopped first turn starts over in the same worktree: its message may be a
     skill's command, which must stay the first thing a session gets."""
-    code, output = _turn(run_dir, record, prompt, timeout_minutes)
+    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report)
     last = record["turns"][-1]
     if not (record["vendor"] == "claude" and record["model"].startswith("claude-fable-")
             and last["status"] == "failed" and run_dispatch.FABLE_LIMIT.search(str(last.get("error") or ""))):
@@ -462,8 +520,10 @@ def _turn_on_opus_past_fable_limit(run_dir: Path, record: dict[str, Any], prompt
     record.update(model=chat_route("opus", "claude")[1], effort=OPUS_EFFORT[record["effort"]],
                   fable_limit=stopped)
     if len(record["turns"]) == 1:
-        record.update(session=None, cwd=record["workspace"])
-    code, output = _turn(run_dir, record, prompt, timeout_minutes)
+        record.update(session=None)
+        if not record.get("precreated_worktree"):
+            record.update(cwd=record["workspace"])
+    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report)
     summary = yaml.safe_load(output)
     summary["fable_limit"] = stopped
     return code, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
@@ -473,12 +533,15 @@ def start(
     *, workspace: str, model: str, effort: str, prompt_file: str, vendor: str = "auto",
     run_dir: str | None = None, name: str | None = None, worktree: str | None = None,
     unrestricted: bool = False, access: str | None = None, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
-    profile: str = DEFAULT_PROFILE,
+    profile: str = DEFAULT_PROFILE, ephemeral_worktree: bool = False, print_report: bool = False,
+    respect_reserve: bool = False, ignore_reserve: bool = False,
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     access = access or ("full" if unrestricted else "default")
     if access not in (*ACCESS, "default"):
         raise manifest.ManifestError(f"unsupported access: {access!r}; use one of {', '.join(ACCESS)}")
+    if ephemeral_worktree and not worktree:
+        raise manifest.ManifestError("--ephemeral-worktree requires --worktree")
     if not prompt.strip():
         raise manifest.ManifestError("the prompt is empty")
     if effort not in EFFORTS:
@@ -488,7 +551,8 @@ def start(
     folder = Path(workspace).expanduser().resolve()
     if not folder.is_dir():
         raise manifest.ManifestError(f"workspace is not a folder: {folder}")
-    chosen_vendor, chosen_model = chat_route(model, vendor)
+    normalized_vendor = manifest.vendor_name(vendor)
+    chosen_vendor, chosen_model = chat_route(model, normalized_vendor)
     if chosen_vendor != "claude" and access in ("notes", "message"):
         raise manifest.ManifestError(
             f"access {access} needs a Claude model: {VENDOR_NAMES[chosen_vendor]} cannot hold a chat to it")
@@ -496,18 +560,52 @@ def start(
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
         raise manifest.ManifestError(f"{target} already holds a chat; continue it with chat-resume")
+    check_reserve = (normalized_vendor == "cross" or respect_reserve) and not ignore_reserve
+    if check_reserve:
+        low = usage_limits.below_reserve(chosen_vendor, chosen_model)
+        if low is not None:
+            note = (
+                f"skipped: {VENDOR_NAMES.get(chosen_vendor, chosen_vendor)} has {low['left']:.0f}% "
+                f"of its {low['window']} limit left, below the {low['reserve']}% reserve"
+            )
+            record = {
+                "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
+                "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
+                "name": name, "access": access, "profile": profile, "session": None,
+                "status": "skipped_reserve", "reserve": low, "note": note, "created": _now(), "turns": [],
+            }
+            _save(target / "chat.yaml", record)
+            summary = {
+                "chat": str(target), "vendor": chosen_vendor, "model": chosen_model,
+                "effort": effort, "session": None, "turn": 0, "status": "skipped_reserve",
+                "reserve": low, "note": note, "error": None, "report": "",
+            }
+            return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
+    precreated = bool(worktree and (chosen_vendor == "gemini" or ephemeral_worktree))
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
         "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
         "name": name, "access": access, "profile": profile, "session": None, "status": "running",
         "created": _now(), "turns": [],
+        **({"precreated_worktree": True} if precreated else {}),
+        **({"ephemeral_worktree": True} if ephemeral_worktree else {}),
     }
-    if chosen_vendor == "gemini" and worktree:
-        record["cwd"] = _make_worktree(str(folder), worktree)
-    return _turn_on_opus_past_fable_limit(target, record, prompt, timeout_minutes)
+    created_copy: str | None = None
+    if precreated and worktree:
+        created_copy = _make_worktree(str(folder), worktree)
+        record["cwd"] = created_copy
+    try:
+        return _turn_on_opus_past_fable_limit(
+            target, record, prompt, timeout_minutes, print_report=print_report
+        )
+    finally:
+        if ephemeral_worktree and created_copy and worktree:
+            _remove_ephemeral_worktree(str(folder), created_copy, worktree)
 
 
-def resume(*, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES) -> tuple[int, str]:
+def resume(
+    *, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES, print_report: bool = False
+) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     if not prompt.strip():
         raise manifest.ManifestError("the prompt is empty")
@@ -515,6 +613,12 @@ def resume(*, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_T
     record = manifest._load_yaml(target / "chat.yaml", "chat record")
     if record.get("kind") != "agent-chat":
         raise manifest.ManifestError(f"{target / 'chat.yaml'} is not a chat record")
+    if access_of(record) == "message":
+        raise manifest.ManifestError("cannot resume a message-only chat: it runs with --no-session-persistence")
+    if record.get("ephemeral_worktree"):
+        raise manifest.ManifestError("cannot resume a chat whose ephemeral worktree was removed on exit")
     if not record.get("session"):
         raise manifest.ManifestError("this chat has no session to continue: its first turn did not start one")
-    return _turn_on_opus_past_fable_limit(target, record, prompt, timeout_minutes)
+    return _turn_on_opus_past_fable_limit(
+        target, record, prompt, timeout_minutes, print_report=print_report
+    )

@@ -33,12 +33,15 @@ class RunManifestTests(unittest.TestCase):
         self.rollout = self.codex_home / "sessions" / "rollout-source-thread.jsonl"
         self.rollout.parent.mkdir(parents=True)
         environment = patch.dict(os.environ, {
-            "CODEX_THREAD_ID": "source-thread", "CODEX_HOME": str(self.codex_home),
+            "CODEX_THREAD_ID": "source-thread",
+            "CODEX_HOME": str(self.codex_home),
+            "ANTIGRAVITY_APP_DATA_DIR": str(self.root / "agy-data"),
         })
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
-            os.environ.pop(name, None)
+        for name in run_manifest.VENDOR_SESSION_VARS:
+            if name not in ("CODEX_THREAD_ID", "ANTIGRAVITY_APP_DATA_DIR"):
+                os.environ.pop(name, None)
         self.write_invocation()
 
     def tearDown(self) -> None:

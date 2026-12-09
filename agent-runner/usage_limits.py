@@ -14,7 +14,7 @@ import json
 import os
 import subprocess
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -196,3 +196,75 @@ def left(windows: list[dict[str, Any]], model: str) -> dict[str, Any] | None:
     counted = [window for window in windows
                if window["name"] != "model" or str(window.get("model", "")).lower() in model.lower()]
     return min(counted, key=lambda window: window["left"], default=None)
+
+
+DEFAULT_RESERVE_PERCENT = 15
+CACHE_MAX_AGE = timedelta(minutes=5)
+
+
+def _watch_state() -> dict[str, Any]:
+    """Read `watch.yaml` when `agent-projects` has one on this machine, without locking or failing."""
+    configured = os.environ.get("AGENT_PROJECTS_HOME")
+    if not configured and any(
+        os.environ.get(var)
+        for var in ("AGENT_RUNNER_CLAUDE_BIN", "AGENT_RUNNER_CODEX_BIN", "AGENT_RUNNER_ANTIGRAVITY_BIN", "CODEX_HOME")
+    ):
+        return {}
+    home = Path(configured).expanduser() if configured else Path.home() / "agent-projects"
+    path = home / "watch.yaml"
+    if not path.is_file():
+        return {}
+    try:
+        import yaml
+
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def configured_reserve() -> int:
+    """How much of a vendor's usage limit must remain for automatic/paired cross-vendor runs."""
+    override = os.environ.get("AGENT_RUNNER_RESERVE_PERCENT")
+    if override is not None:
+        with contextlib.suppress(ValueError):
+            return max(0, min(100, int(override)))
+    raw = _watch_state().get("reserve")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(0, min(100, raw))
+    return DEFAULT_RESERVE_PERCENT
+
+
+def cached_or_live_windows(vendor: str) -> list[dict[str, Any]]:
+    """Return recent windows from `watch.yaml` if fresh (<5m), else query the vendor CLI."""
+    kept = (_watch_state().get("usage") or {}).get(vendor)
+    if isinstance(kept, dict) and isinstance(kept.get("windows"), list) and isinstance(kept.get("at"), str):
+        with contextlib.suppress(ValueError):
+            stamp = datetime.fromisoformat(kept["at"].replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) - stamp < CACHE_MAX_AGE:
+                return kept["windows"]
+    return read(vendor)
+
+
+def below_reserve(vendor: str, model: str, reserve: int | None = None) -> dict[str, Any] | None:
+    """Return details of the limiting window when `vendor` has less than `reserve`% left for
+    `model`, or None when enough is left, reserve is 0, or limits cannot be read."""
+    threshold = configured_reserve() if reserve is None else reserve
+    if threshold <= 0 or vendor not in VENDORS:
+        return None
+    try:
+        windows = cached_or_live_windows(vendor)
+    except LimitsError:
+        return None
+    window = left(windows, model)
+    if window is None or float(window["left"]) >= threshold:
+        return None
+    return {
+        "vendor": vendor,
+        "model": model,
+        "left": round(float(window["left"]), 1),
+        "window": window["name"],
+        **({"window_model": window["model"]} if window.get("model") else {}),
+        "resets": window.get("resets"),
+        "reserve": threshold,
+    }

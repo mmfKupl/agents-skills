@@ -2703,6 +2703,44 @@ run:
         self.assertIn(f'Environment="{agent_projects.HOME_VARIABLE}={self.home}"\n', unit)
         self.assertNotIn("lin_api_test", unit)
 
+    def test_watch_add_pair_skips_second_vendor_when_below_reserve(self) -> None:
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        self.usage.update(
+            claude=[{"name": "seven_day", "left": 4.0, "resets": "2026-12-13T06:00:00Z"}],
+            gemini=self.PLENTY,
+        )
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-77\n")):
+            added = self.ok("watch", "add", "billing", "UIB-77", "--pair", "--title", "Low Claude quota")
+        self.assertEqual(len(added["events"]), 1)
+        self.assertEqual(added["events"][0]["asked"]["model"], "gemini-4-neon")
+        self.assertIn("no second review", added["say"])
+        self.assertIn("Claude", added["say"])
+
+    def test_condensed_brainstorm_report_parses_verdict_and_skips_plus_n_false_alarm(self) -> None:
+        report = (
+            "### Verdict\n"
+            "ready to develop: ~45 prod / ~60 test lines, autopilot conclusion ([scope](.agent-reports/s.md)).\n\n"
+            "### Problem and how it will work\n"
+            "Today X fails; after, Y handles it.\n\n"
+            "### Why this way\n"
+            "- **Not Z:** breaks old rows.\n\n"
+            "### Needs from you\n"
+            "No blocking decisions.\n"
+            "**Skipped by default (reply `+1` to include in Scope):**\n"
+            "- **+1:** legacy migration for 2021 rows (~80 lines) — skipped by default.\n\n"
+            "### Checked and not checked\n"
+            "- **Checked:** service.ts\n\n"
+            "### Suggestions\n"
+            "none\n"
+        )
+        self.assertTrue(project_watch._section(report, "Verdict").startswith("ready to develop:"))
+        self.assertIn("Today X fails", project_watch._section(report, "Problem and how it will work"))
+        needs = project_watch._section(report, "Needs from you")
+        self.assertEqual(project_watch._question_count(needs), 0)
+        with_q = "1. Keep old format?\n\n**Skipped by default:**\n- **+1:** extra check\n"
+        self.assertEqual(project_watch._question_count(with_q), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

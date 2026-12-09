@@ -283,6 +283,69 @@ class AgentProjectsTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("front matter", stderr)
 
+    def test_paired_reviews_see_partner_as_paired_and_cannot_peek_at_partner_report(self) -> None:
+        base = self.home.parent
+        self.ok("init")
+        self.ok("project", "create", "uib", "--repository", str(base))
+        dead_wt = base / ".claude" / "worktrees" / "dead-chat"
+        dead_wt.mkdir(parents=True)
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "dead-1"}):
+            self.ok("ticket", "take", "UIB-50", "--workflow", "review", "--cwd", str(dead_wt))
+        dead_wt.rmdir()
+
+        with patch.dict(os.environ, {
+            "CLAUDE_CODE_SESSION_ID": "rev-1",
+            agent_projects.PAIR_VARIABLE: "10",
+            agent_projects.EVENT_VARIABLE: "10",
+        }):
+            self.ok("ticket", "take", "UIB-50", "--workflow", "review", "--cwd", str(base))
+            report_file = base / "r1.md"
+            report_file.write_text("### Verdict\nready: rev 1 secret\n", encoding="utf-8")
+            filed = self.ok("report", "add", "--project", "uib", "--ticket", "UIB-50", "--kind", "review",
+                            "--file", str(report_file))
+
+        with patch.dict(os.environ, {
+            "CLAUDE_CODE_SESSION_ID": "",
+            "ANTIGRAVITY_CONVERSATION_ID": "rev-2",
+            agent_projects.PAIR_VARIABLE: "10",
+            agent_projects.EVENT_VARIABLE: "11",
+        }):
+            taken = self.ok("ticket", "take", "UIB-50", "--workflow", "review", "--cwd", str(base))
+            self.assertEqual(taken["also_taken_by"], [])
+            self.assertEqual(len(taken["paired_with"]), 1)
+            self.assertEqual(taken["paired_with"][0]["id"], "rev-1")
+            shown_to_peer = agent_projects.ticket_show("UIB-50")
+            self.assertNotIn(filed["report"], shown_to_peer)
+
+        with patch.dict(os.environ, {agent_projects.PAIR_VARIABLE: "", agent_projects.EVENT_VARIABLE: ""}):
+            shown_to_project = agent_projects.ticket_show("UIB-50")
+            self.assertIn(filed["report"], shown_to_project)
+            self.assertIn("released by chat dead-1 (claude): worktree removed", shown_to_project)
+
+    def test_validation_record_requires_clean_head_and_roundtrips(self) -> None:
+        import subprocess
+        base = self.home.parent
+        self.ok("init")
+        repo = base / "git-repo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (repo / "a.txt").write_text("ok\n", encoding="utf-8")
+        subprocess.run([*git, "add", "a.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "c1"], check=True)
+
+        rec = self.ok("validation", "record", "--cwd", str(repo), "--ticket", "UIB-55",
+                      "--command", "npm test -- foo.spec.ts")
+        shown = self.ok("validation", "show", "--cwd", str(repo))
+        self.assertTrue(shown["found"])
+        self.assertEqual(shown["head_sha"], rec["head_sha"])
+        self.assertEqual(shown["checks"][0]["command"], "npm test -- foo.spec.ts")
+
+        (repo / "a.txt").write_text("dirty\n", encoding="utf-8")
+        code, _, err = self.run_command("validation", "record", "--cwd", str(repo), "--command", "npm test")
+        self.assertEqual(code, 2)
+        self.assertIn("clean git working tree", err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -45,11 +45,15 @@ from pathlib import Path
 
 path, command = Path(sys.argv[1]), sys.argv[2]
 settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-groups = settings.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
-if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
-    groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+changed = False
+for event_name in ("UserPromptSubmit", "PreCompact"):
+    groups = settings.setdefault("hooks", {}).setdefault(event_name, [])
+    if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+        changed = True
+if changed:
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    print(f"Added chat-title hook to {path}")
+    print(f"Updated chat-title hooks in {path}")
 PY
 }
 

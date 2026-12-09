@@ -106,12 +106,17 @@ report the delegation gap; never silently downgrade.
 
 1. Identify the target: local diff, branch, commits, PR, ticket, or patch. Default to the current diff; ask only when several targets are equally plausible. When the PR stands on another PR, its base is that PR's branch: fetch it, review against its current head, and say in the report when the branch is behind it. When the PR is in another repository than the one this chat works in, clone it into a temporary folder and run git there as `git -C <folder> ...`, with no `cd`: a chat may be kept to its own folder, and `cd` into another one is then refused. If `git -C` is refused too, put the commands into a script file and run that.
 2. Read repository instructions such as `AGENTS.md` and `git status --short --untracked-files=all`.
-3. Reconstruct intent from the request, ticket, PR, commits, OpenSpec, and acceptance criteria. Report missing business requirements as uncertainty; do not invent them. When the same change was reviewed before (the ticket's record lists the report; otherwise look in the ticket and the PR), read that review and take each of its findings as a candidate: say for each whether it is fixed, still there, or no longer applies. A finding that a comment of post-findings lists as not posted, with the developer's reason, stays settled: name it as deferred, and do not ask about it again unless the change made it worse. The same holds for each line of a `Decisions` list in the request: the developer decided it or accepted it as a risk, so name it as decided and raise it again only when the code contradicts the decision itself.
+3. Reconstruct intent from the request, ticket, PR, commits, OpenSpec, and acceptance criteria. Report missing business requirements as uncertainty; do not invent them. To read PR inline comments, review threads (`isResolved`), or check-run failure annotations in a `no_writes` chat where `gh api` is blocked, use `agent-projects gh-read pr-comments <pr>`, `agent-projects gh-read review-threads <pr>`, and `agent-projects gh-read check-runs <pr_or_sha>`. When the same change was reviewed before (the ticket's record lists the report; otherwise look in the ticket and the PR), read that review and take each of its findings as a candidate: say for each whether it is fixed, still there, or no longer applies. Never read a partner review report from the same active paired run. A finding that a comment of post-findings lists as not posted, with the developer's reason, stays settled: name it as deferred, and do not ask about it again unless the change made it worse. The same holds for each line of a `Decisions` list in the request: the developer decided it or accepted it as a risk, so name it as decided and raise it again only when the code contradicts the decision itself.
 4. Map changed files, subsystems, contracts, state flow, persistence, runtime paths, and likely failure modes. For every changed function or check that other code calls, an access or permission check above all, list its callers and read each one: two P1 regressions of one change were in callers that the diff did not show. When the request gives the patch of a fix round, do this for what that patch changed first.
-5. Collect existing validation evidence first. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one, you run it, as Tests of the change says.
-6. In `standalone` mode, always start two specialists, in parallel with the rest of the review: `code-simplicity-review` on the diff (what the change can lose or do more simply) and `test-review` on the implemented change (whether its tests prove the requested behavior, and which are brittle, duplicate, or tied to the implementation). Simpler code and tests says what to give them and where their results go.
-7. Delegate when useful: `$diff-review` (fresh diff pass), `repo-practice-review` (local conventions and helpers), `best-practice-review` (engineering risks, weak precedent). If agents are technically unavailable, do their checks manually, the two of step 6 included, and say so.
-8. In `standalone` mode, run the fresh diff pass (`$diff-review`) twice for a large change: two agents started in parallel from the same packet, neither shown the other's result. Each pass is a job of the `diff-review` role on the depth's model, which follows [`../diff-review/SKILL.md`](../diff-review/SKILL.md); its packet has the diff or how to read it, the expected behavior, and the paths, and nothing of this review's own reasoning. A change is large when it has more than 20 changed files or more than 500 changed lines, added plus removed, not counting generated files, lock files, and snapshots. One pass over a large change misses real problems, and a second independent pass finds different ones.
+5. Collect existing validation evidence first, including any clean-HEAD receipt from `agent-projects validation show` on the reviewed commit. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one on this commit, you run it, as Tests of the change says.
+6. In `standalone` mode, run the Simpler code and tests specialists in parallel with the rest of the review according to the mode flags in the prompt:
+   - **Normal standalone or `Paired review: primary` (without `For: develop-task`):** start both `code-simplicity-review` and `test-review`.
+   - **`For: develop-task` (on `primary` or single Final Review):** skip `code-simplicity-review` (since `develop-task`'s Reduction Pass and postflight already ran simplicity cuts) and start only `test-review`; write `Code: none (checked in develop-task Reduction Pass)` under `Simpler code and tests` unless an obvious cut stood out while reading.
+   - **`Paired review: secondary`:** skip both Step 6 specialists (`code-simplicity-review` and `test-review`) so paired reviews do not pay twice for the same advisory checklist; focus strictly on `P0`–`P2` defect discovery and verification, and write `Code: covered by primary paired review` / `Tests: covered by primary paired review` under `Simpler code and tests`.
+7. Delegate when useful: `$diff-review` (fresh diff pass), `repo-practice-review` (local conventions and helpers), `best-practice-review` (engineering risks, weak precedent). Attach diffs via `--include-diff` instead of rewriting patches by hand. If agents are technically unavailable, do their checks manually and say so.
+8. In `standalone` mode on a large change (`> 20` changed files or `> 500` changed lines added + removed, excluding generated files, lockfiles, and snapshots):
+   - When running **alone** (no `Paired review:` line in the prompt): run two parallel `diff-review` passes from the same packet.
+   - When running in a **pair** (`Paired review: primary` or `Paired review: secondary`): run **at most one** `diff-review` pass inside each chat, since the two blind vendor orchestrators already provide two independent passes across model families.
 9. Correlate all evidence yourself; specialist output is evidence, not the verdict. The result is a list of candidate findings. A problem that two passes or specialists report is one candidate.
 10. Verify the candidates (Finding verification) before any of them reaches the report.
 
@@ -147,7 +152,8 @@ asks.
 
 Every test the change adds or changes, an e2e test included, needs a passed run on the
 head of the change that you can read: a CI job on that commit whose log names the test,
-a recorded run with its command, commit, and result, or your own run. These are not
+a clean-HEAD receipt from `agent-projects validation show --sha <head_sha>` naming the
+command and commit, a recorded run with its command, commit, and result, or your own run. These are not
 such a run:
 
 - a green CI job that does not run the test, such as e2e that waits for a preview
@@ -208,11 +214,17 @@ A change a user can see in the UI is checked this way and captured at every dept
 already attached screenshots or video to the ticket or the PR. The author's media show
 what the author meant to show; they are not this review's check.
 
-In `standalone` mode, capture these checks as
-[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes, including its
-inspection of every screenshot and video, and give the developer the files in the chat;
-this review stays read-only, so it posts nothing to the PR or the ticket. What the
-inspection finds wrong is a finding.
+In `standalone` mode, capture visual evidence as
+[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes when running
+alone or as `Paired review: primary` (without `For: develop-task`, where `develop-task`
+runs Visual Evidence itself). Under `Paired review: secondary`, skip routine visual-evidence
+gallery capture (to avoid duplicate media walkthroughs), **but still use the live stand**
+whenever you need to verify a runtime/UI/API hypothesis or test: `agent-projects stand take`
+automatically attaches both paired reviewers on the same clean `HEAD` commit to **one
+shared Docker stand** (use unique test user/entity emails per check so parallel requests
+do not collide, and run `agent-projects stand done` when finished — containers stop only
+after the last holder releases). This review stays read-only, so it posts nothing to the
+PR or the ticket. What the inspection finds wrong is a finding.
 
 ## Review Checklist
 
@@ -239,16 +251,12 @@ prove little. The developer wants to see that in every review, apart from the
 findings, so in `standalone` mode the report always has the section Simpler code and
 tests.
 
-Give both specialists the same packet: the requirements as you reconstructed them, as
-a numbered list they can cite; the diff and the base revision; and the validation
-evidence you collected. Ask `code-simplicity-review` for its cut list and
-`test-review` for its notes on test quality and coverage.
-
-Give each a limit in the packet: at most eight trial runs, where a trial run is one
-run of tests after a temporary change, such as removing a line to see whether a test
-fails. They spend the runs on the largest cut and the riskiest test first and name
-what they left unchecked. Without a limit, one review waited 37 and 32 minutes for
-them, most of it on such runs.
+Give the specialists of Step 6 a compact packet: the reconstructed requirements as a
+numbered list, the diff (`--include-diff <base>..<head>` or `<base>`), and collected
+validation evidence. Remind them that they run in a `read_only` sandbox: **do not attempt
+to edit or mutate repository files for trial test runs** (which the sandbox refuses);
+evaluate simplicity and test truthfulness statically from the diff, callers, and existing
+test outputs, and leave runtime mutation probes to `finding-verifier`.
 
 What goes into the section, each item with file and line and the exact action:
 
@@ -342,16 +350,15 @@ Do not give it the severity, the reasoning behind a claim, candidates that belon
 to another verifier, or your opinion: a verifier that sees a verdict tends to
 repeat it.
 
-A verifier never writes in the repository. Main prepares a disposable copy of
-the change for it, outside the repository: the head of the change checked out,
-with dependencies installed or linked the way the repository's instructions say,
-so that its tests can run. The verifier adds temporary tests and probes only
-there, and main deletes the copy when verification ends. Verifiers that run at
-the same time each get their own copy, because two cannot write to one. In
-runner mode the copy is the job's `--workspace` with `--no-manifest`; the runner
-refuses this role on a run's worktree and on the checkout main works in. A
-verifier that still cannot run its check returns `could not check` with the
-command, and main runs it.
+A verifier never writes in the repository checkout. In runner mode, dispatch each
+verifier directly with `--no-manifest --workspace /absolute/worktree --ephemeral-copy`:
+`dispatch` automatically creates an isolated detached git worktree copy (with any local
+changes overlaid and `node_modules` linked), runs `finding-verifier` there, preserves any
+`probes/` scripts under `probes_dir` in the result YAML, and deletes the disposable copy
+on exit. Parallel verifiers each get their own `--ephemeral-copy` automatically (do not
+waste turns running `git archive` by hand unless `--ephemeral-copy` is unavailable). A
+verifier that cannot run a network/Docker check in its sandbox returns `could not check`
+with the exact command, and main runs it.
 
 Ask the verifier to try to prove each claim wrong and to return one result per
 claim, with evidence:

@@ -78,9 +78,14 @@ URGENT = 1
 # In text that a chat shows the developer, what follows this line is for the chat only.
 CHAT_PART = "=== for the chat, not for the developer ==="
 # Headings that reports of the workflows share. A section ends where the next one begins.
-SECTIONS = {"what this pr does", "why it is needed", "how it works", "verdict", "needs from you", "findings",
-            "simpler code and tests", "checked and not checked", "accepted risks", "state", "details", "suggestions",
-            "what changed", "how to see it", "what works", "limits"}
+SECTIONS = {
+    "what this pr does", "why it is needed", "how it works", "what the task is",
+    "how it will work", "problem and how it will work", "what has to be done",
+    "why this way", "skipped by default", "verdict", "needs from you", "findings",
+    "simpler code and tests", "checked and not checked", "accepted risks",
+    "state", "details", "suggestions", "what changed", "how to see it",
+    "what works", "limits",
+}
 WHO = ("current_user", "not_current_user")
 STATUS, COMMENT, PULL = "status_changed", "comment_added", "pr_review_or_comment"
 # What an event is, when the developer sent its ticket to the project chat and a trigger's check sorts it.
@@ -1159,7 +1164,7 @@ def _by(event: dict[str, Any]) -> str:
 
 def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: Path,
                 name: str | None = None, worktree: str | None = None, access: str = "no_writes",
-                event: int | None = None) -> int:
+                event: int | None = None, pair: int | None = None) -> int:
     """Start a full chat that outlives this process, and return its process id. With
     `event`, a report that the chat files names that event as its run."""
     run_dir.mkdir(parents=True)
@@ -1172,9 +1177,12 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
     command += ["--name", name] if name else []
     command += ["--worktree", worktree] if worktree else []
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
-    environment = {**{key: value for key, value in os.environ.items() if key != projects.EVENT_VARIABLE},
-                   "PYTHONPATH": os.pathsep.join(item for item in modules if item),
-                   **({projects.EVENT_VARIABLE: str(event)} if event is not None else {})}
+    environment = {
+        **{key: value for key, value in os.environ.items() if key not in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE)},
+        "PYTHONPATH": os.pathsep.join(item for item in modules if item),
+        **({projects.EVENT_VARIABLE: str(event)} if event is not None else {}),
+        **({projects.PAIR_VARIABLE: str(pair)} if pair is not None else {}),
+    }
     with (run_dir / "runner.log").open("ab") as log:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True, env=environment)
@@ -1354,11 +1362,14 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             f"{sigil}project-scope {event['project']} {text}\n\n{origin}"
             "The developer is not in this chat. Do not wait for an answer: put every question into the report.\n"
         )
-        if event.get("pair") and not event.get("analysis"):
+        pair_id = event.get("pair") if event.get("pair") and not event.get("analysis") else None
+        if pair_id:
+            role_in_pair = "primary" if event["id"] == pair_id else "secondary"
             # The two reviews of a pair rarely end together, and the later one finds the
             # report of the earlier one on the ticket's record. A review that read the
             # other is a repeat of it, so each is told to leave the other alone.
             prompt += (
+                f"Paired review: {role_in_pair}\n"
                 "Another review of the same change runs at the same time, as a second opinion, and a later run "
                 "compares the two. Work as if it did not exist: do not read its report, its chat, or the files "
                 f"of its run, and that is any review report of {event['ticket']} filed after {_stamp()}; do not "
@@ -1369,7 +1380,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
         pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
                           name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
-                          event=event["id"])
+                          event=event["id"], pair=pair_id)
     except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
@@ -1851,7 +1862,26 @@ def _section(text: str, name: str) -> str:
 
 
 def _says_something(body: str) -> bool:
-    return body.strip().strip(".").lower() not in ("", "none", "nothing", "n/a", "-", "нет", "ничего")
+    return body.strip().strip(".").lower() not in (
+        "", "none", "nothing", "n/a", "-", "нет", "ничего",
+        "no blocking decisions", "решений не требуется",
+    )
+
+
+def _question_count(needs: str) -> int:
+    """How many blocking decisions `Needs from you` asks; optional `+1` skipped-by-default
+    items without numbered `1.` questions do not count as blocking questions."""
+    if not _says_something(needs):
+        return 0
+    numbered = re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs)
+    if numbered:
+        return len(numbered)
+    first_line = needs.strip().splitlines()[0].strip().strip(".").lower()
+    if first_line in ("no blocking decisions", "решений не требуется", "none", "nothing", "нет") or re.search(
+        r"(?m)^\s*[-*]\s*(?:\*\*)?\+\d+", needs
+    ):
+        return 0
+    return 1
 
 
 def _copy(path: str) -> str:
@@ -1916,13 +1946,14 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
                             if _says_something(found)), "")
             if not outcome and who is None:
                 # The one line with which the step gave the ticket back.
-                given = re.findall(r"released by .*? \((?:claude|codex)\): (.+)", history)
+                given = re.findall(r"released by .*? \((?:claude|codex|gemini)\): (.+)", history)
                 outcome = given[-1].strip() if given else ""
             body += (["" if number else None, say("card_who", who=who)] if who else [])
             body += [say("card_outcome", text=projects.linked(outcome, links))] if outcome else []
             needs = projects.linked(_section(text, "Needs from you"), links)
+            q_count = _question_count(needs)
             if _says_something(needs):
-                asked += max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs)))
+                asked += q_count
                 body += ["", say("card_needs"), needs]
             else:
                 body += ["", say("card_no_needs")]
@@ -1996,7 +2027,7 @@ def _asks(state: dict[str, Any], root: Path, project: str, copy: bool = True) ->
         else:
             needs = _section(Path(str(last["path"])).read_text(encoding="utf-8", errors="replace"), "Needs from you")
             parts = [{"event": run, "path": str(last["path"]), "kind": str(last.get("kind") or ""),
-                      "count": max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs))) if _says_something(needs) else 0}]
+                      "count": _question_count(needs)}]
         if not any(part["count"] for part in parts):
             continue
         ticket = str(meta.get("ticket") or path.stem).upper()
@@ -2416,7 +2447,7 @@ def _round(state: dict[str, Any], root: Path, project: str, event: dict[str, Any
                          verdict=say(f"verdict_{word.replace(' ', '_')}")) if word else status
         parts.append({"event": partner, "status": status,
                       "path": path, "at": str(filed[-1].get("at", "")),
-                      "count": max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs))) if _says_something(needs) else 0,
+                      "count": _question_count(needs),
                       "rank": last if partner.get("analysis") else
                       VERDICT_ORDER.index(word) if word in VERDICT_ORDER else len(VERDICT_ORDER)})
     return sorted(parts, key=lambda part: part["rank"])
@@ -2619,7 +2650,7 @@ def news(project: str) -> str:
                                     if str(entry.get("path")) == path), "")
                 status = _verdict(path, report_kind, run, triggers)
                 needs = _section(text, "Needs from you")
-                asked = max(1, len(re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs))) if _says_something(needs) else 0
+                asked = _question_count(needs)
                 entry = row(item["ticket"], run)
                 if run is not None and run.get("alone"):
                     add(entry, run["alone"])                      # why this review has no second one
@@ -3559,6 +3590,51 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
             problem = _model_problem(each, level)
             if problem:
                 raise ProjectsError(problem)
+        state_snapshot = _read_state(root)
+        reserve_pct = int(state_snapshot.get("reserve", RESERVE_PERCENT))
+        eligible: list[tuple[str, str, str]] = []
+        skipped_vendors: list[str] = []
+        scored: list[tuple[float, tuple[str, str, str]]] = []
+        now_utc = datetime.now(timezone.utc)
+        for each, level, who in runs:
+            v_name, _ = run_chat.chat_route(each, "auto")
+            if not reserve_pct or v_name not in usage_limits.VENDORS:
+                eligible.append((each, level, who))
+                continue
+            kept_u = (state_snapshot.get("usage") or {}).get(v_name)
+            windows = None
+            if kept_u and not kept_u.get("error") and _time(kept_u["at"]) + USAGE_KEPT > now_utc:
+                windows = kept_u.get("windows")
+            else:
+                with contextlib.suppress(usage_limits.LimitsError):
+                    windows = usage_limits.read(v_name)
+            win = usage_limits.left(windows, each) if windows else None
+            if win is not None and win["left"] < reserve_pct:
+                skipped_vendors.append(who)
+                scored.append((float(win["left"]), (each, level, who)))
+            else:
+                eligible.append((each, level, who))
+        if len(eligible) < 2:
+            chosen_single = eligible[0] if eligible else max(scored, key=lambda item: item[0])[1]
+            alone_note = say(
+                "second_reserve",
+                vendors=", ".join(w for _, _, w in runs if w != chosen_single[2]) or ", ".join(skipped_vendors),
+                reserve=reserve_pct,
+            )
+            single_event, single_answer = _queue_asked(project, ticket, {
+                "trigger": None, "run": skill.group(1), "title": title, "url": url,
+                "what": "asked for by the developer", "state": "waiting",
+                "asked": {"command": text, "model": chosen_single[0], "effort": chosen_single[1]},
+                "alone": alone_note,
+                **({"about": " ".join(about.split())[:80]} if about and about.strip() else {}),
+                "known": True,
+            })
+            queue = single_answer["queue"]
+            where = say("where_starting" if queue["running"] < queue["limit"] else "where_waiting",
+                        step=_step(single_event, triggers))
+            line = say("asked", line=_line(ticket, title, url, where),
+                       model=chosen_single[0], effort=chosen_single[1])
+            return {**single_answer, "say": f"{line}\n{alone_note}"}
         events, answer = _queue_asked(project, ticket, [{
             "trigger": None, "run": skill.group(1), "title": title, "url": url, "what": "asked for by the developer",
             "state": "waiting", "asked": {"command": text, "model": each, "effort": level}, "who": who,

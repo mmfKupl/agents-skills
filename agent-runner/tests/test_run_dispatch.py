@@ -54,6 +54,12 @@ print(result)
 
 
 class RouteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clean = {key: "" for key in run_manifest.VENDOR_SESSION_VARS}
+        env = patch.dict(os.environ, clean)
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_matrix(self) -> None:
         cases = {
             ("preflight-review", "standard"): ("claude-opus-5-5", "medium"),
@@ -126,6 +132,10 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep preflight; claude vendor)")
             run_manifest.main(["route", "--role", "preflight-review", "--profile", "deep", "--ceiling", "Sonnet"])
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep preflight; claude vendor)")
+            run_manifest.main(["route", "--role", "preflight-review", "--profile", "deep", "--ceiling", "Hydrogen"])
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep preflight; claude vendor)")
+            self.assertEqual(run_manifest._model_id("T2"), "claude-sonnet-5-5")
+            self.assertEqual(run_manifest._model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
 
     def test_claude_takes_fable_for_opus_xhigh_within_the_ceiling(self) -> None:
         adaptive = run_dispatch.ceiling_policy(None)
@@ -235,8 +245,9 @@ class DispatchTests(unittest.TestCase):
         ]
         rollout.write_text("".join(json.dumps(item) + "\n" for item in items))
         environment = patch.dict(os.environ, {
+            **{key: "" for key in run_manifest.VENDOR_SESSION_VARS},
             "CODEX_THREAD_ID": "thread-1", "CODEX_HOME": str(codex_home), "CLAUDECODE": "",
-            "CODEX_AGENT_RUNNER": "",
+            "CODEX_AGENT_RUNNER": "", "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -438,6 +449,76 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("hit your Fable limit", summary["fable_limit"]["error"])
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertIn("stopped on Fable's usage limit", task["job"]["prompt"])
+
+    def test_large_report_is_saved_to_disk_and_attached_without_stdout_bloat(self) -> None:
+        big = "Decision: proceed\nRouting status: confirmed\n\n" + ("Detail line.\n" * 300)
+        req_file = self.root / "scope-reqs.md"
+        req_file.write_text("- R1: enforce token cleanup\n", encoding="utf-8")
+        with patch.dict(os.environ, {"FAKE_REPORT": big}):
+            code, first = self.dispatch(
+                role="preflight-review", profile="standard", run_manifest=str(self.run_path),
+                contract_revision=1, requirements_file=str(req_file),
+            )
+        self.assertEqual(code, 0)
+        self.assertTrue(first["report_truncated"])
+        self.assertEqual(first["decisions"], {"decision": "proceed", "routing_status": "confirmed"})
+        self.assertEqual(Path(str(first["report_path"])).read_text(encoding="utf-8").strip(), big.strip())
+        first_task = yaml.safe_load(Path(str(first["task"])).read_text(encoding="utf-8"))
+        self.assertIn("R1: enforce token cleanup", first_task["job"]["prompt"])
+
+        code, second = self.dispatch(
+            role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
+            contract_revision=1, approved_by_preflight="001-preflight",
+            attach_reports=["001-preflight"],
+        )
+        self.assertEqual(code, 0)
+        second_task = yaml.safe_load(Path(str(second["task"])).read_text(encoding="utf-8"))
+        self.assertIn("## Attached Report (001-preflight)", second_task["job"]["prompt"])
+        self.assertIn("Detail line.", second_task["job"]["prompt"])
+
+    def test_include_diff_and_ephemeral_copy_work_on_uncommitted_repo(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        subprocess.run([*git, "add", "app.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+        (self.workspace / "app.ts").write_text("export const x = 2;\n", encoding="utf-8")
+        (self.workspace / "new.ts").write_text("export const y = 3;\n", encoding="utf-8")
+        (self.workspace / "package-lock.json").write_text('{"lock": 1}\n', encoding="utf-8")
+
+        code, summary = self.dispatch(
+            role="postflight-review", profile="standard", workspace=str(self.workspace),
+            include_diff="HEAD",
+        )
+        self.assertEqual(code, 0)
+        task = yaml.safe_load(Path(str(summary["task"])).read_text(encoding="utf-8"))
+        self.assertIn("export const x = 2;", task["job"]["prompt"])
+        self.assertIn("export const y = 3;", task["job"]["prompt"])
+        self.assertNotIn('"lock": 1', task["job"]["prompt"])
+
+        code, ver = self.dispatch(
+            role="finding-verifier", profile="standard", workspace=str(self.workspace),
+            ephemeral_copy=True,
+        )
+        self.assertEqual(code, 0)
+        ver_task = yaml.safe_load(Path(str(ver["task"])).read_text(encoding="utf-8"))
+        self.assertNotEqual(Path(ver_task["workspace"]["cwd"]).resolve(), self.workspace.resolve())
+        self.assertFalse(Path(ver_task["workspace"]["cwd"]).exists())
+
+    def test_cross_vendor_falls_back_to_home_when_peer_is_below_reserve(self) -> None:
+        import usage_limits
+        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0, "window": "seven_day",
+                    "resets": None, "reserve": 15}
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "CODEX_THREAD_ID": ""}), \
+                patch.object(usage_limits, "below_reserve", return_value=low_info):
+            code, summary = self.dispatch(
+                role="postflight-review", profile="standard", workspace=str(self.workspace),
+                vendor="cross",
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["vendor"], "gemini")
+        self.assertEqual(summary["cross_reserve_fallback"]["left"], 4.0)
 
 
 if __name__ == "__main__":

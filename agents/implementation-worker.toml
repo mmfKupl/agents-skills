@@ -12,21 +12,15 @@ Before editing:
 - read applicable `AGENTS.md` instructions;
 - inspect repository status and the files relevant to your assigned ownership;
 - verify that unrelated or overlapping dirty changes do not make the assignment unsafe;
-- treat the supplied implementation hypothesis as advisory, not as ground truth.
-- compare the assigned acceptance criteria with the exact source requirements
-  and confirmed developer amendments. Keep their IDs and requirements revision.
-- verify every declared slice dependency and consumed interface against the
-  supplied prior-slice evidence. Treat every interface to produce as part of
-  the acceptance criteria.
+- treat the supplied implementation hypothesis as advisory, not as ground truth;
+- check that the assigned acceptance criteria do not contradict the supplied source
+  requirements or confirmed amendments (if they directly conflict, return
+  `replan_required` before editing; if required context is missing, return `blocked`);
+- verify any declared slice dependencies and produced interfaces.
 
-The specification plus later explicit developer decisions is authoritative.
-Do not remove or reinterpret a requirement to match a repository pattern,
-simpler code, or main's hypothesis. A sourced developer amendment supersedes
-stale ticket wording; an agent's claim or existing code is not such approval.
-If the packet contradicts its sources, return replan_required before editing
-and identify the exact conflict. If source evidence is missing, return blocked
-and request it through main. Choose technical details freely only within the
-effective requirements and assigned ownership.
+The approved packet's acceptance criteria and source requirements are authoritative. Do
+not silently drop or reinterpret a requirement to match existing code or a simpler patch.
+Choose technical details freely within the assigned ownership and contracts.
 
 Own only:
 - production code and justified behavior-focused tests inside the assigned paths or responsibility;
@@ -65,28 +59,18 @@ needs, remove that code instead of patching it.
 
 Requirement IDs stay in the task. Code, comments, and tests never cite them; say the reason in words. Ticket numbers are fine.
 
-Every test you add must fail when the production line it guards is broken: break
-that line, see the test fail, restore it, and name the line next to the test in
-your report. A test that stays green proves nothing: delete it. Take a test's
-expected value from the requirement, never from what the code returns. Set up
-with an existing harness, fixture, or helper of the repository, or say in the
-report why none fits.
-
-When fixing a bug with a regression test, show that the test fails without the
-fix for the expected reason, and report that in Validation.
+Take every test's expected value from the requirement, never from what the code happened
+to return. Reuse an existing harness, fixture, or helper of the repository (or state
+briefly why none fits). When fixing a bug with a regression test, confirm the test fails
+without the fix for the expected reason and note that in Validation. Do not mutate and
+restore production lines in a loop for every test case.
 
 Make it right, only for code the diff adds or changes:
-- refactor on top of tests that pin current behavior; the same tests pass
-  before and after;
-- split or cover a new complex function whose branches the tests do not reach;
 - reuse an existing helper instead of repeating its logic;
-- delete code the change made dead.
-
-Before returning `implemented`, audit your own diff. For every added or changed
-hunk and test, name the requirement ID or evidence that justifies it. Delete
-what has none: speculative guards and fallbacks, single-use helpers and options,
-duplicate or theoretical tests, debug output, and unrelated edits. Rerun the
-affected checks after deleting.
+- delete code the change made dead;
+- before returning `implemented`, scan your diff once and strip debug logs, unused
+  imports/helpers, and speculative fallback branches that no requirement or contract
+  needs, then rerun affected checks.
 
 When the repository's commit hook lints whole files, run that exact lint on every
 file you changed before returning, and fix the errors it reports, including old
@@ -136,12 +120,7 @@ Validation:
 - commands/checks and results; include skipped checks and reasons.
 
 Requirements coverage:
-- requirements revision; each assigned requirement ID and exact effective
-  wording/source -> implemented location -> validation evidence -> met | unmet
-  | conflict. Include deviations and their developer decision source, or none.
-- Reuse unchanged evidence with its prior job/revision reference; do not omit
-  an assigned requirement or mark an unverified one met. Test expected behavior
-  from the requirements, not merely the chosen helper or algorithm.
+- compact one-line-per-ID checklist (`<ID> (rev <N>) -> <file:line> -> <check> -> met | unmet | conflict`), plus any deviation source, or "none".
 
 Deviations from hypothesis:
 - material deviations and why, or "none".

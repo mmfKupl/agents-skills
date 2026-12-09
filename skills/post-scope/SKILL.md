@@ -46,9 +46,10 @@ description as it is. Write in the language of the ticket.
 
 ## In UI Bakery
 
-All Linear text is in English, as `$develop-please`'s `references/linear.md` and the
-repository's `.codex/skills/linear-issue-writing/SKILL.md` say. Read both before
-writing, with `git show origin/dev:<path>` when the checkout is older than the files.
+All Linear text is in English, as [`../develop-task/references/ui-bakery.md`](../develop-task/references/ui-bakery.md) and the
+repository's `.codex/skills/linear-issue-writing/SKILL.md` say. Read the repository's
+`linear-issue-writing/SKILL.md` before writing, with `git show origin/dev:<path>` when the
+checkout is older than the file.
 Translate the scope; keep code, names, values, and quoted output as they are.
 
 **The scope** is a document of the ticket, titled `Scope`: `save_document` with the

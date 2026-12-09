@@ -88,6 +88,30 @@ MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
 DEVELOP_TASK_INVOCATION = re.compile(
     r"(?<![\w/.-])(?:\[\$?develop-task\]\([^\n)]*\)|\$?develop-task)(?![\w/-])"
 )
+TIER_MODELS = {
+    "t1": "claude-haiku-5-5",
+    "t2": "claude-sonnet-5-5",
+    "t3": "claude-opus-5-5",
+    "t4": "claude-fable-5-2",
+}
+VENDOR_SESSION_VARS = (
+    "CODEX_THREAD_ID",
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_PROJECT_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+)
+
+
+def scrub_vendor_env(env: dict[str, str] | os._Environ[str]) -> dict[str, str]:
+    """Return a copy of `env` without parent chat/agent session variables so a spawned
+    child CLI cannot misdetect `home_vendor()` or overwrite the parent's ticket record."""
+    return {key: value for key, value in env.items() if key not in VENDOR_SESSION_VARS}
 
 
 class ManifestError(ValueError):
@@ -222,13 +246,18 @@ def _select_model(
                 return maximum_model, mode
             return requested_model, None
         raise ManifestError("cannot validate historical model selection")
-    if MODEL_RANK[requested_model] > MODEL_RANK[maximum_model]:
+    ceiling_rank = (
+        MODEL_RANK["claude-sonnet-5-5"]
+        if maximum_model == "gemini-4-hydrogen"
+        else MODEL_RANK[maximum_model]
+    )
+    if MODEL_RANK[requested_model] > ceiling_rank:
         vendor_models = next(
             (models for models in (CLAUDE_MODEL_PEERS, GEMINI_MODELS) if requested_model in models),
             MODEL_ORDER,
         )
         # Carbon burns the Gemini quota, so a cap picks it only when the ceiling names it.
-        allowed = [model for model in vendor_models if MODEL_RANK[model] <= MODEL_RANK[maximum_model]
+        allowed = [model for model in vendor_models if MODEL_RANK[model] <= ceiling_rank
                    and (model != "gemini-4-carbon" or maximum_model == model)]
         return max(allowed, key=MODEL_RANK.__getitem__), mode
     return requested_model, None
@@ -277,6 +306,93 @@ def _claude_transcript(session_id: str) -> Path | None:
     home = Path(configured_home).expanduser() if configured_home else Path.home() / ".claude"
     matches = sorted((home / "projects").glob(f"*/{glob.escape(session_id)}.jsonl"))
     return matches[0] if matches else None
+
+
+def _antigravity_roots() -> list[Path]:
+    roots: list[Path] = []
+    configured = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if configured:
+        roots.append(Path(configured).expanduser())
+    gemini_home = Path.home() / ".gemini"
+    for name in ("antigravity", "antigravity-cli"):
+        candidate = gemini_home / name
+        if candidate not in roots:
+            roots.append(candidate)
+    return roots
+
+
+def _antigravity_transcript(conversation_id: str) -> Path | None:
+    if not conversation_id:
+        return None
+    for root in _antigravity_roots():
+        logs = root / "brain" / conversation_id / ".system_generated" / "logs"
+        for filename in ("transcript_full.jsonl", "transcript.jsonl"):
+            candidate = logs / filename
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _antigravity_entries(path: Path) -> Iterator[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        raise ManifestError(f"cannot read transcript {path}: {exc}") from exc
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
+def _antigravity_model(entry: dict[str, Any]) -> str | None:
+    if entry.get("type") != "PLANNER_RESPONSE":
+        return None
+    raw = entry.get("model")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = _model_id(raw.strip())
+    return normalized if normalized in GEMINI_MODELS else None
+
+
+def _antigravity_user_text(entry: dict[str, Any]) -> str:
+    if entry.get("type") != "USER_INPUT" or entry.get("source") not in (None, "USER_EXPLICIT"):
+        return ""
+    content = entry.get("content")
+    if not isinstance(content, str):
+        return ""
+    match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, re.DOTALL)
+    if match:
+        content = match.group(1)
+    return re.sub(r"(?<![\w/.-])/develop-task(?![\w/-])", "$develop-task", content)
+
+
+def _antigravity_invocation(
+    conversation_id: str, path: Path, source: dict[str, Any] | None
+) -> Invocation:
+    selected: Invocation | None = None
+    selected_model: str | None = None
+    last_seen_model: str | None = None
+    awaiting_model = False
+    for index, entry in enumerate(_antigravity_entries(path)):
+        model = _antigravity_model(entry)
+        if model:
+            last_seen_model = model
+            if awaiting_model and selected_model is None:
+                selected_model = model
+        message = _antigravity_user_text(entry)
+        if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
+            continue
+        turn_id = str(entry.get("step_index") if entry.get("step_index") is not None else index)
+        candidate = Invocation(conversation_id, turn_id, message, None)
+        if source is not None and candidate.source != source:
+            continue
+        selected, selected_model, awaiting_model = candidate, None, True
+    if selected is None:
+        raise ManifestError("cannot find the source develop-task invocation in the Antigravity transcript")
+    return Invocation(conversation_id, selected.turn_id, selected.message, selected_model or last_seen_model)
 
 
 def _not_claude_session() -> bool:
@@ -414,6 +530,12 @@ def resolve_main_model(
     thread_id: str | None = None, codex_home: Path | None = None
 ) -> str:
     thread_id = thread_id or _session_id()
+    agy_transcript = _antigravity_transcript(thread_id) if _antigravity_session() or not os.environ.get("CODEX_THREAD_ID") else None
+    if agy_transcript is not None:
+        models = [m for m in map(_antigravity_model, _antigravity_entries(agy_transcript)) if m]
+        if not models:
+            raise ManifestError("the Antigravity transcript does not record the current model")
+        return models[-1]
     transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
         models = [m for m in map(_claude_model, _claude_entries(transcript)) if m]
@@ -515,6 +637,9 @@ def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
             raise ManifestError("run.model_policy_source message does not match its digest")
         return invocation
     thread_id = _nonempty(source["thread_id"], "source thread_id") if source is not None else _session_id()
+    agy_transcript = _antigravity_transcript(thread_id) if not os.environ.get("CODEX_THREAD_ID") else None
+    if agy_transcript is not None:
+        return _antigravity_invocation(thread_id, agy_transcript, source)
     transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
         return _claude_invocation(thread_id, transcript, source)
@@ -578,10 +703,16 @@ def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
 def _model_id(value: str | None) -> str | None:
     if value is None:
         return None
+    normalized = value.strip().lower()
+    if normalized in TIER_MODELS:
+        return TIER_MODELS[normalized]
+    stripped = re.sub(r"-(?:low|medium|high|xhigh)$", "", normalized)
+    if stripped in GEMINI_MODELS:
+        return stripped
     aliases = {model.rsplit("-", 1)[-1]: model for model in MODEL_ORDER}
     aliases.update({model.split("-")[1]: model for model in CLAUDE_MODEL_PEERS})
     aliases.update({model.rsplit("-", 1)[-1]: model for model in GEMINI_MODELS})
-    return aliases.get(value.lower(), value.lower())
+    return aliases.get(normalized, normalized)
 
 
 def gemini_slug(model: str, effort: str) -> str:
@@ -625,7 +756,7 @@ def gemini_result(stdout: str) -> dict[str, Any] | None:
 
 def gemini_usage(value: Any) -> dict[str, int]:
     """Antigravity's token counts in the shape of a job's usage: input_tokens includes
-    the cached input, as for the other agents, and thinking counts as output."""
+    the cached input, as for the other agents, and output_tokens already includes thinking."""
     usage = value if isinstance(value, dict) else {}
 
     def count(key: str) -> int:
@@ -633,7 +764,7 @@ def gemini_usage(value: Any) -> dict[str, int]:
         return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
 
     cached, thinking = count("cache_read_tokens"), count("thinking_tokens")
-    input_tokens, output = count("input_tokens") + cached, count("output_tokens") + thinking
+    input_tokens, output = count("input_tokens") + cached, max(count("output_tokens"), thinking)
     return {
         "input_tokens": input_tokens,
         "cached_input_tokens": cached,
@@ -699,6 +830,61 @@ class CliRun:
     context_peak: int
     text: str
     steered: bool
+    usage: dict[str, int] | None = None
+
+
+def _accumulate_step_usage(vendor: str, event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
+    """Record per-step token usage so an attempt stopped at hard limit does not report zero tokens."""
+    if vendor == "gemini":
+        step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+        if isinstance(step.get("usage"), dict):
+            key = str(step.get("step_index") if step.get("step_index") is not None else len(steps))
+            steps[key] = gemini_usage(step["usage"])
+        return
+    message = event.get("message")
+    if event.get("type") != "assistant" or not isinstance(message, dict) or event.get("parent_tool_use_id"):
+        return
+    raw = message.get("usage")
+    if not isinstance(raw, dict):
+        return
+
+    def count(name: str) -> int:
+        val = raw.get(name)
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+    cached = count("cache_read_input_tokens")
+    write = count("cache_creation_input_tokens")
+    inp = count("input_tokens") + cached + write
+    out = count("output_tokens")
+    details = raw.get("output_tokens_details")
+    reasoning = (
+        details.get("thinking_tokens")
+        if isinstance(details, dict) and isinstance(details.get("thinking_tokens"), int)
+        else 0
+    )
+    key = str(message.get("id") or event.get("uuid") or len(steps))
+    steps[key] = {
+        "input_tokens": inp,
+        "cached_input_tokens": cached,
+        "cache_write_input_tokens": write,
+        "output_tokens": out,
+        "reasoning_output_tokens": reasoning,
+        "total_tokens": inp + out,
+    }
+
+
+def _sum_step_usage(steps: dict[str, dict[str, int]]) -> dict[str, int] | None:
+    if not steps:
+        return None
+    keys = (
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+        "total_tokens",
+    )
+    return {key: sum(item.get(key, 0) for item in steps.values()) for key in keys}
 
 
 def supervise_cli(
@@ -717,6 +903,7 @@ def supervise_cli(
     lines: queue.Queue[str | None] = queue.Queue()
     output: list[str] = []
     text: list[str] = []
+    step_usages: dict[str, dict[str, int]] = {}
     session: str | None = None
     peak, steered_at, stopped, stopped_at, finished = 0, None, None, None, False
     with tempfile.TemporaryFile() as errors:
@@ -763,6 +950,7 @@ def supervise_cli(
                     with contextlib.suppress(ValueError):
                         event = json.loads(line)
                         if isinstance(event, dict):
+                            _accumulate_step_usage(vendor, event, step_usages)
                             context, said, step_session, final = stream_step(vendor, event)
                             session = step_session or session
                             if said:
@@ -809,6 +997,7 @@ def supervise_cli(
         stdout="".join(output), stderr=stderr, returncode=process.returncode,
         stopped=None if stopped == "done" else stopped, session=session, context_peak=peak,
         text="".join(text) if vendor == "gemini" else "\n".join(text), steered=steered_at is not None,
+        usage=_sum_step_usage(step_usages),
     )
 
 
@@ -1235,7 +1424,11 @@ def init_manifest(
     if not workspace.is_dir():
         raise ManifestError(f"workspace is not a directory: {workspace}")
     if _antigravity_session():
-        invocation = stated_invocation(invocation_file, main_model)
+        conversation_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or ""
+        if not invocation_file and not main_model and _antigravity_transcript(conversation_id) is not None:
+            invocation = resolve_invocation()
+        else:
+            invocation = stated_invocation(invocation_file, main_model)
     elif invocation_file or main_model:
         raise ManifestError("--invocation-file and --main-model are only for an Antigravity session")
     else:
@@ -1486,6 +1679,14 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="full access for a writer, only when the user allowed it")
     dispatch.add_argument("--read-dir", dest="read_dirs", action="append",
                           help="a directory outside the worktree the job may read; repeatable")
+    dispatch.add_argument("--include-diff", help="inject git diff (<base> against working tree + untracked, or <base>..<head>)")
+    dispatch.add_argument("--requirements-file", help="inject source requirements file without copying through main")
+    dispatch.add_argument("--attach-report", dest="attach_reports", action="append",
+                          help="attach a prior job's report by job id or file path; repeatable")
+    dispatch.add_argument("--ephemeral-copy", action="store_true",
+                          help="run in an automatically created and cleaned disposable git worktree copy")
+    dispatch.add_argument("--print-report", action="store_true",
+                          help="print the full report in stdout instead of truncating large reports")
     dispatch.add_argument("--no-manifest", action="store_true")
     dispatch.add_argument("--workspace", help="worktree, with --no-manifest")
     dispatch.add_argument("--ceiling", help="model ceiling, with --no-manifest")
@@ -1508,11 +1709,20 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--model", required=True, help="any accepted name, such as opus, haiku, or a full id")
     chat.add_argument("--effort", required=True, choices=("low", "medium", "high", "xhigh"))
     chat.add_argument("--prompt-file", required=True, help="the first message of the chat")
-    chat.add_argument("--vendor", default="auto", type=vendor_name, choices=("auto", "codex", "claude", "gemini"),
-                      help="auto follows the model's own name; gemini is the old antigravity")
+    chat.add_argument("--vendor", default="auto", type=vendor_name,
+                      choices=("auto", "cross", "codex", "claude", "gemini"),
+                      help="auto follows the model's own name; cross picks the cross-review peer; gemini is the old antigravity")
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")
     chat.add_argument("--worktree", help="run in a worktree of its own with this name")
+    chat.add_argument("--ephemeral-worktree", action="store_true",
+                      help="create the worktree in Python without Claude --worktree and remove it on exit")
+    chat.add_argument("--print-report", action="store_true",
+                      help="print the full report in stdout instead of truncating large reports")
+    chat.add_argument("--respect-reserve", action="store_true",
+                      help="skip starting when the target vendor has less than the reserve (15%%) of its usage limit left")
+    chat.add_argument("--ignore-reserve", action="store_true",
+                      help="start even if `--vendor cross` targets a vendor below the usage reserve")
     chat.add_argument("--unrestricted", action="store_true",
                       help="no approvals and no sandbox, only when the user allowed it; the same as --access full")
     chat.add_argument("--access", choices=("full", "no_writes", "notes", "message"),
@@ -1572,6 +1782,9 @@ def main(argv: list[str] | None = None) -> int:
                 vendor=args.vendor, model=args.model, effort=args.effort,
                 reason=args.reason, job_id=args.job_id, unrestricted=args.unrestricted,
                 runner=args.runner, read_dirs=args.read_dirs,
+                include_diff=args.include_diff, requirements_file=args.requirements_file,
+                attach_reports=args.attach_reports, ephemeral_copy=args.ephemeral_copy,
+                print_report=args.print_report,
             )
             print(output, end="")
             return code
@@ -1601,6 +1814,8 @@ def main(argv: list[str] | None = None) -> int:
                     prompt_file=args.prompt_file, vendor=args.vendor, run_dir=args.run_dir,
                     name=args.name, worktree=args.worktree, unrestricted=args.unrestricted,
                     access=args.access, timeout_minutes=args.timeout_minutes, profile=args.profile,
+                    ephemeral_worktree=args.ephemeral_worktree, print_report=args.print_report,
+                    respect_reserve=args.respect_reserve, ignore_reserve=args.ignore_reserve,
                 )
             else:
                 code, output = run_chat.resume(

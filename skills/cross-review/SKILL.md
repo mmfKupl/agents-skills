@@ -55,11 +55,25 @@ Through `agent-runner`
 ([`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)):
 
 ```bash
-agent-run-manifest chat --workspace /absolute/repository --model claude-opus-5-5 --effort high \
-  --access no_writes --prompt-file /absolute/claude-prompt.md
-agent-run-manifest chat --workspace /absolute/repository --model gemini-4-neon --effort high \
-  --access no_writes --prompt-file /absolute/other-prompt.md
+agent-run-manifest chat --workspace /absolute/repository --model <home-peer-model> --effort high \
+  --access no_writes --worktree <target>-cross-1 --ephemeral-worktree \
+  --prompt-file /absolute/primary-prompt.md
+agent-run-manifest chat --workspace /absolute/repository --model <home-peer-model> --effort high \
+  --vendor cross --access no_writes --worktree <target>-cross-2 --ephemeral-worktree \
+  --prompt-file /absolute/secondary-prompt.md
 ```
+
+- Always give each review its own `--worktree <name> --ephemeral-worktree` so two parallel
+  chats never collide in the same checkout or trigger Claude Code's `--worktree` Bash
+  git-substring refusals, and so both temporary worktrees are cleaned up automatically.
+- Include `Paired review: primary` in the first prompt and `Paired review: secondary` in
+  the second prompt so the pair shares any running clean-HEAD Docker stand and avoids
+  duplicating `Simpler code and tests`.
+- `--vendor cross` automatically enforces the machine's usage reserve (`15%` by default,
+  matching `project-master` triggers): if the other vendor has less than `15%` of its
+  usage limit left, `chat` returns exit `0` with `status: skipped_reserve` without
+  starting a turn. When that happens, skip the comparison step, return the primary
+  review's report alone, and state why the second review did not run.
 
 `--access no_writes` is the level a project gives its reviews. Nobody is there to
 approve a command, so without a level every command that the settings do not already

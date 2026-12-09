@@ -927,6 +927,7 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertIn("without `$?`", self.option(argv, "--append-system-prompt"))
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--no-session-persistence", argv)
+        self.assertIn("--disable-slash-commands", argv)
         self.assertEqual(call["runner_job"], "1")
         sandbox = json.loads(self.option(argv, "--settings"))["sandbox"]
         self.assertEqual(sandbox["filesystem"], {"denyWrite": [str(self.workspace.resolve())]})
@@ -1170,7 +1171,18 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
         self.assertEqual(result["attempts"][0]["checkpoint"]["kind"], "fallback_partial_agent_output")
+        self.assertGreater(result["attempts"][0]["token_usage"]["total"]["input_tokens"], 0)
         self.assertIn("partial durable work", calls[1]["message"]["message"]["content"])
+
+    def test_gemini_readonly_past_hard_with_empty_output_stops_without_blind_retries(self) -> None:
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_step(75, ""), "wait"],
+            [agy_step(75, "should not run"), "wait"],
+        ])
+        self.assertEqual(invocation.status, "context_exhausted")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(result["attempts"][0]["token_usage"]["total"]["input_tokens"], 75)
 
     def test_gemini_gets_no_steer_and_runs_out_of_attempts_past_hard(self) -> None:
         invocation, result, calls = self.run_script("gemini-4-carbon", [
@@ -1235,7 +1247,7 @@ class AntigravityEngineTests(RunnerTestCase):
         self.assertEqual(call["argv"], [
             "--input-format", "stream-json", "--output-format", "stream-json",
             "--json-schema", json.dumps(runner.WORKER_OUTPUT_SCHEMA), "--model", "gemini-4-carbon-high",
-            "--dangerously-skip-permissions", "--sandbox", "--add-dir", str(evidence),
+            "--dangerously-skip-permissions", "--disable-slash-commands", "--sandbox", "--add-dir", str(evidence),
         ])
         lines = call["stdin"].splitlines()
         self.assertEqual(len(lines), 1)
@@ -1250,7 +1262,7 @@ class AntigravityEngineTests(RunnerTestCase):
         self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
         self.assertEqual(result["usage"], {
             "input_tokens": 500, "cached_input_tokens": 100, "cache_write_input_tokens": 0,
-            "output_tokens": 25, "reasoning_output_tokens": 5, "total_tokens": 525,
+            "output_tokens": 20, "reasoning_output_tokens": 5, "total_tokens": 520,
         })
 
     def test_a_writer_runs_outside_the_sandbox(self) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -368,9 +369,183 @@ def _runner_path(explicit: str | None) -> str:
         str(home / "tools" / "agent-runner" / "bin" / "agent-runner"),
         shutil.which("agent-runner"),
     ):
-        if candidate and os.access(candidate, os.X_OK):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     raise manifest.ManifestError("cannot find an executable agent-runner")
+
+
+REPORT_STDOUT_LIMIT = 1200
+DIFF_INLINE_LIMIT = 60_000
+DIFF_EXCLUDES = (
+    ":(exclude)*package-lock.json",
+    ":(exclude)*pnpm-lock.yaml",
+    ":(exclude)*yarn.lock",
+    ":(exclude)*.snap",
+    ":(exclude)*.min.js",
+)
+DECISION_KEYS = {
+    "decision": "decision",
+    "routing status": "routing_status",
+    "profile": "profile",
+    "approval": "approval",
+    "next change class": "next_change_class",
+    "verdict": "verdict",
+    "outcome": "outcome",
+    "escalation": "escalation",
+}
+
+
+def extract_decisions(report: str | None) -> dict[str, str]:
+    """Extract top-level gate decision fields from a role report so main need not read 30 KB."""
+    found: dict[str, str] = {}
+    for line in (report or "").splitlines():
+        key, sep, val = line.partition(":")
+        if not sep:
+            continue
+        cleaned_key = key.strip(" *`#-\t").lower()
+        canonical = DECISION_KEYS.get(cleaned_key)
+        cleaned_val = val.strip(" *`\t")
+        if canonical and cleaned_val and canonical not in found:
+            found[canonical] = cleaned_val
+    return found
+
+
+def _resolve_attached_report(spec: str, run_manifest_path: Path | None) -> tuple[str, str]:
+    candidate = Path(spec).expanduser()
+    if candidate.is_file():
+        if candidate.suffix in (".yaml", ".yml"):
+            doc = manifest._load_yaml(candidate, "attached result")
+            return candidate.name, str((doc.get("outcome") or {}).get("report") or "")
+        return candidate.name, candidate.read_text(encoding="utf-8")
+    if run_manifest_path is not None and run_manifest_path.is_file():
+        document = manifest._load_yaml(run_manifest_path, "run manifest")
+        for job in document.get("jobs") or []:
+            if job.get("id") == spec:
+                result_path = job.get("result_path")
+                if not result_path:
+                    results = sorted((Path(job["task_path"]).parent / "results").glob("*.yaml"))
+                    result_path = str(results[0]) if results else None
+                if result_path:
+                    report_md = Path(result_path).with_suffix(".report.md")
+                    if report_md.is_file():
+                        return spec, report_md.read_text(encoding="utf-8")
+                    doc = manifest._load_yaml(Path(result_path), "attached job result")
+                    return spec, str((doc.get("outcome") or {}).get("report") or "")
+    raise manifest.ManifestError(f"cannot find report to attach for {spec!r}")
+
+
+def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> tuple[str, str | None]:
+    """Build a bounded git diff for `spec` (`<base>` against working tree + untracked, or `<base>..<head>`)."""
+    stat_cmd = ["git", "-C", str(workspace_dir), "diff", "--stat", spec]
+    diff_cmd = ["git", "-C", str(workspace_dir), "diff", spec, "--", ".", *DIFF_EXCLUDES]
+    stat = subprocess.run(stat_cmd, capture_output=True, text=True)
+    if stat.returncode != 0:
+        raise manifest.ManifestError(
+            f"--include-diff {spec!r} failed: {(stat.stderr or stat.stdout).strip() or 'git diff failed'}"
+        )
+    patch = subprocess.run(diff_cmd, capture_output=True, text=True)
+    stat_lines = [stat.stdout.rstrip()] if stat.stdout.strip() else []
+    patch_chunks = [patch.stdout.rstrip()] if patch.stdout.strip() else []
+    if ".." not in spec:
+        untracked = subprocess.run(
+            ["git", "-C", str(workspace_dir), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True,
+        )
+        skip_suffixes = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".snap", ".min.js")
+        for rel in untracked.stdout.splitlines():
+            rel = rel.strip()
+            if not rel or rel.endswith(skip_suffixes):
+                continue
+            full = workspace_dir / rel
+            if not full.is_file():
+                continue
+            stat_lines.append(f" {rel} (untracked new file, {full.stat().st_size} bytes)")
+            no_index = subprocess.run(
+                ["git", "-C", str(workspace_dir), "diff", "--no-index", "--", "/dev/null", rel],
+                capture_output=True, text=True,
+            )
+            if no_index.stdout.strip():
+                patch_chunks.append(no_index.stdout.rstrip())
+    stat_text = "\n".join(stat_lines) or "(no changes)"
+    patch_text = "\n\n".join(patch_chunks)
+    if len(patch_text.encode("utf-8")) <= DIFF_INLINE_LIMIT:
+        body = f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```\n\n### Diff Patch\n```diff\n{patch_text}\n```"
+        return body, None
+    store_dir.mkdir(parents=True, exist_ok=True)
+    patch_file = store_dir / "diff.patch"
+    patch_file.write_text(patch_text + "\n", encoding="utf-8")
+    body = (
+        f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```\n\n"
+        f"Full diff ({len(patch_text.encode('utf-8')):,} bytes, lockfiles/snapshots excluded) is saved at:\n"
+        f"`{patch_file}`\nRead that file directly for hunks you inspect."
+    )
+    return body, str(store_dir.resolve())
+
+
+@contextlib.contextmanager
+def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
+    """Create a disposable detached git worktree with uncommitted edits and node_modules links."""
+    top = subprocess.run(
+        ["git", "-C", str(source_workspace), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True,
+    )
+    if top.returncode != 0:
+        raise manifest.ManifestError(f"--ephemeral-copy requires a git worktree: {source_workspace}")
+    repo_root = Path(top.stdout.strip()).resolve()
+    temp_parent = Path(tempfile.mkdtemp(prefix="agent-ephemeral-copy-")).resolve()
+    copy_dir = temp_parent / "repo"
+    added = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(copy_dir), "HEAD"],
+        capture_output=True, text=True,
+    )
+    if added.returncode != 0:
+        shutil.rmtree(temp_parent, ignore_errors=True)
+        raise manifest.ManifestError(
+            f"cannot create ephemeral worktree copy: {(added.stderr or added.stdout).strip()}"
+        )
+    try:
+        tracked_diff = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "HEAD", "--binary"],
+            capture_output=True,
+        )
+        if tracked_diff.returncode == 0 and tracked_diff.stdout:
+            subprocess.run(
+                ["git", "-C", str(copy_dir), "apply", "--whitespace=nowarn"],
+                input=tracked_diff.stdout, capture_output=True,
+            )
+        untracked = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True,
+        )
+        for rel in untracked.stdout.splitlines():
+            rel = rel.strip()
+            if not rel:
+                continue
+            src = repo_root / rel
+            dst = copy_dir / rel
+            if src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        for nm_rel in ("node_modules", "front/node_modules", *sorted(
+            str(p.relative_to(repo_root)) for p in repo_root.glob("front/projects/*/node_modules") if p.is_dir()
+        )):
+            src_nm = repo_root / nm_rel
+            dst_nm = copy_dir / nm_rel
+            if src_nm.is_dir() and not dst_nm.exists() and dst_nm.parent.is_dir():
+                with contextlib.suppress(OSError):
+                    dst_nm.symlink_to(src_nm)
+        yield copy_dir
+    finally:
+        for probe_dir_name in ("probes", ".probes", "tmp/probes", "front/tmp/probes"):
+            candidate = copy_dir / probe_dir_name
+            if candidate.is_dir():
+                preserve_to.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(candidate, preserve_to / candidate.name, dirs_exist_ok=True)
+        subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(copy_dir)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        shutil.rmtree(temp_parent, ignore_errors=True)
 
 
 def capped(model: str, ceiling: str | None) -> str:
@@ -387,8 +562,11 @@ def dispatch(
     vendor: str = "auto", model: str | None = None, effort: str | None = None,
     reason: str | None = None, job_id: str | None = None, unrestricted: bool = False,
     runner: str | None = None, read_dirs: list[str] | None = None,
+    include_diff: str | None = None, requirements_file: str | None = None,
+    attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
+    print_report: bool = False,
 ) -> tuple[int, str]:
-    prompt = Path(prompt_file).read_text(encoding="utf-8")
+    base_prompt = Path(prompt_file).read_text(encoding="utf-8")
     if (model or effort) and not (model and effort and reason):
         raise manifest.ManifestError("--model and --effort need each other and a --reason")
     # A trigger file names a model the short way, such as haiku or opus.
@@ -399,8 +577,56 @@ def dispatch(
         chosen_model, chosen_effort, rule = route(
             role, profile, slice_kind=slice_kind, gate=gate, lookup=lookup
         )
+    home = home_vendor()
     target = target_vendor(role, gate, vendor)
+    reserve_fallback: dict[str, Any] | None = None
+    if manifest.vendor_name(vendor) == "cross" and target != home:
+        import usage_limits
+
+        low = usage_limits.below_reserve(target, vendor_model(chosen_model, target))
+        if low is not None:
+            reserve_fallback = low
+            rule = f"{rule}; stayed on {home} ({low['vendor']} at {low['left']:.0f}% < {low['reserve']}% reserve)"
+            target = home
     runner_path = _runner_path(runner)
+
+    run_path = Path(os.path.abspath(run_manifest)) if run_manifest is not None else None
+    effective_read_dirs = list(read_dirs or [])
+    prompt_sections = [base_prompt.rstrip()]
+    if requirements_file:
+        req_path = Path(requirements_file).expanduser().resolve()
+        try:
+            req_text = req_path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise manifest.ManifestError(f"cannot read --requirements-file {req_path}: {exc}") from exc
+        if not req_text:
+            raise manifest.ManifestError(f"--requirements-file {req_path} is empty")
+        prompt_sections.append(f"## Source Requirements ({req_path.name})\n{req_text}")
+    for spec in attach_reports or []:
+        label, attached_text = _resolve_attached_report(spec, run_path)
+        prompt_sections.append(f"## Attached Report ({label})\n{attached_text.strip()}")
+
+    source_workspace: Path | None = None
+    if run_path is not None:
+        doc_for_ws = manifest._load_yaml(run_path, "run manifest")
+        source_workspace = Path(doc_for_ws["run"]["workspace"]).resolve()
+    elif workspace:
+        source_workspace = Path(workspace).expanduser().resolve()
+
+    diff_spill_root: Path | None = None
+    if include_diff:
+        if source_workspace is None:
+            raise manifest.ManifestError("--include-diff requires a run manifest or --workspace")
+        spill_base = (run_path.parent / "diffs") if run_path is not None else Path(tempfile.mkdtemp(prefix="agent-diff-"))
+        if run_path is None:
+            diff_spill_root = spill_base
+        diff_store = spill_base / f"diff-{os.getpid()}-{abs(hash(include_diff)) & 0xFFFF:04x}"
+        diff_body, extra_read_dir = _build_diff_attachment(source_workspace, include_diff, diff_store)
+        prompt_sections.append(f"## Repository Diff ({include_diff})\n{diff_body}")
+        if extra_read_dir and extra_read_dir not in effective_read_dirs:
+            effective_read_dirs.append(extra_read_dir)
+
+    prompt = "\n\n".join(prompt_sections) + "\n"
 
     def plan(policy: dict[str, Any]) -> tuple[str, str, str]:
         if model:
@@ -413,78 +639,94 @@ def dispatch(
             f"({job_rule}; {target} vendor).\n\n"
         )
 
-    if role == "finding-verifier":
+    if ephemeral_copy and run_manifest is not None:
+        raise manifest.ManifestError("--ephemeral-copy requires --no-manifest with --workspace")
+    if role == "finding-verifier" and not ephemeral_copy:
         # The job may write in its workspace, so the workspace must be a copy made for
         # it, never a run's worktree or the checkout the caller works in.
         if run_manifest is not None or not workspace:
             raise manifest.ManifestError(
-                "finding-verifier works in a disposable copy: use --no-manifest with --workspace"
+                "finding-verifier works in a disposable copy: use --no-manifest with --workspace (or --ephemeral-copy)"
             )
         copy, here = Path(workspace).resolve(), Path.cwd().resolve()
         if here == copy or copy in here.parents:
             raise manifest.ManifestError(
-                "finding-verifier needs a disposable copy as --workspace, not the checkout you are in"
+                "finding-verifier needs a disposable copy as --workspace (or --ephemeral-copy), not the checkout you are in"
             )
-    if run_manifest is not None:
-        if ceiling:
-            raise manifest.ManifestError("--ceiling is for --no-manifest; the run has its own policy")
-        if contract_revision is None:
-            raise manifest.ManifestError("--contract-revision is required with a run manifest")
-        if role in ("implementation-worker", "postflight-review") and not approved_by_preflight:
-            raise manifest.ManifestError(f"{role} needs --approved-by-preflight")
-        run_path = Path(os.path.abspath(run_manifest))
-        fixed_id = job_id
-        for _ in range(5):
-            document = manifest._load_yaml(run_path, "run manifest")
-            job_id = fixed_id or _next_job_id(document.get("jobs") or [], role)
-            policy = manifest._model_policy(document["run"])
-            requested, job_effort, job_rule = plan(policy)
-            selected = manifest._select_model(requested, policy)[0]
-            with tempfile.TemporaryDirectory() as draft_dir:
-                draft = Path(draft_dir) / "task.yaml"
-                task = build_task(
-                    job_id=job_id, role=role, profile=profile, model=requested,
-                    effort=job_effort, prompt=header(selected) + prompt,
-                    workspace=document["run"]["workspace"], unrestricted=unrestricted,
-                    read_dirs=read_dirs,
-                )
-                draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
-                try:
-                    task_path = manifest.new_job_manifest(
-                        str(run_path), str(draft), role, contract_revision, approved_by_preflight
-                    )
-                    break
-                except manifest.ManifestError as exc:
-                    # A parallel dispatch took this sequence number.
-                    if fixed_id or "duplicate job id" not in str(exc):
-                        raise
-        else:
-            raise manifest.ManifestError("could not allocate a job id")
-    else:
-        if not workspace:
-            raise manifest.ManifestError("--workspace is required without a run manifest")
-        job_id = job_id or SLUGS[role]
-        requested, job_effort, job_rule = plan(ceiling_policy(ceiling))
-        selected = capped(requested, ceiling)
-        job_dir = Path(tempfile.mkdtemp(prefix="agent-job-")) / job_id
-        job_dir.mkdir(mode=0o700)
-        task = build_task(
-            job_id=job_id, role=role, profile=profile, model=selected,
-            effort=job_effort, prompt=header(selected) + prompt,
-            workspace=str(Path(workspace).resolve()), unrestricted=unrestricted,
-            read_dirs=read_dirs,
-        )
-        task_path = job_dir / "task.yaml"
-        task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
+    if ephemeral_copy and not workspace:
+        raise manifest.ManifestError("--ephemeral-copy requires --workspace")
 
-    process = subprocess.run([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
+    with contextlib.ExitStack() as stack:
+        if diff_spill_root is not None:
+            stack.callback(shutil.rmtree, diff_spill_root, True)
+        probes_dir: Path | None = None
+        if run_manifest is not None:
+            if ceiling:
+                raise manifest.ManifestError("--ceiling is for --no-manifest; the run has its own policy")
+            if contract_revision is None:
+                raise manifest.ManifestError("--contract-revision is required with a run manifest")
+            if role in ("implementation-worker", "postflight-review") and not approved_by_preflight:
+                raise manifest.ManifestError(f"{role} needs --approved-by-preflight")
+            assert run_path is not None
+            fixed_id = job_id
+            for _ in range(5):
+                document = manifest._load_yaml(run_path, "run manifest")
+                job_id = fixed_id or _next_job_id(document.get("jobs") or [], role)
+                policy = manifest._model_policy(document["run"])
+                requested, job_effort, job_rule = plan(policy)
+                selected = manifest._select_model(requested, policy)[0]
+                with tempfile.TemporaryDirectory() as draft_dir:
+                    draft = Path(draft_dir) / "task.yaml"
+                    task = build_task(
+                        job_id=job_id, role=role, profile=profile, model=requested,
+                        effort=job_effort, prompt=header(selected) + prompt,
+                        workspace=document["run"]["workspace"], unrestricted=unrestricted,
+                        read_dirs=effective_read_dirs or None,
+                    )
+                    draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
+                    try:
+                        task_path = manifest.new_job_manifest(
+                            str(run_path), str(draft), role, contract_revision, approved_by_preflight
+                        )
+                        break
+                    except manifest.ManifestError as exc:
+                        # A parallel dispatch took this sequence number.
+                        if fixed_id or "duplicate job id" not in str(exc):
+                            raise
+            else:
+                raise manifest.ManifestError("could not allocate a job id")
+        else:
+            if not workspace:
+                raise manifest.ManifestError("--workspace is required without a run manifest")
+            job_id = job_id or SLUGS[role]
+            requested, job_effort, job_rule = plan(ceiling_policy(ceiling))
+            selected = capped(requested, ceiling)
+            job_dir = Path(tempfile.mkdtemp(prefix="agent-job-")) / job_id
+            job_dir.mkdir(mode=0o700)
+            target_ws = Path(workspace).resolve()
+            if ephemeral_copy:
+                probes_dir = job_dir / "probes"
+                target_ws = stack.enter_context(_ephemeral_worktree_copy(target_ws, probes_dir))
+            task = build_task(
+                job_id=job_id, role=role, profile=profile, model=selected,
+                effort=job_effort, prompt=header(selected) + prompt,
+                workspace=str(target_ws), unrestricted=unrestricted,
+                read_dirs=effective_read_dirs or None,
+            )
+            task_path = job_dir / "task.yaml"
+            task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
+
+        process = subprocess.run([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
+
     summary: dict[str, Any] = {
         "job": job_id, "role": role, "route": job_rule, "vendor": target,
         "requested_model": requested, "effort": job_effort, "task": str(task_path),
         "runner_exit": process.returncode,
+        **({"cross_reserve_fallback": reserve_fallback} if reserve_fallback else {}),
+        **({"probes_dir": str(probes_dir)} if probes_dir and probes_dir.is_dir() else {}),
     }
     code = process.returncode
-    if run_manifest is not None:
+    if run_manifest is not None and run_path is not None:
         try:
             manifest.reconcile_manifest(str(run_path))
         except manifest.ManifestError as exc:
@@ -503,26 +745,45 @@ def dispatch(
             summary["result_error"] = str(exc)
             code = code or 3
         outcome = result.get("outcome") or {}
+        raw_report = outcome.get("report")
+        report_path: Path | None = None
+        if isinstance(raw_report, str):
+            report_path = result_path.with_suffix(".report.md")
+            with contextlib.suppress(OSError):
+                report_path.write_text(raw_report if raw_report.endswith("\n") else f"{raw_report}\n", encoding="utf-8")
+        decisions = extract_decisions(raw_report if isinstance(raw_report, str) else None)
+        shown_report = raw_report
+        truncated = False
+        if not print_report and isinstance(raw_report, str) and len(raw_report) > REPORT_STDOUT_LIMIT:
+            shown_report = (
+                raw_report[:REPORT_STDOUT_LIMIT].rstrip()
+                + f"\n\n... [truncated {len(raw_report) - REPORT_STDOUT_LIMIT} chars; "
+                f"full report at {report_path}; forward with --attach-report {job_id}]"
+            )
+            truncated = True
         summary.update(
             model=(result.get("effective_configuration") or {}).get("agent", {}).get("model"),
             execution_status=result["execution"]["status"],
             outcome_status=outcome.get("status"),
             summary=outcome.get("summary"),
             result=str(result_path),
+            **({"report_path": str(report_path)} if report_path else {}),
+            **({"decisions": decisions} if decisions else {}),
             events=str(result_path.with_suffix(".events.jsonl")),
             error=result.get("error"),
-            report=outcome.get("report"),
+            report=shown_report,
+            **({"report_truncated": True} if truncated else {}),
         )
         if role == "project-check":
             # The watching script branches on this, so it does not parse the report.
-            summary["check_outcome"] = check_outcome(outcome.get("report"))
+            summary["check_outcome"] = check_outcome(raw_report if isinstance(raw_report, str) else None)
     error = summary.get("error") or {}
     limited = bool(FABLE_LIMIT.search(str(error.get("message") or "")))
     if (error.get("type") == "refusal" or limited) and not model and str(summary.get("model")).startswith("claude-fable-"):
         why, key = ("Fable's usage limit", "fable_limit") if limited else ("a safety refusal", "refused")
         with tempfile.TemporaryDirectory() as retry_dir:
             retry_prompt = Path(retry_dir) / "packet.md"
-            retry_prompt.write_text(RETRY.format(why=why) + prompt, encoding="utf-8")
+            retry_prompt.write_text(RETRY.format(why=why) + base_prompt, encoding="utf-8")
             code, output = dispatch(
                 role=role, profile=profile, prompt_file=str(retry_prompt),
                 run_manifest=run_manifest, workspace=workspace, ceiling=ceiling,
@@ -530,7 +791,9 @@ def dispatch(
                 slice_kind=slice_kind, gate=gate, lookup=lookup, vendor=vendor,
                 model=REFUSAL_ROUTE[0], effort=REFUSAL_ROUTE[1],
                 reason=f"{job_id} on {requested} stopped on {why}", unrestricted=unrestricted,
-                runner=runner, read_dirs=read_dirs,
+                runner=runner, read_dirs=read_dirs, include_diff=include_diff,
+                requirements_file=requirements_file, attach_reports=attach_reports,
+                ephemeral_copy=ephemeral_copy, print_report=print_report,
             )
         retry = yaml.safe_load(output)
         retry[key] = {"job": job_id, "model": requested, "error": error["message"]}
@@ -589,6 +852,29 @@ def _codex_main_usage(thread_id: str) -> dict[str, int] | None:
     }
 
 
+def _antigravity_main_usage(conversation_id: str) -> dict[str, int] | None:
+    transcript = manifest._antigravity_transcript(conversation_id)
+    if transcript is None:
+        return None
+    usage = dict.fromkeys(("uncached", "cached", "write", "output", "reasoning"), 0)
+    requests = 0
+    for entry in manifest._antigravity_entries(transcript):
+        if entry.get("type") != "PLANNER_RESPONSE":
+            continue
+        requests += 1
+        inp = entry.get("input_tokens")
+        cached = entry.get("cache_read_tokens")
+        out = entry.get("output_tokens")
+        usage["uncached"] += inp if isinstance(inp, int) else 0
+        usage["cached"] += cached if isinstance(cached, int) else 0
+        usage["output"] += out if isinstance(out, int) else 0
+    if not requests:
+        return None
+    usage["missing"] = 0
+    usage["requests"] = requests
+    return usage
+
+
 def usage_table(run_manifest: str) -> str:
     path = Path(os.path.abspath(run_manifest))
     manifest.reconcile_manifest(str(path))
@@ -638,6 +924,8 @@ def usage_table(run_manifest: str) -> str:
         main = _codex_main_usage(os.environ["CODEX_THREAD_ID"])
     elif os.environ.get("CLAUDE_CODE_SESSION_ID"):
         main = _claude_main_usage(os.environ["CLAUDE_CODE_SESSION_ID"])
+    elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        main = _antigravity_main_usage(os.environ["ANTIGRAVITY_CONVERSATION_ID"])
     if main is None:
         rows.append("| main | | | | n/a | n/a | n/a | n/a |")
     else:

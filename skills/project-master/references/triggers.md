@@ -171,6 +171,26 @@ them as they are, so write them in the developer's language:
   On Codex only `full` holds: it has no rules that forbid a command, so `no_writes`
   is the prompt's word there. A run the developer asks for in the project chat gets
   `no_writes` for `review-task` and `brainstorm-task`, and `full` otherwise.
+- `vendors: [gemini, claude]` at the top of a trigger is an optional order of vendors,
+  the one to prefer first; they are `claude`, `gemini` (Antigravity), and `codex`. With it
+  a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
+  `sonnet`, `haiku`), and each event goes to the first vendor of the order that has at
+  least the reserve of its usage limit left, on that vendor's peer of the model at the
+  same effort: Opus and Fable are Neon, Haiku is Hydrogen, and Sonnet is Neon at `medium`
+  whatever effort the run names (Carbon burns the Antigravity limit several times faster
+  and is no better at code, so it is no default peer). A vendor whose limits cannot be
+  read, or that has reached its limit, is skipped, never taken for full. With no vendor
+  that qualifies the event is held, as under the reserve below. The check follows the
+  same order, and is not held. A run the developer sent on (`watch add`, `watch start`)
+  has no reserve but still takes the first vendor of the order. A run with `access:
+  notes` stays on Claude, because only Claude can be held to it. Without `vendors`
+  everything works as before.
+- `second: true` in a run of a trigger with `vendors` is a second review on the next
+  vendor of the order after the first that has the reserve left, on the same Claude-named
+  model mapped to that vendor, as one pair, as `second` below says. When no such vendor
+  qualifies, the run goes alone and says so: the event has one line that the second
+  review was skipped for limits. A trigger with `vendors` takes only `second: true`, and
+  a trigger without them only a model.
 - `second` in a run is a second model, such as `second: neon`: the run starts twice at
   once, on `model` and on `second` at the same effort, as one pair. Neither run reads
   the other's report, and once both are in, a third run compares them, as
@@ -215,7 +235,8 @@ How the script judges an event:
 - A file that is refused does not fall back to an older file of the same name.
 - With less than 15 percent of an agent's usage limit left, a run on that agent does
   not start by itself: after the check its event is held for the developer, who is
-  told what would have started. A trigger cannot change this; `agent-projects watch
+  told what would have started (with `vendors`, when no vendor of the order has the
+  reserve left or readable limits). A trigger cannot change this; `agent-projects watch
   reserve <percent>` does, for the whole machine.
 
 ## Showing triggers to the developer

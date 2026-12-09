@@ -176,13 +176,23 @@ class RouteTests(unittest.TestCase):
     def test_vendor_model_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
         tiers = (
             ("claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"),
-            ("claude-sonnet-5-5", "gpt-6.1-terra", "gemini-4-carbon"),
             ("claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon"),
         )
         for tier in tiers:
             for named in tier:
                 self.assertEqual(tuple(run_dispatch.vendor_model(named, vendor)
                                        for vendor in ("claude", "codex", "gemini")), tier, named)
+        # Sonnet's peer on Antigravity is Neon, at medium effort whatever the job asked; Carbon runs
+        # only when it is named, and then keeps its effort.
+        for named in ("claude-sonnet-5-5", "gpt-6.1-terra"):
+            self.assertEqual(tuple(run_dispatch.vendor_model(named, vendor) for vendor in ("claude", "codex", "gemini")),
+                             ("claude-sonnet-5-5", "gpt-6.1-terra", "gemini-4-neon"))
+            self.assertEqual([run_dispatch.vendor_effort(named, effort, "gemini") for effort in ("low", "xhigh")],
+                             ["medium", "medium"])
+            self.assertEqual(run_dispatch.vendor_effort(named, "xhigh", "claude"), "xhigh")
+        self.assertEqual(run_dispatch.vendor_model("gemini-4-carbon", "gemini"), "gemini-4-carbon")
+        self.assertEqual(run_dispatch.vendor_effort("gemini-4-carbon", "xhigh", "gemini"), "xhigh")
+        self.assertEqual(run_dispatch.vendor_effort("claude-opus-5-5", "xhigh", "gemini"), "xhigh")
         # Antigravity has no fourth tier: Fable and Astra take Opus's peer there.
         self.assertEqual(run_dispatch.vendor_model("claude-fable-5-2", "gemini"), "gemini-4-neon")
         self.assertEqual(run_dispatch.vendor_model("gpt-6.2-astra", "gemini"), "gemini-4-neon")

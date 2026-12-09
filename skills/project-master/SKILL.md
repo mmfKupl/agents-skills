@@ -469,8 +469,18 @@ when; show it as it is. The event stays held when the limit comes back:
 second review on Antigravity with little of its limit left does not run, and the first
 runs alone. The comparison of a pair is held like any run. The limits are read from
 `claude`, `agy`, and `codex` themselves. When a limit cannot be read, such as with a
-sign-in that has expired, runs on that agent start as before and `problems` says so. `agent-projects watch reserve <percent>`
-changes the 15, and `0` turns the rule off.
+sign-in that has expired, runs on that agent start as before and `problems` says so; a
+trigger with `vendors` (the order of agents it prefers, see its reference) skips such an
+agent instead and holds the event when no agent of the order has the reserve left.
+`agent-projects watch reserve <percent>` changes the 15, and `0` turns the rule off.
+
+At the start of each answer to the developer, run `agent-projects status --project
+<project>` and show its `vendor_order` as one short table row per trigger, in the
+developer's language: the trigger, the order, the reserve, what is left on each agent,
+and where the next run of each outcome goes (`goes`: "gemini neon high + claude opus
+high", "alone on gemini neon high", or "held"). It reads the kept usage limits, again
+when they are stale, and calls no model. With no `vendor_order` in the output, show
+nothing.
 
 Once a day each project chat can get a summary: the state of the project, the same
 text as `agent-projects board <project>`, and one line with what the runs of the day

@@ -26,6 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_projects
 import project_messages
 import project_watch
+import run_dispatch
+import run_manifest
 import usage_limits
 from test_run_chat import FAKE_CLAUDE
 
@@ -41,7 +43,14 @@ shutil.copy(SHIPPED_TRIGGERS.parent / "messages.yaml", READY_TRIGGERS.parent)
 _SHIPPED_REVIEW = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
 assert _SHIPPED_REVIEW.count("    else: review\n") == 1, "the fixture below no longer fits the shipped trigger"
 (READY_TRIGGERS / "my-review.yaml").write_text(re.sub(
-    r"(?m)^    second: .*\n", "", _SHIPPED_REVIEW.replace("    else: review\n", "    then: review\n")))
+    r"(?m)^(    second: .*|vendors: .*)\n", "", _SHIPPED_REVIEW.replace("    else: review\n", "    then: review\n")))
+# Most tests are about the watching, not the vendor order, so they read `my review` as a trigger
+# with no `vendors`: a pair of Claude and a named second model, as such a trigger writes it.
+LEGACY_TRIGGERS = Path(_READY.name) / "legacy" / "triggers"
+LEGACY_TRIGGERS.mkdir(parents=True)
+shutil.copy(SHIPPED_TRIGGERS.parent / "messages.yaml", LEGACY_TRIGGERS.parent)
+(LEGACY_TRIGGERS / "my-review.yaml").write_text(
+    re.sub(r"(?m)^vendors: .*\n", "", _SHIPPED_REVIEW).replace("second: true", "second: neon"))
 # The loop reads the real clock, so the tickets are dated from it.
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -512,7 +521,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(lines, ["UIB-1: review run started"])
 
     def test_a_run_with_a_second_model_starts_as_a_pair_that_a_third_run_compares(self) -> None:
-        os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(LEGACY_TRIGGERS)
         triggers, problems = project_watch.load_triggers()
         self.assertEqual(problems, [])
         self.assertEqual(triggers["my review"]["run"]["review"]["second"], "neon")
@@ -555,6 +564,11 @@ class ProjectWatchTests(unittest.TestCase):
 
     def shipped_project(self) -> None:
         """A watched project that reads `my review` as it ships: a move to In Review goes to the check."""
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(LEGACY_TRIGGERS)
+        self.watched_project()
+
+    def vendor_project(self) -> None:
+        """The same, with the file as it ships, which has a vendor order."""
         os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
         self.watched_project()
 
@@ -640,7 +654,7 @@ class ProjectWatchTests(unittest.TestCase):
                          ("waiting", "review", "the check could not start: no python"))
 
     def test_a_move_that_goes_to_the_check_is_still_skipped_or_held_and_told_as_new(self) -> None:
-        os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
+        os.environ[project_watch.TRIGGERS_VARIABLE] = str(LEGACY_TRIGGERS)
         self.project()
         self.issues = [issue("UIB-1")]
         with patch.object(project_watch, "_tell", return_value=None) as tell, \
@@ -899,8 +913,159 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(first["alone"], f"no second review: the Antigravity limit is reached until {until}")
         self.assertIn("gemini has 0% of its five-hour limit left", second["note"])
 
-    def test_a_second_model_must_be_another_known_model(self) -> None:
+    PLENTY = [{"name": "seven_day", "left": 70.0, "resets": None}]
+    LITTLE = [{"name": "seven_day", "left": 5.0, "resets": "2026-12-13T06:00:00Z"}]
+
+    def vendor_events(self) -> list[tuple]:
+        return [(event["id"], event["state"], event.get("who"), event.get("model"), event.get("effort"))
+                for event in self.by_id().values()]
+
+    def test_with_a_vendor_order_a_pair_goes_to_gemini_first_and_to_claude_second(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.checked_move("UIB-1", "review")
+
+        project_watch.cycle(read_tracker=False)
+
+        # Opus high in the trigger is Neon high on Antigravity, and Opus high on Claude.
+        self.assertEqual(self.vendor_events(), [(1, "started", "Antigravity", "gemini-4-neon", "high"),
+                                                (2, "started", "Claude", "claude-opus-5-5", "high")])
+        self.assertEqual(self.by_id()[1]["pair"], 1)
+
+    def test_with_little_of_claudes_limit_left_the_review_runs_alone_on_neon_and_says_why(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.LITTLE)
+        self.checked_move("UIB-1", "review_deep")
+
+        lines = project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.vendor_events(), [(1, "started", None, "gemini-4-neon", "high")])
+        self.assertIsNone(self.by_id()[1].get("pair"))
+        self.assertEqual(self.by_id()[1]["alone"], "no second review: less than 15% of the limit is left on Claude, "
+                                                   "or it cannot be read")
+        self.assertIn("UIB-1: no second review, claude has 5% of its weekly limit left, less than the reserve of 15%", lines)
+
+    def test_with_little_of_geminis_limit_left_the_review_runs_alone_on_claude(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.LITTLE, claude=self.PLENTY)
+        self.checked_move("UIB-1", "review_deep")
+
+        project_watch.cycle(read_tracker=False)
+
+        # Fable is Claude's own model, so it stays Fable there.
+        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-fable-5-2", "high")])
+        self.assertIn("Antigravity", self.by_id()[1]["alone"])
+
+    def test_with_little_left_on_both_vendors_the_event_is_held_and_the_developers_word_takes_the_first(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.LITTLE, claude=self.LITTLE)
+        self.checked_move("UIB-1", "review")
+
+        project_watch.cycle(read_tracker=False)
+
+        event = self.by_id()[1]
+        self.assertEqual((event["state"], len(self.by_id())), ("held", 1))
+        self.assertIn("gemini has 5% of its weekly limit left", event["note"])
+        self.assertIn("claude has 5% of its weekly limit left", event["note"])
+        self.ok("watch", "start", "1")
+        project_watch.cycle(read_tracker=False)
+        # The reserve does not hold what the developer sent on, but the order still decides where it goes.
+        self.assertEqual([item[:4] for item in self.vendor_events()], [(1, "started", None, "gemini-4-neon")])
+
+    def test_a_vendor_whose_limits_cannot_be_read_is_skipped_not_taken_for_full(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=usage_limits.LimitsError("agy is not signed in"), claude=self.PLENTY)
+        self.checked_move("UIB-1", "review_small")
+
+        lines = project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-opus-5-5", "medium")])
+        self.assertIn("problem: the usage limits of gemini cannot be read, so it is skipped in the vendor order of "
+                      "a trigger", lines)
+        self.usage.update(claude=usage_limits.LimitsError("no sign-in"))
+        with project_watch._state() as state:
+            state["usage"].clear()
+        self.checked_move("UIB-2", "review_small")
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+        self.assertEqual(self.states()["UIB-2"], "held")
+        self.assertTrue(any("The limits of Antigravity, Claude cannot be read" in line for line in self.news()))
+
+    def test_the_check_follows_the_vendor_order_too(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.issues.append(issue("UIB-1", minutes_ago=30))
+        project_watch.poll(NOW)
+        check, _ = self.run_check("review_small")
+        command = check.commands[0]
+        # Haiku is Hydrogen on Antigravity: the job maps the model, the script names the vendor.
+        self.assertEqual((command[command.index("--vendor") + 1], command[command.index("--model") + 1]), ("gemini", "haiku"))
+        self.assertEqual(run_dispatch.vendor_model(run_manifest._model_id("haiku"), "gemini"), "gemini-4-hydrogen")
+        self.usage["gemini"] = self.LITTLE
+        with project_watch._state() as state:
+            state["usage"].clear()
+        self.issues.append(issue("UIB-2", minutes_ago=30))
+        project_watch.poll(NOW)
+        check, _ = self.run_check("review_small")
+        command = next(item for item in check.commands if "--role" in item)
+        self.assertEqual(command[command.index("--vendor") + 1], "claude")
+
+    def test_sonnet_takes_neon_at_medium_effort_on_gemini(self) -> None:
+        state = {"usage": {}, "limited": {}, "problems": []}
+        routes = project_watch._by_order(state, ["gemini", "claude"], "sonnet", "xhigh", True)[0]
+        self.assertEqual(routes[0], ("gemini", "gemini-4-neon", "medium"))
+        self.assertEqual(project_watch._by_order(state, ["claude"], "haiku", "low", True)[0][0],
+                         ("claude", "claude-haiku-5-5", "low"))
+
+    def test_a_run_on_sonnet_starts_on_neon_at_medium_effort(self) -> None:
+        text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace(
+            "model: opus\n    effort: medium", "model: sonnet\n    effort: xhigh")
+        self.write_trigger(self.root / "mine", text, "my-review.yaml")
+        self.watched_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.checked_move("UIB-1", "review_small")
+
+        project_watch.cycle(read_tracker=False)
+
+        triggers, _ = project_watch.load_triggers()
+        run = project_watch._run(self.by_id()[1], triggers)
+        self.assertEqual((self.by_id()[1]["state"], run["model"], run["effort"]), ("started", "gemini-4-neon", "medium"))
+
+    def test_status_shows_the_vendor_order_the_reserve_what_is_left_and_where_runs_go(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.LITTLE)
+
+        row = self.ok("status", "--project", "billing")["vendor_order"][0]
+
+        self.assertEqual((row["trigger"], row["order"], row["reserve"], row["left"]),
+                         ("my review", ["gemini", "claude"], "15%", {"gemini": "70%", "claude": "5%"}))
+        self.assertEqual(row["goes"]["review"], "alone on gemini neon high")
+        self.assertEqual(row["goes"]["review_small"], "gemini neon medium")
+        self.assertEqual(row["goes"]["own_request"], "claude sonnet medium")
+        self.usage["claude"] = self.PLENTY
+        with project_watch._state() as state:
+            state["usage"].clear()
+        self.assertEqual(self.ok("status")["vendor_order"][0]["goes"]["review_deep"], "gemini neon high + claude fable high")
+        self.usage.update(gemini=self.LITTLE, claude=self.LITTLE)
+        with project_watch._state() as state:
+            state["usage"].clear()
+        self.assertEqual(self.ok("status")["vendor_order"][0]["goes"]["review"], "held")
+
+    def test_a_vendor_order_is_checked_when_the_file_is_read(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
+        cases = {
+            "`vendors` must list each of": text.replace("[gemini, claude]", "[gemini, gemini]"),
+            "`second: true` needs `vendors`": text.replace("vendors: [gemini, claude]\n", ""),
+            "with `vendors`, `second` is `true`": text.replace("second: true", "second: neon", 1),
+            "a model is named as a Claude model": text.replace("model: opus\n    effort: medium", "model: neon\n    effort: medium"),
+        }
+        for words, changed in cases.items():
+            file = self.root / "vendors.yaml"
+            file.write_text(changed)
+            self.assertIn(words, self.command("trigger", "check", str(file))[2])
+
+    def test_a_second_model_must_be_another_known_model(self) -> None:
+        text = (LEGACY_TRIGGERS / "my-review.yaml").read_text()
         for value, words in (("opus", "another model"), ("nope", "unknown model")):
             file = self.root / f"second-{value}.yaml"
             file.write_text(text.replace("second: neon", f"second: {value}"))
@@ -2301,8 +2466,9 @@ run:
 
 
     def test_a_pair_goes_to_codex_when_cross_review_is_set_back_to_it(self) -> None:
-        self.assertEqual(project_watch._pair_models("gemini-4-carbon", "xhigh"),
-                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-carbon", "xhigh", "Antigravity")])
+        # Sonnet's peer on Antigravity is Neon, at medium whatever the job asked.
+        self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
+                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-neon", "medium", "Antigravity")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
             self.assertEqual(project_watch._pair_models("opus", "high"),
                              [("claude-opus-5-5", "high", "Claude"), ("gpt-6.2-sol", "high", "Codex")])

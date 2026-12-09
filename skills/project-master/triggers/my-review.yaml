@@ -1,9 +1,12 @@
 # Reviews that wait for the current user, and what happens to a review afterwards.
 # Format and rules: skills/project-master/references/triggers.md.
 name: my review
+# Where runs and the check go, the one to prefer first: Antigravity while it has more than the reserve of its limit
+# left, else Claude. A model below is named as Claude's, and its peer on the other vendor is chosen by the order.
+vendors: [gemini, claude]
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Небольшое изменение: одно ревью на Opus. Обычное: два ревью сразу, на Claude (Opus) и на Antigravity (Gemini 4 Neon), и потом их сравнение. Сложное: то же, но на Fable и Neon. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
+about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Куда идут запуски, решает порядок агентов: сначала Antigravity (Gemini 4 Neon, проверка на Hydrogen), потом Claude, если у первого лимита осталось меньше резерва. Небольшое изменение: одно ревью на Neon. Обычное: два ревью сразу, на Neon и на Claude (Opus), и потом их сравнение. Сложное: то же, но на Neon и Fable. Если лимит второго агента ниже резерва, ревью идёт одно, и об этом сказано в отчёте. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -82,9 +85,9 @@ run:
   review:
     command: /review-task {ticket}
     model: opus
-    # A second review at once on the other agent, as develop-task's final review has: neither
-    # reads the other, and a run compares the two.
-    second: neon
+    # A second review at once on the next vendor of the order, as develop-task's final review
+    # has: neither reads the other, and a run compares the two.
+    second: true
     effort: high
     access: no_writes
   # A small change: one review, so that no second model and no comparison are spent on it.
@@ -97,7 +100,7 @@ run:
   review_deep:
     command: /review-task {ticket}
     model: fable
-    second: neon
+    second: true
     effort: high
     access: no_writes
   own_request:

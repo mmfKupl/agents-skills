@@ -266,13 +266,17 @@ def _read_trigger(path: Path) -> dict[str, Any]:
         if problem:
             raise bad(f"{label}: {problem}")
 
-    unknown = sorted(set(document) - {"name", "on_any", "check", "run", *TRIGGER_WORDS})
+    unknown = sorted(set(document) - {"name", "on_any", "check", "run", "vendors", *TRIGGER_WORDS})
     if unknown:
         raise bad(f"unknown field `{unknown[0]}`")
     for key in TRIGGER_WORDS:
         if not isinstance(document.get(key, ""), str):
             raise bad(f"`{key}` must be text")
     name, entries, runs, check = (document.get(key) for key in ("name", "on_any", "run", "check"))
+    vendors = document.get("vendors")
+    if vendors is not None and (not isinstance(vendors, list) or not vendors or len(set(vendors)) != len(vendors)
+                                or any(vendor not in usage_limits.VENDORS for vendor in vendors)):
+        raise bad(f"`vendors` must list each of {', '.join(usage_limits.VENDORS)} at most once, the one to prefer first")
     if not isinstance(name, str) or not name.strip():
         raise bad("`name` must be text")
     if not isinstance(runs, dict) or not runs:
@@ -290,11 +294,17 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             if not isinstance(run.get(field, ""), str):
                 raise bad(f"run `{key}`: `{field}` must be text")
         model_and_effort(run, f"run `{key}`")
+        if vendors and not manifest._model_id(str(run["model"])).startswith("claude-"):
+            raise bad(f"run `{key}`: with `vendors` a model is named as a Claude model, such as opus; its peer on another vendor is chosen by the order")
         if run.get("access", "no_writes") not in RUN_ACCESS:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
             raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
-        if "second" in run:
+        if run.get("second") is True and not vendors:
+            raise bad(f"run `{key}`: `second: true` needs `vendors` in the trigger; without it `second` names a model")
+        if vendors and "second" in run and run["second"] is not True:
+            raise bad(f"run `{key}`: with `vendors`, `second` is `true`: the second review goes to the next vendor in the order")
+        if "second" in run and run["second"] is not True:
             problem = _model_problem(run["second"], run["effort"])
             if problem:
                 raise bad(f"run `{key}`: `second`: {problem}")
@@ -306,6 +316,8 @@ def _read_trigger(path: Path) -> dict[str, Any]:
         if not isinstance(check, dict) or set(check) != {"model", "effort", "prompt"} or not isinstance(check["prompt"], str):
             raise bad("`check` must hold `model`, `effort`, and `prompt`")
         model_and_effort(check, "`check`")
+        if vendors and not manifest._model_id(str(check["model"])).startswith("claude-"):
+            raise bad("`check`: with `vendors` a model is named as a Claude model, such as haiku")
     if not isinstance(entries, list) or not entries:
         raise bad("`on_any` must list at least one event")
     for entry in entries:
@@ -345,6 +357,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
         if "then" not in entry and check is None:
             raise bad("an entry with no `then` needs a `check` in the trigger")
     return {"name": name.strip(), "on_any": entries, "check": check, "run": runs, "file": str(path),
+            **({"vendors": vendors} if vendors else {}),
             **{key: document[key].strip() for key in TRIGGER_WORDS if document.get(key)}}
 
 
@@ -379,7 +392,8 @@ def _starts(run: Any) -> str:
     text = run.get("command") or "a prompt: " + " ".join(run["prompt"].split())
     quiet = "; the project chat is not told" if run.get("quiet") else ""
     access = f"; {run['access']}" if run.get("access") else ""
-    second = f"; at once a second run on {run['second']}, then a run that compares the two" if run.get("second") else ""
+    other = "the next vendor in the order" if run.get("second") is True else run.get("second")
+    second = f"; at once a second run on {other}, then a run that compares the two" if run.get("second") else ""
     return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet}{second})"
 
 
@@ -392,6 +406,7 @@ def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, 
         "name": trigger["name"],
         "from": "made on this machine" if made_here else "ready, comes with the skills",
         "on_in_projects": used.get(trigger["name"], []),
+        **({"vendors": trigger["vendors"]} if trigger.get("vendors") else {}),
         "when": [_when(entry) for entry in trigger["on_any"]],
         # What an entry starts by name, apart from what only the check can pick.
         "starts_directly": {key: text for key, text in described.items() if key in direct},
@@ -1099,8 +1114,11 @@ def _run(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> Any:
     if "asked" in event:
         return event["asked"]
     run = ((triggers.get(event["trigger"]) or {}).get("run") or {}).get(event.get("run"))
-    # The second run of a trigger's pair is the same run on the trigger's `second` model.
-    return {**run, "model": event["model"]} if event.get("model") and isinstance(run, dict) else run
+    # The second run of a trigger's pair is the same run on the trigger's `second` model, and a
+    # run that follows the trigger's vendor order is the same run on its peer there.
+    if not event.get("model") or not isinstance(run, dict):
+        return run
+    return {**run, "model": event["model"], **({"effort": event["effort"]} if event.get("effort") else {})}
 
 
 def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None:
@@ -1113,7 +1131,11 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
         if event["state"] != "waiting" or event.get("pair") or "asked" in event or not isinstance(run, dict) \
                 or not run.get("second"):
             continue
-        models = [manifest._model_id(str(run[key])) for key in ("model", "second")]
+        # With a vendor order the second review is the same model on the vendor routing chose.
+        other = event.pop("pair_with", None) if run["second"] is True else {"model": str(run["second"])}
+        if not other:
+            continue
+        models = [manifest._model_id(str(model)) for model in (run["model"], other["model"])]
         vendors = [run_chat.chat_route(model, "auto")[0] for model in models]
         # Two agents are told apart by their names, two models of one agent by the models'.
         names = ([_vendor_name(vendor) for vendor in vendors] if vendors[0] != vendors[1]
@@ -1124,7 +1146,8 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
             **{key: value for key, value in event.items() if key in (
                 "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
             "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
-            "model": str(run["second"]), "who": names[1], "pair": event["id"],
+            "model": other["model"], "who": names[1], "pair": event["id"],
+            **({"effort": other["effort"], "routed": other["vendor"]} if "vendor" in other else {}),
             # Its start is the start of the pair, which the first run tells.
             "known": True})
 
@@ -1231,13 +1254,16 @@ def _vendor(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str |
     """The application that the event's next step runs on: its check, or its run."""
     trigger = triggers.get(event["trigger"]) or {}
     step = trigger.get("check") if event["state"] == "checking" else _run(event, triggers)
+    if event["state"] == "checking" and event.get("check_vendor"):
+        return str(event["check_vendor"])
     try:
         return run_chat.chat_route(step["model"], "auto")[0] if isinstance(step, dict) else None
     except (KeyError, manifest.ManifestError, ValueError):
         return None
 
 
-def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]]) -> None:
+def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]],
+           state: dict[str, Any] | None = None) -> None:
     """Run the trigger's check on an event, then act on the outcome it picked. The check
     is a read-only job on a cheap model; its packet was written when the event was found."""
     if not event.get("check_dir"):
@@ -1261,6 +1287,11 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                 raise ProjectsError(f"the trigger {event['trigger']!r} no longer has a check")
             _, project = projects._load_project(root, event["project"])
             vendor, _ = run_chat.chat_route(check["model"], "auto")
+            if trigger.get("vendors") and state is not None:
+                # The first vendor of the order with the reserve left, else the first of the order:
+                # a check is short, and the event is not held for it.
+                routes = _by_order(state, trigger["vendors"], check["model"], check["effort"], False)[0]
+                vendor = event["check_vendor"] = routes[0][0] if routes else trigger["vendors"][0]
             command = [sys.executable, "-m", "run_manifest", "dispatch", "--no-manifest", "--workspace",
                        project["repository"], "--role", "project-check", "--profile", "fast", "--vendor", vendor,
                        "--model", check["model"], "--effort", check["effort"], "--reason", "trigger check",
@@ -2167,26 +2198,118 @@ def _by_developer(event: dict[str, Any]) -> bool:
     return bool(event.get("said") or event.get("entry") == HAND or ("asked" in event and not event.get("analysis")))
 
 
-def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    """When the event's run would start by itself on an agent with less of its usage
-    limit left than the reserve: the window that is low, with the agent, and the note
-    for the event. None when enough is left, and when the limits cannot be read."""
-    reserve = int(state.get("reserve", RESERVE_PERCENT))
-    run = _run(event, triggers)
-    if not reserve or _by_developer(event) or not isinstance(run, dict):
-        return None
-    vendor, model = run_chat.chat_route(run["model"], "auto")
-    if vendor not in usage_limits.VENDORS:
-        return None
+def _usage(state: dict[str, Any], vendor: str) -> dict[str, Any]:
+    """The limits of one agent as kept, read again when the reading is older than `USAGE_KEPT`.
+    `error` says why they could not be read."""
     now = datetime.now(timezone.utc)
     kept = state["usage"].get(vendor)
     if not kept or _time(kept["at"]) + USAGE_KEPT <= now:
         try:
             kept = {"at": _stamp(now), "windows": usage_limits.read(vendor)}
         except usage_limits.LimitsError as error:
-            kept = {"at": _stamp(now), "problem": f"the usage limits of {vendor} cannot be read, so runs start whatever "
-                                                  f"is left of them: {error}"}
+            kept = {"at": _stamp(now), "error": str(error),
+                    "problem": f"the usage limits of {vendor} cannot be read, so runs start whatever is left of them: {error}"}
         state["usage"][vendor] = kept
+    return kept
+
+
+def _window_name(window: dict[str, Any]) -> str:
+    return {"five_hour": "five-hour", "seven_day": "weekly"}.get(window["name"]) or f"weekly {window.get('model')}"
+
+
+def _vendors_of(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> list[str] | None:
+    """The vendor order of the event's trigger when its run follows it: not a run the developer
+    asked for in the project chat, and not a run that holds notes, which only Claude can keep."""
+    run = _run(event, triggers)
+    order = (triggers.get(event["trigger"]) or {}).get("vendors") if "asked" not in event else None
+    return order if order and isinstance(run, dict) and run.get("access") != "notes" else None
+
+
+def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
+              free: bool) -> tuple[list[tuple[str, str, str]], list[str], list[dict[str, Any]]]:
+    """Go through a trigger's vendor order for a run named as the Claude `model`: the routes
+    (vendor, its peer model, effort) of the vendors with at least the reserve left, in order;
+    the notes on the vendors that have not; and the low windows. A vendor whose limits cannot
+    be read, or that has hit its limit, is not one that has the reserve. A run the developer
+    sent on takes the first vendor whatever is left."""
+    reserve = int(state.get("reserve", RESERVE_PERCENT))
+    claude = run_dispatch.vendor_model(manifest._model_id(str(model)), "claude")
+    routes: list[tuple[str, str, str]] = []
+    notes: list[str] = []
+    lows: list[dict[str, Any]] = []
+    for vendor in order:
+        route = (vendor, run_dispatch.vendor_model(claude, vendor), run_dispatch.vendor_effort(claude, effort, vendor))
+        if free and not routes:
+            routes.append(route)
+        elif vendor in state["limited"]:
+            notes.append(f"{vendor} has reached its usage limit")
+        elif not reserve:
+            routes.append(route)
+        else:
+            kept = _usage(state, vendor)
+            window = None if kept.get("error") else usage_limits.left(kept["windows"], route[1])
+            if window is None:
+                notes.append(f"the usage limits of {vendor} cannot be read" + (f": {kept['error']}" if kept.get("error") else ""))
+                problem = f"the usage limits of {vendor} cannot be read, so it is skipped in the vendor order of a trigger"
+                state["problems"] += [problem] if problem not in state["problems"] else []
+            elif window["left"] < reserve:
+                notes.append(f"{vendor} has {window['left']:.0f}% of its {_window_name(window)} limit left, "
+                             f"less than the reserve of {reserve}%")
+                lows.append({**window, "vendor": vendor})
+            else:
+                routes.append(route)
+    return routes, notes, lows
+
+
+def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> list[str]:
+    """Give each waiting event whose trigger has a vendor order the first vendor with the
+    reserve left: its run becomes the peer model there. A run with `second: true` gets the
+    next such vendor for its second review, or goes alone with the words about it. An event
+    with no such vendor stays unrouted, and `_low` holds it."""
+    lines = []
+    for event in state["events"]:
+        order = _vendors_of(event, triggers)
+        if event["state"] != "waiting" or event.get("routed") or not order:
+            continue
+        run = _run(event, triggers)
+        routes, notes, _ = _by_order(state, order, run["model"], run["effort"], _by_developer(event))
+        if not routes:
+            continue
+        vendor, model, effort = routes[0]
+        event.update(routed=vendor, model=model, effort=effort)
+        if run.get("second") is not True:
+            continue
+        if len(routes) > 1:
+            event["pair_with"] = dict(zip(("vendor", "model", "effort"), routes[1]))
+        else:
+            skipped = [_vendor_name(other) for other in order if other not in (route[0] for route in routes)]
+            event["alone"] = say("second_reserve", vendors=", ".join(skipped), reserve=int(state.get("reserve", RESERVE_PERCENT)))
+            lines.append(f"{event['ticket']}: no second review, {'; '.join(notes)}")
+    return lines
+
+
+def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """When the event's run would start by itself on an agent with less of its usage
+    limit left than the reserve: the window that is low, with the agent, and the note
+    for the event. None when enough is left, and when the limits cannot be read. With a
+    vendor order, when no vendor of it has the reserve left."""
+    reserve = int(state.get("reserve", RESERVE_PERCENT))
+    run = _run(event, triggers)
+    if not reserve or _by_developer(event) or not isinstance(run, dict):
+        return None
+    order = _vendors_of(event, triggers)
+    if order:
+        if event.get("routed"):
+            return None
+        routes, notes, lows = _by_order(state, order, run["model"], run["effort"], False)
+        if routes:
+            return None
+        return {**(lows[0] if lows else {"vendor": order[0], "unreadable": True}),
+                "note": "not started by itself: " + "; ".join(notes), "vendors": order}
+    vendor, model = run_chat.chat_route(run["model"], "auto")
+    if vendor not in usage_limits.VENDORS:
+        return None
+    kept = _usage(state, vendor)
     if kept.get("problem"):
         # Said once while it lasts: the loop prints a problem that stays only the first time.
         state["problems"] += [kept["problem"]] if kept["problem"] not in state["problems"] else []
@@ -2194,9 +2317,8 @@ def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[
     window = usage_limits.left(kept["windows"], model)
     if window is None or window["left"] >= reserve:
         return None
-    name = {"five_hour": "five-hour", "seven_day": "weekly"}.get(window["name"]) or f"weekly {window.get('model')}"
     return {**window, "vendor": vendor,
-            "note": f"not started by itself: {vendor} has {window['left']:.0f}% of its {name} limit left, "
+            "note": f"not started by itself: {vendor} has {window['left']:.0f}% of its {_window_name(window)} limit left, "
                     f"less than the reserve of {reserve}%"}
 
 
@@ -2235,11 +2357,15 @@ def _held_low(state: dict[str, Any], event: dict[str, Any], low: dict[str, Any],
     of a limit: what came, what would have started, and why it did not; and the same in
     a line for the phone."""
     run = _run(event, triggers)
-    models = " + ".join(str(run[key]) for key in ("model", "second") if run.get(key))
+    models = " + ".join(str(run[key]) for key in ("model", "second") if run.get(key) and run[key] is not True)
+    line = _line(event["ticket"], event.get("title"), event.get("url"), event["what"])
+    if low.get("unreadable"):
+        slots = {"step": _step(event, triggers), "vendors": ", ".join(_vendor_name(vendor) for vendor in low["vendors"])}
+        return {"text": say("reserve_unread", line=line, models=models, effort=run["effort"], **slots),
+                "notify": say("notify_unread", ticket=event["ticket"], **slots)}
     window = say(f"reserve_{low['name']}", model=low.get("model"))
     slots = {"step": _step(event, triggers), "vendor": _vendor_name(low["vendor"]), "left": f"{low['left']:.0f}", "window": window}
     until = say("reserve_until", until=_clock_local(state, _stamp(_time(low["resets"])))) if low.get("resets") else ""
-    line = _line(event["ticket"], event.get("title"), event.get("url"), event["what"])
     return {"text": say("reserve_held", line=line, models=models, effort=run["effort"], until=until, **slots),
             "notify": say("notify_reserve", ticket=event["ticket"], **slots)}
 
@@ -2732,6 +2858,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 lines.append(f"the usage limit of {vendor} has ended; its queue goes again")
         was_limited = {vendor: dict(held) for vendor, held in state["limited"].items()}
         checking = sum(event["state"] == "checking" and bool(event.get("check_pid")) for event in state["events"])
+        lines += _route_events(state, triggers)
         _pair_up(state, triggers)
         _queue_analyses(state, root, triggers)
         unpaired: set[int] = set()
@@ -2741,12 +2868,12 @@ def cycle(read_tracker: bool = True) -> list[str]:
             before = event["state"]
             try:
                 if before == "checking" and event.get("check_pid"):
-                    _check(event, root, triggers)
+                    _check(event, root, triggers, state)
                     checking -= not event.get("check_pid")
                 elif before in ("checking", "waiting") and _vendor(event, triggers) in state["limited"]:
                     pass  # held by a usage limit
                 elif before == "checking" and checking < limit and not paused():
-                    _check(event, root, triggers)
+                    _check(event, root, triggers, state)
                     checking += bool(event.get("check_pid"))
                 elif before == "waiting" and running < limit and not paused() and (low := _low(state, event, triggers)):
                     if not _second_lost(state, event, triggers):         # that one is ended below
@@ -3268,6 +3395,39 @@ def reserve(percent: int | None) -> dict[str, Any]:
         return {"reserve": int(state.get("reserve", RESERVE_PERCENT))}
 
 
+def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
+    """For each trigger with a vendor order, in the projects that have it on: the order, the
+    reserve, what is left on each vendor now (the kept reading, read again when stale, with
+    no model call), and where the next run of each outcome would go."""
+    triggers, _ = load_triggers()
+    root = projects._require_home()
+    on = projects._load_project(root, project)[1].get("triggers") or [] if project else None
+    rows = []
+    with _state() as state:
+        reserve = int(state.get("reserve", RESERVE_PERCENT))
+        for name, trigger in sorted(triggers.items()):
+            if not trigger.get("vendors") or on is not None and name not in on:
+                continue
+            left = {}
+            for vendor in trigger["vendors"]:
+                kept = _usage(state, vendor)
+                window = None if kept.get("error") else usage_limits.left(kept["windows"], "")
+                left[vendor] = f"{window['left']:.0f}%" if window else "unreadable"
+            goes = {}
+            for key, run in trigger["run"].items():
+                if not isinstance(run, dict):
+                    continue
+                if run.get("access") == "notes":
+                    goes[key] = f"claude {run['model']} {run['effort']}"
+                    continue
+                routes = _by_order(state, trigger["vendors"], run["model"], run["effort"], False)[0]
+                text = " + ".join(f"{vendor} {model.split('-')[1] if model.startswith('claude-') else model.rsplit('-', 1)[-1]} {effort}"
+                                  for vendor, model, effort in routes[:2 if run.get("second") else 1])
+                goes[key] = ("alone on " if run.get("second") and len(routes) == 1 else "") + text if routes else "held"
+            rows.append({"trigger": name, "order": trigger["vendors"], "reserve": f"{reserve}%", "left": left, "goes": goes})
+    return rows
+
+
 def digest(at: str | None, zone: str | None, off: bool) -> dict[str, Any]:
     """Show, set, or turn off the daily summary that each project chat gets."""
     if at is not None and not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at):
@@ -3365,7 +3525,8 @@ def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
     claude = run_dispatch.vendor_model(manifest._model_id(model), "claude")
     if claude not in manifest.CLAUDE_MODEL_PEERS:
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
-    return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other), effort, _vendor_name(other))]
+    return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other),
+                                         run_dispatch.vendor_effort(claude, effort, other), _vendor_name(other))]
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,

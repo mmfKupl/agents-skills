@@ -17,11 +17,13 @@ is Claude. Models pair at the same effort:
 | Claude | Antigravity | Codex |
 |---|---|---|
 | Haiku 5.5 | Gemini 4 Hydrogen | Luna |
-| Sonnet 5.5 | Gemini 4 Carbon | Terra |
+| Sonnet 5.5 | Gemini 4 Neon, at `medium` | Terra |
 | Opus 5.5 | Gemini 4 Neon | Sol |
 | Fable 5.2 | Gemini 4 Neon | Astra |
 
-Carbon has no `xhigh`: a job at `xhigh` runs it at `high`. The runner holds the pairs;
+Sonnet's peer is Neon at `medium` whatever effort the job asks: Carbon burns the Gemini limit several times faster
+and is no better at code, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
+job at `xhigh` runs it at `high`). The runner holds the pairs;
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
 has the model IDs.
 

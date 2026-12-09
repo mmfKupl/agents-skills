@@ -621,7 +621,9 @@ def status(project: str | None) -> dict[str, Any]:
     import project_watch
 
     waiting = project_watch.events(project, False)
+    order = project_watch.vendor_order(project)
     return {"home": str(root), **({"project": project} if project else {"projects": _project_names(root)}),
+            **({"vendor_order": order} if order else {}),
             "tickets": tickets, "trigger_events": waiting["events"], "queue": waiting["queue"],
             **({"undelivered": waiting["undelivered"]} if waiting.get("undelivered") else {}),
             "watching": waiting["watching"]}

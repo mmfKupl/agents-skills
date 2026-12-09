@@ -162,6 +162,8 @@ DEFAULTS: dict[str, Any] = {
     # The second review of a pair did not come, so the first is told alone: why.
     "second_limit": "no second review: the {vendor} limit is reached until {until}",
     "second_failed": "no second review: {vendor} failed, {note}",
+    # A trigger's vendor order has no next vendor with the reserve left, or its limit cannot be read.
+    "second_reserve": "no second review: less than {reserve}% of the limit is left on {vendors}, or it cannot be read",
     # Little is left of an agent's limit, so an event did not start by itself: what came,
     # what would have started, and why not. `{window}` is one of the three texts below,
     # and `{until}` is `reserve_until`, or nothing when the time is not known.
@@ -171,6 +173,9 @@ DEFAULTS: dict[str, Any] = {
     "reserve_seven_day": "weekly",
     "reserve_model": "weekly {model}",
     "reserve_until": ", until {until}",
+    # No vendor of a trigger's order has its limit readable.
+    "reserve_unread": "{line}\nNot started: {step} on {models}, {effort}. The limits of {vendors} cannot be read. "
+                      "The event waits for your word.",
     # A usage limit stopped the runs of a vendor: one line, not a failure per ticket.
     "limited": "The {vendor} usage limit is reached until {until}. Steps waiting: {count}; they start by themselves then.",
     "burst": "{count} new events are in the queue, and at most {limit} runs go at once. Say which to drop, if any.",
@@ -209,6 +214,7 @@ DEFAULTS: dict[str, Any] = {
     "notify_summary": "The daily summary for {project} is in the chat",
     "notify_limited": "{vendor} limit until {until}: runs wait",
     "notify_reserve": "{ticket}: {step} not started, {vendor} has {left}% of its {window} limit left",
+    "notify_unread": "{ticket}: {step} not started, the limits of {vendors} cannot be read",
 }
 
 # Slots that a text may use although the English one does not.

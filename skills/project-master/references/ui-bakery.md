@@ -31,7 +31,8 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   does (through its UI Bakery lifecycle contract), and `$project-master` does when the
   developer asks for it in its chat. `$project-scope` never does.
 - "Return the ticket to its author" after a review means both steps: assign the
-  ticket to the author and move it to `In Progress`. When the author moves it back to
+  ticket to the author (or keep the same assignee when returning from `In AI Review`)
+  and move it to `In Progress`. When the author moves it back to
   `In Review` for the developer, `my review` starts the next review.
 - A change that the developer accepts with `$approve-merge-return` ends with its ticket
   assigned to the author in `Done`.

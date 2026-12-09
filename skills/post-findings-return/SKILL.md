@@ -27,18 +27,25 @@ out. Read that file first.
 
 1. **Who did the work**, the first that is known:
    - the person the developer names;
+   - when the ticket is in `In AI Review` (an agent did the work under the developer's
+     account and waits for their review), its current assignee (or the developer when
+     unassigned): return it straight from `In AI Review` to `In Progress` on that same
+     assignee without asking;
    - the author of the reviewed pull request, found in the tracker by the name or the
      email of that GitHub account;
    - the person the ticket was assigned to before the developer, when the tracker
      shows the ticket's history.
-   When none of them is known, or the one found is the developer, ask whom to give it
-   to and change nothing.
-2. **What changes:** the ticket's assignee becomes that person, and its status becomes
+   When none of them is known, or when the ticket is not in `In AI Review` and the one
+   found (without being explicitly named by the developer) is the developer themselves,
+   ask whom to give it to and change nothing.
+2. **What changes:** the ticket's assignee becomes that person (staying the same
+   assignee when returning from `In AI Review`), and its status becomes
    the one where the team keeps work in progress: the status the repository's notes
    name for it, else `In Progress`, else the team's started status with that meaning.
    Change nothing else: not the labels, the priority, the title, or the pull request.
    For UI Bakery, the project-master notes say what "return the ticket to its author"
-   means there: assign it to the author and move it to `In Progress`
+   means there: assign it to the author (or keep the same assignee when returning from
+   `In AI Review`) and move it to `In Progress`
    ([`../project-master/references/ui-bakery.md`](../project-master/references/ui-bakery.md)).
 3. **Read it back** and check that the assignee and the status are the ones set.
 

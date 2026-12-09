@@ -486,6 +486,25 @@ class RunChatTests(unittest.TestCase):
         self.assertNotIn("--worktree", argv)
         self.assertFalse(copy.exists())
 
+    def test_ephemeral_worktree_with_ref_checks_out_requested_commit(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / "marker.txt").write_text("v1\n", encoding="utf-8")
+        subprocess.run([*git, "add", "marker.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "c1"], check=True)
+        c1 = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (self.workspace / "marker.txt").write_text("v2\n", encoding="utf-8")
+        subprocess.run([*git, "add", "marker.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "c2"], check=True)
+
+        checked_copy = run_chat._make_worktree(str(self.workspace), "ref-test", ref=c1)
+        try:
+            self.assertEqual((Path(checked_copy) / "marker.txt").read_text(encoding="utf-8"), "v1\n")
+        finally:
+            run_chat._remove_ephemeral_worktree(str(self.workspace), checked_copy, "ref-test")
+        self.assertFalse(Path(checked_copy).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

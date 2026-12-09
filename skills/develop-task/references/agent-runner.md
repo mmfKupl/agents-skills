@@ -93,10 +93,13 @@ flags (and `--ceiling`) and prints the route without running anything.
   under `probes_dir`, and removes the copy automatically on exit (or pass a separate
   manual disposable copy as `--workspace`). It has no network and takes the postflight
   route of the profile.
-- `--include-diff <base | base..head>`: attaches `git diff --stat` and the filtered patch
-  (working tree + untracked new files against `<base>`, or committed `<base>..<head>`,
-  excluding lockfiles/snapshots and spilling patches `> 60 KB` to an attached `--read-dir`
-  file) directly in Python so main never copies diffs through `Write`.
+- `--include-diff <base | base..head>`: attaches `git diff --stat` and splits the filtered
+  patch into `### Production Diff` and `### Test Diff` (working tree + untracked new files
+  against `<base>`, or committed `<base>..<head>`, excluding lockfiles/snapshots). When a
+  large test suite pushes the combined diff past `60 KB`, production hunks (`<= 60 KB`) stay
+  inline in the prompt while `test-diff.patch` (and `prod-diff.patch` if production alone
+  exceeds `60 KB`) spills to an attached `--read-dir` folder so reviewers inspect production
+  changes immediately without drowning in spec boilerplate.
 - `--requirements-file <path>` and `--attach-report <job_id_or_path>` (repeatable): attach
   source requirements and prior gate/worker reports directly in Python without reading or
   rewriting 20–40 KB reports through main's context. Note that `dispatch` saves each full
@@ -220,7 +223,8 @@ agent-run-manifest chat --workspace /absolute/repository --model <postflight mod
   `Decisions`.
 - `--ephemeral-worktree` creates the worktree in Python (so Claude runs in `cwd` without
   the `--worktree` Bash git-substring guard) and removes the worktree and branch
-  automatically on exit.
+  automatically on exit. Pass `--ref <sha|branch>` when the review should check out a
+  specific PR commit or branch instead of `--workspace`'s current `HEAD`.
 - `--vendor cross` automatically checks the machine's usage reserve (`15%` by default):
   if the other vendor has less than the reserve left, `chat` returns exit `0` with
   `status: skipped_reserve` and starts nothing there. Read the full report of completed

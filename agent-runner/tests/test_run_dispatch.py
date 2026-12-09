@@ -603,6 +603,28 @@ class DispatchTests(unittest.TestCase):
                         expected_deep,
                     )
 
+    def test_include_diff_keeps_prod_inline_when_large_tests_spill(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / "service.ts").write_text("export const v = 1;\n", encoding="utf-8")
+        subprocess.run([*git, "add", "service.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+        (self.workspace / "service.ts").write_text("export const v = 42;\n", encoding="utf-8")
+        big_spec = "\n".join(f"it('case {i}', () => expect({i}).toBe({i}));" for i in range(1600)) + "\n"
+        (self.workspace / "service.spec.ts").write_text(big_spec, encoding="utf-8")
+
+        store = self.root / "split-diff"
+        body, extra_dir = run_dispatch._build_diff_attachment(self.workspace, "HEAD", store)
+        self.assertIsNotNone(extra_dir)
+        self.assertIn("### Production Diff (inline,", body)
+        self.assertIn("export const v = 42;", body)
+        self.assertIn("test-diff.patch", body)
+        self.assertNotIn("case 1599", body)
+        self.assertTrue((store / "test-diff.patch").is_file())
+        self.assertIn("case 1599", (store / "test-diff.patch").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

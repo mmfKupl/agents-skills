@@ -268,12 +268,14 @@ def _supervised(
     return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
 
 
-def _make_worktree(workspace: str, name: str) -> str:
+def _make_worktree(workspace: str, name: str, ref: str | None = None) -> str:
     """Make the worktree of a chat in Python, where Claude Code would put it and on the
     branch it would name, so that cleaning finds it the same way."""
     copy = Path(workspace) / ".claude" / "worktrees" / name
-    made = subprocess.run(["git", "-C", workspace, "worktree", "add", "-b", f"worktree-{name}", str(copy)],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cmd = ["git", "-C", workspace, "worktree", "add", "-b", f"worktree-{name}", str(copy)]
+    if ref:
+        cmd.append(ref)
+    made = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if made.returncode != 0:
         raise manifest.ManifestError(
             f"cannot make the worktree {copy}: {(made.stdout.strip().splitlines() or ['git failed'])[-1]}")
@@ -535,6 +537,7 @@ def _turn_on_opus_past_fable_limit(
 def start(
     *, workspace: str, model: str, effort: str, prompt_file: str, vendor: str = "auto",
     run_dir: str | None = None, name: str | None = None, worktree: str | None = None,
+    ref: str | None = None,
     unrestricted: bool = False, access: str | None = None, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
     profile: str = DEFAULT_PROFILE, ephemeral_worktree: bool = False, print_report: bool = False,
     respect_reserve: bool = False, ignore_reserve: bool = False,
@@ -545,6 +548,8 @@ def start(
         raise manifest.ManifestError(f"unsupported access: {access!r}; use one of {', '.join(ACCESS)}")
     if ephemeral_worktree and not worktree:
         raise manifest.ManifestError("--ephemeral-worktree requires --worktree")
+    if ref and not worktree:
+        raise manifest.ManifestError("--ref requires --worktree")
     if not prompt.strip():
         raise manifest.ManifestError("the prompt is empty")
     if effort not in EFFORTS:
@@ -584,10 +589,11 @@ def start(
                 "reserve": low, "note": note, "error": None, "report": "",
             }
             return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
-    precreated = bool(worktree and (chosen_vendor == "gemini" or ephemeral_worktree))
+    precreated = bool(worktree and (chosen_vendor == "gemini" or ephemeral_worktree or ref))
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
         "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
+        **({"ref": ref} if ref else {}),
         "name": name, "access": access, "profile": profile, "session": None, "status": "running",
         "created": _now(), "turns": [],
         **({"precreated_worktree": True} if precreated else {}),
@@ -595,7 +601,7 @@ def start(
     }
     created_copy: str | None = None
     if precreated and worktree:
-        created_copy = _make_worktree(str(folder), worktree)
+        created_copy = _make_worktree(str(folder), worktree, ref=ref)
         record["cwd"] = created_copy
     try:
         return _turn_on_opus_past_fable_limit(

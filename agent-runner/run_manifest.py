@@ -621,9 +621,10 @@ def stated_invocation(invocation_file: str | None, main_model: str | None) -> In
         if not value:
             raise ManifestError(f"{flag} is required in an Antigravity session")
     try:
-        message = Path(invocation_file).expanduser().read_text(encoding="utf-8")
+        raw_message = Path(invocation_file).expanduser().read_text(encoding="utf-8")
     except OSError as exc:
         raise ManifestError(f"cannot read --invocation-file {invocation_file}: {exc}") from exc
+    message = re.sub(r"(?<![\w/.-])/develop-task(?![\w/-])", "$develop-task", raw_message)
     if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
         raise ManifestError("--invocation-file does not contain an unquoted develop-task invocation")
     model = _model_id(main_model)
@@ -1726,6 +1727,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")
     chat.add_argument("--worktree", help="run in a worktree of its own with this name")
+    chat.add_argument("--ref", help="git commit SHA or ref to check out when creating --worktree")
     chat.add_argument("--ephemeral-worktree", action="store_true",
                       help="create the worktree in Python without Claude --worktree and remove it on exit")
     chat.add_argument("--print-report", action="store_true",
@@ -1823,7 +1825,7 @@ def main(argv: list[str] | None = None) -> int:
                 code, output = run_chat.start(
                     workspace=args.workspace, model=args.model, effort=args.effort,
                     prompt_file=args.prompt_file, vendor=args.vendor, run_dir=args.run_dir,
-                    name=args.name, worktree=args.worktree, unrestricted=args.unrestricted,
+                    name=args.name, worktree=args.worktree, ref=args.ref, unrestricted=args.unrestricted,
                     access=args.access, timeout_minutes=args.timeout_minutes, profile=args.profile,
                     ephemeral_worktree=args.ephemeral_worktree, print_report=args.print_report,
                     respect_reserve=args.respect_reserve, ignore_reserve=args.ignore_reserve,

@@ -451,8 +451,36 @@ def _resolve_attached_report(spec: str, run_manifest_path: Path | None) -> tuple
     raise manifest.ManifestError(f"cannot find report to attach for {spec!r}")
 
 
+def _is_test_path(rel_path: str) -> bool:
+    norm = f"/{rel_path.strip('/')}"
+    if re.search(r"/(?:tests?|__tests__|e2e|evals|specs?)/", norm):
+        return True
+    name = Path(rel_path).name
+    if name.startswith("test_") and name.endswith(".py"):
+        return True
+    return name.endswith((
+        ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+        ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+        "_test.py", "_test.go",
+        "Test.java", "Tests.java", "IT.java",
+        ".stories.ts", ".stories.tsx",
+    ))
+
+
+def _chunk_file_path(chunk: str) -> str:
+    first = chunk.splitlines()[0] if chunk else ""
+    m = re.match(r"diff --git a/(.+?) b/(.+)$", first)
+    if m:
+        return m.group(2).strip('"')
+    for line in chunk.splitlines()[:6]:
+        if line.startswith("+++ b/"):
+            return line[6:].strip('"')
+    return ""
+
+
 def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> tuple[str, str | None]:
-    """Build a bounded git diff for `spec` (`<base>` against working tree + untracked, or `<base>..<head>`)."""
+    """Build a bounded git diff for `spec`, splitting Production vs Test hunks so large test
+    suites do not evict production code from the inline prompt."""
     stat_cmd = ["git", "-C", str(workspace_dir), "diff", "--stat", spec]
     diff_cmd = ["git", "-C", str(workspace_dir), "diff", spec, "--", ".", *DIFF_EXCLUDES]
     stat = subprocess.run(stat_cmd, capture_output=True, text=True, errors="replace")
@@ -462,7 +490,15 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
         )
     patch = subprocess.run(diff_cmd, capture_output=True, text=True, errors="replace")
     stat_lines = [stat.stdout.rstrip()] if stat.stdout.strip() else []
-    patch_chunks = [patch.stdout.rstrip()] if patch.stdout.strip() else []
+    prod_chunks: list[str] = []
+    test_chunks: list[str] = []
+    if patch.stdout.strip():
+        for raw_chunk in re.split(r"(?m)^(?=diff --git )", patch.stdout.strip()):
+            chunk = raw_chunk.rstrip()
+            if not chunk:
+                continue
+            target_Bucket = test_chunks if _is_test_path(_chunk_file_path(chunk)) else prod_chunks
+            target_Bucket.append(chunk)
     if ".." not in spec:
         untracked = subprocess.run(
             ["git", "-C", str(workspace_dir), "ls-files", "-z", "--others", "--exclude-standard"],
@@ -481,19 +517,51 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
                 capture_output=True, text=True, errors="replace",
             )
             if no_index.stdout.strip():
-                patch_chunks.append(no_index.stdout.rstrip())
+                bucket = test_chunks if _is_test_path(rel) else prod_chunks
+                bucket.append(no_index.stdout.rstrip())
     stat_text = "\n".join(stat_lines) or "(no changes)"
-    patch_text = "\n\n".join(patch_chunks)
-    if len(patch_text.encode("utf-8")) <= DIFF_INLINE_LIMIT:
-        body = f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```\n\n### Diff Patch\n```diff\n{patch_text}\n```"
-        return body, None
+    prod_text = "\n\n".join(prod_chunks)
+    test_text = "\n\n".join(test_chunks)
+    combined_text = "\n\n".join(part for part in (prod_text, test_text) if part)
+    prod_bytes = len(prod_text.encode("utf-8"))
+    test_bytes = len(test_text.encode("utf-8"))
+    if prod_bytes + test_bytes <= DIFF_INLINE_LIMIT:
+        sections = [f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```"]
+        if prod_text:
+            sections.append(f"### Production Diff\n```diff\n{prod_text}\n```")
+        if test_text:
+            sections.append(f"### Test Diff\n```diff\n{test_text}\n```")
+        if not prod_text and not test_text:
+            sections.append("### Diff Patch\n```diff\n\n```")
+        return "\n\n".join(sections), None
     store_dir.mkdir(parents=True, exist_ok=True)
-    patch_file = store_dir / "diff.patch"
-    patch_file.write_text(patch_text + "\n", encoding="utf-8")
+    full_file = store_dir / "diff.patch"
+    full_file.write_text(combined_text + "\n", encoding="utf-8")
+    prod_file = store_dir / "prod-diff.patch"
+    test_file = store_dir / "test-diff.patch"
+    if prod_text:
+        prod_file.write_text(prod_text + "\n", encoding="utf-8")
+    if test_text:
+        test_file.write_text(test_text + "\n", encoding="utf-8")
+    if prod_bytes <= DIFF_INLINE_LIMIT:
+        sections = [f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```"]
+        if prod_text:
+            sections.append(f"### Production Diff (inline, {prod_bytes:,} bytes)\n```diff\n{prod_text}\n```")
+        sections.append(
+            f"### Test Diff (spilled, {test_bytes:,} bytes)\n"
+            f"Test diff is saved separately at `{test_file}` (full combined diff at `{full_file}`).\n"
+            "Inspect targeted test hunks there instead of reading whole spec files."
+        )
+        return "\n\n".join(sections), str(store_dir.resolve())
+    saved_lines = [f"- Production diff ({prod_bytes:,} bytes): `{prod_file}`"]
+    if test_text:
+        saved_lines.append(f"- Test diff ({test_bytes:,} bytes): `{test_file}`")
+    saved_lines.append(f"- Combined diff ({len(combined_text.encode('utf-8')):,} bytes): `{full_file}`")
     body = (
         f"### Diff Stat (`{spec}`)\n```\n{stat_text}\n```\n\n"
-        f"Full diff ({len(patch_text.encode('utf-8')):,} bytes, lockfiles/snapshots excluded) is saved at:\n"
-        f"`{patch_file}`\nRead that file directly for hunks you inspect."
+        "Diff exceeds inline threshold (lockfiles/snapshots excluded) and is split into:\n"
+        + "\n".join(saved_lines)
+        + "\nRead `prod-diff.patch` first and inspect targeted hunks of `test-diff.patch`."
     )
     return body, str(store_dir.resolve())
 

@@ -72,8 +72,15 @@ terminal closeout; never finish on a transient status):
   working tree, record passed test commands with
   `agent-projects validation record --ticket UIB-123 --command "<exact command>"` so Final
   Review and follow-up reviews can verify and reuse them without rerunning heavy suites.
-- **PR to `dev`:** create or update the PR with `--body-file` in English (preserving any
-  blocks added by automation or people on later updates):
+- **PR to `dev`:** create or update the PR with `--body-file` in English. **Critical on
+  `gh pr edit`:** before updating an existing PR body, always fetch the current body first
+  (`gh pr view <pr> --json body -q .body`) and preserve **verbatim** every automation HTML
+  comment block (`<!-- preview-hetzner:start -->...<!-- preview-hetzner:end -->`,
+  `<!-- suggest-e2e-run:start -->...<!-- suggest-e2e-run:end -->`,
+  `<!-- suggest-e2e-coverage:start -->...<!-- suggest-e2e-coverage:end -->`) as well as any
+  human-added blocks — overwriting `preview-hetzner` drops preview ownership and fails
+  `publish-core-ready` (`Preview ownership changed.`), and overwriting `suggest-e2e-*`
+  breaks active `/suggest-e2e run` tracking:
 
 ```markdown
 Closes UIB-123

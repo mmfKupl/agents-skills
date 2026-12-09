@@ -1276,6 +1276,14 @@ class RunManifestTests(unittest.TestCase):
         self.assertEqual(amendment["after"], after)
         self.assertEqual(amendment["source"], source)
 
+    def test_stated_invocation_normalizes_slash_develop_task(self) -> None:
+        inv_file = self.root / "inv.txt"
+        inv_file.write_text("/develop-task UIB-6126\n", encoding="utf-8")
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-6126"}):
+            inv = run_manifest.stated_invocation(str(inv_file), "gemini-4-neon-high")
+        self.assertEqual(inv.message, "$develop-task UIB-6126\n")
+        self.assertEqual(inv.model, "gemini-4-neon")
+
 
 if __name__ == "__main__":
     unittest.main()

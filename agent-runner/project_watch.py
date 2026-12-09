@@ -81,7 +81,7 @@ CHAT_PART = "=== for the chat, not for the developer ==="
 SECTIONS = {
     "what this pr does", "why it is needed", "how it works", "what the task is",
     "how it will work", "problem and how it will work", "what has to be done",
-    "why this way", "skipped by default", "verdict", "needs from you", "findings",
+    "why this way", "verdict", "needs from you", "findings",
     "simpler code and tests", "checked and not checked", "accepted risks",
     "state", "details", "suggestions", "what changed", "how to see it",
     "what works", "limits",
@@ -3595,23 +3595,15 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
         eligible: list[tuple[str, str, str]] = []
         skipped_vendors: list[str] = []
         scored: list[tuple[float, tuple[str, str, str]]] = []
-        now_utc = datetime.now(timezone.utc)
         for each, level, who in runs:
             v_name, _ = run_chat.chat_route(each, "auto")
             if not reserve_pct or v_name not in usage_limits.VENDORS:
                 eligible.append((each, level, who))
                 continue
-            kept_u = (state_snapshot.get("usage") or {}).get(v_name)
-            windows = None
-            if kept_u and not kept_u.get("error") and _time(kept_u["at"]) + USAGE_KEPT > now_utc:
-                windows = kept_u.get("windows")
-            else:
-                with contextlib.suppress(usage_limits.LimitsError):
-                    windows = usage_limits.read(v_name)
-            win = usage_limits.left(windows, each) if windows else None
-            if win is not None and win["left"] < reserve_pct:
+            win, readable = usage_limits.vendor_limiting_window(v_name, each, state_snapshot)
+            if not readable or (win is not None and float(win["left"]) < reserve_pct):
                 skipped_vendors.append(who)
-                scored.append((float(win["left"]), (each, level, who)))
+                scored.append((float(win["left"]) if (readable and win is not None) else -1.0, (each, level, who)))
             else:
                 eligible.append((each, level, who))
         if len(eligible) < 2:

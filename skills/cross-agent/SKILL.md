@@ -67,13 +67,15 @@ A job with a role, read-only and one-shot, through `agent-runner`
 
 ```bash
 agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
-  --no-manifest --workspace /absolute/repository --vendor <gemini|codex|claude>
+  --no-manifest --workspace /absolute/repository --vendor <gemini|codex|claude> --respect-reserve
 ```
 
 - Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
-  that skill says.
+  that skill says (`--vendor cross` enforces the 15% usage reserve automatically).
 - Anywhere else, name the other agent with `--vendor gemini`, `--vendor codex`, or
-  `--vendor claude`.
+  `--vendor claude` together with `--respect-reserve` (so if that vendor has less than
+  15% of its usage limit left, `dispatch` automatically stays on the home vendor instead
+  of draining its last quota).
   `cross` moves only postflight and diagnosis jobs, and a `review-task` specialist is
   neither.
 - A skill whose matrix fixes the model, such as `develop-draft`, passes it with

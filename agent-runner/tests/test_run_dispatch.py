@@ -520,6 +520,62 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(summary["vendor"], "gemini")
         self.assertEqual(summary["cross_reserve_fallback"]["left"], 4.0)
 
+    def test_ephemeral_copy_handles_unicode_untracked_and_dangling_probe_symlinks_without_leaking_worktree(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / "base.ts").write_text("export const a = 1;\n", encoding="utf-8")
+        subprocess.run([*git, "add", "base.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+        (self.workspace / "отчёт.ts").write_text("export const ru = 'ok';\n", encoding="utf-8")
+
+        preserve_dir = self.root / "saved-probes"
+        with run_dispatch._ephemeral_worktree_copy(self.workspace, preserve_dir) as copy_dir:
+            self.assertTrue((copy_dir / "отчёт.ts").is_file())
+            (copy_dir / "probes").mkdir()
+            (copy_dir / "probes" / "check.js").write_text("console.log(1);\n", encoding="utf-8")
+            (copy_dir / "probes" / "dangling").symlink_to("/nonexistent/target")
+            (copy_dir / "tmp" / "probes").mkdir(parents=True)
+            (copy_dir / "tmp" / "probes" / "check.js").write_text("console.log(2);\n", encoding="utf-8")
+            ephem_path = copy_dir
+
+        self.assertFalse(ephem_path.exists())
+        wt_list = subprocess.run([*git, "worktree", "list"], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(str(ephem_path), wt_list)
+        self.assertEqual((preserve_dir / "check.js").read_text(encoding="utf-8"), "console.log(1);\n")
+        self.assertEqual((preserve_dir / "tmp-probes" / "check.js").read_text(encoding="utf-8"), "console.log(2);\n")
+
+        diff_body, _ = run_dispatch._build_diff_attachment(self.workspace, "HEAD", self.root / "diff-store")
+        self.assertIn("отчёт.ts", diff_body)
+
+    def test_critical_cross_dispatch_checks_upgraded_fable_reserve_window_and_respect_reserve_flag(self) -> None:
+        import usage_limits
+        seen_models: list[str] = []
+
+        def fake_below(vendor: str, model: str, reserve: int | None = None):
+            seen_models.append(model)
+            if "fable" in model:
+                return {"vendor": vendor, "model": model, "left": 3.0, "window": "model",
+                        "window_model": "Fable", "resets": None, "reserve": 15}
+            return None
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "CODEX_THREAD_ID": ""}), \
+                patch.object(usage_limits, "below_reserve", side_effect=fake_below):
+            code, summary = self.dispatch(
+                role="postflight-review", profile="critical", workspace=str(self.workspace),
+                vendor="cross",
+            )
+            self.assertEqual((code, summary["vendor"]), (0, "gemini"))
+            self.assertEqual(seen_models[-1], "claude-fable-5-2")
+
+            seen_models.clear()
+            code2, summary2 = self.dispatch(
+                role="diff-review", profile="critical", workspace=str(self.workspace),
+                vendor="claude", respect_reserve=True,
+            )
+            self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
+            self.assertEqual(seen_models[-1], "claude-fable-5-2")
+
 
 if __name__ == "__main__":
     unittest.main()

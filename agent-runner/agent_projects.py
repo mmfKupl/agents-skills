@@ -421,6 +421,10 @@ def ticket_note(ticket: str, text: str) -> dict[str, Any] | str:
     return {"ticket": ticket, "file": str(path)}
 
 
+def _is_hidden_pair_report(item: dict[str, Any], my_pair: int, my_event: int | None) -> bool:
+    return item.get("pair") == my_pair and (my_event is None or item.get("event") != my_event)
+
+
 def ticket_show(ticket: str) -> str:
     ticket = _ticket_id(ticket)
     path = _ticket_path(_require_home(), ticket)
@@ -437,7 +441,7 @@ def ticket_show(ticket: str) -> str:
     hidden_paths = {
         str(item.get("path"))
         for item in meta.get("reports") or []
-        if item.get("pair") == my_pair and item.get("event") != my_event
+        if _is_hidden_pair_report(item, my_pair, my_event)
     }
     if not hidden_paths:
         return f"file: {path}\n{path.read_text(encoding='utf-8')}"
@@ -563,6 +567,24 @@ def report_copy(source: str, cwd: str | None) -> dict[str, Any]:
     path = Path(source).expanduser().resolve()
     if root not in path.parents or not path.is_file():
         raise ProjectsError(f"{source} is not a file in {root}")
+    pair_raw = os.environ.get(PAIR_VARIABLE, "")
+    if pair_raw.isdigit():
+        my_pair = int(pair_raw)
+        event_raw = os.environ.get(EVENT_VARIABLE, "")
+        my_event = int(event_raw) if event_raw.isdigit() else None
+        tickets_dir = root / "tickets"
+        if tickets_dir.is_dir():
+            for ticket_file in tickets_dir.glob("*.md"):
+                try:
+                    t_meta, _ = _load_ticket(ticket_file, ticket_file.stem)
+                except (ProjectsError, OSError):
+                    continue
+                for item in t_meta.get("reports") or []:
+                    if str(item.get("path") or "") and Path(str(item["path"])).resolve() == path:
+                        if _is_hidden_pair_report(item, my_pair, my_event):
+                            raise ProjectsError(
+                                "cannot copy the active paired review partner's report while running in a blind pair"
+                            )
     folder = Path(cwd or os.getcwd()).resolve() / COPIES
     folder.mkdir(exist_ok=True)
     copy = folder / path.name
@@ -796,13 +818,15 @@ def _argument_parser() -> argparse.ArgumentParser:
 
 REPO_SLUG = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?$")
 REVIEW_THREADS_QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number
       headRefOid
       reviewDecision
-      reviewThreads(first: 100) {
+      reviewThreads(first: 100, after: $after) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           isResolved
@@ -837,13 +861,19 @@ def _infer_github_repo(repo: str | None, cwd: str | None) -> tuple[str, str]:
 
 
 def _gh_api_get(endpoint: str) -> Any:
-    done = subprocess.run(
-        ["gh", "api", "--method", "GET", endpoint],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-    )
+    try:
+        done = subprocess.run(
+            ["gh", "api", "--method", "GET", endpoint],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ProjectsError(f"gh api GET {endpoint} timed out after 60s") from exc
     if done.returncode != 0:
         raise ProjectsError(f"gh api GET {endpoint} failed: {(done.stderr or done.stdout).strip()}")
-    return json.loads(done.stdout) if done.stdout.strip() else []
+    try:
+        return json.loads(done.stdout) if done.stdout.strip() else []
+    except json.JSONDecodeError as exc:
+        raise ProjectsError(f"gh api GET {endpoint} returned invalid JSON: {exc}") from exc
 
 
 def gh_read_run(action: str, target: str, repo: str | None, cwd: str | None) -> dict[str, Any]:
@@ -860,19 +890,46 @@ def gh_read_run(action: str, target: str, repo: str | None, cwd: str | None) -> 
                 "inline_comments": _gh_api_get(f"repos/{owner}/{name}/pulls/{pr_num}/comments?per_page=100"),
                 "issue_comments": _gh_api_get(f"repos/{owner}/{name}/issues/{pr_num}/comments?per_page=100"),
             }
-        done = subprocess.run(
-            [
+        all_nodes: list[dict[str, Any]] = []
+        cursor: str | None = None
+        pr_data: dict[str, Any] | None = None
+        for _ in range(10):
+            cmd = [
                 "gh", "api", "graphql",
                 "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={pr_num}",
                 "-f", f"query={REVIEW_THREADS_QUERY}",
-            ],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-        )
-        if done.returncode != 0:
-            raise ProjectsError(f"gh api graphql failed: {(done.stderr or done.stdout).strip()}")
-        payload = json.loads(done.stdout)
-        pr_data = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
-        return {"repo": f"{owner}/{name}", "pr": pr_num, "pull_request": pr_data}
+            ]
+            if cursor:
+                cmd += ["-f", f"after={cursor}"]
+            try:
+                done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired as exc:
+                raise ProjectsError("gh api graphql timed out after 60s") from exc
+            if done.returncode != 0:
+                raise ProjectsError(f"gh api graphql failed: {(done.stderr or done.stdout).strip()}")
+            try:
+                payload = json.loads(done.stdout)
+            except json.JSONDecodeError as exc:
+                raise ProjectsError(f"gh api graphql returned invalid JSON: {exc}") from exc
+            raw_pr = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest")
+            if not isinstance(raw_pr, dict):
+                raise ProjectsError(f"pull request #{pr_num} not found in {owner}/{name}")
+            pr_data = raw_pr
+            threads_block = raw_pr.get("reviewThreads") or {}
+            nodes = threads_block.get("nodes") or []
+            if isinstance(nodes, list):
+                all_nodes.extend(nodes)
+            page_info = threads_block.get("pageInfo") if isinstance(threads_block, dict) else None
+            if isinstance(page_info, dict) and page_info.get("hasNextPage") and page_info.get("endCursor"):
+                cursor = str(page_info["endCursor"])
+            else:
+                break
+        assert pr_data is not None
+        merged_pr = {
+            **pr_data,
+            "reviewThreads": {**(pr_data.get("reviewThreads") or {}), "nodes": all_nodes},
+        }
+        return {"repo": f"{owner}/{name}", "pr": pr_num, "pull_request": merged_pr}
     ref = target.strip()
     if ref.isdigit():
         pr_obj = _gh_api_get(f"repos/{owner}/{name}/pulls/{int(ref)}")
@@ -929,30 +986,32 @@ def validation_record(check_command: str, summary_text: str, cwd: str | None, ti
     targets = _validation_paths(sha, str(work))
     if not targets:
         raise ProjectsError("cannot determine storage directory for validation receipt")
-    existing: dict[str, Any] = {"head_sha": sha, "checks": []}
-    for path in targets:
-        if path.is_file():
-            with contextlib.suppress(OSError, ValueError):
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict) and isinstance(loaded.get("checks"), list):
-                    existing = loaded
-                    break
-    entry = {
-        "command": check_command.strip(),
-        "summary": summary_text.strip(),
-        "recorded_at": _now(),
-        "worktree": str(work),
-        **({"ticket": _ticket_id(ticket)} if ticket else {}),
-        "chat": _chat(),
-    }
-    existing["head_sha"] = sha
-    existing["checks"].append(entry)
-    serialized = json.dumps(existing, indent=2, ensure_ascii=False) + "\n"
-    written: list[str] = []
-    for path in targets:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, serialized)
-        written.append(str(path))
+    targets[0].parent.mkdir(parents=True, exist_ok=True)
+    with _locked(targets[0]):
+        existing: dict[str, Any] = {"head_sha": sha, "checks": []}
+        for path in targets:
+            if path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    loaded = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict) and isinstance(loaded.get("checks"), list):
+                        existing = loaded
+                        break
+        entry = {
+            "command": check_command.strip(),
+            "summary": summary_text.strip(),
+            "recorded_at": _now(),
+            "worktree": str(work),
+            **({"ticket": _ticket_id(ticket)} if ticket else {}),
+            "chat": _chat(),
+        }
+        existing["head_sha"] = sha
+        existing["checks"].append(entry)
+        serialized = json.dumps(existing, indent=2, ensure_ascii=False) + "\n"
+        written: list[str] = []
+        for path in targets:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, serialized)
+            written.append(str(path))
     return {"head_sha": sha, "recorded": entry, "files": written}
 
 
@@ -964,14 +1023,21 @@ def validation_show(sha: str | None, cwd: str | None) -> dict[str, Any]:
         if head.returncode != 0 or not head.stdout.strip():
             raise ProjectsError("cannot resolve git HEAD; pass --sha")
         resolved = head.stdout.strip()
-    elif len(resolved) < 40:
-        full = subprocess.run(["git", "-C", str(work), "rev-parse", resolved], capture_output=True, text=True)
-        if full.returncode == 0 and full.stdout.strip():
-            resolved = full.stdout.strip()
+    elif not re.fullmatch(r"[0-9a-fA-F]{40}", resolved):
+        full = subprocess.run(
+            ["git", "-C", str(work), "rev-parse", "--verify", f"{resolved}^{{commit}}"],
+            capture_output=True, text=True,
+        )
+        if full.returncode != 0 or not re.fullmatch(r"[0-9a-fA-F]{40}", full.stdout.strip()):
+            raise ProjectsError(f"cannot resolve commit {resolved!r}")
+        resolved = full.stdout.strip()
+    resolved = resolved.lower()
     for path in _validation_paths(resolved, str(work)):
         if path.is_file():
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            return {"found": True, "file": str(path), **loaded}
+            with contextlib.suppress(OSError, ValueError):
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return {"found": True, "file": str(path), **loaded}
     return {"found": False, "head_sha": resolved, "checks": []}
 
 

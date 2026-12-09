@@ -1012,6 +1012,7 @@ async def _execute_sdk(
             codex_bin=codex_bin,
             config_overrides=_config_overrides(task),
             cwd=task["workspace"]["cwd"],
+            env={**run_manifest.scrub_vendor_env(os.environ), "AGENT_RUNNER_JOB": "1"},
         )
         codex = sdk_factory(config)
         await _await_controlled(codex.__aenter__(), signals)
@@ -1305,9 +1306,6 @@ def _execute_claude(
     # is a worker, not a chat with the user. Claude's own compaction waits until past
     # the hard limit, so the runner's rotation comes first.
     base_env = run_manifest.scrub_vendor_env(os.environ)
-    path_prefix = base_env.get("AGENT_RUNNER_PATH_PREFIX")
-    if path_prefix:
-        base_env["PATH"] = f"{path_prefix}{os.pathsep}{base_env.get('PATH', '')}".rstrip(os.pathsep)
     environment = {
         **base_env, "AGENT_RUNNER_JOB": "1",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(task["supervision"]["context"]["hard_limit_tokens"] + 20000),
@@ -1438,9 +1436,6 @@ def _execute_gemini(
         # The CLI has no option for instructions of its own, so they lead its one message.
         prompt = f"{_developer_instructions(task)}\n{_worker_prompt(task, attempt_number, carry)}"
         base_env = run_manifest.scrub_vendor_env(os.environ)
-        path_prefix = base_env.get("AGENT_RUNNER_PATH_PREFIX")
-        if path_prefix:
-            base_env["PATH"] = f"{path_prefix}{os.pathsep}{base_env.get('PATH', '')}".rstrip(os.pathsep)
         try:
             run = _run_cli(
                 _gemini_command(agy_bin, task, configuration), task, {**base_env, "AGENT_RUNNER_JOB": "1"},

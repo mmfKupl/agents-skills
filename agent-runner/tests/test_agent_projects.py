@@ -316,6 +316,7 @@ class AgentProjectsTests(unittest.TestCase):
             self.assertEqual(taken["paired_with"][0]["id"], "rev-1")
             shown_to_peer = agent_projects.ticket_show("UIB-50")
             self.assertNotIn(filed["report"], shown_to_peer)
+            self.assertEqual(self.run_command("report", "copy", filed["report"], "--cwd", str(base))[0], 2)
 
         with patch.dict(os.environ, {agent_projects.PAIR_VARIABLE: "", agent_projects.EVENT_VARIABLE: ""}):
             shown_to_project = agent_projects.ticket_show("UIB-50")
@@ -330,6 +331,8 @@ class AgentProjectsTests(unittest.TestCase):
         repo.mkdir()
         git = ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t"]
         subprocess.run([*git, "init", "-q"], check=True)
+        long_branch = "codex/uib-6890-enforce-usage-reserve-on-cross-reviews"
+        subprocess.run([*git, "checkout", "-q", "-b", long_branch], check=True)
         (repo / "a.txt").write_text("ok\n", encoding="utf-8")
         subprocess.run([*git, "add", "a.txt"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "c1"], check=True)
@@ -340,6 +343,10 @@ class AgentProjectsTests(unittest.TestCase):
         self.assertTrue(shown["found"])
         self.assertEqual(shown["head_sha"], rec["head_sha"])
         self.assertEqual(shown["checks"][0]["command"], "npm test -- foo.spec.ts")
+
+        shown_by_long_branch = self.ok("validation", "show", "--cwd", str(repo), "--sha", long_branch)
+        self.assertTrue(shown_by_long_branch["found"])
+        self.assertEqual(shown_by_long_branch["head_sha"], rec["head_sha"])
 
         (repo / "a.txt").write_text("dirty\n", encoding="utf-8")
         code, _, err = self.run_command("validation", "record", "--cwd", str(repo), "--command", "npm test")

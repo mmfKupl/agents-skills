@@ -69,12 +69,16 @@ report() {
   echo "service: $(systemctl --user is-active $service)"
   $projects init | grep -E "^(watching|messages):"
   local uib="${UIBAKERY_DIR:-$HOME/uibakery}"
-  if [ -d "$uib/.git" ]; then
-    local s1 s2
-    s1=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/SKILL.md 2>/dev/null | sha256sum | awk '{print $1}')
-    s2=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/references/linear.md 2>/dev/null | sha256sum | awk '{print $1}')
-    if [ -n "$s1" ] && { [ "$s1" != "50a248b4f181169e36ac23bcb131e014ad28d35ca7396922180b2663c79da876" ] || [ "$s2" != "c0fa37be2bd22c96574171ef1410e8fa7d3f6158a5b1fb7a47742349d5b9a731" ]; }; then
-      echo "warning: uibakery origin/dev .codex/skills/develop-please changed; check skills/develop-task/references/ui-bakery.md for drift"
+  if git -C "$uib" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$uib" fetch -q origin dev 2>/dev/null || true
+    if git -C "$uib" cat-file -e origin/dev:.codex/skills/develop-please/SKILL.md 2>/dev/null &&
+       git -C "$uib" cat-file -e origin/dev:.codex/skills/develop-please/references/linear.md 2>/dev/null; then
+      local s1 s2
+      s1=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/SKILL.md | sha256sum | awk '{print $1}')
+      s2=$(git -C "$uib" show origin/dev:.codex/skills/develop-please/references/linear.md | sha256sum | awk '{print $1}')
+      if [ "$s1" != "50a248b4f181169e36ac23bcb131e014ad28d35ca7396922180b2663c79da876" ] || [ "$s2" != "c0fa37be2bd22c96574171ef1410e8fa7d3f6158a5b1fb7a47742349d5b9a731" ]; then
+        echo "warning: uibakery origin/dev .codex/skills/develop-please changed; check skills/develop-task/references/ui-bakery.md for drift"
+      fi
     fi
   fi
 }

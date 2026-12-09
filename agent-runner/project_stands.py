@@ -221,7 +221,10 @@ def _alive(stand: dict[str, Any]) -> bool:
     """Whether any chat that holds the stand still runs. Without a process on record the
     answer is yes: nothing says otherwise."""
     holders = stand.get("holders")
-    if isinstance(holders, list) and len(holders) > 1:
+    if isinstance(holders, list) and (
+        len(holders) > 1
+        or (len(holders) == 1 and holders[0].get("worktree") != stand.get("worktree"))
+    ):
         return any(_holder_alive(holder) for holder in holders)
     return _holder_alive(stand)
 
@@ -367,6 +370,44 @@ def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: d
     return "\n".join(lines)
 
 
+def _cleanup_deferred_worktree(stand: dict[str, Any]) -> None:
+    """Remove an ephemeral chat worktree whose deletion was deferred while a shared stand used it."""
+    deferred = stand.get("deferred_ephemeral_worktree")
+    if not isinstance(deferred, dict):
+        return
+    workspace = str(deferred.get("workspace") or "")
+    copy = str(deferred.get("copy") or "")
+    branch_name = str(deferred.get("name") or "")
+    if not workspace or not copy:
+        return
+    subprocess.run(["git", "-C", workspace, "worktree", "unlock", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", workspace, "worktree", "remove", "--force", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if branch_name:
+        subprocess.run(["git", "-C", workspace, "branch", "-D", f"worktree-{branch_name}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def defer_ephemeral_worktree_removal(workspace: str, copy: str, name: str) -> bool:
+    """If `copy` backs a recorded stand in `stands.yaml`, defer deleting it until the stand is removed."""
+    path = projects.home() / STANDS_FILE
+    if not path.is_file():
+        return False
+    target = str(Path(copy).resolve())
+    with projects._locked(path):
+        stands = _load(path)
+        matched = False
+        for stand in stands:
+            stand_wt = str(Path(str(stand.get("worktree") or "")).resolve()) if stand.get("worktree") else ""
+            if stand_wt == target:
+                stand["deferred_ephemeral_worktree"] = {"workspace": workspace, "copy": target, "name": name}
+                matched = True
+        if matched:
+            _save(path, stands)
+        return matched
+
+
 def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, wait: int, cwd: str | None,
                again: bool = False) -> dict[str, Any]:
     """Wait until the machine has the memory for the stand, record it, and start it.
@@ -390,7 +431,18 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             now = _now()
             stands = _load(path)
             waiting = _load_queue(queue_path, now)
-            mine = next((stand for stand in stands if stand["name"] == caller_name), None)
+            shared_attach = False
+            mine = next(
+                (
+                    stand for stand in stands
+                    if any(h.get("worktree") == str(caller_root) for h in (stand.get("holders") or []))
+                ),
+                None,
+            )
+            if mine is not None and mine["name"] != caller_name:
+                shared_attach = True
+            if mine is None:
+                mine = next((stand for stand in stands if stand["name"] == caller_name), None)
             if mine is None and head_sha:
                 mine = next(
                     (
@@ -445,21 +497,24 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                     if _holder_alive(h) and not (h.get("worktree") == str(caller_root) and h.get("id") == owner.get("id"))
                 ]
                 holders = [*existing_holders, holder_record]
-                wait_for_starting = bool(shared_attach and not adding and (mine or {}).get("starting"))
+                wait_for_starting = bool(shared_attach and (mine or {}).get("starting"))
                 new_until = _stamp(now + timedelta(minutes=minutes))
                 if running_here and mine and mine.get("until", "") > new_until:
                     new_until = mine["until"]
+                primary_owner = {k: v for k, v in (holders[0] if holders else owner).items() if k != "worktree"}
+                deferred_meta = (mine or {}).get("deferred_ephemeral_worktree")
                 entry = {
                     "name": name, "worktree": str(root),
                     "services": sorted(set(services) | set((mine or {}).get("services") or ([] if not running_here else []))),
                     "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                     **({"head_sha": head_sha} if head_sha and (not running_here or (mine or {}).get("head_sha") == head_sha) else {}),
-                    **({"starting": True} if adding and not memory_only else ({"starting": True} if wait_for_starting else {})),
+                    **({"starting": True} if (adding and not memory_only and not wait_for_starting) or wait_for_starting else {}),
+                    **({"deferred_ephemeral_worktree": deferred_meta} if deferred_meta else {}),
                     "holders": holders,
                     "started": (mine or {}).get("started") if running_here else _stamp(now),
                     "until": mine["until"] if refused else new_until,
                     "extended": extended + (1 if running_here and not shared_attach and others_waiting and not refused else 0),
-                    **(holders[0] if holders else owner),
+                    **primary_owner,
                 }
                 _save(path, [*others, entry])
                 break
@@ -476,13 +531,18 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
         time.sleep(POLL_SECONDS)
 
     if wait_for_starting:
-        while time.monotonic() < deadline:
+        while True:
             current = next((s for s in _load(path) if s["name"] == name), None)
             if current is None or current.get("state") != "running":
                 raise ProjectsError(f"shared stand {name} failed while starting: {(current or {}).get('failure') or 'stopped'}")
             if not current.get("starting"):
                 break
-            time.sleep(2.0)
+            if time.monotonic() >= deadline:
+                raise ProjectsError(f"shared stand {name} is still starting after {wait} minutes")
+            time.sleep(min(2.0, max(0.05, deadline - time.monotonic())))
+        if adding and not memory_only:
+            with projects._locked(path):
+                _save(path, [{**stand, "starting": True} if stand["name"] == name else stand for stand in _load(path)])
 
     docker_to_start = [s for s in entry["services"] if s not in MEMORY_ONLY_SERVICES]
     if adding and docker_to_start:
@@ -533,7 +593,7 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
     """Remove the stand after the work, or detach this holder when another paired chat shares it."""
     path = _path()
     caller_root: Path | None = None
-    owner = _owner()
+    removed_records: list[dict[str, Any]] = []
     if name is None:
         caller_root = _worktree(cwd, require_script=False)
         with projects._locked(path):
@@ -553,6 +613,7 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
                 if remaining and shared.get("state") == "running":
                     shared["holders"] = remaining
                     for key in ("id", "host", "pid", "pid_start"):
+                        shared.pop(key, None)
                         if key in remaining[0]:
                             shared[key] = remaining[0][key]
                     _save(path, stands)
@@ -578,19 +639,46 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
         if any(entry["name"] in drop_names for entry in waiting):
             _save_queue(queue_path, [entry for entry in waiting if entry["name"] not in drop_names])
         stands = _load(path)
+        removed_records = [stand for stand in stands if stand["name"] == name]
         kept = [stand for stand in stands if stand["name"] != name]
         if keep:
-            kept += [{**stand, "state": "stopped", "stopped": _stamp(_now()), "holders": []} for stand in stands if stand["name"] == name]
+            kept += [{**stand, "state": "stopped", "stopped": _stamp(_now()), "holders": []} for stand in removed_records]
         _save(path, kept)
+    if not keep:
+        for removed in removed_records:
+            _cleanup_deferred_worktree(removed)
     return {"stand": name, "state": "stopped, its databases kept" if keep else "removed"}
+
+
+def _find_recorded_stand(stands: list[dict[str, Any]], root: Path) -> tuple[dict[str, Any] | None, str]:
+    by_holder = next(
+        (
+            stand for stand in stands
+            if any(h.get("worktree") == str(root) for h in (stand.get("holders") or []))
+        ),
+        None,
+    )
+    if by_holder is not None:
+        return by_holder, by_holder["name"]
+    own_name = _name(root)
+    return next((stand for stand in stands if stand["name"] == own_name), None), own_name
 
 
 def stand_drop(services: list[str], cwd: str | None) -> dict[str, Any]:
     """Stop some services of this worktree's stand, so that the next part of the checks
     has their memory; the databases and the other services keep running."""
     root = _worktree(cwd)
-    name = _name(root)
     path = _path()
+    with projects._locked(path):
+        stands = _load(path)
+        found, name = _find_recorded_stand(stands, root)
+        if found is None:
+            raise ProjectsError(f"{name} is not recorded; start it with `agent-projects stand take`")
+        live_holders = [h for h in (found.get("holders") or []) if _holder_alive(h)]
+        if len(live_holders) > 1:
+            raise ProjectsError(
+                f"{name} is shared by {len(live_holders)} holders; do not drop services while another holder uses the stand"
+            )
     for service in services:
         containers = _docker("ps", "-q", "--filter", f"label=com.docker.compose.project={name}",
                              "--filter", f"label=com.docker.compose.service={service}")
@@ -613,19 +701,20 @@ def _refusal(waiting: int) -> str:
 
 
 def stand_extend(minutes: int, cwd: str | None) -> dict[str, Any]:
-    name = _name(_worktree(cwd))
+    root = _worktree(cwd)
     path = _path()
     with projects._locked(path):
         now = _now()
         stands = _load(path)
-        found = next((stand for stand in stands if stand["name"] == name), None)
+        found, name = _find_recorded_stand(stands, root)
         if found is None:
             raise ProjectsError(f"{name} is not recorded; start it with `agent-projects stand take`")
         waiting = [entry for entry in _load_queue(_queue_path(), now) if entry["name"] != name]
         extended = int(found.get("extended") or 0)
         if waiting and extended >= EXTENDS:
             raise ProjectsError(f"not extended, the stand ends at {found['until']}: " + _refusal(len(waiting)))
-        found["until"] = _stamp(now + timedelta(minutes=minutes))
+        candidate_until = _stamp(now + timedelta(minutes=minutes))
+        found["until"] = max(str(found.get("until") or ""), candidate_until)
         found["extended"] = extended + (1 if waiting else 0)
         _save(path, stands)
     return {"stand": name, "until": found["until"]}
@@ -639,6 +728,7 @@ def sweep(now: datetime | None = None) -> list[str]:
         return []
     now = now or _now()
     done: list[str] = []
+    deferred_to_clean: list[dict[str, Any]] = []
     # A stand on record with no container running takes no memory, so nobody waits for it.
     up = _running()
     with projects._locked(path):
@@ -650,6 +740,7 @@ def sweep(now: datetime | None = None) -> list[str]:
             stopped = stand.get("state") == "stopped"
             if gone or (stopped and now - _time(stand.get("stopped") or stand["until"]) > STOPPED_KEPT):
                 _remove(stand["name"], keep=False)
+                deferred_to_clean.append(stand)
                 done.append(f"removed the stand {stand['name']}: " + ("its worktree is gone" if gone else "stopped for a day"))
                 continue
             if not stopped and not _alive(stand):
@@ -667,6 +758,8 @@ def sweep(now: datetime | None = None) -> list[str]:
             kept.append(stand)
         if kept != stands:
             _save(path, kept)
+    for removed in deferred_to_clean:
+        _cleanup_deferred_worktree(removed)
     _measure([stand for stand in kept if stand.get("state") == "running"
               and now - _time(stand["started"]) >= GROWING], now)
     # A stand that no chat recorded is left alone while its worktree exists.

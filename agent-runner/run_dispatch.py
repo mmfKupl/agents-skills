@@ -438,22 +438,21 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
     """Build a bounded git diff for `spec` (`<base>` against working tree + untracked, or `<base>..<head>`)."""
     stat_cmd = ["git", "-C", str(workspace_dir), "diff", "--stat", spec]
     diff_cmd = ["git", "-C", str(workspace_dir), "diff", spec, "--", ".", *DIFF_EXCLUDES]
-    stat = subprocess.run(stat_cmd, capture_output=True, text=True)
+    stat = subprocess.run(stat_cmd, capture_output=True, text=True, errors="replace")
     if stat.returncode != 0:
         raise manifest.ManifestError(
             f"--include-diff {spec!r} failed: {(stat.stderr or stat.stdout).strip() or 'git diff failed'}"
         )
-    patch = subprocess.run(diff_cmd, capture_output=True, text=True)
+    patch = subprocess.run(diff_cmd, capture_output=True, text=True, errors="replace")
     stat_lines = [stat.stdout.rstrip()] if stat.stdout.strip() else []
     patch_chunks = [patch.stdout.rstrip()] if patch.stdout.strip() else []
     if ".." not in spec:
         untracked = subprocess.run(
-            ["git", "-C", str(workspace_dir), "ls-files", "--others", "--exclude-standard"],
-            capture_output=True, text=True,
+            ["git", "-C", str(workspace_dir), "ls-files", "-z", "--others", "--exclude-standard"],
+            capture_output=True, text=True, errors="replace",
         )
         skip_suffixes = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".snap", ".min.js")
-        for rel in untracked.stdout.splitlines():
-            rel = rel.strip()
+        for rel in untracked.stdout.split("\0"):
             if not rel or rel.endswith(skip_suffixes):
                 continue
             full = workspace_dir / rel
@@ -462,7 +461,7 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
             stat_lines.append(f" {rel} (untracked new file, {full.stat().st_size} bytes)")
             no_index = subprocess.run(
                 ["git", "-C", str(workspace_dir), "diff", "--no-index", "--", "/dev/null", rel],
-                capture_output=True, text=True,
+                capture_output=True, text=True, errors="replace",
             )
             if no_index.stdout.strip():
                 patch_chunks.append(no_index.stdout.rstrip())
@@ -508,24 +507,33 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
             ["git", "-C", str(repo_root), "diff", "HEAD", "--binary"],
             capture_output=True,
         )
-        if tracked_diff.returncode == 0 and tracked_diff.stdout:
-            subprocess.run(
-                ["git", "-C", str(copy_dir), "apply", "--whitespace=nowarn"],
+        if tracked_diff.returncode != 0:
+            raise manifest.ManifestError(
+                f"cannot read working-tree diff for --ephemeral-copy: "
+                f"{tracked_diff.stderr.decode('utf-8', errors='replace').strip()}"
+            )
+        if tracked_diff.stdout:
+            applied = subprocess.run(
+                ["git", "-C", str(copy_dir), "apply", "--binary", "--whitespace=nowarn"],
                 input=tracked_diff.stdout, capture_output=True,
             )
+            if applied.returncode != 0:
+                raise manifest.ManifestError(
+                    f"cannot apply uncommitted changes to --ephemeral-copy: "
+                    f"{applied.stderr.decode('utf-8', errors='replace').strip()}"
+                )
         untracked = subprocess.run(
-            ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
-            capture_output=True, text=True,
+            ["git", "-C", str(repo_root), "ls-files", "-z", "--others", "--exclude-standard"],
+            capture_output=True, text=True, errors="replace",
         )
-        for rel in untracked.stdout.splitlines():
-            rel = rel.strip()
+        for rel in untracked.stdout.split("\0"):
             if not rel:
                 continue
             src = repo_root / rel
             dst = copy_dir / rel
-            if src.is_file():
+            if src.is_symlink() or src.is_file():
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                shutil.copy2(src, dst, follow_symlinks=False)
         for nm_rel in ("node_modules", "front/node_modules", *sorted(
             str(p.relative_to(repo_root)) for p in repo_root.glob("front/projects/*/node_modules") if p.is_dir()
         )):
@@ -536,16 +544,29 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
                     dst_nm.symlink_to(src_nm)
         yield copy_dir
     finally:
-        for probe_dir_name in ("probes", ".probes", "tmp/probes", "front/tmp/probes"):
+        probe_targets = (
+            ("probes", preserve_to),
+            (".probes", preserve_to / "dot-probes"),
+            ("tmp/probes", preserve_to / "tmp-probes"),
+            ("front/tmp/probes", preserve_to / "front-tmp-probes"),
+        )
+        for probe_dir_name, dest_dir in probe_targets:
             candidate = copy_dir / probe_dir_name
             if candidate.is_dir():
-                preserve_to.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(candidate, preserve_to / candidate.name, dirs_exist_ok=True)
+                with contextlib.suppress(Exception):
+                    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(
+                        candidate, dest_dir, symlinks=True, ignore_dangling_symlinks=True, dirs_exist_ok=True
+                    )
         subprocess.run(
             ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(copy_dir)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         shutil.rmtree(temp_parent, ignore_errors=True)
+        subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "prune"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
 
 
 def capped(model: str, ceiling: str | None) -> str:
@@ -564,7 +585,7 @@ def dispatch(
     runner: str | None = None, read_dirs: list[str] | None = None,
     include_diff: str | None = None, requirements_file: str | None = None,
     attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
-    print_report: bool = False,
+    print_report: bool = False, respect_reserve: bool = False,
 ) -> tuple[int, str]:
     base_prompt = Path(prompt_file).read_text(encoding="utf-8")
     if (model or effort) and not (model and effort and reason):
@@ -577,20 +598,33 @@ def dispatch(
         chosen_model, chosen_effort, rule = route(
             role, profile, slice_kind=slice_kind, gate=gate, lookup=lookup
         )
+    run_path = Path(os.path.abspath(run_manifest)) if run_manifest is not None else None
     home = home_vendor()
     target = target_vendor(role, gate, vendor)
     reserve_fallback: dict[str, Any] | None = None
-    if manifest.vendor_name(vendor) == "cross" and target != home:
+    if (manifest.vendor_name(vendor) == "cross" or respect_reserve) and target != home:
         import usage_limits
 
-        low = usage_limits.below_reserve(target, vendor_model(chosen_model, target))
+        policy_for_reserve = (
+            manifest._model_policy(manifest._load_yaml(run_path, "run manifest")["run"])
+            if run_path is not None and run_path.is_file()
+            else ceiling_policy(ceiling)
+        )
+        candidate_model = (
+            capped(vendor_model(chosen_model, target), ceiling)
+            if model
+            else manifest._select_model(
+                resolve(chosen_model, chosen_effort, rule, target, policy_for_reserve)[0],
+                policy_for_reserve,
+            )[0]
+        )
+        low = usage_limits.below_reserve(target, candidate_model)
         if low is not None:
             reserve_fallback = low
             rule = f"{rule}; stayed on {home} ({low['vendor']} at {low['left']:.0f}% < {low['reserve']}% reserve)"
             target = home
     runner_path = _runner_path(runner)
 
-    run_path = Path(os.path.abspath(run_manifest)) if run_manifest is not None else None
     effective_read_dirs = list(read_dirs or [])
     prompt_sections = [base_prompt.rstrip()]
     if requirements_file:

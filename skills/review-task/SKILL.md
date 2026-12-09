@@ -221,10 +221,13 @@ runs Visual Evidence itself). Under `Paired review: secondary`, skip routine vis
 gallery capture (to avoid duplicate media walkthroughs), **but still use the live stand**
 whenever you need to verify a runtime/UI/API hypothesis or test: `agent-projects stand take`
 automatically attaches both paired reviewers on the same clean `HEAD` commit to **one
-shared Docker stand** (use unique test user/entity emails per check so parallel requests
-do not collide, and run `agent-projects stand done` when finished — containers stop only
-after the last holder releases). This review stays read-only, so it posts nothing to the
-PR or the ticket. What the inspection finds wrong is a finding.
+shared Docker stand** (when `stand take` returns `"shared": true` and `"stand_worktree"`,
+invoke `<stand_worktree>/.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+for `e2e` or `exec` so Compose targets that shared project, use unique test user/entity
+emails per check so parallel requests do not collide, and run `agent-projects stand done`
+when finished — containers stop only after the last holder releases). This review stays
+read-only, so it posts nothing to the PR or the ticket. What the inspection finds wrong
+is a finding.
 
 ## Review Checklist
 

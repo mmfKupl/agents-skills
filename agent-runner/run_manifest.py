@@ -111,7 +111,11 @@ VENDOR_SESSION_VARS = (
 def scrub_vendor_env(env: dict[str, str] | os._Environ[str]) -> dict[str, str]:
     """Return a copy of `env` without parent chat/agent session variables so a spawned
     child CLI cannot misdetect `home_vendor()` or overwrite the parent's ticket record."""
-    return {key: value for key, value in env.items() if key not in VENDOR_SESSION_VARS}
+    cleaned = {key: value for key, value in env.items() if key not in VENDOR_SESSION_VARS}
+    path_prefix = cleaned.get("AGENT_RUNNER_PATH_PREFIX")
+    if path_prefix:
+        cleaned["PATH"] = f"{path_prefix}{os.pathsep}{cleaned.get('PATH', '')}".rstrip(os.pathsep)
+    return cleaned
 
 
 class ManifestError(ValueError):
@@ -354,7 +358,9 @@ def _antigravity_model(entry: dict[str, Any]) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     normalized = _model_id(raw.strip())
-    return normalized if normalized in GEMINI_MODELS else None
+    if normalized in GEMINI_MODELS or normalized in CLAUDE_MODEL_PEERS or normalized in MODEL_ORDER:
+        return normalized
+    return None
 
 
 def _antigravity_user_text(entry: dict[str, Any]) -> str:
@@ -707,12 +713,14 @@ def _model_id(value: str | None) -> str | None:
     if normalized in TIER_MODELS:
         return TIER_MODELS[normalized]
     stripped = re.sub(r"-(?:low|medium|high|xhigh)$", "", normalized)
-    if stripped in GEMINI_MODELS:
+    if stripped in GEMINI_MODELS or stripped in CLAUDE_MODEL_PEERS or stripped in MODEL_ORDER:
         return stripped
+    if stripped.startswith("gemini-pro-orchestrator") or normalized.startswith("gemini-pro-orchestrator"):
+        return "gemini-4-neon"
     aliases = {model.rsplit("-", 1)[-1]: model for model in MODEL_ORDER}
     aliases.update({model.split("-")[1]: model for model in CLAUDE_MODEL_PEERS})
     aliases.update({model.rsplit("-", 1)[-1]: model for model in GEMINI_MODELS})
-    return aliases.get(normalized, normalized)
+    return aliases.get(stripped, aliases.get(normalized, normalized))
 
 
 def gemini_slug(model: str, effort: str) -> str:
@@ -838,7 +846,8 @@ def _accumulate_step_usage(vendor: str, event: dict[str, Any], steps: dict[str, 
     if vendor == "gemini":
         step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
         if isinstance(step.get("usage"), dict):
-            key = str(step.get("step_index") if step.get("step_index") is not None else len(steps))
+            raw_idx = step.get("step_index")
+            key = str(raw_idx if raw_idx is not None else 0)
             steps[key] = gemini_usage(step["usage"])
         return
     message = event.get("message")
@@ -1687,6 +1696,8 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="run in an automatically created and cleaned disposable git worktree copy")
     dispatch.add_argument("--print-report", action="store_true",
                           help="print the full report in stdout instead of truncating large reports")
+    dispatch.add_argument("--respect-reserve", action="store_true",
+                          help="fall back to home vendor when the target vendor has less than the reserve (15%%) left")
     dispatch.add_argument("--no-manifest", action="store_true")
     dispatch.add_argument("--workspace", help="worktree, with --no-manifest")
     dispatch.add_argument("--ceiling", help="model ceiling, with --no-manifest")
@@ -1784,7 +1795,7 @@ def main(argv: list[str] | None = None) -> int:
                 runner=args.runner, read_dirs=args.read_dirs,
                 include_diff=args.include_diff, requirements_file=args.requirements_file,
                 attach_reports=args.attach_reports, ephemeral_copy=args.ephemeral_copy,
-                print_report=args.print_report,
+                print_report=args.print_report, respect_reserve=args.respect_reserve,
             )
             print(output, end="")
             return code

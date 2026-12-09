@@ -2727,7 +2727,7 @@ run:
             "- **Not Z:** breaks old rows.\n\n"
             "### Needs from you\n"
             "No blocking decisions.\n"
-            "**Skipped by default (reply `+1` to include in Scope):**\n"
+            "**Skipped by default:**\n"
             "- **+1:** legacy migration for 2021 rows (~80 lines) — skipped by default.\n\n"
             "### Checked and not checked\n"
             "- **Checked:** service.ts\n\n"
@@ -2737,6 +2737,8 @@ run:
         self.assertTrue(project_watch._section(report, "Verdict").startswith("ready to develop:"))
         self.assertIn("Today X fails", project_watch._section(report, "Problem and how it will work"))
         needs = project_watch._section(report, "Needs from you")
+        self.assertIn("+1:", needs)
+        self.assertTrue(project_watch._says_something(needs))
         self.assertEqual(project_watch._question_count(needs), 0)
         with_q = "1. Keep old format?\n\n**Skipped by default:**\n- **+1:** extra check\n"
         self.assertEqual(project_watch._question_count(with_q), 1)

@@ -112,9 +112,10 @@ the code may have moved since the plan was written.
 When the requirements come with a Technical approach and the profile is Standard or
 higher:
 
-- **Fresh Scope shortcut:** if the Scope records `base_sha`, `owning_modules`, and
-  `fresh_plan_checked: yes` (from `brainstorm-task`'s own `approach-planner`), and
-  `git diff --name-only <base_sha>..origin/<base> -- <owning_modules>` is empty, skip
+- **Fresh Scope shortcut:** if the Scope records `Base-SHA`, space-separated
+  `Owning-modules`, and `Fresh-plan-checked: yes` (from `brainstorm-task`'s own
+  `approach-planner`), and
+  `git diff --name-only <Base-SHA>..origin/<base> -- <Owning-modules>` is empty, skip
   re-running Two Plans and pass the Scope's Technical approach directly to preflight as
   the hypothesis.
 - Otherwise, before preflight start two read-only `approach-planner` jobs in parallel, on

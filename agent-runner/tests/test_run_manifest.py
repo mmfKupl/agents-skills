@@ -35,6 +35,7 @@ class RunManifestTests(unittest.TestCase):
         environment = patch.dict(os.environ, {
             "CODEX_THREAD_ID": "source-thread",
             "CODEX_HOME": str(self.codex_home),
+            "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
             "ANTIGRAVITY_APP_DATA_DIR": str(self.root / "agy-data"),
         })
         environment.start()

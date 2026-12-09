@@ -135,8 +135,7 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         if access != "default":
             command += ["--permission-mode", "bypassPermissions"]
         if access in ("no_writes", "notes"):
-            extra_denied = ["Read(*/reports/*-review*.md)"] if os.environ.get("AGENT_PROJECTS_PAIR") else []
-            command += ["--disallowedTools", *DENIED, *extra_denied]
+            command += ["--disallowedTools", *DENIED]
         if access == "notes":
             command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
         if access == "message":
@@ -153,7 +152,7 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
     command = [binary, "exec"] if first else [binary, "exec", "resume", session]
     command += ["--json", "--skip-git-repo-check", "-m", model, "-c", f'model_reasoning_effort="{effort}"']
     if first:
-        command += ["-C", record["workspace"]]
+        command += ["-C", record["cwd"]]
         if record["worktree"]:
             command.append("--worktree")
     if access_of(record) != "default":
@@ -165,9 +164,6 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
 def _child_env() -> dict[str, str]:
     env = manifest.scrub_vendor_env(os.environ)
     env["AGENT_RUNNER_HEADLESS_CHAT"] = "1"
-    path_prefix = env.get("AGENT_RUNNER_PATH_PREFIX")
-    if path_prefix:
-        env["PATH"] = f"{path_prefix}{os.pathsep}{env.get('PATH', '')}".rstrip(os.pathsep)
     return env
 
 
@@ -283,7 +279,12 @@ def _make_worktree(workspace: str, name: str) -> str:
 
 
 def _remove_ephemeral_worktree(workspace: str, copy: str, name: str) -> None:
-    """Remove an ephemeral worktree created for a one-shot chat."""
+    """Remove an ephemeral worktree created for a one-shot chat, unless a shared stand still bind-mounts it."""
+    with contextlib.suppress(Exception):
+        import project_stands
+
+        if project_stands.defer_ephemeral_worktree_removal(workspace, copy, name):
+            return
     subprocess.run(["git", "-C", workspace, "worktree", "unlock", copy],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "-C", workspace, "worktree", "remove", "--force", copy],

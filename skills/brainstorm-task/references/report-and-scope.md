@@ -102,7 +102,7 @@ others only when their condition applies:
 
 ```text
 Base-SHA:                   [git rev-parse origin/<base> at discovery time]
-Owning-modules:             [comma-separated top-level owning module directories]
+Owning-modules:             [space-separated owning module paths, e.g. front/projects/chat back/projects/bakery]
 Fresh-plan-checked:         [yes | no — whether approach-planner Mode: fresh ran]
 Goal:
 Requirements:

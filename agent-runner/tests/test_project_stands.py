@@ -400,6 +400,44 @@ class StandTests(unittest.TestCase):
         self.assertEqual(removed["state"], "removed")
         self.assertEqual(self.stands(), [])
 
+    def test_ephemeral_primary_worktree_removal_is_deferred_until_secondary_holder_finishes(self) -> None:
+        base = self.worktree("main-repo")
+        git = ["git", "-C", str(base), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        (base / ".gitignore").write_text(".codex/skills/run-bakery-dev-in-docker/scripts/calls.log\n.claude/\n", encoding="utf-8")
+        subprocess.run([*git, "add", ".gitignore", str(project_stands.SCRIPT)], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "clean-head"], check=True)
+        wt1 = base / ".claude" / "worktrees" / "ephem-rev-1"
+        wt2 = base / ".claude" / "worktrees" / "ephem-rev-2"
+        subprocess.run([*git, "worktree", "add", "-q", "-b", "worktree-ephem-rev-1", str(wt1)], check=True)
+        subprocess.run([*git, "worktree", "add", "-q", "-b", "worktree-ephem-rev-2", str(wt2)], check=True)
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "rev-1"}):
+            project_stands.stand_take(["bakery", "back"], "UIB-10: rev 1", 20, "UIB-10", 0, str(wt1))
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "rev-2"}):
+            project_stands.stand_take(["bakery", "back"], "UIB-10: rev 2", 20, "UIB-10", 0, str(wt2))
+            extended = project_stands.stand_extend(45, str(wt2))
+            self.assertEqual(extended["stand"], "uibakery-ephem-rev-1")
+            with self.assertRaisesRegex(ProjectsError, "shared by 2 holders"):
+                project_stands.stand_drop(["bakery"], str(wt1))
+
+        # Primary reviewer finishes first: detaches and asks run_chat to remove its ephemeral worktree.
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "rev-1"}):
+            project_stands.stand_done(False, str(wt1))
+        import run_chat
+        run_chat._remove_ephemeral_worktree(str(base), str(wt1), "ephem-rev-1")
+        # Deferred: wt1 remains on disk so containers keep their bind mount and sweep() does not kill the stand!
+        self.assertTrue(wt1.is_dir())
+        self.assertTrue(project_stands._alive(self.stands()[0]))
+        with patch.object(project_stands, "_running", return_value={"uibakery-ephem-rev-1": str(wt1)}):
+            self.assertEqual(project_stands.sweep(), [])
+
+        # Secondary reviewer finishes last: stand is removed AND deferred wt1 is cleaned up.
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "rev-2"}):
+            project_stands.stand_done(False, str(wt2))
+        self.assertFalse(wt1.exists())
+        run_chat._remove_ephemeral_worktree(str(base), str(wt2), "ephem-rev-2")
+        self.assertFalse(wt2.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

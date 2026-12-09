@@ -466,6 +466,24 @@ class RunChatTests(unittest.TestCase):
         first = self.calls()[0]
         self.assertNotIn("--worktree", first["argv"])
         self.assertEqual(first["cwd"], str(copy))
+        self.assertNotIn("Read(*/reports/*-review*.md)", first["argv"])
+        self.assertFalse(copy.exists())
+
+    def test_ephemeral_worktree_passes_ephemeral_cwd_to_codex_dash_c(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+        copy = self.workspace / ".claude" / "worktrees" / "ephem-codex"
+        code, summary = self.start(
+            model="sol", effort="high", vendor="codex", worktree="ephem-codex",
+            ephemeral_worktree=True, access="no_writes",
+        )
+        self.assertEqual((code, summary["status"]), (0, "completed"))
+        argv = self.calls()[0]["argv"]
+        c_idx = argv.index("-C")
+        self.assertEqual(argv[c_idx + 1], str(copy))
+        self.assertNotIn("--worktree", argv)
         self.assertFalse(copy.exists())
 
 

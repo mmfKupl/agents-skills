@@ -259,14 +259,6 @@ def vendor_model(model: str, vendor: str) -> str:
     return model if model in own else peers.get(claude, model)
 
 
-def vendor_effort(model: str, effort: str, vendor: str) -> str:
-    """The effort a job runs at on the vendor: Sonnet's peer on Antigravity is Neon, which
-    takes medium whatever the job asked. A model named as Antigravity's own keeps its effort."""
-    claude = GPT_PEER.get(model) or manifest.GEMINI_MODELS.get(model) or model
-    sonnet = claude == "claude-sonnet-5-5" and model not in manifest.GEMINI_MODELS
-    return "medium" if vendor == "gemini" and sonnet else effort
-
-
 def ceiling_policy(ceiling: str | None) -> dict[str, Any]:
     if not ceiling:
         return {"mode": "adaptive", "maximum_model": None}
@@ -288,7 +280,7 @@ def resolve(
     upgrade = claude_upgrade(model, effort, vendor, policy)
     if upgrade:
         return *upgrade, f"{rule}; Fable in place of Opus {effort}"
-    return vendor_model(model, vendor), vendor_effort(model, effort, vendor), rule
+    return vendor_model(model, vendor), effort, rule
 
 
 def role_instructions(role: str) -> str:
@@ -412,7 +404,7 @@ def dispatch(
 
     def plan(policy: dict[str, Any]) -> tuple[str, str, str]:
         if model:
-            return vendor_model(chosen_model, target), vendor_effort(chosen_model, chosen_effort, target), rule
+            return vendor_model(chosen_model, target), chosen_effort, rule
         return resolve(chosen_model, chosen_effort, rule, target, policy)
 
     def header(selected: str) -> str:

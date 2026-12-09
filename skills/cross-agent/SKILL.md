@@ -17,12 +17,12 @@ is Claude. Models pair at the same effort:
 | Claude | Antigravity | Codex |
 |---|---|---|
 | Haiku 5.5 | Gemini 4 Hydrogen | Luna |
-| Sonnet 5.5 | Gemini 4 Neon, at `medium` | Terra |
+| Sonnet 5.5 | Gemini 4 Hydrogen | Terra |
 | Opus 5.5 | Gemini 4 Neon | Sol |
 | Fable 5.2 | Gemini 4 Neon | Astra |
 
-Sonnet's peer is Neon at `medium` whatever effort the job asks: Carbon burns the Gemini limit several times faster
-and is no better at code, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
+The pairs follow modelmenu.dev (November 2026): Hydrogen is close to Sonnet on code and agent benchmarks and is
+the cheapest Gemini model. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
 job at `xhigh` runs it at `high`). The runner holds the pairs;
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
 has the model IDs.
@@ -82,12 +82,12 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   /absolute/prompt.md`. The workspace is the folder that holds the change. The prompt of
   a skill is its command and target alone, `/diff-review <target>` for Antigravity and
   Claude Code and `$diff-review <target>` for Codex; a question says that it changes no
-  file. The other agent's model is named as `carbon` or `neon`, `sonnet` or `opus`.
+  file. The other agent's model is named as `hydrogen` or `neon`, `sonnet` or `opus`.
 
 Before the first job, check that the other agent answers a real request, from any
 folder:
 
-- Antigravity: `agy -p='Reply with the word ok.' --model gemini-4-carbon-low
+- Antigravity: `agy -p='Reply with the word ok.' --model gemini-4-hydrogen-low
   --output-format json --print-timeout 60s < /dev/null`, which answers with
   `"status":"SUCCESS"`
 - Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m gpt-6-luna -c

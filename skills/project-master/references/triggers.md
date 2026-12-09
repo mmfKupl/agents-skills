@@ -176,9 +176,8 @@ them as they are, so write them in the developer's language:
   a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
   `sonnet`, `haiku`), and each event goes to the first vendor of the order that has at
   least the reserve of its usage limit left, on that vendor's peer of the model at the
-  same effort: Opus and Fable are Neon, Haiku is Hydrogen, and Sonnet is Neon at `medium`
-  whatever effort the run names (Carbon burns the Antigravity limit several times faster
-  and is no better at code, so it is no default peer). A vendor whose limits cannot be
+  same effort: Opus and Fable are Neon, Haiku and Sonnet are Hydrogen (Carbon burns the
+  Antigravity limit several times faster, so it is no default peer). A vendor whose limits cannot be
   read, or that has reached its limit, is skipped, never taken for full. With no vendor
   that qualifies the event is held, as under the reserve below. The check follows the
   same order, and is not held. A run the developer sent on (`watch add`, `watch start`)

@@ -89,14 +89,14 @@ effort (`low`, `medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
 | Name in the skill | Claude Agent `model` | Runner `agent.model` | Peer on Antigravity | GPT peer on Codex |
 | --- | --- | --- | --- | --- |
 | `claude-haiku-5-5`, Haiku | `haiku` | `claude-haiku-5-5` | `gemini-4-hydrogen` | `gpt-6-luna` |
-| `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gemini-4-neon`, at `medium` | `gpt-6.1-terra` |
+| `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gemini-4-hydrogen` | `gpt-6.1-terra` |
 | `claude-opus-5-5`, Opus | `opus` | `claude-opus-5-5` | `gemini-4-neon` | `gpt-6.2-sol` |
 | `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gemini-4-neon` | `gpt-6.2-astra` |
 
 The GPT names Luna, Terra, Sol, and Astra and the Antigravity names Hydrogen, Carbon,
 and Neon work wherever a model is named, in a ceiling or in `--model`, and mean their
-peers, except that Sonnet's peer is Neon at `medium` whatever effort the job asks (Carbon burns the Gemini limit
-several times faster and is no better at code); Carbon runs only when it is named. The Antigravity command line takes the effort inside the model's name, such as
+peers at the same effort. Carbon is nobody's peer, because it burns the Gemini limit several times faster; it runs
+only when it is named. The Antigravity command line takes the effort inside the model's name, such as
 `gemini-4-neon-high`; the runner builds it. A named Carbon has no `xhigh` and runs it at `high`.
 
 One exception: an Opus xhigh route runs on Claude as `fable` high when the ceiling

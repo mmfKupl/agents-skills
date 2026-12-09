@@ -61,13 +61,13 @@ CLAUDE_MODEL_PEERS = {
 }
 # Earlier Claude models keep their rank so `M` and older runs still resolve; new jobs use the peers.
 PREVIOUS_CLAUDE_MODELS = {"claude-fable-5-1": "gpt-6.2-astra"}
-# The Antigravity peer of each Claude model. Antigravity has no fourth tier, so Fable
-# shares Opus's peer. Carbon is nobody's peer: it burns the Gemini quota several times
-# faster than Neon and is no better at code, so Sonnet's peer is Neon, at medium effort
-# (run_dispatch.vendor_effort). Carbon still runs when a job names it.
+# The Antigravity peer of each Claude model, at the job's effort (modelmenu.dev, Nov 2026).
+# Antigravity has no fourth tier, so Fable shares Opus's peer. Hydrogen is close to Sonnet
+# on code and agent benchmarks and the cheapest Gemini model. Carbon is nobody's peer: it
+# burns the Gemini quota several times faster. It still runs when a job names it.
 GEMINI_MODEL_PEERS = {
     "claude-haiku-5-5": "gemini-4-hydrogen",
-    "claude-sonnet-5-5": "gemini-4-neon",
+    "claude-sonnet-5-5": "gemini-4-hydrogen",
     "claude-opus-5-5": "gemini-4-neon",
     "claude-fable-5-2": "gemini-4-neon",
 }

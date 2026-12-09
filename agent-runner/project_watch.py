@@ -2238,7 +2238,7 @@ def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
     notes: list[str] = []
     lows: list[dict[str, Any]] = []
     for vendor in order:
-        route = (vendor, run_dispatch.vendor_model(claude, vendor), run_dispatch.vendor_effort(claude, effort, vendor))
+        route = (vendor, run_dispatch.vendor_model(claude, vendor), effort)
         if free and not routes:
             routes.append(route)
         elif vendor in state["limited"]:
@@ -3526,7 +3526,7 @@ def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
     if claude not in manifest.CLAUDE_MODEL_PEERS:
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
     return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other),
-                                         run_dispatch.vendor_effort(claude, effort, other), _vendor_name(other))]
+                                         effort, _vendor_name(other))]
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,

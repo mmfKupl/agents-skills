@@ -76,7 +76,7 @@ report.
 The models below are named by their Claude IDs. On Antigravity or Codex every agent
 takes the peer of its model there at the same effort, from the Model map of
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
-Haiku is Hydrogen or Luna, Sonnet is Neon (at `medium`) or Terra, Opus and Fable are Neon, or Sol
+Haiku is Hydrogen or Luna, Sonnet is Hydrogen or Terra, Opus and Fable are Neon, or Sol
 and Astra. The runner maps it by itself; a subagent is given the peer explicitly.
 
 - `standard`: `claude-sonnet-5-5` high; `deep`: `claude-opus-5-5` high; `audit`:

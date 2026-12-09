@@ -1010,14 +1010,14 @@ class ProjectWatchTests(unittest.TestCase):
         command = next(item for item in check.commands if "--role" in item)
         self.assertEqual(command[command.index("--vendor") + 1], "claude")
 
-    def test_sonnet_takes_neon_at_medium_effort_on_gemini(self) -> None:
+    def test_sonnet_takes_hydrogen_at_its_effort_on_gemini(self) -> None:
         state = {"usage": {}, "limited": {}, "problems": []}
         routes = project_watch._by_order(state, ["gemini", "claude"], "sonnet", "xhigh", True)[0]
-        self.assertEqual(routes[0], ("gemini", "gemini-4-neon", "medium"))
+        self.assertEqual(routes[0], ("gemini", "gemini-4-hydrogen", "xhigh"))
         self.assertEqual(project_watch._by_order(state, ["claude"], "haiku", "low", True)[0][0],
                          ("claude", "claude-haiku-5-5", "low"))
 
-    def test_a_run_on_sonnet_starts_on_neon_at_medium_effort(self) -> None:
+    def test_a_run_on_sonnet_starts_on_hydrogen_at_its_effort(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace(
             "model: opus\n    effort: medium", "model: sonnet\n    effort: xhigh")
         self.write_trigger(self.root / "mine", text, "my-review.yaml")
@@ -1029,7 +1029,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         triggers, _ = project_watch.load_triggers()
         run = project_watch._run(self.by_id()[1], triggers)
-        self.assertEqual((self.by_id()[1]["state"], run["model"], run["effort"]), ("started", "gemini-4-neon", "medium"))
+        self.assertEqual((self.by_id()[1]["state"], run["model"], run["effort"]), ("started", "gemini-4-hydrogen", "xhigh"))
 
     def test_status_shows_the_vendor_order_the_reserve_what_is_left_and_where_runs_go(self) -> None:
         self.vendor_project()
@@ -2468,7 +2468,7 @@ run:
     def test_a_pair_goes_to_codex_when_cross_review_is_set_back_to_it(self) -> None:
         # Sonnet's peer on Antigravity is Neon, at medium whatever the job asked.
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
-                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-neon", "medium", "Antigravity")])
+                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-hydrogen", "xhigh", "Antigravity")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
             self.assertEqual(project_watch._pair_models("opus", "high"),
                              [("claude-opus-5-5", "high", "Claude"), ("gpt-6.2-sol", "high", "Codex")])

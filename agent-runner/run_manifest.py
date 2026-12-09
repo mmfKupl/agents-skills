@@ -227,7 +227,9 @@ def _select_model(
             (models for models in (CLAUDE_MODEL_PEERS, GEMINI_MODELS) if requested_model in models),
             MODEL_ORDER,
         )
-        allowed = [model for model in vendor_models if MODEL_RANK[model] <= MODEL_RANK[maximum_model]]
+        # Carbon burns the Gemini quota, so a cap picks it only when the ceiling names it.
+        allowed = [model for model in vendor_models if MODEL_RANK[model] <= MODEL_RANK[maximum_model]
+                   and (model != "gemini-4-carbon" or maximum_model == model)]
         return max(allowed, key=MODEL_RANK.__getitem__), mode
     return requested_model, None
 

@@ -113,8 +113,9 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard postflight; gemini vendor)")
             run_manifest.main(["route", "--role", "postflight-review", "--profile", "standard", "--vendor", "codex"])
             self.assertEqual(printed.call_args[0][0], "gpt-6.2-sol medium (standard postflight; codex vendor)")
-            # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it.
-            for ceiling, capped in (("Sonnet", "gemini-4-carbon"), ("Luna", "gemini-4-hydrogen"), ("neon", "gemini-4-neon")):
+            # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it;
+            # Carbon only when the ceiling names it.
+            for ceiling, capped in (("Sonnet", "gemini-4-hydrogen"), ("Luna", "gemini-4-hydrogen"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
                 run_manifest.main(["route", "--role", "postflight-review", "--profile", "standard",
                                    "--vendor", "gemini", "--ceiling", ceiling])
                 self.assertEqual(printed.call_args[0][0], f"{capped} medium (standard postflight; gemini vendor)")
@@ -404,7 +405,7 @@ class DispatchTests(unittest.TestCase):
                 ceiling="Terra", vendor="cross",
             )
             self.assertEqual(code, 0)
-            self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-carbon"))
+            self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-hydrogen"))
             code, summary = self.dispatch(
                 role="postflight-review", profile="deep", workspace=str(self.workspace),
                 ceiling="Terra", vendor="codex",

@@ -576,6 +576,40 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
+    def test_antigravity_jobs_get_wider_context_budgets_than_200k_claude_window(self) -> None:
+        _, claude_std = self.dispatch(
+            role="repo-practice-review", profile="standard", workspace=str(self.workspace),
+            vendor="claude",
+        )
+        claude_task = yaml.safe_load(Path(str(claude_std["task"])).read_text(encoding="utf-8"))
+        self.assertEqual(
+            (claude_task["supervision"]["context"]["soft_limit_tokens"],
+             claude_task["supervision"]["context"]["hard_limit_tokens"]),
+            (155000, 180000),
+        )
+
+        _, gemini_std = self.dispatch(
+            role="repo-practice-review", profile="standard", workspace=str(self.workspace),
+            vendor="gemini",
+        )
+        gemini_task = yaml.safe_load(Path(str(gemini_std["task"])).read_text(encoding="utf-8"))
+        self.assertEqual(
+            (gemini_task["supervision"]["context"]["soft_limit_tokens"],
+             gemini_task["supervision"]["context"]["hard_limit_tokens"]),
+            (220000, 260000),
+        )
+
+        _, gemini_deep = self.dispatch(
+            role="approach-planner", profile="deep", workspace=str(self.workspace),
+            vendor="gemini",
+        )
+        gemini_deep_task = yaml.safe_load(Path(str(gemini_deep["task"])).read_text(encoding="utf-8"))
+        self.assertEqual(
+            (gemini_deep_task["supervision"]["context"]["soft_limit_tokens"],
+             gemini_deep_task["supervision"]["context"]["hard_limit_tokens"]),
+            (290000, 340000),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

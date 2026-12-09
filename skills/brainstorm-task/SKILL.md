@@ -233,11 +233,14 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   --prompt-file /absolute/packet.md
 ```
 
-- `--profile` is required. Here it sets only the job's budgets: `standard` fits,
-  and `deep` for the pool and the challenger of Architectural work in a large
-  monorepo such as UI Bakery's. There, also name the entry points in the packet,
-  the files and modules to start from: in one cross-layer run four of six jobs ran
-  out of context on `standard` while they searched the repository.
+- `--profile` is required. Here it sets only the job's budgets: `standard` fits
+  single-area Bounded lookups (`agent-runner` automatically gives Antigravity wider
+  context headroom — `260k` on `standard`, `340k` on `deep` — because headless `agy`
+  has higher base prompt overhead and no mid-turn checkpoint steer), while `--profile deep`
+  fits Architectural discovery and multi-module Bounded jobs (such as `repo-practice-review`
+  or `approach-planner`) in a large monorepo like UI Bakery's. Always name concrete entry
+  points (files and modules to start from) in the packet so jobs do not burn context on
+  broad repository-wide searches.
 - `--model`, `--effort`, and `--reason` go together. Without them the job takes
   the model of a `$develop-task` gate for that profile, which is stronger than
   discovery needs.

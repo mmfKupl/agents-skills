@@ -95,6 +95,23 @@ BUDGETS = {
     "critical": (350000, 400000, 60, 5),
     "exceptional": (220000, 250000, 60, 5),
 }
+# Headless Antigravity (`agy`) starts with ~35k-50k higher base prompt/tool context,
+# receives no mid-turn CHECKPOINT_STEER warning before hard kill, and runs on 1M-window
+# Gemini 4 models; 180k/240k guillotined legitimate UI Bakery Bounded/Deep jobs at 181k-252k.
+GEMINI_BUDGETS = {
+    "fast": (220000, 260000, 20, 2),
+    "standard": (220000, 260000, 30, 3),
+    "deep": (290000, 340000, 45, 4),
+    "critical": (390000, 450000, 60, 5),
+    "exceptional": (390000, 450000, 60, 5),
+}
+
+
+def budget_for(profile: str, model_or_vendor: str = "") -> tuple[int, int, int, int]:
+    key = model_or_vendor.strip().lower()
+    if key == "gemini" or key.startswith("gemini-"):
+        return GEMINI_BUDGETS[profile]
+    return BUDGETS[profile]
 GPT_PEER = {gpt: claude for claude, gpt in manifest.CLAUDE_MODEL_PEERS.items()}
 GPT_PEER.update({"gpt-6-sol": "claude-opus-5-5", "gpt-6.1-sol": "claude-opus-5-5", "gpt-6-astra": "claude-fable-5-2"})
 # The agent that cross review goes to from Claude. AGENT_RUNNER_CROSS_VENDOR=codex
@@ -310,7 +327,7 @@ def build_task(
         sandbox = "workspace_write"
     else:
         sandbox = "read_only"
-    soft, hard, grace, attempts = BUDGETS[profile]
+    soft, hard, grace, attempts = budget_for(profile, model)
     workspace_value: dict[str, Any] = {"cwd": workspace}
     if read_dirs:
         workspace_value["read_dirs"] = [str(Path(item).resolve()) for item in read_dirs]

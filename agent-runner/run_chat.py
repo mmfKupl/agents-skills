@@ -210,7 +210,9 @@ def _supervised(
     checkpoint, or from what the stopped one wrote, and becomes the chat's session.
     Return the last session's exit code, output, and session, the sessions that were
     rotated, `timed_out` or `context_exhausted` when the turn ended so, and fallback step usage."""
-    soft, hard, grace, attempts = run_dispatch.BUDGETS[record.get("profile") or DEFAULT_PROFILE]
+    soft, hard, grace, attempts = run_dispatch.budget_for(
+        record.get("profile") or DEFAULT_PROFILE, record["vendor"]
+    )
     environment = _child_env()
     steer = None
     if record["vendor"] == "claude":

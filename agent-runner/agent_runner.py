@@ -1434,7 +1434,14 @@ def _execute_gemini(
             return AttemptResult("failed", error=_error(kind, message))
 
         # The CLI has no option for instructions of its own, so they lead its one message.
-        prompt = f"{_developer_instructions(task)}\n{_worker_prompt(task, attempt_number, carry)}"
+        # Because headless `agy` receives no mid-turn checkpoint steer, tell it its ceiling upfront.
+        ctx_cfg = task["supervision"]["context"]
+        budget_note = (
+            f"Context budget: this headless Antigravity run has a hard limit of "
+            f"{ctx_cfg['hard_limit_tokens']:,} context tokens and receives no mid-turn warning — "
+            f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens."
+        )
+        prompt = f"{_developer_instructions(task)}\n{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
         base_env = run_manifest.scrub_vendor_env(os.environ)
         try:
             run = _run_cli(

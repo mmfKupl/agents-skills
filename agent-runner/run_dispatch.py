@@ -99,9 +99,9 @@ BUDGETS = {
 # receives no mid-turn CHECKPOINT_STEER warning before hard kill, and runs on 1M-window
 # Gemini 4 models; 180k/240k guillotined legitimate UI Bakery Bounded/Deep jobs at 181k-252k.
 GEMINI_BUDGETS = {
-    "fast": (220000, 260000, 20, 2),
-    "standard": (220000, 260000, 30, 3),
-    "deep": (290000, 340000, 45, 4),
+    "fast": (225000, 260000, 20, 2),
+    "standard": (225000, 260000, 30, 3),
+    "deep": (295000, 340000, 45, 4),
     "critical": (390000, 450000, 60, 5),
     "exceptional": (390000, 450000, 60, 5),
 }

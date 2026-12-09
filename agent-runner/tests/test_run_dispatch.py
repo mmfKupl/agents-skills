@@ -577,38 +577,31 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
     def test_antigravity_jobs_get_wider_context_budgets_than_200k_claude_window(self) -> None:
-        _, claude_std = self.dispatch(
-            role="repo-practice-review", profile="standard", workspace=str(self.workspace),
-            vendor="claude",
-        )
-        claude_task = yaml.safe_load(Path(str(claude_std["task"])).read_text(encoding="utf-8"))
-        self.assertEqual(
-            (claude_task["supervision"]["context"]["soft_limit_tokens"],
-             claude_task["supervision"]["context"]["hard_limit_tokens"]),
-            (155000, 180000),
-        )
+        import agent_runner
 
-        _, gemini_std = self.dispatch(
-            role="repo-practice-review", profile="standard", workspace=str(self.workspace),
-            vendor="gemini",
-        )
-        gemini_task = yaml.safe_load(Path(str(gemini_std["task"])).read_text(encoding="utf-8"))
-        self.assertEqual(
-            (gemini_task["supervision"]["context"]["soft_limit_tokens"],
-             gemini_task["supervision"]["context"]["hard_limit_tokens"]),
-            (220000, 260000),
-        )
-
-        _, gemini_deep = self.dispatch(
-            role="approach-planner", profile="deep", workspace=str(self.workspace),
-            vendor="gemini",
-        )
-        gemini_deep_task = yaml.safe_load(Path(str(gemini_deep["task"])).read_text(encoding="utf-8"))
-        self.assertEqual(
-            (gemini_deep_task["supervision"]["context"]["soft_limit_tokens"],
-             gemini_deep_task["supervision"]["context"]["hard_limit_tokens"]),
-            (290000, 340000),
-        )
+        for vendor_name, expected_std, expected_deep in (
+            ("claude", (155000, 180000), (210000, 240000)),
+            ("gemini", (225000, 260000), (295000, 340000)),
+        ):
+            for prof in run_dispatch.PROFILES:
+                _, res = self.dispatch(
+                    role="preflight-review", profile=prof, workspace=str(self.workspace),
+                    vendor=vendor_name,
+                )
+                task_path = Path(str(res["task"]))
+                task_doc = agent_runner.parse_task(task_path.read_bytes(), task_path)
+                if prof == "standard":
+                    self.assertEqual(
+                        (task_doc["supervision"]["context"]["soft_limit_tokens"],
+                         task_doc["supervision"]["context"]["hard_limit_tokens"]),
+                        expected_std,
+                    )
+                if prof == "deep":
+                    self.assertEqual(
+                        (task_doc["supervision"]["context"]["soft_limit_tokens"],
+                         task_doc["supervision"]["context"]["hard_limit_tokens"]),
+                        expected_deep,
+                    )
 
 
 if __name__ == "__main__":

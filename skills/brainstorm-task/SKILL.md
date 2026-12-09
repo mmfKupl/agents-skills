@@ -194,7 +194,11 @@ and a part that a sibling covers goes into Out of scope with that ticket named.
 
 1. Read applicable `AGENTS.md` and repository documentation.
 2. Inspect `git status --short --untracked-files=all`; existing changes are
-   user-owned, not part of the task.
+   user-owned, not part of the task. Then `git fetch origin` and
+   `git rev-list --count HEAD..origin/<base>`, where the base is the branch the
+   change will target (`dev` in UI Bakery). When the checkout is behind it, research
+   on a detached worktree at `origin/<base>` and say so in the report: a worktree
+   Antigravity made from a local `dev` stood two months behind `origin/dev`.
 3. Find the owner, entry boundary, related modules, nearby production
    examples, helpers, contracts, tests, and focused validation tools; use
    recent history when it shows the pattern.
@@ -229,8 +233,11 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   --prompt-file /absolute/packet.md
 ```
 
-- `--profile` is required. Here it sets only the job's budgets, and `standard`
-  fits.
+- `--profile` is required. Here it sets only the job's budgets: `standard` fits,
+  and `deep` for the pool and the challenger of Architectural work in a large
+  monorepo such as UI Bakery's. There, also name the entry points in the packet,
+  the files and modules to start from: in one cross-layer run four of six jobs ran
+  out of context on `standard` while they searched the repository.
 - `--model`, `--effort`, and `--reason` go together. Without them the job takes
   the model of a `$develop-task` gate for that profile, which is stronger than
   discovery needs.
@@ -474,7 +481,7 @@ put to the developer go to agents that did not write them.
 5. For Architectural work, and for Bounded work only when the repository has no
    clear analog or the request prescribes a mechanism or workaround, add a
    challenger to the batch: one `approach-planner` job in `Mode: fresh`, started
-   as the roles above with `--profile standard`, on the model of a hard
+   as the roles above with the pool's `--profile`, on the model of a hard
    decision. Its
    packet holds the goal, the class of the problem, the sibling tickets, and the hard
    constraints, and neither your approach nor your questions. Ask how it would reach

@@ -540,7 +540,7 @@ answer a question differently, it always goes to Needs from you.
 
 In the report, every decision in `Problem and how it will work` and `Needs from you`
 says briefly who settled it (the developer's words, the code, the pool, or the stand-in),
-and `Checked and not checked` lists the scope link and answering jobs with model and effort.
+and `Checked and not checked` lists the scope link and answering jobs formatted as `<tier> <effort> (<exact model id>)`.
 
 ## Report
 

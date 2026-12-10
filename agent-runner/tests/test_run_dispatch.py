@@ -296,7 +296,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("universal `completed`", task["agent"]["developer_instructions"])
 
         table = run_dispatch.usage_table(str(self.run_path))
-        self.assertIn("| 001-preflight | gpt-6.1-terra medium (capped from gpt-6.2-sol) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
+        self.assertIn("| 001-preflight | T2 medium (gpt-6.1-terra), capped from T3 (gpt-6.2-sol) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
 
@@ -705,6 +705,27 @@ class DispatchTests(unittest.TestCase):
             buf.getvalue().strip(),
             "gemini-4-neon high (override: review-task verifier at review model; gemini vendor)",
         )
+
+    def test_format_model_tier_maps_all_vendors_and_falls_back(self) -> None:
+        self.assertEqual(run_dispatch.format_model_tier("claude-haiku-5-5", "low"), "T1 low (claude-haiku-5-5)")
+        self.assertEqual(run_dispatch.format_model_tier("claude-sonnet-5-5", "high"), "T2 high (claude-sonnet-5-5)")
+        self.assertEqual(run_dispatch.format_model_tier("claude-opus-5-5", "high"), "T3 high (claude-opus-5-5)")
+        self.assertEqual(run_dispatch.format_model_tier("claude-fable-5-2", "high"), "T4 high (claude-fable-5-2)")
+        self.assertEqual(
+            run_dispatch.format_model_tier("gemini-4-hydrogen", "low", role="project-check"),
+            "T1 low (gemini-4-hydrogen)",
+        )
+        self.assertEqual(
+            run_dispatch.format_model_tier("gemini-4-hydrogen", "high", role="implementation-worker"),
+            "T2 high (gemini-4-hydrogen)",
+        )
+        self.assertEqual(run_dispatch.format_model_tier("gemini-4-neon", "high"), "T3 high (gemini-4-neon)")
+        self.assertEqual(run_dispatch.format_model_tier("gemini-4-neon", "xhigh"), "T4 xhigh (gemini-4-neon)")
+        self.assertEqual(run_dispatch.format_model_tier("gpt-6-luna", "low"), "T1 low (gpt-6-luna)")
+        self.assertEqual(run_dispatch.format_model_tier("gpt-6.1-terra", "high"), "T2 high (gpt-6.1-terra)")
+        self.assertEqual(run_dispatch.format_model_tier("gpt-6.2-sol", "high"), "T3 high (gpt-6.2-sol)")
+        self.assertEqual(run_dispatch.format_model_tier("gpt-6.2-astra", "high"), "T4 high (gpt-6.2-astra)")
+        self.assertEqual(run_dispatch.format_model_tier("custom-model", "medium"), "custom-model medium")
 
 
 if __name__ == "__main__":

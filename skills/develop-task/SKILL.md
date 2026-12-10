@@ -456,6 +456,15 @@ or Exceptional task, when the source scope has Delivery slices, and before any
 promotion or diagnosis job, and when preflight upgrades a task to slices, read
 [`references/routing.md`](references/routing.md).
 
+When reporting models to the developer (status updates, handoffs, and final reports),
+always write `<tier> <effort> (<exact model id>)` for the vendor that ran, for example
+`T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.
+When announcing the confirmed Execution Profile after `preflight-review` and in `Details`
+of the final report, add a compact one-line summary of what that profile means and its
+tier/model layout for the active vendor — for example:
+`профиль deep (межслойная/рискованная задача — gates и writer T3 high (gemini-4-neon), visual/prose T2 high (gemini-4-hydrogen))`.
+Do not repeat that profile summary on later progress updates.
+
 ## Gates and roles
 
 Preflight confirms or upgrades the profile, critical flags, writer, slice types, any
@@ -890,7 +899,7 @@ coverage gaps and confirmed amendments; notable Optional findings.
 
 At each handoff and in the final report, give the cumulative usage table with the matrix,
 profile, and any ceiling. In runner mode, print it with `agent-run-manifest usage` and use it
-as printed. In subagent mode, build the same table: job, model and effort, status, attempts,
+as printed. In subagent mode, build the same table: job, `<tier> <effort> (<exact model id>)`, status, attempts,
 uncached input, cached input, cache write, and output with reasoning, plus totals and a main
 row. Account for every job, including failed and retried ones. Show unavailable values as
 `n/a`, not zero, and say when totals are partial. Put no `run.yaml` path in the report.
@@ -945,7 +954,7 @@ goes to a file, and the chat gets the short report below it.
 <the outcome: completed, blocked, needs_user_input, or stopped_by_user; PR URL and state, or why no PR was created; branch and uncommitted, committed, or pushed state; ticket title old and new, already conforming, or why it was not renamed>
 
 ### Details
-<one line per item: Execution Profile and writer; model policy and any jobs whose requested model was capped; preflight and postflight results and cycle count; Reduction Pass cuts applied and declined, and lines removed; size against the budget and any widening main made with its reason; implementation-contract revisions and their approving preflight jobs; replans or promotions; delegation backend, routing matrix, and vendor choice; then the Agent Usage summary>
+<one line per item: Execution Profile with its brief one-line meaning and tier/model layout for the active vendor (`<tier> <effort> (<exact model id>)`), and writer; model policy and any jobs whose requested model was capped; preflight and postflight results and cycle count; Reduction Pass cuts applied and declined, and lines removed; size against the budget and any widening main made with its reason; implementation-contract revisions and their approving preflight jobs; replans or promotions; delegation backend, routing matrix, and vendor choice; then the Agent Usage summary>
 
 ### Suggestions
 <each thing this run showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>

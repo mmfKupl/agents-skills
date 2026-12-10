@@ -94,8 +94,9 @@ effort (`low`, `medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
 | `T4` | `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) | `gpt-6.2-astra` |
 
 `T1`–`T4`, the GPT names Luna, Terra, Sol, and Astra, and the Antigravity names Hydrogen, Carbon,
-and Neon work wherever a model is named in `--model` or `--ceiling`. Keep `T1`–`T4` out of
-user-facing prose: in reports for the developer, always name the actual model and effort that ran.
+and Neon work wherever a model is named in `--model` or `--ceiling`. In user-facing updates and
+reports, name every model as `<tier> <effort> (<exact model id>)` for the vendor that ran — for
+example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.
 A `Hydrogen` ceiling (`M` in a Hydrogen chat, or `E Hydrogen`) permits up to `T2` (`Sonnet` / `Terra` / `Hydrogen`), while `Carbon` runs only when explicitly named. The Antigravity command line takes the effort inside the model's name, such as
 `gemini-4-neon-high`; the runner builds it. A named Carbon has no `xhigh` and runs it at `high`.
 
@@ -116,8 +117,7 @@ Codex postflight runs on `gpt-6.1-terra`. In `subagents` mode nothing enforces t
 ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
 --no-manifest` for every job off the home vendor.
 
-When reporting the resolved policy, name the Claude model and effort (for example
-`opus high`), and the GPT model as well only for a job that ran on Codex.
+When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`).
 
 ## Task titles
 

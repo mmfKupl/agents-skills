@@ -246,7 +246,7 @@ for a developer who did not follow the run: plain words, no workflow terms.
 <draft PR URL and state, ticket link or why none, branch and commit and push state>
 
 ### Details
-<preflight approval or Fast exemption, final-review decision, correction rounds, roles, actual models and efforts, and token usage when the runtime supplies it>
+<preflight approval or Fast exemption, final-review decision, correction rounds, roles, actual models formatted as `<tier> <effort> (<exact model id>)`, and token usage when the runtime supplies it>
 
 ### Suggestions
 <each thing this run showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>

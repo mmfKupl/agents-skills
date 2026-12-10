@@ -295,6 +295,32 @@ def vendor_model(model: str, vendor: str) -> str:
     return model if model in own else peers.get(claude, model)
 
 
+CLAUDE_MODEL_TIERS = {model: tier.upper() for tier, model in manifest.TIER_MODELS.items()}
+CLAUDE_MODEL_TIERS.update({model: "T4" for model in manifest.PREVIOUS_CLAUDE_MODELS})
+
+
+def model_tier(model: str, effort: str = "", *, role: str | None = None) -> str | None:
+    """Return T1..T4 for a concrete model ID on any vendor, or None if unknown."""
+    if model == "gemini-4-neon":
+        return "T4" if effort == "xhigh" else "T3"
+    if model == "gemini-4-hydrogen":
+        return "T1" if role == "project-check" else "T2"
+    if model == "gemini-4-carbon":
+        return "T2"
+    claude = GPT_PEER.get(model, model)
+    return CLAUDE_MODEL_TIERS.get(claude)
+
+
+def format_model_tier(model: str, effort: str = "", *, role: str | None = None) -> str:
+    """Format a concrete model ID as '<tier> <effort> (<model>)' for user-facing output."""
+    tier = model_tier(model, effort, role=role)
+    if not tier:
+        return f"{model} {effort}".strip()
+    if effort:
+        return f"{tier} {effort} ({model})"
+    return f"{tier} ({model})"
+
+
 def ceiling_policy(ceiling: str | None) -> dict[str, Any]:
     if not ceiling:
         return {"mode": "adaptive", "maximum_model": None}
@@ -1106,9 +1132,14 @@ def usage_table(run_manifest: str) -> str:
             with_attempts = manifest._load_yaml(Path(job["result_path"]), "result")
             attempts = str(len(with_attempts.get("attempts") or []))
             attempt_total += int(attempts)
-        label = f"{job['model']} {job['reasoning_effort']}"
+        role = job.get("role")
+        effort = job["reasoning_effort"]
+        label = format_model_tier(job["model"], effort, role=role)
         if job.get("limited_by"):
-            label += f" (capped from {job.get('requested_model')})"
+            requested = job.get("requested_model") or ""
+            req_tier = model_tier(requested, effort, role=role)
+            req_label = f"{req_tier} ({requested})" if req_tier else requested
+            label += f", capped from {req_label}"
         if not usage or not usage.get("input_tokens"):
             missing += 1
             rows.append(f"| {job['id']} | {label} | {job['status']} | {attempts} | n/a | n/a | n/a | n/a |")

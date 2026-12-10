@@ -257,7 +257,7 @@ excerpts and confirmed amendments, and say when the ticket still differs.
 ## Usage And Finish
 
 `agent-run-manifest usage /absolute/run.yaml` prints the Agent Usage table: every job with
-model and effort, status, attempts, uncached, cached, cache-write, and output tokens, totals
+`<tier> <effort> (<exact model id>)`, status, attempts, uncached, cached, cache-write, and output tokens, totals
 that say when they are partial, and a main row from this session. Put it in handoffs and the
 final report as printed, with the fix/review cycle count.
 

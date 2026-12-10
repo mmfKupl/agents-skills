@@ -21,7 +21,7 @@ is Claude. Models pair at the same effort:
 | `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | Gates (`preflight`, `postflight`), Deep/Critical writer, `review-task`, `developer-stand-in` |
 | `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional gates/reviews |
 
-*(Keep `T1`–`T4` internal to skill routing and `--model` CLI calls; in user-facing reports always name the concrete model and effort that ran.)*
+*(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.)*
 
 The pairs follow modelmenu.dev (November 2026): Hydrogen is close to Sonnet on code and agent benchmarks and is
 the cheapest Gemini model. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
@@ -119,7 +119,7 @@ message that starts with a command holds no second one, but text first works:
 
 Add to the report of the workflow, or give alone, in the developer's language:
 
-1. Which jobs ran on the other agent, with the model and effort, and what each of them
+1. Which jobs ran on the other agent, formatted as `<tier> <effort> (<exact model id>)` (for example `T3 high (gemini-4-neon)`), and what each of them
    changed: a finding it alone raised, a finding it disproved, or nothing new.
 2. A job that could not run there and why, and where it ran instead; or none.
 3. `Suggestions:` what this run showed could be better in this skill, the

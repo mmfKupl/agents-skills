@@ -23,12 +23,16 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   review on Opus for a small change; two at once, on Opus and on Gemini 4 Neon, with a
   run that compares the two, for an ordinary one; Fable and Gemini 4 Neon for a hard
   one.
-- Development runs as `$develop-task <ticket>`. `$develop-task`'s self-contained
+- Development runs as `$develop-task <ticket>`. In UI Bakery, the host chat of
+  `$develop-task` loads the full `$develop-please` skill from the repository
+  (`.codex/skills/develop-please`) as
   [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)
-  owns the ticket's status, the pull request, and the `$develop-please:` thread reports in
-  Linear without loading `.codex/skills/develop-please` from the repository.
-- No other skill moves a ticket's status by itself: during development `$develop-task`
-  does (through its UI Bakery lifecycle contract), and `$project-master` does when the
+  says; `$develop-please` owns the ticket's status, the pull request, and the
+  `$develop-please:` thread reports in Linear (with the overrides in `ui-bakery.md`).
+  Workers, subagents, and non-development chats (`$review-task`, `$brainstorm-task`,
+  `$project-master`) do not load `$develop-please`.
+- No other skill moves a ticket's status by itself: during development `$develop-please`
+  does (loaded by `$develop-task`'s host chat), and `$project-master` does when the
   developer asks for it in its chat. `$project-scope` never does.
 - "Return the ticket to its author" after a review means both steps: assign the
   ticket to the author (or keep the same assignee when returning from `In AI Review`)

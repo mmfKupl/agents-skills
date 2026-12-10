@@ -555,8 +555,10 @@ Pass, so a gate requests it there only for a new question).
 18. If a fix leaves the same failure unresolved, follow Repeated Failure Diagnosis.
     Otherwise promote or replan after a repeated conceptual failure, low confidence, or
     unexpected scope or risk growth.
-19. After approval, make logical commits and a PR (standalone draft PR, or the repository
-    lifecycle in `references/ui-bakery.md`) unless the user asked to stay local. Right
+19. After approval, hand commit, push, and PR creation to the outer workflow when one wraps
+    this skill (as `references/ui-bakery.md` sets up with `$develop-please` in UI Bakery);
+    in standalone mode, make logical commits and a draft PR unless the user asked to stay
+    local. Right
     after committing on a clean tree, record passed local test suites via
     `agent-projects validation record --command "<exact command>"` so Final Review can
     verify and reuse them without rerunning heavy suites.

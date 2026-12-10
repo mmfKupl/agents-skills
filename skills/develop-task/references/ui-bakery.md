@@ -20,24 +20,30 @@ develop-please", "stay local", "no PR", "do not touch Linear", or the like); the
 ### Loading `$develop-please` (Host Chat Only)
 
 As soon as this reference identifies the UI Bakery repository — before the first branch,
-edit, commit, push, PR, or Linear action — load the full `$develop-please` skill from the
-repository if it is not already loaded in this host chat:
+edit, commit, push, PR, or Linear action — load the full `$develop-please` skill in this
+host chat if it is not already loaded. Resolve `SKILL_DIR` in this exact priority order:
 
-- Use `.codex/skills/develop-please/` as the canonical source (it is the most up-to-date
-  copy in the repository, including Docker, opaque Azure diagnostics, and `Target failed
-  E2E` rules; `.claude/skills/develop-please/` can lag behind).
-- In Codex, invoke `$develop-please` (or read the files below if not already loaded).
-- In Antigravity (where repo `.codex/skills/` are not exposed as slash skills) and Claude
-  Code, read `.codex/skills/develop-please/SKILL.md` and
-  `.codex/skills/develop-please/references/linear.md` directly (using
-  `git show origin/dev:.codex/skills/develop-please/<file>` if absent locally). Also read
-  `.codex/skills/develop-please/references/validation.md` and
-  `.codex/skills/develop-please/references/e2e-auto.md` whenever their conditions in
-  `SKILL.md` apply. In Claude Code project threads, keep the `claude/` branch prefix and
-  Claude chat link convention from `.claude/skills/develop-please/references/linear.md`.
-- Never improvise the Linear, PR, or e2e lifecycle from memory: without the full outer
-  skill loaded, gates get skipped or fall back to `$develop-task`'s standalone draft-PR
-  default.
+1. `~/.local/share/uibakery-develop-please-override` (when present on this machine — local
+   override carrying the scripted workflow before PR #7788 merges);
+2. `.agents/skills/develop-please` (the unified canonical in-repo path across Codex,
+   Claude Code, and Antigravity);
+3. `.codex/skills/develop-please` (legacy fallback on older checkouts, or
+   `git show origin/dev:.agents/skills/develop-please/<file>` /
+   `git show origin/dev:.codex/skills/develop-please/<file>`).
+
+Read `$SKILL_DIR/SKILL.md`, `$SKILL_DIR/references/linear.md`, and
+`$SKILL_DIR/references/runtimes.md` (when present), plus `$SKILL_DIR/references/validation.md`
+and `$SKILL_DIR/references/e2e-auto.md` whenever their conditions apply. When
+`$SKILL_DIR/scripts/` exists, **always** use its deterministic scripts instead of manual
+polling loops or raw Linear edits:
+- `node "$SKILL_DIR/scripts/git-branch-sync.js"` (`ensure`, `sync-base`, `cleanup`);
+- `node "$SKILL_DIR/scripts/pr-open.js"` (`create`);
+- `node "$SKILL_DIR/scripts/pr-watch.js"` (`watch`, `resolve-thread`);
+- `node "$SKILL_DIR/scripts/linear-sync.js"` (`auth-check`, `phase`, `link-chat`, `closeout`).
+
+Never improvise the Linear, PR, or e2e lifecycle from memory: without the full outer
+skill loaded, gates get skipped or fall back to `$develop-task`'s standalone draft-PR
+default.
 
 ### Ownership Split
 
@@ -72,7 +78,9 @@ locally).
 Where the rules below conflict with `$develop-please`, these rules win:
 
 - **PR description (override `$develop-please`'s "no PR body" rule):** the developer wants
-  a PR description in English, passed via `--body-file`:
+  a PR description in English, passed via `--body-file` to
+  `node "$SKILL_DIR/scripts/pr-open.js" create --title "<type(scope): subject>" --body-file <file>`
+  (or `gh pr create --body-file` on legacy checkouts):
 
 ```markdown
 Closes UIB-123

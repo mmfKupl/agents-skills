@@ -648,6 +648,29 @@ class DispatchTests(unittest.TestCase):
             self.assertTrue((copy_dir / "front" / "dist").is_symlink())
             self.assertTrue((copy_dir / "front" / "version.json").is_file())
 
+    def test_ephemeral_copy_falls_back_to_parent_checkout_dependencies_from_bare_subworktree(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / ".gitignore").write_text("front/node_modules/\nfront/version.json\n", encoding="utf-8")
+        (self.workspace / "front").mkdir()
+        (self.workspace / "front" / "code.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        subprocess.run([*git, "add", ".gitignore", "front/code.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+        (self.workspace / "front" / "node_modules" / "karma").mkdir(parents=True)
+        (self.workspace / "front" / "node_modules" / "karma" / "index.js").write_text("ok\n", encoding="utf-8")
+        (self.workspace / "front" / "version.json").write_text('{"version":"3.210.0"}\n', encoding="utf-8")
+
+        bare_sub = self.workspace / ".claude" / "worktrees" / "review-sub"
+        subprocess.run([*git, "worktree", "add", "-b", "worktree-review-sub", str(bare_sub)], check=True, capture_output=True)
+        self.assertFalse((bare_sub / "front" / "node_modules").exists())
+
+        with run_dispatch._ephemeral_worktree_copy(bare_sub, self.root / "p2") as copy_dir:
+            self.assertTrue((copy_dir / "front" / "node_modules").is_symlink())
+            self.assertEqual((copy_dir / "front" / "node_modules" / "karma" / "index.js").read_text(encoding="utf-8"), "ok\n")
+            self.assertTrue((copy_dir / "front" / "version.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

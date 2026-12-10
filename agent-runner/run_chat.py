@@ -283,7 +283,7 @@ def _supervised(
     return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
 
 
-def _make_worktree(workspace: str, name: str, ref: str | None = None) -> str:
+def _make_worktree(workspace: str, name: str, ref: str | None = None, *, link_deps: bool = False) -> str:
     """Make the worktree of a chat in Python, where Claude Code would put it and on the
     branch it would name, so that cleaning finds it the same way."""
     copy = Path(workspace) / ".claude" / "worktrees" / name
@@ -294,6 +294,8 @@ def _make_worktree(workspace: str, name: str, ref: str | None = None) -> str:
     if made.returncode != 0:
         raise manifest.ManifestError(
             f"cannot make the worktree {copy}: {(made.stdout.strip().splitlines() or ['git failed'])[-1]}")
+    if link_deps:
+        run_dispatch.populate_worktree_dependencies(Path(workspace), copy, hardlink=True)
     return str(copy)
 
 
@@ -307,6 +309,9 @@ def _remove_ephemeral_worktree(workspace: str, copy: str, name: str) -> None:
     subprocess.run(["git", "-C", workspace, "worktree", "unlock", copy],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "-C", workspace, "worktree", "remove", "--force", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(copy, ignore_errors=True)
+    subprocess.run(["git", "-C", workspace, "worktree", "prune"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "-C", workspace, "branch", "-D", f"worktree-{name}"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -651,7 +656,7 @@ def start(
     }
     created_copy: str | None = None
     if precreated and worktree:
-        created_copy = _make_worktree(str(folder), worktree, ref=ref)
+        created_copy = _make_worktree(str(folder), worktree, ref=ref, link_deps=ephemeral_worktree)
         record["cwd"] = created_copy
     try:
         return _turn_on_opus_past_fable_limit(

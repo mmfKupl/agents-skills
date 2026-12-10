@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -541,6 +542,44 @@ class RunChatTests(unittest.TestCase):
             )
             self.assertEqual((code, summary["vendor"], summary["model"], summary["status"]),
                              (0, "gemini", "gemini-4-neon", "completed"))
+
+    def test_ephemeral_worktree_links_dependencies_keeps_clean_git_status_and_removes_all_files(self) -> None:
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / ".gitignore").write_text(
+            "node_modules/\nfront/node_modules/\nfront/projects/*/node_modules/\nfront/dist/\nfront/version.json\n",
+            encoding="utf-8",
+        )
+        (self.workspace / "front" / "projects" / "chat").mkdir(parents=True)
+        (self.workspace / "front" / "projects" / "chat" / "package.json").write_text("{}\n", encoding="utf-8")
+        (self.workspace / "front" / "projects" / "datasource").mkdir(parents=True)
+        (self.workspace / "front" / "projects" / "datasource" / "package.json").write_text("{}\n", encoding="utf-8")
+        (self.workspace / "front" / "app.ts").write_text("export const ok = true;\n", encoding="utf-8")
+        subprocess.run([*git, "add", ".gitignore", "front"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+        (self.workspace / "front" / "node_modules" / "karma").mkdir(parents=True)
+        (self.workspace / "front" / "node_modules" / "karma" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+        (self.workspace / "front" / "projects" / "chat" / "node_modules" / "kysely").mkdir(parents=True)
+        (self.workspace / "front" / "projects" / "chat" / "node_modules" / "kysely" / "index.js").write_text("1\n", encoding="utf-8")
+        # Host-only datasource node_modules (no docker marker) must NOT be hardlinked into stand-capable worktrees
+        (self.workspace / "front" / "projects" / "datasource" / "node_modules" / "oracledb").mkdir(parents=True)
+        (self.workspace / "front" / "projects" / "datasource" / "node_modules" / "oracledb" / "index.js").write_text("1\n", encoding="utf-8")
+        (self.workspace / "front" / "version.json").write_text('{"version":"3.210.0"}\n', encoding="utf-8")
+
+        copy = run_chat._make_worktree(str(self.workspace), "ephem-deps", link_deps=True)
+        copy_path = Path(copy)
+        try:
+            self.assertTrue((copy_path / "front" / "node_modules" / "karma" / "index.js").is_file())
+            self.assertTrue((copy_path / "front" / "projects" / "chat" / "node_modules" / "kysely" / "index.js").is_file())
+            self.assertFalse((copy_path / "front" / "projects" / "datasource" / "node_modules").exists())
+            self.assertTrue((copy_path / "front" / "version.json").is_file())
+            status = subprocess.run(["git", "-C", copy, "status", "--porcelain"], capture_output=True, text=True, check=True)
+            self.assertEqual(status.stdout.strip(), "")
+        finally:
+            run_chat._remove_ephemeral_worktree(str(self.workspace), copy, "ephem-deps")
+        self.assertFalse(copy_path.exists())
+        self.assertTrue((self.workspace / "front" / "node_modules" / "karma" / "index.js").is_file())
 
 
 if __name__ == "__main__":

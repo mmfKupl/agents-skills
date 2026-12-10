@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -383,6 +384,9 @@ def _cleanup_deferred_worktree(stand: dict[str, Any]) -> None:
     subprocess.run(["git", "-C", workspace, "worktree", "unlock", copy],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "-C", workspace, "worktree", "remove", "--force", copy],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(copy, ignore_errors=True)
+    subprocess.run(["git", "-C", workspace, "worktree", "prune"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if branch_name:
         subprocess.run(["git", "-C", workspace, "branch", "-D", f"worktree-{branch_name}"],

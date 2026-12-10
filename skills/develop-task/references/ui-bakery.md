@@ -354,6 +354,18 @@ agent-projects stand take bakery workbench back datasource \
   local stand: `chat` and UI Bakery Database share one Postgres there, and after the
   migrations of `chat` the sample datasource is not created. Run them in CI or on the
   preview, and say so under Checked and not checked.
+- `workspace-agent` Playwright e2e specs (`front/projects/e2e/tests/workspace-agent/`)
+  require `docker-sandbox`, which the local `run-bakery-dev-in-docker` stand does not run:
+  run them on the PR Hetzner preview via `/e2e-preview projects/e2e/tests/workspace-agent/<spec>.spec.ts`
+  (or note under `Checked and not checked` during read-only reviews that `workspace-agent`
+  e2e requires the PR preview).
+- For a host-side Playwright walkthrough or smoke script against a local stand (such as
+  `visual-evidence`), `bakery-dev-docker.sh url` publishes `bakery` on an ephemeral
+  `http://127.0.0.1:<port>`, while `UI_BAKERY_APP_URL` inside the stand is
+  `http://localhost:4200`. Navigating to `Settings` or auth/account redirects jumps to
+  `http://localhost:4200/...`: add a `page.route('http://localhost:4200/**', ...)` handler
+  that rewrites the URL origin to the stand's `bakery` URL (or run Playwright inside the
+  stand network via `bakery-dev-docker.sh e2e`).
 - The stand and the host share `front/projects/datasource/node_modules`, and each
   breaks the other's: `npm ci` on the host makes the container fail (`oracledb` asks
   for `GLIBC_2.38`), and an install inside the stand makes Jest fail on the host. So

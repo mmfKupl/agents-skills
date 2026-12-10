@@ -584,6 +584,84 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
     return body, str(store_dir.resolve())
 
 
+def dependency_donors(repo_root: Path) -> list[Path]:
+    """Return candidate checkouts (closest first) that may hold installed dependencies."""
+    resolved = repo_root.resolve()
+    candidates: list[Path] = [resolved]
+    text = str(resolved)
+    if "/.claude/worktrees/" in text:
+        candidates.append(Path(text.split("/.claude/worktrees/", 1)[0]))
+    common = subprocess.run(
+        ["git", "-C", str(resolved), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if common.returncode == 0 and common.stdout.strip():
+        git_common = Path(common.stdout.strip()).resolve()
+        if git_common.name == ".git":
+            candidates.append(git_common.parent)
+    donors: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if candidate not in seen and candidate.is_dir():
+            seen.add(candidate)
+            donors.append(candidate)
+    return donors
+
+
+def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hardlink: bool = False) -> None:
+    """Link or hardlink untracked node_modules, front/dist, and front/version.json from donor checkouts.
+
+    `hardlink=True` uses `cp -al` (falling back to symlinks if unsupported or cross-device) so that
+    `chat --ephemeral-worktree` works both on the host (Karma/Jest/tsc) and inside Docker bind mounts
+    (`/workspace`) where symlinks pointing outside the worktree would dangle.
+    """
+    donors = dependency_donors(source_root)
+    subproject_nms: set[str] = set()
+    for donor in donors:
+        for sub_nm in donor.glob("front/projects/*/node_modules"):
+            if sub_nm.is_dir():
+                subproject_nms.add(str(sub_nm.relative_to(donor)))
+    for nm_rel in ("node_modules", "front/node_modules", "front/dist", *sorted(subproject_nms)):
+        dst_nm = target_root / nm_rel
+        if dst_nm.exists() or dst_nm.is_symlink() or not dst_nm.parent.is_dir():
+            continue
+        donor_src: Path | None = None
+        donor_root: Path | None = None
+        for donor in donors:
+            candidate = donor / nm_rel
+            if candidate.is_dir():
+                donor_src = candidate.resolve()
+                donor_root = donor
+                break
+        if donor_src is None or donor_root is None:
+            continue
+        # Host-built datasource native addons (e.g. oracledb GLIBC mismatch) break Docker stands
+        # unless the donor's dependencies were installed inside the toolchain container.
+        if (
+            hardlink
+            and nm_rel == "front/projects/datasource/node_modules"
+            and not (donor_root / "front/node_modules/.uibakery-dev-docker-dependencies").is_file()
+        ):
+            continue
+        if hardlink:
+            copied = subprocess.run(
+                ["cp", "-al", str(donor_src), str(dst_nm)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if copied.returncode == 0 and dst_nm.exists():
+                continue
+        with contextlib.suppress(OSError):
+            dst_nm.symlink_to(donor_src)
+    version_dst = target_root / "front" / "version.json"
+    if not version_dst.exists() and version_dst.parent.is_dir():
+        for donor in donors:
+            version_src = donor / "front" / "version.json"
+            if version_src.is_file():
+                with contextlib.suppress(OSError):
+                    shutil.copy2(version_src, version_dst)
+                break
+
+
 @contextlib.contextmanager
 def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str | None = None):
     """Create a disposable detached git worktree with uncommitted edits and node_modules links."""
@@ -639,19 +717,7 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str
                 if src.is_symlink() or src.is_file():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst, follow_symlinks=False)
-        for nm_rel in ("node_modules", "front/node_modules", "front/dist", *sorted(
-            str(p.relative_to(repo_root)) for p in repo_root.glob("front/projects/*/node_modules") if p.is_dir()
-        )):
-            src_nm = repo_root / nm_rel
-            dst_nm = copy_dir / nm_rel
-            if src_nm.is_dir() and not dst_nm.exists() and dst_nm.parent.is_dir():
-                with contextlib.suppress(OSError):
-                    dst_nm.symlink_to(src_nm)
-        version_src = repo_root / "front" / "version.json"
-        version_dst = copy_dir / "front" / "version.json"
-        if version_src.is_file() and not version_dst.exists() and version_dst.parent.is_dir():
-            with contextlib.suppress(OSError):
-                shutil.copy2(version_src, version_dst)
+        populate_worktree_dependencies(repo_root, copy_dir, hardlink=False)
         yield copy_dir
     finally:
         probe_targets = (

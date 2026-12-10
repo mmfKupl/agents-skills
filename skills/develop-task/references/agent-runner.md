@@ -211,12 +211,17 @@ or packet. Write the prompt to a file outside the worktree, then run one foregro
 command:
 
 ```bash
-agent-run-manifest chat --workspace /absolute/repository --model <postflight model> \
-  --effort <postflight effort> --vendor <auto|cross> --access no_writes \
+agent-run-manifest chat --workspace /absolute/repository --model <postflight model or tier> \
+  --effort <postflight effort> --vendor <home|cross> --access no_writes \
   --prompt-file /absolute/review-prompt.md --run-dir /absolute/final-review-<n> \
   --worktree <ticket>-final-review-<n> --ephemeral-worktree \
   --name "<ticket> final review <n>" --timeout-minutes 90
 ```
+
+- Pass `--vendor home` for the primary (home-vendor) review and `--vendor cross` for the
+  secondary (cross-vendor) review. Never pass `--vendor auto` with a Claude model ID when
+  meaning the home vendor (`auto` follows the model ID prefix, whereas `home` translates
+  any model ID or tier `t1`–`t4` to the caller's own vendor).
 
 - The prompt is the review command and its target alone (`/review-task <PR or branch>`
   for Claude Code and Antigravity, `$review-task <PR or branch>` for Codex), then

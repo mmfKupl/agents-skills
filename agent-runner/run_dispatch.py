@@ -270,6 +270,8 @@ def target_vendor(role: str, gate: str, vendor: str) -> str:
     """Run every job on the host vendor unless the user named a vendor or cross review."""
     home = home_vendor()
     vendor = manifest.vendor_name(vendor)
+    if vendor == "home":
+        return home
     if vendor in ("codex", "claude", "gemini"):
         return vendor
     cross = role in ("postflight-review", "diagnosis-review") or gate in (

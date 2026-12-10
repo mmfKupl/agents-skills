@@ -61,18 +61,32 @@ def _binary(vendor: str) -> str:
     return found
 
 
+def _in_agent_session() -> bool:
+    return bool(
+        os.environ.get("ANTIGRAVITY_AGENT") == "1"
+        or os.environ.get("CLAUDECODE") == "1"
+        or os.environ.get("CODEX_THREAD_ID")
+    )
+
+
 def chat_route(model: str, vendor: str) -> tuple[str, str]:
     """Return the vendor and its model id for a model named any accepted way.
 
     Unlike a job, a chat does not follow the vendor of the caller: the model's own name
     decides, so that a trigger file means the same thing whoever starts it.
     """
+    raw_norm = (model or "").strip().lower()
     model_id = manifest._model_id(model)
     vendor = manifest.vendor_name(vendor)
-    if vendor == "cross":
+    if vendor == "home":
+        vendor = run_dispatch.home_vendor()
+    elif vendor == "cross":
         vendor = run_dispatch.cross_vendor() if run_dispatch.home_vendor() == "claude" else "claude"
     elif vendor == "auto":
-        vendor = "claude" if model_id.startswith("claude-") else "gemini" if model_id.startswith("gemini-") else "codex"
+        if raw_norm in manifest.TIER_MODELS and _in_agent_session():
+            vendor = run_dispatch.home_vendor()
+        else:
+            vendor = "claude" if model_id.startswith("claude-") else "gemini" if model_id.startswith("gemini-") else "codex"
     return vendor, run_dispatch.vendor_model(model_id, vendor)
 
 
@@ -598,27 +612,33 @@ def start(
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
         raise manifest.ManifestError(f"{target} already holds a chat; continue it with chat-resume")
-    check_reserve = (normalized_vendor == "cross" or respect_reserve) and not ignore_reserve
+    home = run_dispatch.home_vendor()
+    cross_from_auto = _in_agent_session() and normalized_vendor == "auto" and chosen_vendor != home and access not in ("notes", "message")
+    check_reserve = (normalized_vendor == "cross" or respect_reserve or cross_from_auto) and not ignore_reserve
     if check_reserve:
         low = usage_limits.below_reserve(chosen_vendor, chosen_model)
         if low is not None:
-            note = (
-                f"skipped: {VENDOR_NAMES.get(chosen_vendor, chosen_vendor)} has {low['left']:.0f}% "
-                f"of its {low['window']} limit left, below the {low['reserve']}% reserve"
-            )
-            record = {
-                "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
-                "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
-                "name": name, "access": access, "profile": profile, "session": None,
-                "status": "skipped_reserve", "reserve": low, "note": note, "created": _now(), "turns": [],
-            }
-            _save(target / "chat.yaml", record)
-            summary = {
-                "chat": str(target), "vendor": chosen_vendor, "model": chosen_model,
-                "effort": effort, "session": None, "turn": 0, "status": "skipped_reserve",
-                "reserve": low, "note": note, "error": None, "report": "",
-            }
-            return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
+            if cross_from_auto and not respect_reserve:
+                chosen_vendor = home
+                chosen_model = run_dispatch.vendor_model(manifest._model_id(model), home)
+            else:
+                note = (
+                    f"skipped: {VENDOR_NAMES.get(chosen_vendor, chosen_vendor)} has {low['left']:.0f}% "
+                    f"of its {low['window']} limit left, below the {low['reserve']}% reserve"
+                )
+                record = {
+                    "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
+                    "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,
+                    "name": name, "access": access, "profile": profile, "session": None,
+                    "status": "skipped_reserve", "reserve": low, "note": note, "created": _now(), "turns": [],
+                }
+                _save(target / "chat.yaml", record)
+                summary = {
+                    "chat": str(target), "vendor": chosen_vendor, "model": chosen_model,
+                    "effort": effort, "session": None, "turn": 0, "status": "skipped_reserve",
+                    "reserve": low, "note": note, "error": None, "report": "",
+                }
+                return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
     precreated = bool(worktree and (chosen_vendor == "gemini" or ephemeral_worktree or ref))
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,

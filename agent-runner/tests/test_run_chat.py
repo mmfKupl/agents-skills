@@ -527,6 +527,21 @@ class RunChatTests(unittest.TestCase):
         self.assertTrue(cleaned.startswith("### Verdict\n"))
         self.assertNotIn("Waiting for both independent", cleaned)
 
+    def test_vendor_home_and_auto_fallback_protect_low_reserve_claude_from_gemini_session(self) -> None:
+        import usage_limits
+        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0,
+                    "window": "seven_day", "resets": None, "reserve": 15}
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
+                patch.object(usage_limits, "below_reserve", return_value=low_info):
+            self.assertEqual(run_chat.chat_route("claude-opus-5-5", "home"), ("gemini", "gemini-4-neon"))
+            self.assertEqual(run_chat.chat_route("t3", "auto"), ("gemini", "gemini-4-neon"))
+            code, summary = self.start(
+                model="claude-opus-5-5", vendor="auto", access="no_writes",
+                run_dir=str(self.root / "auto-fallback"),
+            )
+            self.assertEqual((code, summary["vendor"], summary["model"], summary["status"]),
+                             (0, "gemini", "gemini-4-neon", "completed"))
+
 
 if __name__ == "__main__":
     unittest.main()

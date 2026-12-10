@@ -1689,7 +1689,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
     dispatch.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
-                          choices=("auto", "cross", "codex", "claude", "gemini"))
+                          choices=("auto", "home", "cross", "codex", "claude", "gemini"))
     dispatch.add_argument("--model", help="override the routed model; needs --reason")
     dispatch.add_argument("--effort", help="override the routed effort; needs --reason")
     dispatch.add_argument("--reason")
@@ -1721,7 +1721,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     routing.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"))
     routing.add_argument("--ceiling", help="cap the model, as subagent mode must at every spawn")
     routing.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
-                         choices=("auto", "cross", "codex", "claude", "gemini"))
+                         choices=("auto", "home", "cross", "codex", "claude", "gemini"))
     usage = commands.add_parser("usage", help="print the agent usage table")
     usage.add_argument("run_manifest", help="absolute path to run.yaml")
     chat = commands.add_parser(
@@ -1732,8 +1732,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     chat.add_argument("--effort", required=True, choices=("low", "medium", "high", "xhigh"))
     chat.add_argument("--prompt-file", required=True, help="the first message of the chat")
     chat.add_argument("--vendor", default="auto", type=vendor_name,
-                      choices=("auto", "cross", "codex", "claude", "gemini"),
-                      help="auto follows the model's own name; cross picks the cross-review peer; gemini is the old antigravity")
+                      choices=("auto", "home", "cross", "codex", "claude", "gemini"),
+                      help="home picks the caller's own vendor; auto follows the model's own name; cross picks the cross-review peer")
     chat.add_argument("--run-dir", help="where to keep the chat's record; a temporary folder by default")
     chat.add_argument("--name", help="a display name for the chat")
     chat.add_argument("--worktree", help="run in a worktree of its own with this name")

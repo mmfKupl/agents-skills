@@ -1162,6 +1162,80 @@ def _by(event: dict[str, Any]) -> str:
     return "asked for by the developer" if "asked" in event else f"started by the trigger \"{event['trigger']}\""
 
 
+REPO_SYNC_SECONDS = 300.0
+_last_repo_sync: dict[str, float] = {}
+
+
+def _origin_default_branch(repo_path: Path) -> str | None:
+    """Return the remote default branch name (e.g. `dev`) when `refs/remotes/origin/HEAD` exists."""
+    if not (repo_path / ".git").exists():
+        return None
+    sym = subprocess.run(
+        ["git", "-C", str(repo_path), "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+    )
+    ref = sym.stdout.strip()
+    if sym.returncode == 0 and ref.startswith("refs/remotes/origin/"):
+        branch = ref.removeprefix("refs/remotes/origin/").strip()
+        return branch or None
+    return None
+
+
+def _sync_project_repo(repo_path: Path, *, force: bool = False) -> str | None:
+    """Fetch `origin/<default>` and fast-forward local `<default>` so IDE and runner worktrees
+    always branch from fresh `origin/<default>` instead of a stale local branch."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        resolved = repo_path.expanduser().resolve()
+        branch = _origin_default_branch(resolved)
+        if not branch:
+            return None
+        origin_ref = f"origin/{branch}"
+        now_mono = time.monotonic()
+        key = str(resolved)
+        if not force and key in _last_repo_sync and (now_mono - _last_repo_sync[key]) < REPO_SYNC_SECONDS:
+            return origin_ref
+        if (resolved / ".git" / "index.lock").exists():
+            return origin_ref
+        _last_repo_sync[key] = now_mono
+        subprocess.run(
+            ["git", "-C", str(resolved), "fetch", "-q", "origin", branch],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+        )
+        head_sym = subprocess.run(
+            ["git", "-C", str(resolved), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+        )
+        current_branch = head_sym.stdout.strip() if head_sym.returncode == 0 else ""
+        if current_branch == branch:
+            dirty = subprocess.run(
+                ["git", "-C", str(resolved), "status", "--porcelain", "--untracked-files=no"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+            )
+            if dirty.returncode == 0 and not dirty.stdout.strip():
+                subprocess.run(
+                    ["git", "-C", str(resolved), "merge", "-q", "--ff-only", f"refs/remotes/origin/{branch}"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                )
+        else:
+            subprocess.run(
+                ["git", "-C", str(resolved), "fetch", "-q", ".", f"refs/remotes/origin/{branch}:refs/heads/{branch}"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        return origin_ref
+    return None
+
+
+def _sync_project_repositories(root: Path) -> None:
+    seen: set[str] = set()
+    for name in projects._project_names(root):
+        with contextlib.suppress(ProjectsError, OSError):
+            _, doc = projects._load_project(root, name)
+            repo_raw = str(doc.get("repository") or "").strip()
+            if repo_raw and repo_raw not in seen:
+                seen.add(repo_raw)
+                _sync_project_repo(Path(repo_raw))
+
+
 def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: Path,
                 name: str | None = None, worktree: str | None = None, access: str = "no_writes",
                 event: int | None = None, pair: int | None = None) -> int:
@@ -1175,7 +1249,11 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
                # Nobody is there to approve a tool call, so the level is a hard limit instead.
                "--access", access]
     command += ["--name", name] if name else []
-    command += ["--worktree", worktree] if worktree else []
+    if worktree:
+        command += ["--worktree", worktree]
+        origin_ref = _sync_project_repo(Path(repository))
+        if origin_ref:
+            command += ["--ref", origin_ref]
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
     environment = {
         **{key: value for key, value in os.environ.items() if key not in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE)},
@@ -2860,6 +2938,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
         state["loop"] = _stamp()
         limit = int(state.get("limit") or RUN_LIMIT)
         if read_tracker and not since:
+            _sync_project_repositories(root)
             try:
                 lines += _clean(state, root)
                 _prune(state, root, now)

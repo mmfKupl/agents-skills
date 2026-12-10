@@ -2743,6 +2743,35 @@ run:
         with_q = "1. Keep old format?\n\n**Skipped by default:**\n- **+1:** extra check\n"
         self.assertEqual(project_watch._question_count(with_q), 1)
 
+    def test_sync_project_repo_fast_forwards_local_default_branch_to_origin_default(self) -> None:
+        import subprocess
+        upstream = self.root / "upstream.git"
+        clone = self.root / "clone-uib"
+        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=dev", str(upstream)], check=True)
+        work_up = self.root / "work-up"
+        subprocess.run(["git", "clone", "-q", str(upstream), str(work_up)], check=True)
+        git_up = ["git", "-C", str(work_up), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        (work_up / "f.txt").write_text("v1\n", encoding="utf-8")
+        subprocess.run([*git_up, "add", "f.txt"], check=True)
+        subprocess.run([*git_up, "commit", "-q", "-m", "c1"], check=True)
+        subprocess.run([*git_up, "push", "-q", "origin", "HEAD:dev"], check=True)
+
+        subprocess.run(["git", "clone", "-q", "--branch", "dev", str(upstream), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "remote", "set-head", "origin", "dev"], check=True)
+
+        # Upstream advances to c2 while local clone sits on c1 (or another branch).
+        (work_up / "f.txt").write_text("v2\n", encoding="utf-8")
+        subprocess.run([*git_up, "add", "f.txt"], check=True)
+        subprocess.run([*git_up, "commit", "-q", "-m", "c2"], check=True)
+        subprocess.run([*git_up, "push", "-q", "origin", "HEAD:dev"], check=True)
+        c2 = subprocess.run([*git_up, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        ref = project_watch._sync_project_repo(clone, force=True)
+        self.assertEqual(ref, "origin/dev")
+        local_dev = subprocess.run(["git", "-C", str(clone), "rev-parse", "dev"],
+                                   capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(local_dev, c2)
+
 
 if __name__ == "__main__":
     unittest.main()

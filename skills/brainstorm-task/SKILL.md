@@ -196,9 +196,13 @@ and a part that a sibling covers goes into Out of scope with that ticket named.
 2. Inspect `git status --short --untracked-files=all`; existing changes are
    user-owned, not part of the task. Then `git fetch origin` and
    `git rev-list --count HEAD..origin/<base>`, where the base is the branch the
-   change will target (`dev` in UI Bakery). When the checkout is behind it, research
-   on a detached worktree at `origin/<base>` and say so in the report: a worktree
-   Antigravity made from a local `dev` stood two months behind `origin/dev`.
+   change will target (`dev` in UI Bakery). When the checkout is behind `origin/<base>`:
+   - if this chat is running in its own clean dedicated IDE/agent worktree
+     (`/.gemini/antigravity/worktrees/` or `/.claude/worktrees/` in `pwd`) with zero local
+     edits and `git merge-base --is-ancestor HEAD origin/<base>` (0 unique local commits),
+     fast-forward it in place (`git merge --ff-only origin/<base>`);
+   - otherwise (dirty checkout or unmerged task branch), pass `--ephemeral-copy --ref origin/<base>`
+     to discovery jobs (or use a detached worktree at `origin/<base>`) and say so in the report.
 3. Find the owner, entry boundary, related modules, nearby production
    examples, helpers, contracts, tests, and focused validation tools; use
    recent history when it shows the pattern.

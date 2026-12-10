@@ -1,14 +1,15 @@
 ---
 name: visual-evidence
-description: "Show how a change looks and behaves: walk its main scenarios by hand on a running build, record video and screenshots, keep the matching API or agent output, and post them where the developer will see them. Use when the user asks to see a change, and from develop-task, develop-please, develop-draft, brainstorm-task, and review-task when a change has visible or runtime behavior."
+description: "Show how a change looks and behaves: walk its main scenarios by hand on a running build with Playwright assertions, record video and screenshots, keep the matching API or agent output, and post them where the developer will see them. Use when the user asks to see a change, and from develop-task, develop-please, brainstorm-task, and review-task when a change has visible or runtime behavior."
 ---
 
 # Visual Evidence
 
 The developer should see the result without building it locally. Evidence shows the
 change working, scenario by scenario, as a user or a caller of the API would see it.
-Recording a scenario does not check it: every capture is also examined for defects
-before it is posted (Inspect what you captured).
+Recording a scenario does not check it: verify expected DOM states, transitions,
+loaders, API payloads, and clean console/network output with real Playwright assertions
+inside the walkthrough script, and inspect the final screenshots yourself before posting.
 
 ## What to capture
 
@@ -63,47 +64,24 @@ repository's Storybook.
 
 Remove the worktree and temporary files when done, after the inspection.
 
-## Inspect what you captured
+## Verify what you captured
 
-A screenshot nobody examined proves only that the page loaded. Before posting, a fresh
-`visual-review` agent with no conversation history, the inspector, examines every file.
-It wrote neither the change nor the capture script, and it changes nothing. This skill
-authorizes it. The calling workflow starts it the way it starts its other roles: through
-the runner where the workflow uses the runner, otherwise as a subagent. Give it the model
-of the workflow's final reviewer, or the session's own model on a direct request, not a
-cheaper model that ran the capture.
+Static frame inspection by a separate LLM misses dynamic loading states, layout jank,
+and timing bugs. Instead, verify the walkthrough deterministically and visually:
 
-- Give it the expected list, every screenshot with its `before` pair when there is one,
-  and frames from every video, as absolute file paths. Do not give it your notes or your
-  opinion of the result.
-- No model watches a video. Extract frames, for example
-  `ffmpeg -i <video> -r 5 <directory>/frame-%04d.png`; the `ffmpeg` that Playwright
-  installs is enough, and it has no `fps` filter. Pass only the frames around each click,
-  open, close, and load, a few before and a few after, about ten per video: every frame
-  is read as an image, and a whole recording costs far more than the rest of the run.
-  Without `ffmpeg`, rerun the scenario with a screenshot every 100 to 200 ms around those
-  moments.
-- Its role file tells it what to do with each image: describe what it shows, list every
-  difference from the expected list and from the `before` image, and go through a basic
-  checklist: text is complete and readable, the layout holds, each state matches similar
-  controls nearby, the screen is consistent, values match the API responses, and nothing
-  jumps or flickers between frames. Pass the API responses that belong to a screenshot
-  with it.
-
-What the inspector reports as wrong is a defect of this change, unless the `before` image
-shows the same problem: then it is only a follow-up note. Where a defect goes depends on
-who called this skill:
-
-- an implementation workflow returns it through its own fix path, within its limit on fix
-  rounds, then recaptures and has the new files inspected;
-- `review-task` reports it as a finding;
-- on a direct request, show it to the developer with the image.
-
-A defect is closed when its fix passes a new inspection, or when the reviewer or the
-developer accepts it. What the inspector cannot settle, such as taste or an intended
-redesign, goes to the developer as a question with the image. If no fresh agent can open
-images, read the `visual-review` role file, `${CODEX_HOME:-$HOME/.codex}/agents/visual-review.toml`, inspect each
-file yourself, one by one, the way it describes, and say so.
+- **Assertions inside the scratch Playwright spec:** assert every key visible state from
+  your expected list (text, enabled/disabled, loading/empty/error states, expected API
+  status and payload values, and zero unexpected `console.error` / `pageerror` / 5xx
+  responses).
+- **Self-check the screenshots:** open the captured `before` and `after` screenshots
+  yourself (when your tool supports reading images) to confirm readability, layout
+  alignment, and visual parity with nearby controls before posting.
+- **Defect handling:** any failed assertion or visible regression goes back through the
+  calling workflow's fix path (in `develop-task`), becomes a finding (in `review-task`),
+  or is reported directly to the developer with the video and screenshots.
+- **No separate `visual-review` LLM call:** post the recorded video, before/after
+  screenshots, and Playwright assertion summary directly so the developer can judge
+  real motion and UX in seconds.
 
 ## Storybook
 
@@ -140,7 +118,7 @@ Never paste local paths as evidence.
 
 ## Mockups before code
 
-For brainstorm-task and develop-draft, when the idea is visual, try it before code
+For brainstorm-task and `$develop-task draft`, when the idea is visual, try it before code
 exists: change a story or a page in a disposable worktree, run Storybook or a local
 stand, and capture one or two variants. Show them with the proposal, say they are
 mockups, and commit nothing from that worktree. A mockup needs no inspector: look at it

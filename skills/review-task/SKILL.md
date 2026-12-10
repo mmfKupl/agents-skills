@@ -40,8 +40,8 @@ Stay read-only: do not fix product code, keep test changes, commit, push, edit
 PRs, update Linear, or manage lifecycle state; report issues for the user to
 delegate.
 
-`$review-task` authorizes delegation to `$diff-review`, the specialists below,
-the visual-evidence inspector, and the finding verifiers; do not wait for a
+`$review-task` authorizes delegation to `code-simplicity-review`, `test-review`,
+`diagnosis-review`, and `finding-verifier`; do not wait for a
 separate request for subagents. All of them are read-only, except that a finding
 verifier writes temporary tests and probes in a disposable copy of the change.
 
@@ -64,8 +64,8 @@ These defaults apply only to standalone review. Give every specialist an
 explicit callable model ID and effort, and `fork_turns: "none"` or a positive
 bounded history with a self-contained packet.
 
-Every agent this review starts, the specialists, the fresh diff pass (the
-`diff-review` role), the finding verifiers, and the visual-evidence inspector, runs
+Every agent this review starts (`code-simplicity-review`, `test-review`,
+`finding-verifier`, and optional `diagnosis-review`) runs
 through the runner by default, as a one-shot job with `--no-manifest`, as
 [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
 says. The runner keeps each job's context within its budget and leaves a log. Start
@@ -86,15 +86,14 @@ and Astra. The runner maps it by itself; a subagent is given the peer explicitly
   mistake.
 - Runtime, preview, and visual probes (rendered UI, screenshots, Playwright)
   use `claude-sonnet-5-5` high at any depth; the depth's model judges defects.
-- Finding verifiers (the `finding-verifier` role) and the visual-evidence
-  inspector (the `visual-review` role) judge defects, so they use the depth's
-  model and effort.
+- Finding verifiers (the `finding-verifier` role) judge defects, so they use the
+  depth's model and effort.
 - The two specialists of step 6, `code-simplicity-review` and `test-review`, use
   `claude-sonnet-5-5` high at every depth: they propose, and this review decides
   what of it is real, so their model is not the one that judges.
 
-When the request names the `cross-agent` skill, the two specialists of step 6, the
-fresh diff pass, and the finding verifiers run on the other agent with these models
+When the request names the `cross-agent` skill, the two specialists of step 6 and the
+finding verifiers run on the other agent with these models
 mapped to its peers, as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says.
 Everything else stays here.
 
@@ -111,14 +110,11 @@ report the delegation gap; never silently downgrade.
 5. Collect existing validation evidence first, including any clean-HEAD receipt from `agent-projects validation show` on the reviewed commit. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one on this commit, you run it, as Tests of the change says.
 6. In `standalone` mode, run the Simpler code and tests specialists in parallel with the rest of the review according to the mode flags in the prompt:
    - **Normal standalone or `Paired review: primary` (without `For: develop-task`):** start both `code-simplicity-review` and `test-review`.
-   - **`For: develop-task` (on `primary` or single Final Review):** skip `code-simplicity-review` (since `develop-task`'s Reduction Pass and postflight already ran simplicity cuts) and start only `test-review`; write `Code: none (checked in develop-task Reduction Pass)` under `Simpler code and tests` unless an obvious cut stood out while reading.
+   - **`For: develop-task` (on `primary` or single Final Review):** skip `code-simplicity-review` (when `develop-task`'s Reduction Pass already ran simplicity cuts) and start only `test-review`; write `Code: none (checked in develop-task Reduction Pass)` under `Simpler code and tests` unless an obvious cut stood out while reading.
    - **`Paired review: secondary`:** skip both Step 6 specialists (`code-simplicity-review` and `test-review`) so paired reviews do not pay twice for the same advisory checklist; focus strictly on `P0`–`P2` defect discovery and verification, and write `Code: covered by primary paired review` / `Tests: covered by primary paired review` under `Simpler code and tests`.
-7. Delegate when useful: `$diff-review` (fresh diff pass), `repo-practice-review` (local conventions and helpers), `best-practice-review` (engineering risks, weak precedent). Attach diffs via `--include-diff` instead of rewriting patches by hand. If agents are technically unavailable, do their checks manually and say so.
-8. In `standalone` mode on a large change (`> 20` changed files or `> 500` changed lines added + removed, excluding generated files, lockfiles, and snapshots):
-   - When running **alone** (no `Paired review:` line in the prompt): run two parallel `diff-review` passes from the same packet.
-   - When running in a **pair** (`Paired review: primary` or `Paired review: secondary`): run **at most one** `diff-review` pass inside each chat, since the two blind vendor orchestrators already provide two independent passes across model families.
-9. Correlate all evidence yourself; specialist output is evidence, not the verdict. The result is a list of candidate findings. A problem that two passes or specialists report is one candidate.
-10. Verify the candidates (Finding verification) before any of them reaches the report.
+7. Audit the diff directly yourself against the Review Checklist, repository conventions, and callers (on a large change `> 20` files or `> 500` lines, partition by module/layer and read targeted hunks systematically instead of skimming). Delegate `diagnosis-review` only when a failing runtime/test root cause is genuinely unclear. Attach diffs to specialists via `--include-diff` instead of rewriting patches by hand.
+8. Correlate all evidence yourself; specialist output is evidence, not the verdict. The result is a list of candidate findings. A problem that two specialists report is one candidate.
+9. Verify the candidates (Finding verification) before any of them reaches the report.
 
 ## Coverage and baseline verification
 
@@ -408,9 +404,8 @@ you searched for. Never write that no ticket exists without that search: one run
 it about an injection that two tickets covered, and three queries found them.
 
 Do not overrule a verifier with your own opinion; when you disagree, give it new
-evidence once, and its second answer stands. A defect the visual-evidence
-inspector shows in an image needs no verifier unless it depends on behavior the
-image cannot show. A repeat review after a round of fixes, however small the round,
+evidence once, and its second answer stands. A defect directly reproduced by a failed
+Playwright assertion during Visual Evidence needs no separate verifier. A repeat review after a round of fixes, however small the round,
 is a full review: its candidates go to verifiers the same way, because nothing is
 fixed after it and what it reports goes to the developer. If verifier agents are unavailable, verify each candidate
 yourself the same way, starting from the claim alone, and say so under Details.

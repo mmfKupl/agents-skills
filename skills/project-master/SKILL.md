@@ -171,7 +171,7 @@ A later message in the same chat continues the same project.
 
 In the UI Bakery monorepo, read [`references/ui-bakery.md`](references/ui-bakery.md).
 In a repository with no notes here, the tracker is `files` unless the developer names
-one, development is `$develop-task`, and a prototype is `$develop-draft`.
+one, development is `$develop-task`, and a prototype is `$develop-task draft`.
 
 ## Taking a ticket
 
@@ -186,7 +186,7 @@ The developer may send only a ticket. Then:
    review, a plan or brainstorm, development, a prototype. "Take it", "let's do
    these", and a bare ticket name no step.
    - A step is named: use it. `$review-task`, `$brainstorm-task`, the development
-     command of the repository, or `$develop-draft` for a quick prototype.
+     command of the repository, or `$develop-task draft` for a quick prototype.
    - No step is named, and the work is implemented and waits for the developer's
      review: `$review-task`.
    - No step is named, and the ticket wants work: do not choose between a plan and

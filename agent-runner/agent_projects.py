@@ -842,9 +842,11 @@ def _argument_parser() -> argparse.ArgumentParser:
 
     import project_stands
     import project_watch
+    import verify_diff
 
     project_watch.add_commands(commands, project)
     project_stands.add_commands(commands)
+    verify_diff.add_commands(commands)
     return parser
 
 
@@ -1078,6 +1080,22 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
         import project_watch
 
         return project_watch.run(args)
+    if args.command == "verify-diff":
+        import verify_diff
+
+        try:
+            code, report = verify_diff.verify_diff(
+                cwd=args.cwd,
+                base=args.base,
+                title=args.title,
+                skip_lint=args.skip_lint,
+                skip_typecheck=args.skip_typecheck,
+                skip_commitlint=args.skip_commitlint,
+                record_ticket=args.record_ticket,
+            )
+        except ValueError as error:
+            raise ProjectsError(str(error)) from error
+        return ("__exit__", code, report)
     if args.command == "stand":
         import project_stands
 
@@ -1127,8 +1145,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ProjectsError, OSError) as error:
         print(f"agent-projects: {error}", file=sys.stderr)
         return 2
+    exit_code = 0
+    if isinstance(output, tuple) and len(output) == 3 and output[0] == "__exit__":
+        _, exit_code, output = output
     print((output if isinstance(output, str) else _dump(output)).rstrip("\n"))
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

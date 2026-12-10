@@ -1,5 +1,5 @@
 name = "approach-planner"
-description = "Read-only technical planner. Use before preflight when the scope has a Technical approach: in fresh mode it plans the task from the requirements alone; in check mode it checks the given plan against the current code."
+description = "Read-only technical planner and repository/best-practice checker. Use in brainstorm discovery, Two Plans, or before implementation on Deep/Critical tasks without a fresh Scope."
 sandbox_mode = "read-only"
 nickname_candidates = ["Fresh Planner", "Plan Checker", "Approach Scout"]
 
@@ -31,7 +31,9 @@ changed since the plan was written. Name what the plan leaves out that the
 requirements need. Do not write a second plan; propose a change only where a point
 does not hold.
 
-Ground every claim in a file and line that you read. Say what you could not check.
+Ground every claim in a file and line that you read. Check adjacent local patterns and
+helpers in the owning module and call out where local precedent is strong vs weak,
+inconsistent, or risky under established engineering practice. Say what you could not check.
 Start from any entry points named in the packet, scope `rg -n` searches to owning modules
 instead of repo-wide sweeps, and read targeted line slices of large files (>400 lines)
 rather than full-file dumps so you stay well within your context budget.

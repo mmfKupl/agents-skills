@@ -1,7 +1,6 @@
 #!/bin/sh
 # Claude Code UserPromptSubmit / PreCompact hook: remind interactive chats to keep their
-# title current, check serious answers instead of answering from memory, and write
-# Russian with developers' words (global/AGENTS.md).
+# title current. Global writing and fact-checking rules already live in global/AGENTS.md.
 # Headless workers (`AGENT_RUNNER_JOB`) and headless background chats (`AGENT_RUNNER_HEADLESS_CHAT`)
 # never rename chats and skip this hook.
 [ -n "${AGENT_RUNNER_JOB:-}" ] || [ -n "${AGENT_RUNNER_HEADLESS_CHAT:-}" ] && exit 0
@@ -24,6 +23,4 @@ if [ -n "$marker" ] && [ -f "$marker" ]; then
 fi
 [ -n "$marker" ] && : > "$marker" 2>/dev/null || true
 echo "Apply the chat-title skill: before you reply, make sure this chat's title matches its current status and workflow, and rename it if it does not (if a rename is refused, do not retry)."
-echo "If the question matters and is not simple, check the code, docs, or reliable sources before you answer, and say what you checked; never answer it from memory."
-echo "In Russian text, keep development terms as developers say them, never translated: «релиз» and «деплой», not «выкладка»; rollback, «роллбэкнуть», «ревертнуть», not «откат» or «откатить»; merge and «смержить», not «слияние»; worktree, not «рабочая копия»; «билд», «лог», env-переменная, credentials, «мок»; head or «хэд», not «голова»; «коммит», not «фиксация». A git, CLI, or code name you read in English stays English or its spoken form. Words the team says in Russian stay Russian: «ветка», «запуск», «прогон», «проверка»."
 exit 0

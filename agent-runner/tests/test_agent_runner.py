@@ -154,6 +154,7 @@ class FakeCodex:
         self.enter_error = enter_error
         self.on_enter = on_enter
         self.thread_calls: list[dict[str, object]] = []
+        self.resume_calls: list[tuple[str, dict[str, object]]] = []
         self.turn_calls: list[tuple[str, dict[str, object]]] = []
         self.turns: list[FakeTurn] = []
         self.closed = False
@@ -166,7 +167,7 @@ class FakeCodex:
         return self
 
     async def thread_start(self, **kwargs: object) -> FakeThread:
-        index = len(self.thread_calls) + 1
+        index = len(self.thread_calls) + len(self.resume_calls) + 1
         self.thread_calls.append(kwargs)
         scenario = self.scenarios.pop(0)
         turn = FakeTurn(
@@ -178,6 +179,20 @@ class FakeCodex:
         )
         self.turns.append(turn)
         return FakeThread(f"thread-{index}", turn, self)
+
+    async def thread_resume(self, thread_id: str, **kwargs: object) -> FakeThread:
+        index = len(self.thread_calls) + len(self.resume_calls) + 1
+        self.resume_calls.append((thread_id, kwargs))
+        scenario = self.scenarios.pop(0)
+        turn = FakeTurn(
+            f"turn-{index}",
+            scenario.get("events", []),
+            stall=bool(scenario.get("stall", False)),
+            complete_on_interrupt=bool(scenario.get("complete_on_interrupt", False)),
+            on_stream=scenario.get("on_stream"),
+        )
+        self.turns.append(turn)
+        return FakeThread(thread_id, turn, self)
 
     async def close(self) -> None:
         self.closed = True
@@ -1312,6 +1327,73 @@ class AntigravityEngineTests(RunnerTestCase):
             self.assertEqual(runner.run_manifest.antigravity_binary(), str(launcher))
             with mock.patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": "/named/agy"}):
                 self.assertEqual(runner.run_manifest.antigravity_binary(), "/named/agy")
+
+    def test_gemini_resume_session_passes_conversation_and_omits_repeated_instructions(self) -> None:
+        path = self.write_task(self.task_value(
+            job={"id": "002-implementation", "prompt": "Apply reduction cuts.", "persist_session": True, "resume_session": "conv-prev-42"},
+            agent={"model": "gemini-4-neon", "reasoning_effort": "high", "developer_instructions": "You are worker."},
+            permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
+        ))
+        factory = Factory([])
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": gemini_stream(conversation_id="conv-prev-42")}):
+            invocation = runner.run_invocation(str(path), sdk_factory=factory)
+        self.assertEqual(invocation.status, "completed")
+        call = json.loads(self.log.read_text())
+        self.assertIn("--conversation", call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--conversation") + 1], "conv-prev-42")
+        message = json.loads(call["stdin"].splitlines()[0])["message"]["content"]
+        self.assertIn("Apply reduction cuts.", message)
+        self.assertNotIn("You are worker.", message)
+
+
+class WorkerSessionResumeTests(RunnerTestCase):
+    def test_codex_persist_and_resume_session_uses_thread_resume_and_non_ephemeral(self) -> None:
+        first_task = self.write_task(self.task_value(
+            job={"id": "001-implementation", "prompt": "Initial edit.", "persist_session": True},
+        ))
+        factory1 = Factory([{"events": [message_event(worker_output()), completed_event()]}])
+        inv1 = runner.run_invocation(str(first_task), sdk_factory=factory1)
+        self.assertEqual(inv1.status, "completed")
+        self.assertFalse(factory1.instances[0].thread_calls[0]["ephemeral"])
+        res1 = yaml.safe_load(inv1.path.read_text(encoding="utf-8"))
+        self.assertFalse(res1["effective_configuration"]["sdk"]["ephemeral_threads"])
+
+        second_task = self.write_task(self.task_value(
+            job={"id": "002-implementation", "prompt": "Follow-up fix.", "persist_session": True, "resume_session": "thread-1"},
+        ))
+        factory2 = Factory([{"events": [message_event(worker_output()), completed_event()]}])
+        inv2 = runner.run_invocation(str(second_task), sdk_factory=factory2)
+        self.assertEqual(inv2.status, "completed")
+        self.assertEqual(len(factory2.instances[0].resume_calls), 1)
+        self.assertEqual(factory2.instances[0].resume_calls[0][0], "thread-1")
+        self.assertEqual(factory2.instances[0].thread_calls, [])
+
+    def test_claude_persist_and_resume_session_passes_resume_flag_and_keeps_persistence(self) -> None:
+        claude_bin = self.cli_dir / "claude"
+        claude_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
+        claude_bin.chmod(0o755)
+        log = self.root / "claude-resume.json"
+        path = self.write_task(self.task_value(
+            job={"id": "002-implementation", "prompt": "Fix lint.", "persist_session": True, "resume_session": "sess-99"},
+            agent={"model": "claude-sonnet-5-5", "reasoning_effort": "high", "developer_instructions": "You are worker."},
+            permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
+        ))
+        response = json.dumps({
+            "type": "result", "subtype": "success", "is_error": False,
+            "session_id": "sess-99", "structured_output": worker_output(),
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        })
+        with mock.patch.dict(os.environ, {
+            "FAKE_CLAUDE_LOG": str(log), "AGENT_RUNNER_CLAUDE_BIN": str(claude_bin), "FAKE_CLAUDE_RESPONSE": response,
+        }):
+            invocation = runner.run_invocation(str(path), sdk_factory=Factory([]))
+        self.assertEqual(invocation.status, "completed")
+        call = json.loads(log.read_text())
+        self.assertIn("--resume", call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], "sess-99")
+        self.assertNotIn("--no-session-persistence", call["argv"])
+        res = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
+        self.assertTrue(res["effective_configuration"]["claude"]["session_persistence"])
 
 
 if __name__ == "__main__":

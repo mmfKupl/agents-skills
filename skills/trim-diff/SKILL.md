@@ -19,7 +19,7 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
 
 Make the diff smaller while keeping what it does. This skill only removes code:
 it never adds behavior, guards, tests, or validation, and it does not review
-correctness. Use `diff-review` or `review-task` for that.
+correctness. Use `review-task` for that.
 
 `develop-task` runs the same step as its mandatory Reduction Pass. Use this
 skill for work outside that workflow.

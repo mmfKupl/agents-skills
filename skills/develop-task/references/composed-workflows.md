@@ -11,7 +11,7 @@ the names need not be adjacent or in a particular order.
 | Explicit skills for one implementation task | Discovery |
 | --- | --- |
 | develop-task | Existing develop-task framing |
-| brainstorm-task + develop-task | Brainstorm before preflight |
+| brainstorm-task + develop-task | Brainstorm before implementation |
 
 Every develop-task run ends with a full review of its own, its Final Review, so
 naming review-task next to it selects nothing. Standalone brainstorm remains
@@ -27,14 +27,14 @@ phase. It does not dispatch a nested orchestrator or create a second run.
 Resolve the develop-task backend, matrix, and ceiling before the first job,
 including discovery specialists. Use the same runner manifest, role contracts,
 fresh-context packets, writer ownership, and cumulative usage for all phases.
-Read the runner reference before any runner job, not only before preflight.
+Read the runner reference before any runner job, not only before implementation.
 
 Route a discovery specialist's concrete question through develop-task's
 factual-lookup or decision-determining rules using a preliminary profile. New
-evidence may revise that profile before preflight. Embedded skills must not
+evidence may revise that profile before implementation. Embedded skills must not
 use their standalone model defaults, bypass a ceiling, switch backend, or
-finalize the run after their phase. In runner mode, use supported review roles,
-not a new `brainstorm-task` runner role. Before initial preflight,
+finalize the run after their phase. In runner mode, use supported roles,
+not a new `brainstorm-task` runner role. Before implementation,
 discovery jobs use contract revision 1 and no approving-preflight link.
 
 An explicitly selected outer workflow, such as develop-please, retains its

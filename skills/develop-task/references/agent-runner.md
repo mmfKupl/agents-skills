@@ -7,7 +7,7 @@ and skip every other `agent-run-manifest` step.
 
 The run manifest belongs to a `develop-task` run: `init` needs the develop-task call in
 the user's messages and refuses without it. Any other skill that runs alone, such as
-`brainstorm-task`, `review-task`, `diff-review`, `trim-diff`, or `develop-draft`,
+`brainstorm-task`, `review-task`, or `trim-diff`,
 dispatches each job with `--no-manifest`, also with the runner backend: it reads only
 the sections named above for a run without one, and skips every other
 `agent-run-manifest` step, such as `init`, `usage`, `reconcile`, and `finish`. Inside a
@@ -64,28 +64,39 @@ shell here-document, then run one foreground command per job:
 
 ```bash
 agent-run-manifest dispatch /absolute/run.yaml --role implementation-worker \
-  --profile standard --contract-revision 1 --approved-by-preflight 001-preflight \
+  --profile standard --contract-revision 1 \
   --prompt-file /absolute/packet.md
+```
+
+To continue the same worker in a live session for a Reduction Pass cut, lint/test fix, or
+Final Review delta-fix inside the same `contract_revision`:
+
+```bash
+agent-run-manifest dispatch /absolute/run.yaml --role implementation-worker \
+  --profile standard --contract-revision 1 --resume-job 001-implementation \
+  --prompt-file /absolute/followup-packet.md
 ```
 
 It routes the model and effort from the matrix, picks the vendor and its peer
 model, applies the run's ceiling, builds the task from the canonical role file
 `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml` with the runner output envelope, sets
 permissions and context budgets for the role and profile, registers the job, runs it,
-reconciles the manifest, and prints the job, route, model, status, summary, result path,
-and the full role report. When a safety refusal stops a routed Fable job, it reruns the
+reconciles the manifest, and prints the job, route, model, status, `session_id`,
+`context_peak_tokens`, summary, result path, and role report. When a safety refusal stops a routed Fable job, it reruns the
 job on Opus xhigh and prints the rerun, with the refused job under `refused`; Fable's own
 usage limit reruns it the same way, under `fable_limit`. `agent-run-manifest route` takes the role, profile, and routing
 flags (and `--ceiling`) and prints the route without running anything.
 
-- `--role`: `preflight-review`, `implementation-worker`, `postflight-review`,
-  `repo-practice-review`, `best-practice-review`, `test-review`, `code-simplicity-review`,
-  `diagnosis-review`, `visual-review`, `finding-verifier`, `approach-planner` (Two
-  Plans), `first-read-check` (the first reader of a brainstorm report, always on
-  one cheap model), or `developer-stand-in` (the developer's stand-in in a brainstorm
-  autopilot, always on Opus high), or `diff-review` (the fresh diff pass of
-  `review-task`). Composed discovery uses these
-  roles too, with no approving preflight.
+- `--role`: the 7 active roles — `implementation-worker`, `approach-planner` (brainstorm
+  discovery, Two Plans, and `Deep`/`Critical` Rev 1 planning without a fresh Scope),
+  `code-simplicity-review` (conditional Reduction Pass and `review-task` / `trim-diff`),
+  `test-review` (`review-task` and validation audits), `finding-verifier`,
+  `diagnosis-review`, and `project-check` (`project-master` triggers).
+- `--resume-job <job_id>` (`implementation-worker` with `run.yaml` only): reuses the prior
+  worker's persisted session (`--resume` on Claude, `--conversation` on Antigravity,
+  `thread_resume` on Codex) when it is inside the same `contract_revision`, on the same
+  model, and its prior `context_peak_tokens < 200,000`. Otherwise `dispatch` cleanly falls
+  back to a fresh session and reports `resume_fallback_reason` in stdout YAML.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
   and probes to check a review finding. Pass `--no-manifest --workspace /absolute/repo
   --ephemeral-copy` (optionally with `--ref <sha|branch>` to check out a specific commit
@@ -93,7 +104,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   isolated detached git worktree copy (with `node_modules` and `front/dist` linked),
   preserves any `probes/` scripts under `probes_dir`, and removes the copy automatically
   on exit (or pass a separate manual disposable copy as `--workspace`). It has no network
-  and takes the postflight route of the profile.
+  and takes the review tier of the profile.
 - `--include-diff <base | base..head>`: attaches `git diff --stat` and splits the filtered
   patch into `### Production Diff` and `### Test Diff` (working tree + untracked new files
   against `<base>`, or committed `<base>..<head>`, excluding lockfiles/snapshots). When a
@@ -102,48 +113,46 @@ flags (and `--ceiling`) and prints the route without running anything.
   exceeds `60 KB`) spills to an attached `--read-dir` folder so reviewers inspect production
   changes immediately without drowning in spec boilerplate.
 - `--requirements-file <path>` and `--attach-report <job_id_or_path>` (repeatable): attach
-  source requirements and prior gate/worker reports directly in Python without reading or
+  source requirements and prior job reports directly in Python without reading or
   rewriting 20–40 KB reports through main's context. Note that `dispatch` saves each full
-  report to `report_path` (`.report.md`), extracts gate decision fields under `decisions`,
+  report to `report_path` (`.report.md`), extracts decision fields under `decisions`,
   and truncates stdout `report` past 1,200 chars unless `--print-report` is passed.
 - `--read-dir <directory>`: a directory outside the worktree the job may read, repeatable.
   A job reads only its worktree, so pass the folder of every file that the packet names
   and that lies outside it: a saved diff, a log, a report, a file in the chat's
   scratchpad. Without it the job answers "permission denied" and reviews without the
   file. Name the files by absolute path in the packet, or put them inside the worktree
-  instead. A `visual-review` job needs it for the folder that holds the screenshots and
-  video frames, and takes the postflight route of the profile.
-- `--profile`: the confirmed Execution Profile. Specialists use the requesting gate's. For
-  `diagnosis-review`, it is the profile of the unresolved cause, not of the task.
-- `--slice visual|prose|critical-combined|exceptional`: the slice type preflight named.
-- `--for postflight` or `--for diagnosis`: a specialist that gate requested, and the
-  Reduction Pass (`code-simplicity-review --for postflight`). Under `--vendor cross` these go
-  to the other vendor.
-- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on Haiku; high to
-  correlate several sources, low to pick a check or classify a log.
-- `--vendor auto|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI), called `antigravity` before. `auto`
-  (default) keeps every job on the home vendor, `cross` sends postflight, diagnosis, and
-  their specialists to the other vendor, and a vendor name sends every job there. The
-  usage-limit fallback reruns a job with `auto`.
-- `--model` and `--effort` with `--reason`: a promotion or another route preflight required;
-  the ceiling still applies.
-- `--contract-revision` is required; `--approved-by-preflight` is required for
-  `implementation-worker` and `postflight-review`, and names the approving preflight for
-  every other job when one exists. Increment the revision before each fresh preflight for a
-  `substantive` or `replan` fix; `mechanical` and `reduction` fixes stay on it.
+  instead.
+- `--profile`: the confirmed Execution Profile. For `diagnosis-review`, it is the profile
+  of the unresolved cause, not of the task.
+- `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
+- `--for review` (alias `--for postflight`) or `--for diagnosis`: routes specialists at
+  the review or diagnosis tier (and onto the other vendor under `--vendor cross`).
+- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen` / `luna`).
+- `--vendor auto|home|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI). `auto`
+  (default) keeps every job on the home vendor, `cross` sends `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` specialists to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
+- `--model` and `--effort` with `--reason`: a promotion or explicit override; the ceiling still applies.
+- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional metadata (pass an `approach-planner` job ID when one ran, or omit when skipped). Increment `--contract-revision` only on a true `replan` or major scope change.
 - `--runner <path>`: an exact runner path the user supplied.
 - `--unrestricted`: full access and network for a writer, only when the user explicitly
   allowed unrestricted execution. Never broaden a job because it needs network or an
   approval; ask the user instead.
 
+After every implementation or fix job, run deterministic verification at zero LLM cost:
+
+```bash
+agent-projects verify-diff --base origin/dev --cwd /absolute/worktree [--title "<PR title>"] [--record-ticket UIB-123]
+```
+
+It reports `status: pass|fail`, `base_behind`, prod vs test diff sizing, `reduction_pass_recommended`
+(`prod_changed > 80` or `prod_files_count > 3`), commitlint, UI Bakery `lint:ts` (chunked per project
+with 6 GB heap), `lint:styles`, `chat:tsc`, Storybook `tsc`, and Python syntax checks.
+
 The packet holds what the role needs: requirements revision, IDs, exact excerpts, sources,
 and amendments apart from the hypothesis, the contract revision, and for the writer the
-Implementation Contract. Final postflight gets the complete requirement set. Every retry,
-gate challenge, specialist interpretation, fix, and postflight cycle is a new dispatch; a
-runner process never resumes a conversation, so "the same gate" means the same role, route,
-and responsibility with the prior reports in the packet. Exceptional raises the reasoning
-tier, not the job size: keep an Fable job bounded. A changed profile or a materially larger
-packet needs a new preflight decision.
+Implementation Contract. Every job gets its own immutable job directory; read-only reviewers
+always start fresh, while `implementation-worker` reuses its live session via `--resume-job`
+when inside the same revision and `< 200k` context.
 
 Without the runner backend, use `dispatch --no-manifest --workspace /absolute/worktree
 [--ceiling <model>]` with the same role and routing flags. It writes a private task, runs it,

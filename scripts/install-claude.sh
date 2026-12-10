@@ -8,12 +8,25 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 claude_home="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 skills_dir="${claude_home}/skills"
 agents_dir="${claude_home}/agents"
+install_personal=0
 
-link_skills() {
+for arg in "$@"; do
+  case "${arg}" in
+    --personal) install_personal=1 ;;
+    *)
+      echo "Unknown option: ${arg}" >&2
+      echo "Usage: $0 [--personal]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+link_skills_from() {
+  local source_root="$1"
   local skill_dir name target
 
-  mkdir -p "${skills_dir}"
-  for skill_dir in "${repo_root}"/skills/*/; do
+  [[ -d "${source_root}" ]] || return 0
+  for skill_dir in "${source_root}"/*/; do
     name="$(basename "${skill_dir}")"
     target="${skills_dir}/${name}"
     [[ -f "${skill_dir}/SKILL.md" ]] || continue
@@ -25,6 +38,33 @@ link_skills() {
     ln -sfn "${skill_dir%/}" "${target}"
     echo "Linked skill ${name} -> ${target}"
   done
+}
+
+prune_stale_skill_links() {
+  local entry dest
+
+  mkdir -p "${skills_dir}"
+  for entry in "${skills_dir}"/*; do
+    [[ -L "${entry}" ]] || continue
+    dest="$(readlink "${entry}")"
+    case "${dest}" in
+      "${repo_root}/skills/"*|"${repo_root}/skills-personal/"*)
+        if [[ ! -f "${dest}/SKILL.md" ]] || [[ "${install_personal}" != 1 && "${dest}" == "${repo_root}/skills-personal/"* ]]; then
+          rm -f "${entry}"
+          echo "Removed retired skill symlink ${entry}"
+        fi
+        ;;
+    esac
+  done
+}
+
+link_skills() {
+  mkdir -p "${skills_dir}"
+  prune_stale_skill_links
+  link_skills_from "${repo_root}/skills"
+  if [[ "${install_personal}" == 1 ]]; then
+    link_skills_from "${repo_root}/skills-personal"
+  fi
 }
 
 install_agents() {

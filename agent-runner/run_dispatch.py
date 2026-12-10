@@ -24,57 +24,43 @@ except ImportError:  # Python 3.10
 
 PROFILES = ("fast", "standard", "deep", "critical", "exceptional")
 ROLES = (
-    "preflight-review",
     "implementation-worker",
-    "postflight-review",
-    "repo-practice-review",
-    "best-practice-review",
-    "test-review",
     "code-simplicity-review",
-    "diagnosis-review",
-    "visual-review",
     "finding-verifier",
-    "project-check",
-    "draft-review",
     "approach-planner",
-    "first-read-check",
-    "developer-stand-in",
-    "diff-review",
+    "test-review",
+    "diagnosis-review",
+    "project-check",
 )
 SLUGS = {
-    "preflight-review": "preflight",
     "implementation-worker": "implementation",
-    "postflight-review": "postflight",
-    "repo-practice-review": "repo-practice",
-    "best-practice-review": "best-practice",
-    "test-review": "test-review",
     "code-simplicity-review": "simplicity",
-    "diagnosis-review": "diagnosis",
-    "visual-review": "visual",
     "finding-verifier": "verifier",
-    "project-check": "check",
-    "draft-review": "draft-review",
     "approach-planner": "approach",
-    "first-read-check": "first-read",
-    "developer-stand-in": "stand-in",
-    "diff-review": "diff",
+    "test-review": "test-review",
+    "diagnosis-review": "diagnosis",
+    "project-check": "check",
 }
 # The default matrix in Claude names; a job on Codex or Antigravity takes that agent's peer.
 HAIKU, SONNET, OPUS, FABLE = manifest.CLAUDE_MODEL_PEERS
-PREFLIGHT = {
+PLANNING = {
     "fast": (OPUS, "medium"),
     "standard": (OPUS, "medium"),
     "deep": (OPUS, "high"),
     "critical": (OPUS, "xhigh"),
     "exceptional": (FABLE, "high"),
 }
-POSTFLIGHT = {
+REVIEW = {
     "fast": (OPUS, "low"),
     "standard": (OPUS, "medium"),
     "deep": (OPUS, "high"),
     "critical": (OPUS, "xhigh"),
     "exceptional": (FABLE, "high"),
 }
+# Keep legacy aliases for tests/callers inspecting module constants.
+PREFLIGHT = PLANNING
+POSTFLIGHT = REVIEW
+WORKER_RESUME_MAX_CONTEXT = 200_000
 WRITER = {
     "fast": (SONNET, "medium"),
     "standard": (SONNET, "high"),
@@ -154,7 +140,7 @@ universal `report` string. Use `summary` for a short semantic summary and the
 remaining universal fields for evidence, validation, warnings, and questions.
 The universal status describes job execution, not the role decision:
 - use `completed` when the role produced its decision/report, including
-  preflight revise/blocked decisions and postflight Approval: no;
+  review findings or non-empty cut lists;
 - use `blocked` only when the role itself could not execute;
 - use `checkpoint` only when instructed by the runner for context rotation.
 Do not create subagents or delegate.
@@ -166,7 +152,7 @@ status and explanation in `report`.
 """
 
 
-SPECIALISTS = ("repo-practice-review", "best-practice-review", "test-review", "code-simplicity-review")
+SPECIALISTS = ("test-review", "code-simplicity-review")
 DIAGNOSIS = {
     "fast": (OPUS, "high"),
     "standard": (OPUS, "high"),
@@ -196,27 +182,6 @@ def route(
         if lookup not in ("low", "medium", "high"):
             raise manifest.ManifestError(f"unsupported lookup effort: {lookup!r}")
         return HAIKU, lookup, "bounded factual lookup"
-    if role == "draft-review":
-        # develop-draft has a matrix of its own and sends this role to the other agent
-        # only under cross-agent, always with the model that matrix gives.
-        raise manifest.ManifestError("draft-review takes develop-draft's model: pass --model, --effort, and --reason")
-    if role == "approach-planner":
-        # Both plans before preflight are judged as preflight would judge one.
-        return (*PREFLIGHT[profile], f"{profile} plan before preflight")
-    if role == "project-check":
-        # It only picks one outcome for a trigger, so the profile does not raise its
-        # model; a trigger that wants another one passes --model.
-        return HAIKU, "low", "trigger check"
-    if role == "first-read-check":
-        # It reads one report as the developer will, with nothing else to go on. A
-        # stronger model guesses what the text leaves out, so the profile does not
-        # raise it.
-        return SONNET, "medium", "first read of a report"
-    if role == "developer-stand-in":
-        # Its answer takes the place of the developer's decision in a brainstorm
-        # autopilot, and a wrong one costs the most there, so it does not follow the
-        # profile down.
-        return OPUS, "high", "stand-in for the developer"
     if slice_kind is not None:
         if slice_kind not in SLICES:
             raise manifest.ManifestError(f"unsupported slice: {slice_kind!r}")
@@ -228,25 +193,21 @@ def route(
                 f"--slice {slice_kind} applies only to profiles: {', '.join(profiles)}"
             )
         return model, effort, f"{slice_kind} slice in a {profile} task"
-    if role == "preflight-review":
-        return (*PREFLIGHT[profile], f"{profile} preflight")
-    if role == "postflight-review":
-        return (*POSTFLIGHT[profile], f"{profile} postflight")
-    if role == "visual-review":
-        # It judges defects in screenshots, so it takes the gate's route.
-        return (*POSTFLIGHT[profile], f"{profile} visual review")
+    if role == "approach-planner":
+        return (*PLANNING[profile], f"{profile} technical approach plan")
+    if role == "project-check":
+        # It only picks one outcome for a trigger, so the profile does not raise its
+        # model; a trigger that wants another one passes --model.
+        return HAIKU, "low", "trigger check"
     if role == "finding-verifier":
-        # It decides whether a reported defect is real, so it takes the gate's route.
-        return (*POSTFLIGHT[profile], f"{profile} finding verification")
-    if role == "diff-review":
-        # The fresh diff pass of review-task reviews the whole change, as a gate does.
-        return (*POSTFLIGHT[profile], f"{profile} diff pass")
+        # It decides whether a reported defect is real, so it takes the review tier.
+        return (*REVIEW[profile], f"{profile} finding verification")
     if role == "implementation-worker":
         return (*WRITER[profile], f"{profile} writer")
     if role == "diagnosis-review":
         return (*DIAGNOSIS[profile], f"diagnosis of a {profile} cause")
-    table = {"postflight": POSTFLIGHT, "diagnosis": DIAGNOSIS}.get(gate, PREFLIGHT)
-    return (*table[profile], f"specialist for the {profile} {gate} gate")
+    table = {"review": REVIEW, "postflight": REVIEW, "diagnosis": DIAGNOSIS}.get(gate, PLANNING)
+    return (*table[profile], f"specialist for the {profile} {gate} phase")
 
 
 def home_vendor() -> str:
@@ -274,8 +235,8 @@ def target_vendor(role: str, gate: str, vendor: str) -> str:
         return home
     if vendor in ("codex", "claude", "gemini"):
         return vendor
-    cross = role in ("postflight-review", "diagnosis-review") or gate in (
-        "postflight", "diagnosis"
+    cross = role in ("diagnosis-review", "finding-verifier") or gate in (
+        "review", "postflight", "diagnosis"
     )
     if vendor == "cross" and cross:
         return cross_vendor() if home == "claude" else "claude"
@@ -361,6 +322,7 @@ def role_instructions(role: str) -> str:
 def build_task(
     *, job_id: str, role: str, profile: str, model: str, effort: str, prompt: str,
     workspace: str, unrestricted: bool, read_dirs: list[str] | None = None,
+    persist_session: bool = False, resume_session: str | None = None,
 ) -> dict[str, Any]:
     if role == "implementation-worker":
         sandbox = "danger_full_access" if unrestricted else "workspace_write"
@@ -375,10 +337,15 @@ def build_task(
     workspace_value: dict[str, Any] = {"cwd": workspace}
     if read_dirs:
         workspace_value["read_dirs"] = [str(Path(item).resolve()) for item in read_dirs]
+    job_block: dict[str, Any] = {"id": job_id, "prompt": prompt}
+    if persist_session:
+        job_block["persist_session"] = True
+    if resume_session:
+        job_block["resume_session"] = resume_session
     return {
         "kind": "agent-task",
         "schema_version": 2,
-        "job": {"id": job_id, "prompt": prompt},
+        "job": job_block,
         "workspace": workspace_value,
         "agent": {
             "model": model,
@@ -777,6 +744,45 @@ def capped(model: str, ceiling: str | None) -> str:
     return manifest._select_model(model, ceiling_policy(ceiling))[0]
 
 
+def _resolve_worker_resume(
+    document: dict[str, Any],
+    resume_job_id: str,
+    *,
+    contract_revision: int,
+    selected_model: str,
+) -> tuple[str | None, int | None, str | None]:
+    """Return `(session_id, prior_context_tokens, fallback_reason)` for `--resume-job`."""
+    target = next((j for j in (document.get("jobs") or []) if j.get("id") == resume_job_id), None)
+    if target is None:
+        return None, None, f"prior job {resume_job_id!r} not found in run manifest"
+    if target.get("role") != "implementation-worker":
+        return None, None, f"prior job {resume_job_id!r} has role {target.get('role')!r}, not implementation-worker"
+    if target.get("contract_revision") != contract_revision:
+        return None, None, (
+            f"contract revision changed ({target.get('contract_revision')} -> {contract_revision}); started fresh"
+        )
+    if target.get("model") != selected_model:
+        return None, None, f"model changed ({target.get('model')} -> {selected_model}); started fresh"
+    result_path = target.get("result_path")
+    if not result_path or not Path(result_path).is_file():
+        return None, None, f"prior job {resume_job_id!r} has no result file"
+    prior = manifest._load_yaml(Path(result_path), "prior worker result")
+    attempts = prior.get("attempts") or []
+    if not attempts:
+        return None, None, f"prior job {resume_job_id!r} recorded no attempts"
+    last = attempts[-1]
+    thread_id = last.get("thread_id")
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        return None, None, f"prior job {resume_job_id!r} recorded no resumable session id"
+    peak = last.get("context_peak_tokens")
+    peak_tokens = peak if isinstance(peak, int) and not isinstance(peak, bool) else 0
+    if peak_tokens >= WORKER_RESUME_MAX_CONTEXT:
+        return None, peak_tokens, (
+            f"prior context {peak_tokens:,} >= {WORKER_RESUME_MAX_CONTEXT:,} threshold; started fresh"
+        )
+    return thread_id.strip(), peak_tokens, None
+
+
 def dispatch(
     *, role: str, profile: str, prompt_file: str, run_manifest: str | None = None,
     workspace: str | None = None, ceiling: str | None = None,
@@ -787,7 +793,7 @@ def dispatch(
     runner: str | None = None, read_dirs: list[str] | None = None,
     include_diff: str | None = None, requirements_file: str | None = None,
     attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
-    ref: str | None = None,
+    ref: str | None = None, resume_job: str | None = None,
     print_report: bool = False, respect_reserve: bool = False,
 ) -> tuple[int, str]:
     base_prompt = Path(prompt_file).read_text(encoding="utf-8")
@@ -895,6 +901,12 @@ def dispatch(
     if ephemeral_copy and not workspace:
         raise manifest.ManifestError("--ephemeral-copy requires --workspace")
 
+    if resume_job and (role != "implementation-worker" or run_manifest is None):
+        raise manifest.ManifestError("--resume-job applies only to implementation-worker with a run manifest")
+
+    resumed_from: dict[str, Any] | None = None
+    resume_fallback_reason: str | None = None
+
     with contextlib.ExitStack() as stack:
         if diff_spill_root is not None:
             stack.callback(shutil.rmtree, diff_spill_root, True)
@@ -904,8 +916,6 @@ def dispatch(
                 raise manifest.ManifestError("--ceiling is for --no-manifest; the run has its own policy")
             if contract_revision is None:
                 raise manifest.ManifestError("--contract-revision is required with a run manifest")
-            if role in ("implementation-worker", "postflight-review") and not approved_by_preflight:
-                raise manifest.ManifestError(f"{role} needs --approved-by-preflight")
             assert run_path is not None
             fixed_id = job_id
             for _ in range(5):
@@ -914,6 +924,19 @@ def dispatch(
                 policy = manifest._model_policy(document["run"])
                 requested, job_effort, job_rule = plan(policy)
                 selected = manifest._select_model(requested, policy)[0]
+                resume_session: str | None = None
+                resumed_from = None
+                resume_fallback_reason = None
+                if resume_job:
+                    resume_session, prior_ctx, resume_fallback_reason = _resolve_worker_resume(
+                        document, resume_job, contract_revision=contract_revision, selected_model=selected
+                    )
+                    if resume_session:
+                        resumed_from = {
+                            "job": resume_job,
+                            "session_id": resume_session,
+                            "prior_context_tokens": prior_ctx,
+                        }
                 with tempfile.TemporaryDirectory() as draft_dir:
                     draft = Path(draft_dir) / "task.yaml"
                     task = build_task(
@@ -921,6 +944,8 @@ def dispatch(
                         effort=job_effort, prompt=header(selected) + prompt,
                         workspace=document["run"]["workspace"], unrestricted=unrestricted,
                         read_dirs=effective_read_dirs or None,
+                        persist_session=(role == "implementation-worker"),
+                        resume_session=resume_session,
                     )
                     draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
                     try:
@@ -951,6 +976,7 @@ def dispatch(
                 effort=job_effort, prompt=header(selected) + prompt,
                 workspace=str(target_ws), unrestricted=unrestricted,
                 read_dirs=effective_read_dirs or None,
+                persist_session=(role == "implementation-worker"),
             )
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
@@ -961,6 +987,8 @@ def dispatch(
         "job": job_id, "role": role, "route": job_rule, "vendor": target,
         "requested_model": requested, "effort": job_effort, "task": str(task_path),
         "runner_exit": process.returncode,
+        **({"resumed_from": resumed_from} if resumed_from else {}),
+        **({"resume_fallback_reason": resume_fallback_reason} if resume_fallback_reason else {}),
         **({"cross_reserve_fallback": reserve_fallback} if reserve_fallback else {}),
         **({"probes_dir": str(probes_dir)} if probes_dir and probes_dir.is_dir() else {}),
     }
@@ -1000,12 +1028,17 @@ def dispatch(
                 f"full report at {report_path}; forward with --attach-report {job_id}]"
             )
             truncated = True
+        last_attempt = (result.get("attempts") or [{}])[-1]
+        session_id = last_attempt.get("thread_id") if isinstance(last_attempt, dict) else None
+        context_peak = last_attempt.get("context_peak_tokens") if isinstance(last_attempt, dict) else None
         summary.update(
             model=(result.get("effective_configuration") or {}).get("agent", {}).get("model"),
             execution_status=result["execution"]["status"],
             outcome_status=outcome.get("status"),
             summary=outcome.get("summary"),
             result=str(result_path),
+            **({"session_id": session_id} if session_id else {}),
+            **({"context_peak_tokens": context_peak} if isinstance(context_peak, int) and context_peak > 0 else {}),
             **({"report_path": str(report_path)} if report_path else {}),
             **({"decisions": decisions} if decisions else {}),
             events=str(result_path.with_suffix(".events.jsonl")),

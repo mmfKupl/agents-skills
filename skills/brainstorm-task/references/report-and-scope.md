@@ -1,6 +1,6 @@
 # Report and canonical scope
 
-Read once, before drafting the report. The First-read check and Suggestions sections of `SKILL.md` apply to the report below.
+Read once, before drafting the report. The First-read self-check and Suggestions sections of `SKILL.md` apply to the report below.
 
 ## Report
 
@@ -42,7 +42,7 @@ across four overlapping blocks. Keep every heading in English as written, in thi
 order (`### Verdict` first, answer-first!), with the body in the developer's language, and
 write `none` where a section has nothing. Use concrete examples with real values wherever
 a concept is non-trivial (give a couple of examples if one does not make a tricky rule
-clear, without padding simple points). Before sending, run the First-read check.
+clear, without padding simple points). Before sending, run the First-read self-check.
 
 ```markdown
 ### Verdict

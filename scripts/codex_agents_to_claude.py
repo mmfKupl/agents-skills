@@ -68,6 +68,17 @@ def main(argv: list[str]) -> int:
         return 2
     source, target = Path(argv[1]), Path(argv[2])
     target.mkdir(parents=True, exist_ok=True)
+    active_names = {f"{path.stem}.md" for path in source.glob("*.toml")}
+    for existing in sorted(target.glob("*.md")):
+        if existing.name in active_names:
+            continue
+        try:
+            text = existing.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "<!-- Generated from agents/" in text:
+            existing.unlink()
+            print(f"Removed retired generated agent {existing}")
     for path in sorted(source.glob("*.toml")):
         out = target / f"{path.stem}.md"
         out.write_text(convert(path))

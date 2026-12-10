@@ -1683,8 +1683,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--slice", dest="slice_kind",
                           help="visual | prose | critical-combined | exceptional")
     dispatch.add_argument("--for", dest="gate", default="preflight",
-                          choices=("preflight", "postflight", "diagnosis"),
-                          help="the gate a specialist serves")
+                          choices=("preflight", "postflight", "review", "diagnosis"),
+                          help="the phase a specialist serves")
     dispatch.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"),
                           help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
@@ -1705,6 +1705,8 @@ def _argument_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--ephemeral-copy", action="store_true",
                           help="run in an automatically created and cleaned disposable git worktree copy")
     dispatch.add_argument("--ref", help="git commit SHA or ref to check out in --ephemeral-copy")
+    dispatch.add_argument("--resume-job", dest="resume_job",
+                          help="resume a prior implementation-worker job's live session within the same revision when context < 200k")
     dispatch.add_argument("--print-report", action="store_true",
                           help="print the full report in stdout instead of truncating large reports")
     dispatch.add_argument("--respect-reserve", action="store_true",
@@ -1717,7 +1719,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     routing.add_argument("--profile", required=True)
     routing.add_argument("--slice", dest="slice_kind")
     routing.add_argument("--for", dest="gate", default="preflight",
-                         choices=("preflight", "postflight", "diagnosis"))
+                         choices=("preflight", "postflight", "review", "diagnosis"))
     routing.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"))
     routing.add_argument("--ceiling", help="cap the model, as subagent mode must at every spawn")
     routing.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
@@ -1810,7 +1812,8 @@ def main(argv: list[str] | None = None) -> int:
                 runner=args.runner, read_dirs=args.read_dirs,
                 include_diff=args.include_diff, requirements_file=args.requirements_file,
                 attach_reports=args.attach_reports, ephemeral_copy=args.ephemeral_copy,
-                ref=args.ref, print_report=args.print_report, respect_reserve=args.respect_reserve,
+                ref=args.ref, resume_job=args.resume_job,
+                print_report=args.print_report, respect_reserve=args.respect_reserve,
             )
             print(output, end="")
             return code

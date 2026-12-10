@@ -17,9 +17,9 @@ is Claude. Models pair at the same effort:
 | Tier | Claude | Antigravity (`gemini`) | Codex | Typical role |
 |---|---|---|---|---|
 | `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Luna (`gpt-6-luna`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, `Reduction Pass`, `first-read-check` |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | Gates (`preflight`, `postflight`), Deep/Critical writer, `review-task`, `developer-stand-in` |
-| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional gates/reviews |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, conditional `Reduction Pass` |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | `approach-planner`, Deep/Critical writer, `review-task`, `finding-verifier`, `diagnosis-review` |
+| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.)*
 
@@ -40,10 +40,9 @@ here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | every `postflight-review`, `diagnosis-review`, and Reduction Pass job, and the specialists they ask for: `--vendor cross`, as "с кросс-ревью" says in its Vendor section; the fresh plan of Two Plans, named with `--vendor`; the second reviewer of the first Final Review is the other vendor with or without this skill |
-| `brainstorm-task` alone, in autopilot | the answering pool and one `developer-stand-in`, with `--vendor`; the other `developer-stand-in` stays here, as its Answering agents says |
-| `review-task` | the two specialists of its step 6, `$diff-review`'s fresh pass, and the finding verifiers |
-| `develop-draft` | the final `draft-review` |
+| `develop-task`, and `brainstorm-task` through it | conditional Reduction Pass (`code-simplicity-review --for review`), `diagnosis-review`, `finding-verifier`, and `approach-planner` fresh challenger (`--vendor cross`); the second reviewer of the first Final Review is the other vendor with or without this skill |
+| `brainstorm-task` alone, in autopilot | `approach-planner` fresh challenger (`--vendor <other> --respect-reserve`) |
+| `review-task` | `code-simplicity-review`, `test-review`, and `finding-verifier` |
 | `trim-diff` | the `code-simplicity-review` job |
 
 Each of these jobs keeps the model and effort its skill's matrix gives, mapped to the
@@ -76,12 +75,7 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   `--vendor claude` together with `--respect-reserve` (so if that vendor has less than
   15% of its usage limit left, `dispatch` automatically stays on the home vendor instead
   of draining its last quota).
-  `cross` moves only postflight and diagnosis jobs, and a `review-task` specialist is
-  neither.
-- A skill whose matrix fixes the model, such as `develop-draft`, passes it with
-  `--model <model> --effort <effort> --reason "<skill> matrix"`.
-- `review-task`'s fresh diff pass has its own role (`diff-review`), so dispatch it via
-  `agent-run-manifest dispatch --no-manifest --role diff-review ...`, not via `chat`.
+  `cross` moves `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` jobs.
 - A full skill run on the other agent (such as a paired `review-task`) or an open question
   that fits no role goes to `agent-run-manifest chat --workspace /absolute/folder --model
   <model> --effort <effort> --access no_writes --respect-reserve --prompt-file

@@ -99,6 +99,10 @@ Closes UIB-123
 - **Commit and PR title length:** keep the first line within **100 characters**
   (`header-max-length` in `commitlint.config.js`; `AGENTS.md` says 120, but commitlint
   rejects > 100).
+- **Deterministic diff verification:** after every worker implementation or fix job, run
+  `agent-projects verify-diff --base origin/dev` (it checks `base_behind`, prod vs test
+  diff stats, `reduction_pass_recommended`, commitlint, chunked `lint:ts` with 6 GB heap,
+  `lint:styles`, `chat:tsc`, and Storybook `tsc` at zero LLM token cost).
 - **Clean-HEAD validation receipt:** right after committing validated changes on a clean
   working tree, record passed test commands with
   `agent-projects validation record --ticket UIB-123 --command "<exact command>"` so Final

@@ -3,6 +3,18 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 codex_home="${CODEX_HOME:-${HOME}/.codex}"
+install_personal=0
+
+for arg in "$@"; do
+  case "${arg}" in
+    --personal) install_personal=1 ;;
+    *)
+      echo "Unknown option: ${arg}" >&2
+      echo "Usage: $0 [--personal]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 select_agent_runner_python() {
   local candidate
@@ -62,21 +74,64 @@ install_agent_runner() {
 }
 
 remove_obsolete_skills() {
-  local skills_dir="${codex_home}/skills"
+  local skills_dir="$1"
   local obsolete_skill
 
-  for obsolete_skill in delegation-prompt develop-loop openspec-workflow unslop; do
-    if [[ -d "${skills_dir}/${obsolete_skill}" ]]; then
+  for obsolete_skill in \
+    delegation-prompt develop-loop openspec-workflow unslop \
+    incident-report-pdf diff-review develop-draft; do
+    if [[ -d "${skills_dir}/${obsolete_skill}" || -L "${skills_dir}/${obsolete_skill}" ]]; then
       rm -rf "${skills_dir:?}/${obsolete_skill}"
       echo "Removed obsolete skill ${obsolete_skill} from ${skills_dir}"
     fi
   done
+  if [[ "${install_personal}" != 1 && ( -d "${skills_dir}/pdf-analysis-images" || -L "${skills_dir}/pdf-analysis-images" ) ]]; then
+    rm -rf "${skills_dir:?}/pdf-analysis-images"
+    echo "Removed personal skill pdf-analysis-images from ${skills_dir} (pass --personal to install)"
+  fi
+}
+
+remove_obsolete_agents() {
+  local agents_dir="$1"
+  local obsolete_agent
+
+  for obsolete_agent in \
+    openspec-steward postflight-review preflight-review diff-review draft-review \
+    repo-practice-review best-practice-review developer-stand-in first-read-check visual-review; do
+    if [[ -f "${agents_dir}/${obsolete_agent}.toml" ]]; then
+      rm -f "${agents_dir}/${obsolete_agent}.toml"
+      echo "Removed obsolete agent ${obsolete_agent}.toml from ${agents_dir}"
+    fi
+  done
+}
+
+sync_managed_entries() {
+  local source_dir="$1"
+  local target_dir="$2"
+  local manifest_file="${target_dir}/.agents-skills-managed"
+  local current_entries entry
+
+  mkdir -p "${target_dir}"
+  current_entries="$(ls -1A "${source_dir}" | grep -Ev '^(\.DS_Store|\.system|\.agents-skills-managed)$' | sort || true)"
+
+  if [[ -f "${manifest_file}" ]]; then
+    while IFS= read -r entry; do
+      [[ -n "${entry}" ]] || continue
+      if ! printf '%s\n' "${current_entries}" | grep -Fxq "${entry}"; then
+        rm -rf "${target_dir:?}/${entry}"
+        echo "Removed retired managed entry ${entry} from ${target_dir}"
+      fi
+    done < "${manifest_file}"
+  fi
+
+  printf '%s\n' "${current_entries}" > "${manifest_file}"
 }
 
 install_tree() {
   local source_dir="$1"
   local target_dir="$2"
   local label="$3"
+  local track_managed="${4:-1}"
 
   if [[ ! -d "${source_dir}" ]]; then
     echo "${label} source directory not found, skipping: ${source_dir}"
@@ -84,6 +139,9 @@ install_tree() {
   fi
 
   mkdir -p "${target_dir}"
+  if [[ "${track_managed}" == 1 ]]; then
+    sync_managed_entries "${source_dir}" "${target_dir}"
+  fi
 
   if command -v rsync >/dev/null 2>&1; then
     rsync -a --exclude=".DS_Store" --exclude=".system" "${source_dir}/" "${target_dir}/"
@@ -108,16 +166,23 @@ install_global_rules() {
   cp "${source}" "${target}"
 }
 
-remove_obsolete_skills
+remove_obsolete_skills "${codex_home}/skills"
+remove_obsolete_agents "${codex_home}/agents"
 install_global_rules
-rm -f "${codex_home}/agents/openspec-steward.toml"
 install_tree "${repo_root}/skills" "${codex_home}/skills" "skills"
 install_tree "${repo_root}/agents" "${codex_home}/agents" "agents"
+if [[ "${install_personal}" == 1 && -d "${repo_root}/skills-personal" ]]; then
+  install_tree "${repo_root}/skills-personal" "${codex_home}/skills" "personal skills" 0
+fi
 # The Antigravity CLI (`agy`) reads global skills and rules from ~/.gemini/config. Each
 # skill is a slash command there, as in Claude Code. Only on a machine that has the CLI.
 if command -v agy >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/agy" ]]; then
+  remove_obsolete_skills "${HOME}/.gemini/config/skills"
   install_global_rules "${HOME}/.gemini/config/AGENTS.md"
   install_tree "${repo_root}/skills" "${HOME}/.gemini/config/skills" "skills for Antigravity"
+  if [[ "${install_personal}" == 1 && -d "${repo_root}/skills-personal" ]]; then
+    install_tree "${repo_root}/skills-personal" "${HOME}/.gemini/config/skills" "personal skills for Antigravity" 0
+  fi
 fi
 # AGENT_RUNNER_SKIP=1 keeps the installed runner: scripts/update-machine.sh sets it when
 # agent-runner did not change, so that runs going on keep their venv.

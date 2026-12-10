@@ -11,7 +11,7 @@ lifecycle rules stay exactly as the skill describes them.
 ## Invocation
 
 - `$skill-name` in the skill text means `/skill-name` in Claude Code. Treat
-  `/develop-task`, `/review-task`, `/brainstorm-task`, and `/diff-review`
+  `/develop-task`, `/review-task`, and `/brainstorm-task`
   (with the same trailing arguments, such as `/develop-task E Sol`) as the
   explicit invocations the skills require.
 - Mentions of a skill in quoted text, examples, or analysis-only questions
@@ -37,11 +37,11 @@ lifecycle rules stay exactly as the skill describes them.
   `scripts/install-skills.sh` as well as `scripts/install-claude.sh`.
 - Start a runner call with Bash `run_in_background: true` and wait for its completion
   notification instead of polling, when it is a writer (`implementation-worker`), an
-  `approach-planner`, a `preflight-review`, a review chat, or any job you expect to
+  `approach-planner`, a review chat, or any job you expect to
   take more than two minutes. The developer can talk to the chat meanwhile.
 - Start the short roles in the foreground, with `timeout: 600000` and no redirect of
-  the output: `postflight-review`, `code-simplicity-review`, a `--lookup` job,
-  `first-read-check`, and `project-check`. They take a minute or two, and the report
+  the output: `code-simplicity-review`, `test-review`, a `--lookup` job,
+  and `project-check`. They take a minute or two, and the report
   comes back in the same call. A background job costs two more calls, the "waiting"
   one and the reading of its result file, and each carries the whole conversation: in
   one week that was 402 calls. A foreground command that outlives its timeout moves to
@@ -67,7 +67,7 @@ This table applies only to the `subagents` backend.
 
 | Codex mechanic | Claude Code equivalent |
 | --- | --- |
-| `spawn_agent` with a custom role | Agent tool with `subagent_type: "<role name>"` (for example `preflight-review`, `implementation-worker`) |
+| `spawn_agent` with a custom role | Agent tool with `subagent_type: "<role name>"` (for example `approach-planner`, `implementation-worker`) |
 | `fork_turns: "none"` or bounded history | A fresh Agent call with a compact, self-contained packet. Never use `subagent_type: "fork"` for a gate, specialist, or worker: it inherits the whole conversation and breaks review independence. |
 | Explicit model ID | Agent `model` parameter (see the model map below) |
 | Explicit reasoning effort | Agent `effort` parameter. This skill explicitly requires it on every delegated job, so always pass it. |

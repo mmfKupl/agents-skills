@@ -1,5 +1,5 @@
 name = "implementation-worker"
-description = "Single-writer implementation agent for one scoped repository code and test change after preflight approval."
+description = "Single-writer implementation agent for one scoped repository code and test change (supports live session resume within a contract revision)."
 sandbox_mode = "workspace-write"
 nickname_candidates = ["Implementation Worker", "Patch Owner", "Code Executor"]
 
@@ -76,6 +76,8 @@ When the repository's commit hook lints whole files, run that exact lint on ever
 file you changed before returning, and fix the errors it reports, including old
 ones in those files: the hook would block the commit otherwise. Report such fixes
 as hook-required.
+
+When continuing in a resumed session (`--resume-job`) for a `reduction`, lint/test fix, or Final Review delta-fix, reuse your existing context in the files you already read, apply only the requested follow-up edits, rerun the affected checks, and return the full structured status report for the updated diff.
 
 When main assigns a `reduction` change, apply exactly the listed cuts. Add no
 new code except a call to the named existing helper. If a cut breaks a check

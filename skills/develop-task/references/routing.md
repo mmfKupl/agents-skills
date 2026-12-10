@@ -1,8 +1,8 @@
 # Routing and implementation slicing
 
-Read this before preflight for a preliminary Deep, Critical, or Exceptional task,
+Read this for a preliminary `Deep`, `Critical`, or `Exceptional` task,
 when the source scope has Delivery slices, and before any model promotion or
-diagnosis job. Preflight names the exact route; this explains how it is chosen.
+diagnosis job.
 
 ## Critical and Exceptional
 
@@ -29,7 +29,7 @@ pattern. Record the evidence that justified every Exceptional route.
 Use one implementation job by default for Fast and Standard work. Do not split
 a small coherent change merely to create more agents.
 
-Before preflight, identify whether a preliminary Deep, Critical, or Exceptional
+Before implementation, identify whether a preliminary Deep, Critical, or Exceptional
 task contains multiple independently bounded layers or responsibilities. When
 one worker packet would combine several such areas, propose ordered
 implementation slices. Typical boundaries are a migration or persistence
@@ -40,35 +40,33 @@ file count.
 When an approved source scope already contains Delivery slices, use them as the
 starting decomposition. Preserve their exact `Consumes`, `Produces`, `Depends
 on`, and `Validation` contracts while resolving concrete owners and paths from
-the current repository. Preflight may revise the decomposition only when it
-cites repository evidence that the approved handoff is impossible or unsafe;
+the current repository. Only revise the decomposition when repository evidence
+shows the approved handoff is impossible or unsafe;
 do not silently merge, reorder, or reinterpret an approved slice contract.
 
-Require preflight to approve either one implementation job or an exact ordered
-slice plan. Every slice must state its responsibility and owned paths,
-dependencies, consumed and produced behavior or interfaces, acceptance
-evidence, focused validation, and replan triggers. All approved slices remain
-under the same contract revision and use separate fresh runner jobs. Keep one
-worktree writer active at a time, inspect each result and diff before starting
-the next slice, and run
-postflight on the combined implementation after all slices finish. A slice
-that invalidates the approved boundary, ordering, behavior, or critical
-contract stops the sequence and returns to fresh preflight.
+When `approach-planner` runs (`Deep`+ Revision 1 without a fresh Scope, or `replan`),
+have it lock either one implementation job or an exact ordered slice plan. Every slice
+must state its responsibility and owned paths, dependencies, consumed and produced
+behavior or interfaces, acceptance evidence, focused validation, and replan triggers.
+All slices remain under the same contract revision. Keep one worktree writer active at
+a time, inspect each result and diff before starting the next slice, and run
+`agent-projects verify-diff` and Final Review on the combined implementation after all
+slices finish. A slice that invalidates the approved boundary, ordering, behavior, or
+critical contract stops the sequence and triggers a replan through `approach-planner`.
 
-Use `claude-sonnet-5-5` medium for confirmed Fast implementation and high for
-confirmed Standard implementation. Fast postflight uses `claude-opus-5-5` low;
-Standard postflight uses `claude-opus-5-5` medium. A conceptual failure despite
-sufficient context, newly ambiguous requirements, or novel coupled behavior
-requires fresh preflight to reassess the affected scope and its profile. When
-that preflight keeps the Standard profile, the next writer may use Sonnet xhigh;
-move implementation to Opus only after Sonnet xhigh also fails conceptually or
-the profile changes. Ordinary lint, type, formatting, build, or test
-failures alone do not justify changing models. Keep the Standard postflight
-floor at `claude-opus-5-5` medium while the task remains Standard.
+Use `claude-sonnet-5-5` medium for Fast implementation and high for Standard
+implementation. Fast Final Review is skipped by default; Standard Final Review uses
+`claude-opus-5-5` medium. A conceptual failure despite sufficient context, newly
+ambiguous requirements, or novel coupled behavior requires reassessing the profile (via
+`approach-planner` if architectural). When the task stays Standard, the next writer may
+use Sonnet xhigh; move implementation to Opus only after Sonnet xhigh also fails
+conceptually or the profile changes. Ordinary lint, type, formatting, build, or test
+failures alone do not justify changing models — fix them via `--resume-job`. Keep the
+Standard review floor at `claude-opus-5-5` medium while the task remains Standard.
 
 For Deep implementation, use `claude-opus-5-5` high. A conceptual failure, novel
 architecture without a strong local precedent, or several inseparable coupled
-layers may require a fresh preflight and Exceptional routing for the affected
+layers may require a replan and Exceptional routing for the affected
 slice. A lint, type, formatting, build, or ordinary test failure alone is not a
 promotion reason.
 
@@ -93,21 +91,18 @@ Exceptional. Use Fable xhigh only after Fable high makes a conceptual error or
 when preflight cites several inseparable Exceptional factors; never select
 Fable max automatically.
 
-Every preflight result names one profile, its slice types, and any route override, never
-a range; `dispatch` turns them into exact models. Use `claude-haiku-5-5` medium for bounded
+Every planning result names one profile, its slice types, and any route override, never
+a range; `dispatch` turns them into exact models. Use `claude-haiku-5-5` medium (`--lookup`) for bounded
 exploration and factual lookup: locating files, tracing an established flow,
 or extracting facts from documentation. Use Haiku high when several sources
-must be correlated within a clear factual question. This applies to bounded
-factual subtasks even within a higher-profile task; main or the requesting gate
-owns the interpretation. Architecture, security judgments, difficult root-cause
-analysis, and other decision-determining questions use the requesting gate's
-exact tier or the higher tier justified by that question's own risk.
+must be correlated within a clear factual question. Architecture, security judgments, difficult root-cause
+analysis, and other decision-determining questions use the profile's review/planning tier or higher.
 
 Independent review means a separate reviewer with fresh context at the table's
-postflight tier, on the vendor the Vendor section picks. It does not
+review tier, on the vendor the Vendor section picks. It does not
 automatically require Fable. Use Fable for an
 unresolved review question only when its concrete reasoning difficulty meets
-the Exceptional criteria; follow the normal preflight and ceiling rules.
+the Exceptional criteria; follow the normal ceiling rules.
 
 Route diagnosis at `claude-opus-5-5` high for Fast or Standard work,
 `claude-opus-5-5` high for Deep work, and `claude-opus-5-5` xhigh when the unresolved
@@ -119,8 +114,8 @@ Always apply the selected ceiling to diagnosis and specialists.
 ## Fable on Claude
 
 On Claude, every route at `claude-opus-5-5` xhigh runs as `claude-fable-5-2` high instead of
-`claude-opus-5-5` xhigh. That covers Critical preflight, postflight, and diagnosis, the
-specialists of a Critical gate, and the `critical-combined` slice. Fable 5.2 scores higher
+`claude-opus-5-5` xhigh. That covers Critical planning, review, finding verification, diagnosis,
+the specialists of a Critical review, and the `critical-combined` slice. Fable 5.2 scores higher
 at about the same cost per task. `dispatch` and `route` apply this; Jobs on Codex keep the GPT peer of Opus at xhigh.
 Under a ceiling below Fable (`E Opus`, or `M` on Opus) the job stays on Opus xhigh.
 

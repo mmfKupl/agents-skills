@@ -283,9 +283,15 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
     if type(root["schema_version"]) is not int or root["schema_version"] != 2:
         raise TaskValidationError("schema_version must be integer 2")
 
-    job = _require_mapping(root["job"], "job", {"id", "prompt"})
+    job = _require_optional_mapping(
+        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session"}
+    )
     _nonempty_string(job["id"], "job.id")
     _nonempty_string(job["prompt"], "job.prompt")
+    if "persist_session" in job and not isinstance(job["persist_session"], bool):
+        raise TaskValidationError("job.persist_session must be a boolean")
+    if "resume_session" in job:
+        _nonempty_string(job["resume_session"], "job.resume_session")
 
     workspace = _require_optional_mapping(
         root["workspace"], "workspace", {"cwd"}, {"read_dirs"}
@@ -739,19 +745,35 @@ async def _run_attempt(
     result["attempts"].append(attempt)
     _touch(result, writer)
 
+    resume_session = task["job"].get("resume_session") if attempt_number == 1 else None
+    persist_session = bool(task["job"].get("persist_session") or resume_session)
     try:
-        thread = await _await_controlled(
-            codex.thread_start(
-                approval_mode=ApprovalMode.deny_all,
-                config=None,
-                cwd=cwd,
-                developer_instructions=_developer_instructions(task),
-                ephemeral=True,
-                model=model,
-                sandbox=sandbox,
-            ),
-            signals,
-        )
+        if resume_session:
+            thread = await _await_controlled(
+                codex.thread_resume(
+                    resume_session,
+                    approval_mode=ApprovalMode.deny_all,
+                    config=None,
+                    cwd=cwd,
+                    developer_instructions=_developer_instructions(task),
+                    model=model,
+                    sandbox=sandbox,
+                ),
+                signals,
+            )
+        else:
+            thread = await _await_controlled(
+                codex.thread_start(
+                    approval_mode=ApprovalMode.deny_all,
+                    config=None,
+                    cwd=cwd,
+                    developer_instructions=_developer_instructions(task),
+                    ephemeral=not persist_session,
+                    model=model,
+                    sandbox=sandbox,
+                ),
+                signals,
+            )
         attempt["thread_id"] = thread.id
         turn = await _await_controlled(
             thread.turn(
@@ -1082,24 +1104,30 @@ def _claude_configuration(task: dict[str, Any], task_path: Path) -> dict[str, An
     elif sandbox_mode == "workspace_write":
         sandbox["network"] = {"allowAllUnixSockets": True}
         sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
+    persist_session = bool(task["job"].get("persist_session") or task["job"].get("resume_session"))
     return {
         "tools": permissions["tools"],
         "permission_mode": permissions["permission_mode"],
         "permission_prompts": "none",
         "settings": {"sandbox": sandbox} if sandbox else None,
         "strict_mcp_config": True,
-        "session_persistence": False,
+        "session_persistence": persist_session,
         "context_rotation": True,
     }
 
 
 def _claude_command(
-    claude_bin: str, task: dict[str, Any], configuration: dict[str, Any], scratch: str | None = None
+    claude_bin: str,
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    scratch: str | None = None,
+    resume_session: str | None = None,
 ) -> list[str]:
     note = CLAUDE_BASH_NOTE + (CLAUDE_SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
-    command = [
-        claude_bin,
-        "-p",
+    command = [claude_bin, "-p"]
+    if resume_session:
+        command += ["--resume", resume_session]
+    command += [
         # Stream input lets the runner send the checkpoint request while the job runs.
         "--input-format", "stream-json",
         "--output-format", "stream-json",
@@ -1112,9 +1140,10 @@ def _claude_command(
         "--permission-mode", configuration["permission_mode"],
         "--permission-prompts", configuration["permission_prompts"],
         "--strict-mcp-config",
-        "--no-session-persistence",
         "--disable-slash-commands",
     ]
+    if not configuration.get("session_persistence"):
+        command.append("--no-session-persistence")
     if configuration["settings"] is not None:
         command += ["--settings", json.dumps(configuration["settings"])]
     if scratch:
@@ -1328,9 +1357,11 @@ def _execute_claude(
             if task["permissions"]["sandbox_mode"] == "workspace_write":
                 scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))
                 scratch = str(Path(scratch).resolve())
+            resume_session = task["job"].get("resume_session") if attempt_number == 1 else None
             try:
                 run = _run_cli(
-                    _claude_command(claude_bin, task, configuration, scratch), task, environment, "claude",
+                    _claude_command(claude_bin, task, configuration, scratch, resume_session=resume_session),
+                    task, environment, "claude",
                     _worker_prompt(task, attempt_number, carry), CHECKPOINT_STEER, attempt, result, writer, signals,
                 )
             except OSError as exc:
@@ -1387,7 +1418,12 @@ def _gemini_configuration(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _gemini_command(agy_bin: str, task: dict[str, Any], configuration: dict[str, Any]) -> list[str]:
+def _gemini_command(
+    agy_bin: str,
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    resume_session: str | None = None,
+) -> list[str]:
     command = [
         agy_bin,
         "--input-format", "stream-json",
@@ -1398,6 +1434,8 @@ def _gemini_command(agy_bin: str, task: dict[str, Any], configuration: dict[str,
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
     ]
+    if resume_session:
+        command += ["--conversation", resume_session]
     if configuration["sandbox"]:
         command.append("--sandbox")
     for directory in task["workspace"].get("read_dirs", []):
@@ -1443,11 +1481,16 @@ def _execute_gemini(
             f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
             f"{task['workspace']['cwd']} with StartLine <= EndLine."
         )
-        prompt = f"{_developer_instructions(task)}\n{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
+        resume_session = task["job"].get("resume_session") if attempt_number == 1 else None
+        if resume_session:
+            prompt = f"{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
+        else:
+            prompt = f"{_developer_instructions(task)}\n{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
         base_env = run_manifest.scrub_vendor_env(os.environ)
         try:
             run = _run_cli(
-                _gemini_command(agy_bin, task, configuration), task, {**base_env, "AGENT_RUNNER_JOB": "1"},
+                _gemini_command(agy_bin, task, configuration, resume_session=resume_session),
+                task, {**base_env, "AGENT_RUNNER_JOB": "1"},
                 "gemini", prompt, None, attempt, result, writer, signals,
             )
         except OSError as exc:
@@ -1599,10 +1642,11 @@ def _continue_invocation(
     elif gemini_configuration is not None:
         result["effective_configuration"]["gemini"] = gemini_configuration
     else:
+        persist_session = bool(task["job"].get("persist_session") or task["job"].get("resume_session"))
         result["effective_configuration"]["sdk"] = {
             "approval_mode": "deny_all",
             "sandbox": _sandbox(task).value,
-            "ephemeral_threads": True,
+            "ephemeral_threads": not persist_session,
             "config_overrides": list(_config_overrides(task)),
         }
     _touch(result, writer)

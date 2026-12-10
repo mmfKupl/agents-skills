@@ -48,9 +48,8 @@ Read-only: do not edit product code, tests, configuration, tickets, or
 external systems, implement, write an implementation plan, or invoke an
 implementation workflow. The one file it writes is the scope file under
 `.agent-reports/`, as Report says; `$post-scope` posts the scope to its ticket.
-Invocation authorizes read-only delegation to `repo-practice-review`,
-`best-practice-review`, `test-review`, the `code-simplicity-review` cost check, and
-`first-read-check`. Never delegate to a writer.
+Invocation authorizes read-only delegation to `approach-planner`, `test-review`,
+and the `code-simplicity-review` cost check. Never delegate to a writer.
 
 ## Embedded discovery
 
@@ -209,19 +208,13 @@ and a part that a sibling covers goes into Out of scope with that ticket named.
 4. Distinguish strong local practice from weak, copied, inconsistent,
    outdated, or absent precedent.
 
-- Spike: none, unless a concrete practice question can change the answer.
-- Bounded: `repo-practice-review` with the intent and a focused question;
-  `best-practice-review` only when local precedent is absent, weak,
-  inconsistent, disputed, or creates a tradeoff that can change the scope or
-  solution.
-- Architectural: both; `best-practice-review` gets the intent, repository
-  evidence, and repo-practice result and must say where local practice should
-  be followed or challenged.
-
-In autopilot these checks do not run on their own: their focused questions go
-into the batch of Answering agents, whose pool holds the same roles. A run
-showed that a practice check run before the batch only repeats what the pool
-then says.
+- Spike: none, unless a concrete practice/feasibility question can change the answer.
+- Bounded: inspect adjacent local examples yourself first; dispatch `approach-planner`
+  (`Mode: fresh`) only when local precedent is absent/inconsistent, the request
+  prescribes a mechanism/workaround, or the change is cross-layer / touches shared
+  contracts, permissions, or persistence.
+- Architectural: always dispatch `approach-planner` (`Mode: fresh`, checking both
+  adjacent local practice and general engineering tradeoffs in one pass).
 
 For standalone discovery every check is a read-only job of its own, with no
 recursive delegation and no run manifest: a manifest belongs to a
@@ -232,34 +225,28 @@ question. With the runner backend, which is the default, the whole command is:
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   --no-manifest --workspace /absolute/repository \
-  --role repo-practice-review --profile standard \
-  --model claude-sonnet-5-5 --effort high --reason "brainstorm discovery" \
+  --role approach-planner --profile deep \
+  --model claude-opus-5-5 --effort high --reason "brainstorm challenger" \
   --prompt-file /absolute/packet.md
 ```
 
 - `--profile` is required. Here it sets only the job's budgets: `standard` fits
   single-module Bounded lookups (`agent-runner` automatically gives Antigravity wider
-  context headroom — `260k` on `standard`, `340k` on `deep` — because headless `agy`
-  has higher base prompt overhead and no mid-turn checkpoint steer), while `--profile deep`
+  context headroom — `260k` on `standard`, `340k` on `deep`), while `--profile deep`
   should be used for **Bounded cross-layer** tasks as well as Architectural discovery
-  (`repo-practice-review`, the answering pool, and the `approach-planner` challenger) in a
-  large monorepo like UI Bakery's. Always name concrete entry points (files and modules to
-  start from) in the packet so jobs do not burn context on broad repository-wide searches.
-- `--model`, `--effort`, and `--reason` go together. Without them the job takes
-  the model of a `$develop-task` gate for that profile, which is stronger than
-  discovery needs.
-- Name the model by its Claude ID. When a job runs on Antigravity or Codex,
-  `dispatch` starts the peer of that model there by itself (the Model map of
-  [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)).
-- The same command starts `best-practice-review`, `test-review`, and the
-  `code-simplicity-review` cost check. `first-read-check` has a model of its
-  own: `--role first-read-check --profile fast`, with no `--model`.
+  (`approach-planner`) in a large monorepo like UI Bakery's. Always name concrete entry
+  points (files and modules to start from) in the packet so jobs do not burn context on
+  broad repository-wide searches.
+- `--model`, `--effort`, and `--reason` go together when overriding the default matrix.
+- Name the model by its Claude ID or tier (`t1`–`t4`). When a job runs on Antigravity or
+  Codex, `dispatch` starts the peer of that model there automatically.
+- The same command starts `test-review` and the `code-simplicity-review` cost check.
 - A job reads only its workspace. Add `--read-dir <folder>` for every file the
   packet names that lies outside it. When the scope or a baseline is in
   `.agent-reports/` of the repository's main folder, as The scope file in
   [`references/report-and-scope.md`](references/report-and-scope.md) says for a
   chat in a worktree, every job whose packet names it gets `--read-dir` with that
-  folder: in one run four jobs could not read the scope without it.
+  folder.
 
 [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
 says how to wait for a job and read its result. With the `subagents` backend,
@@ -449,138 +436,32 @@ every answer the user or repository does not support as an assumption.
 Return the result as Report says. The recommendation is a working conclusion,
 not user approval: say so in the Verdict.
 
-### Answering agents
+### Autopilot decisions and blind challenger
 
-A question its own author answers gets the answer the author already had in
-mind. So in autopilot the questions that Interview and Compare approaches would
-put to the developer go to agents that did not write them.
+Do not simulate a developer committee: in autopilot, separate facts from assumptions cleanly instead of spawning stand-in personas:
 
-1. Settle a question yourself only when the developer's words or a fact of the
-   code settle it: what they wrote, what the code does today. Every other one
-   goes out: a choice between options, a product rule, a default, what is in or
-   out of the task, who gets it, and how it reaches users, such as the base
-   branch or the order of a rollout.
-2. Collect the open questions into one batch, sent after the comparison of
-   approaches; the questions the research raised join it. Write each from the interview template, numbered, with the evidence you
-   have, and mark it `technical` or `product`. A question about how to build it
-   is technical; a question about what users, callers, or the team get is
-   product. When a question rests on a service outside the repository, such as
-   what a provider's API accepts or limits, read that service's documentation
-   yourself before the batch goes out and put the facts in the packet, each
-   with its page: the answering jobs have no network. Ask them to mark as
-   unverified any answer about such a service that the packet does not cover.
-   In one run four jobs answered about Cloudflare Turnstile from memory, and the
-   checked facts came only later.
-3. Technical questions go to the pool, each a read-only job with the same
-   batch and packet. For Architectural work the pool is `repo-practice-review`,
-   `best-practice-review`, and `test-review`; `code-simplicity-review` is not in
-   it, because the cost check of Approve the scope reviews the same draft once.
-   For Bounded work it is `repo-practice-review`, plus `best-practice-review`
-   when the repository has no clear pattern for the place the change touches, so
-   that someone can judge the pattern itself; a run found three of four roles
-   answering the same Bounded batch alike, and `test-review` runs on the draft
-   scope when Plan validation requires it. A Spike has no pool by default: at
-   most one role whose answer can change the feasibility verdict. Ask each to answer from its own
-   side, to say `no view` for a question outside it, and to name any question
-   the batch misses.
-4. Product questions go to two read-only `developer-stand-in` jobs on different
-   models, with the same batch and packet, neither shown the other's answers. Their packet
-   holds what the developer would have: the ticket with its comments, the
-   parent and neighbouring tickets, the developer's words in this chat, and
-   their past decisions on similar tasks from the ticket records, past scopes,
-   and notes that this chat can read. It has no tracker of its own, so put the
-   text in the packet. Add the facts of the code each question rests on, such
-   as what a datasource supports today, and ask the stand-ins to check every
-   premise of a question against the code before they answer: a run's packet
-   lacked them, and only one stand-in found them by itself.
-5. For Architectural work, and for Bounded work whenever the repository has no
-   clear analog, the request prescribes a mechanism/workaround, or the change is
-   cross-layer or touches a shared contract, permissions, or persistence boundary, add a
-   challenger to the batch: one `approach-planner` job in `Mode: fresh` (under
-   `$cross-agent`, on the other vendor), started as the roles above with the pool's
-   `--profile` (`--profile deep` for Architectural and Bounded cross-layer work in a large
-   monorepo), on the model of a hard decision. Its packet holds the goal, the class of the
-   problem, the sibling tickets, concrete entry-point files/modules, and the hard
-   constraints, and neither your approach nor your questions. Ask how it would reach the
-   goal. Record `Fresh-plan-checked: yes` (along with `Base-SHA`
-   and `Owning-modules`) in the scope file header so `$develop-task` does not repeat
-   `Two Plans` when `origin/<base>` has not changed in those modules. When its approach
-   acts at another place than yours, compare the two on the goal in `Why this way`, and
-   put the choice into `Needs from you` when it could change the decision.
-6. Weigh the answers against the evidence. A question is settled when the
-   answers agree and rest on sources. Otherwise take your recommendation and
-   put the question in Needs from you as "I took X; otherwise Y", with what each
-   agent said. A stand-in answer marked as one the developer must see goes
-   there too, however clear it is. Nothing waits for the developer: build the
-   rest of the scope on the taken answer.
-7. Redo the research a settled answer changes. Only when an answer changes the
-   boundary or the requirements, send at most one follow-up batch, and only to
-   the agents a missed or changed question belongs to, not to those who raised
-   it: a technical one to the pool, a product one to the stand-ins, with the
-   settled answers in the packet as facts. Any other missed question is settled
-   by step 6. In one run the agents of one kind raised two questions for the other kind,
-   about the branch an anonymous visitor gets and the values of `user.role` for one,
-   and the other kind never saw them.
-
-Models, by question, with `--model`, `--effort`, and `--reason`:
-
-| Question | Model |
-| --- | --- |
-| a fact the pool must look up | `claude-haiku-5-5` medium, through `--lookup medium` |
-| a decision | `claude-sonnet-5-5` high |
-| a decision that is novel, cross-layer, high-risk, or hard to validate | `claude-opus-5-5` high |
-| every product question | two `developer-stand-in` jobs: one on its route, with no `--model` (Opus / Neon / Sol), one with `--model claude-sonnet-5-5 --effort high --reason "second stand-in"` |
-
-Every answering job runs on this agent's own vendor, so name no `--vendor`. Only when the user
-writes `$cross-agent` (`/cross-agent` in Claude Code and Antigravity) do the pool and one stand-in, on
-its route, run on the other agent, with `--vendor`; the other stand-in stays here on its
-route. The developer asked for two stand-ins always on 2026-12-06: one model answering
-for them alone settles a product question nobody checked. When the two stand-ins
-answer a question differently, it always goes to Needs from you.
+1. **Settle from evidence:** resolve every question that the developer's words, ticket comments, past ticket records, or code facts already settle. For any external service/API question, check docs yourself first and cite the page (never guess from memory).
+2. **Product choices (`Assumptions` + `Needs from you`):** for any open product choice not settled by the ticket or code, pick the smallest independently useful default, record it explicitly under `Assumptions` in the canonical scope, and list it as a numbered question under `Needs from you` (`I suggest / Example / Why / Otherwise`) so the developer confirms or overrides it in one reply.
+3. **Blind technical challenger (`approach-planner`):** for Architectural work, and for Bounded work whenever the repository has no clear analog, the request prescribes a mechanism/workaround, or the change is cross-layer / touches shared contracts, permissions, or persistence, dispatch **one** `approach-planner` job in `Mode: fresh` (under `$cross-agent`, pass `--vendor <other> --respect-reserve`), with `--profile deep` for large monorepos. Give it the goal, problem class, sibling tickets, concrete entry-point files/modules, and hard constraints — never your draft approach. Record `Fresh-plan-checked: yes` (with `Base-SHA` and `Owning-modules`) in the scope file header so `$develop-task` skips repeating Two Plans when `origin/<base>` has not moved in those modules. When its approach acts at a different place than yours, compare both in `Why this way` and put material choices in `Needs from you`.
+4. **Validation & cost checks:** run `test-review` only when Plan validation requires it, and `code-simplicity-review` once on the draft scope when Approve the scope calls for it.
 
 In the report, every decision in `Problem and how it will work` and `Needs from you`
-says briefly who settled it (the developer's words, the code, the pool, or the stand-in),
-and `Checked and not checked` lists the scope link and answering jobs formatted as `<tier> <effort> (<exact model id>)`.
+says briefly who settled it (the developer's words, the code, `approach-planner`, or
+autopilot default), and `Checked and not checked` lists the scope link and delegated
+jobs formatted as `<tier> <effort> (<exact model id>)`.
 
 ## Report
 
-The answer that returns the result, in both modes, is the report in the chat plus the scope in a file under `.agent-reports/`. Read [`references/report-and-scope.md`](references/report-and-scope.md) once, before drafting the report: it holds where the scope file goes, the report template and its rules, and the canonical scope format. Run the First-read check below before sending the report.
+The answer that returns the result, in both modes, is the report in the chat plus the scope in a file under `.agent-reports/`. Read [`references/report-and-scope.md`](references/report-and-scope.md) once, before drafting the report: it holds where the scope file goes, the report template and its rules, and the canonical scope format.
 
-## First-read check
+### First-read self-check (before sending)
 
-You cannot read your own report as the developer will: you know what each line
-stands for. So before the report goes to the developer, in both modes, have it
-read by someone who knows nothing of the research.
-
-Dispatch `first-read-check` with a packet that holds only the task in one line,
-which is the ticket's title or the request, and the draft of the report exactly
-as the developer will get it. Give it nothing else: no research, no scope file,
-no word on what a term means. It runs on the model `dispatch` routes it to,
-whatever the size of the task. It answers the developer's questions from the
-text alone and returns the questions it could not answer, the names with no
-explanation, the lines that say nothing, and what a reader would still ask.
-
-Then fix the draft by Explaining:
-
-- complete each answer it marked `partly` or `not answered`;
-- explain, where it is first used, each name it lists, or cut the name;
-- rewrite or cut each line it quotes;
-- answer in the text each question it expects, when the answer helps to
-  understand the task or to decide.
-
-Fix by explaining the thing where it is used, never by adding a glossary or a
-note. The check is there to remove the places where a reader stops, not to
-grow the report: most fixes are a few words where a thing is first used. It
-reads as a newcomer and may ask for more than the developer needs, so what a
-finding is worth is your call. Add a sentence or more only where the reader
-could not follow the mechanism or could not decide; leave out an answer that
-changes nothing, such as the exact value of a constant or a case that cannot
-happen in practice. What you cannot answer from the research goes to Not
-checked. Run it once; run it again only when the report was rewritten in
-large part. Its findings do not go into the report.
-
-When the role cannot run, say so under How the brainstorm ran and send the
-report without the check.
+Before sending the report, do one fast 5-point self-check yourself (no separate LLM job needed):
+1. Does `### Verdict` stand first with readiness, rough prod/test lines, and a clickable scope link?
+2. Is every domain term, ticket/PR number, env var, or existing job explained in plain words where first introduced?
+3. Does one concrete real-value `today -> after` example carry through `Problem and how it will work`?
+4. Are agent-invented safeguards kept out of default `Requirements` under `+1, +2 (Skipped by default)`?
+5. Are all sentences that could fit a different ticket cut?
 
 ## Suggestions
 

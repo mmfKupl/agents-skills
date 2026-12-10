@@ -111,7 +111,11 @@ Closes UIB-123
   preview builds take up to 30 minutes — poll in one active wait loop (every 5–10 minutes)
   refreshing checks, review threads, mergeability, and preview status; trigger/wait for
   `/hetzner-preview` if unavailable before rerunning `/suggest-e2e run`, and do not mark
-  preview unavailable as `Blocked` before 30 minutes on the current head SHA.
+  preview unavailable as `Blocked` before 30 minutes on the current head SHA. Note that
+  Hetzner `*.preview.uibakery.io` URLs are gated behind VPN and cannot be `curl`ed or
+  browsed directly from the shared VM: run remote checks via `/suggest-e2e run` or
+  `/e2e-preview projects/e2e/tests/<dir-or-spec>` (always include the `projects/e2e/tests/`
+  prefix), and use a local `agent-projects stand take` for browser/Playwright inspection.
 - **Review threads & bots:** verify every Codex/Copilot/bot or human review comment against
   code and requirements (never apply speculative bot edits blindly; change code only for a
   concrete, reachable defect within requirements, and remove unrequested mechanisms instead
@@ -214,10 +218,15 @@ Choose the narrowest check that proves the changed behavior:
   The writer runs it in its sandbox. It needs current dependencies in both `front` and
   `front/projects/chat`; a stale `node_modules` reports errors that are not in the code.
 - Datasource changes: run focused tests in `front/projects/datasource`.
-- Docker sandbox changes: run focused tests in
-  `front/projects/docker-sandbox`.
+- Docker sandbox changes: run focused tests in `front/projects/docker-sandbox` (note that
+  `npm run test:release-sandbox` requires the `docker-sandbox-runtime:latest` image built
+  only in CI's `Docker Sandbox tests` workflow, not locally on the VM).
 - Java backend changes: run a narrow Maven test from `back/projects`, or a
-  compile check when Testcontainers or Docker blocks integration tests. The `bakery`
+  compile check when Testcontainers or Docker blocks integration tests. For Maven suites
+  that spin up Testcontainers or embedded Tomcat/Spring contexts, reserve a `2.5 GB`
+  memory slot first with `agent-projects stand take jvm-tests --ticket UIB-123 --why "UIB-123: Maven Testcontainers" --minutes 15`
+  and release it right after with `agent-projects stand done` so concurrent stands/JVMs do
+  not trigger `earlyoom` (`exit 143`). The `bakery`
   module sets `<failIfNoTests>true</failIfNoTests>`, which `-D` flags do not override,
   so a `-Dtest` that names only a `bakery-cloud` test fails in `bakery` with "No tests
   were executed!". Name one fast `bakery` test in the same `-Dtest` too.
@@ -237,9 +246,12 @@ Choose the narrowest check that proves the changed behavior:
 - A test run that ends with exit code 143 got SIGTERM: on the shared machine that is
   `earlyoom`, which kills the largest process when memory runs out, not a failing test.
   `sudo journalctl -u earlyoom --since -1h` shows it. Before a heavy run, such as Maven
-  with Testcontainers or `ng test`, read the free memory in `agent-projects stand list`,
+  with Testcontainers (`agent-projects stand take jvm-tests ...`) or `ng test`, read the
+  free memory in `agent-projects stand list`,
   run heavy runs of one chat one after another, never at once, and run a killed run
-  again when memory is free.
+  again when memory is free. When passing custom `UI_BAKERY_*` frontend env vars to a
+  local Docker stand, pass them to both `prepare` and `back` (restarting `back` reruns
+  `env-setup.js` and would otherwise overwrite `prepare`'s values).
 - A Playwright e2e test: take a stand as Dev Stands says, with the services the test
   opens, and run the test alone with the stand script:
   `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh e2e projects/e2e/tests/<spec> -g "<test name>"`.

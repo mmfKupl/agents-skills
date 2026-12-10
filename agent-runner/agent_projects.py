@@ -311,15 +311,47 @@ def project_chat(name: str, title: str | None, chat_id: str | None) -> dict[str,
     return {"project": name, "chat": document["chat"]}
 
 
+STALE_HOLDER_SECONDS = 24 * 3600
+STALE_TRANSCRIPT_IDLE_SECONDS = 6 * 3600
+
+
+def _session_recently_active(session_id: str, now_ts: float) -> bool:
+    if not session_id:
+        return False
+    home_dir = Path.home()
+    candidates = [
+        *home_dir.glob(f".claude/projects/*/{session_id}.jsonl"),
+        home_dir / ".gemini" / "antigravity" / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl",
+        home_dir / ".gemini" / "antigravity-cli" / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl",
+        *home_dir.glob(f".codex/sessions/*{session_id}*.jsonl"),
+    ]
+    for path in candidates:
+        with contextlib.suppress(OSError):
+            if path.is_file() and (now_ts - path.stat().st_mtime) < STALE_TRANSCRIPT_IDLE_SECONDS:
+                return True
+    return False
+
+
 def _prune_removed_worktrees(meta: dict[str, Any], body: str) -> str:
-    """Release stale ticket holders whose `.claude/worktrees/` folder existed at take time
-    and has since been deleted from disk."""
+    """Release stale ticket holders whose `.claude/worktrees/` folder was deleted, or whose
+    session is older than 24h with no transcript activity in the last 6h."""
+    now_dt = datetime.now(timezone.utc)
+    now_ts = now_dt.timestamp()
     kept: list[dict[str, Any]] = []
     for entry in meta.get("taken") or []:
         cwd = str(entry.get("cwd") or "")
         if entry.get("cwd_existed") and cwd and "/.claude/worktrees/" in f"{cwd}/" and not Path(cwd).is_dir():
             body = _event(body, f"released by {_who(entry)}: worktree removed")
             continue
+        since_raw = entry.get("since")
+        if isinstance(since_raw, str) and since_raw.strip():
+            with contextlib.suppress(ValueError):
+                since_dt = datetime.fromisoformat(since_raw.strip().replace("Z", "+00:00"))
+                if (now_dt - since_dt).total_seconds() > STALE_HOLDER_SECONDS and not _session_recently_active(
+                    str(entry.get("id") or ""), now_ts
+                ):
+                    body = _event(body, f"released by {_who(entry)}: stale holder (>24h inactive)")
+                    continue
         kept.append(entry)
     meta["taken"] = kept
     return body

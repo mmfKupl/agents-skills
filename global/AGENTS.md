@@ -54,7 +54,10 @@ decides the sections; these rules decide the text inside them.
 - Say first what happened or what the answer is, then what you need from me, if anything.
 - Use the words of my request, the ticket, and the UI. Coin no terms, labels, or
   abbreviations.
-- Write in my language, but keep the names of the product's and the repository's
+- Write in Russian by default (including when my prompt has no Russian words, such as a
+  bare slash command and ticket or PR ID like `/brainstorm-task UIB-123`,
+  `/develop-task UIB-123`, or `/review-task 7763`; switch to another language only when I
+  write a prose request in that language), and keep the names of the product's and the repository's
   things as the code, the UI, and the ticket call them, such as datasource, automation,
   workflow, or action, instead of translating them. Not "анонимный доступ к источникам
   данных", but "анонимный доступ к datasource". A translation is a word I have to map
@@ -83,8 +86,8 @@ decides the sections; these rules decide the text inside them.
 - Write text that only agents read in English: a prompt, a packet or task for another
   agent, a message to another chat, a role file. Quote my words, a ticket, a comment, or
   a report in it unchanged, in its own language, and never translate them. Anything I
-  read stays in my language, also when an agent writes it for me: a report, a line of
-  news, a ticket's history, an answer.
+  read stays in Russian (or the language I asked for), also when an agent writes it for
+  me: a report, a line of news, a ticket's history, an answer.
 - Show a change with an example: how it was and how it is now, with real values.
 - Say what is not obvious: why it is done this way, what it depends on, what would
   surprise me.

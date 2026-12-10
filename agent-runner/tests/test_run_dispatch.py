@@ -625,6 +625,29 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue((store / "test-diff.patch").is_file())
         self.assertIn("case 1599", (store / "test-diff.patch").read_text(encoding="utf-8"))
 
+    def test_ephemeral_copy_supports_explicit_ref_and_links_front_dist_and_version_json(self) -> None:
+        import subprocess
+        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.workspace / ".gitignore").write_text("front/dist/\nfront/version.json\n", encoding="utf-8")
+        (self.workspace / "front").mkdir()
+        (self.workspace / "front" / "code.ts").write_text("export const rev = 1;\n", encoding="utf-8")
+        subprocess.run([*git, "add", ".gitignore", "front/code.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "r1"], check=True)
+        r1 = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        (self.workspace / "front" / "code.ts").write_text("export const rev = 2;\n", encoding="utf-8")
+        subprocess.run([*git, "add", "front/code.ts"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "r2"], check=True)
+        (self.workspace / "front" / "dist").mkdir()
+        (self.workspace / "front" / "dist" / "types.js").write_text("module.exports = {};\n", encoding="utf-8")
+        (self.workspace / "front" / "version.json").write_text('{"version":"3.210.0"}\n', encoding="utf-8")
+
+        with run_dispatch._ephemeral_worktree_copy(self.workspace, self.root / "p", ref=r1) as copy_dir:
+            self.assertEqual((copy_dir / "front" / "code.ts").read_text(encoding="utf-8"), "export const rev = 1;\n")
+            self.assertTrue((copy_dir / "front" / "dist").is_symlink())
+            self.assertTrue((copy_dir / "front" / "version.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

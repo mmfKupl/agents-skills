@@ -112,6 +112,15 @@ def scrub_vendor_env(env: dict[str, str] | os._Environ[str]) -> dict[str, str]:
     """Return a copy of `env` without parent chat/agent session variables so a spawned
     child CLI cannot misdetect `home_vendor()` or overwrite the parent's ticket record."""
     cleaned = {key: value for key, value in env.items() if key not in VENDOR_SESSION_VARS}
+    current_path = cleaned.get("PATH", "")
+    path_entries = [item for item in current_path.split(os.pathsep) if item]
+    if "/usr/bin" in path_entries:
+        local_root = Path.home() / ".local"
+        node_bins = sorted((str(p) for p in local_root.glob("node-v*/bin") if (p / "node").is_file()), reverse=True)
+        if node_bins and node_bins[0] not in path_entries:
+            path_entries = [node_bins[0], *path_entries]
+            current_path = os.pathsep.join(path_entries)
+            cleaned["PATH"] = current_path
     path_prefix = cleaned.get("AGENT_RUNNER_PATH_PREFIX")
     if path_prefix:
         cleaned["PATH"] = f"{path_prefix}{os.pathsep}{cleaned.get('PATH', '')}".rstrip(os.pathsep)
@@ -1695,6 +1704,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="attach a prior job's report by job id or file path; repeatable")
     dispatch.add_argument("--ephemeral-copy", action="store_true",
                           help="run in an automatically created and cleaned disposable git worktree copy")
+    dispatch.add_argument("--ref", help="git commit SHA or ref to check out in --ephemeral-copy")
     dispatch.add_argument("--print-report", action="store_true",
                           help="print the full report in stdout instead of truncating large reports")
     dispatch.add_argument("--respect-reserve", action="store_true",
@@ -1797,7 +1807,7 @@ def main(argv: list[str] | None = None) -> int:
                 runner=args.runner, read_dirs=args.read_dirs,
                 include_diff=args.include_diff, requirements_file=args.requirements_file,
                 attach_reports=args.attach_reports, ephemeral_copy=args.ephemeral_copy,
-                print_report=args.print_report, respect_reserve=args.respect_reserve,
+                ref=args.ref, print_report=args.print_report, respect_reserve=args.respect_reserve,
             )
             print(output, end="")
             return code

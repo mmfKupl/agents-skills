@@ -35,7 +35,7 @@ main() {
       # The old code refuses new fields of the trigger files, so it stops for the update.
       systemctl --user stop $service
       sleep 2
-      if pgrep -f run_manifest >/dev/null; then
+      if pgrep -f '/agent-(run-manifest|runner)([[:space:]]|$)' >/dev/null; then
         systemctl --user start $service
         sleep 20
         continue
@@ -61,7 +61,7 @@ idle() {
   out=$($projects watch list 2>/dev/null) || return 1
   [ "$(echo "$out" | awk '/^  running:/{print $2}')" = "0" ] &&
     [ "$(echo "$out" | awk '/^  waiting:/{print $2}')" = "0" ] &&
-    ! pgrep -f '/agent-run-manifest([[:space:]]|$)' >/dev/null
+    ! pgrep -f '/agent-(run-manifest|runner)([[:space:]]|$)' >/dev/null
 }
 
 report() {
@@ -70,7 +70,7 @@ report() {
   $projects init | grep -E "^(watching|messages):"
   local uib="${UIBAKERY_DIR:-$HOME/uibakery}"
   if git -C "$uib" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$uib" fetch -q origin dev 2>/dev/null || true
+    git -C "$uib" fetch -q origin dev:dev 2>/dev/null || git -C "$uib" fetch -q origin dev 2>/dev/null || true
     if git -C "$uib" cat-file -e origin/dev:.codex/skills/develop-please/SKILL.md 2>/dev/null &&
        git -C "$uib" cat-file -e origin/dev:.codex/skills/develop-please/references/linear.md 2>/dev/null; then
       local s1 s2

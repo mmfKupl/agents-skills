@@ -11,6 +11,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -210,7 +211,7 @@ def _supervised(
     checkpoint, or from what the stopped one wrote, and becomes the chat's session.
     Return the last session's exit code, output, and session, the sessions that were
     rotated, `timed_out` or `context_exhausted` when the turn ended so, and fallback step usage."""
-    soft, hard, grace, attempts = run_dispatch.budget_for(
+    soft, hard, grace, attempts = run_dispatch.chat_budget_for(
         record.get("profile") or DEFAULT_PROFILE, record["vendor"]
     )
     environment = _child_env()
@@ -417,6 +418,33 @@ def _main_answer(session: str, started: str, last: str) -> str:
     return main if not last.strip() or last.strip() in main else f"{main}\n\n---\n\n{last}"
 
 
+def _gemini_main_answer(session: str, last: str) -> str:
+    """Extract the final report of an Antigravity turn without glued reactive-wakeup blurbs.
+    `agy --output-format stream-json` concatenates every assistant reply of a multi-wakeup turn
+    into `result.response` (e.g. 'Waiting for diff-review passes...\\n### Verdict...')."""
+    path = manifest._antigravity_transcript(session)
+    if path is None:
+        return last
+    replies: list[str] = []
+    with contextlib.suppress(manifest.ManifestError, OSError):
+        for entry in manifest._antigravity_entries(path):
+            etype = entry.get("type")
+            if etype == "USER_INPUT" and entry.get("source") in (None, "USER_EXPLICIT"):
+                replies.clear()
+            elif etype == "PLANNER_RESPONSE":
+                content = entry.get("content")
+                if isinstance(content, str) and content.strip():
+                    replies.append(content.strip())
+    if len(replies) < 2:
+        return replies[0] if len(replies) == 1 and len(replies[0]) >= len(last.strip()) else last
+    final_reply = replies[-1]
+    structured = [r for r in replies if re.search(r"(?m)^#{2,3}\s+\S", r)]
+    main = max(structured, key=len, default="")
+    if main and main != final_reply and len(main) > len(final_reply):
+        return f"{main}\n\n---\n\n{final_reply}"
+    return final_reply
+
+
 def _turn(
     run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float, *, print_report: bool = False
 ) -> tuple[int, str]:
@@ -482,6 +510,8 @@ def _turn(
         parsed["session"] = parsed.get("session") or session
         if record["vendor"] == "claude" and parsed.get("session") and access_of(record) != "message":
             parsed["result"] = _main_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
+        elif record["vendor"] == "gemini" and parsed.get("session"):
+            parsed["result"] = _gemini_main_answer(str(parsed["session"]), parsed.get("result") or "")
         full_report = parsed.get("result") or ""
         files["result"].write_text(full_report, encoding="utf-8")
         if parsed.get("session") and access_of(record) != "message":

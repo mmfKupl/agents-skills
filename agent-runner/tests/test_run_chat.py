@@ -505,6 +505,28 @@ class RunChatTests(unittest.TestCase):
             run_chat._remove_ephemeral_worktree(str(self.workspace), checked_copy, "ref-test")
         self.assertFalse(Path(checked_copy).exists())
 
+    def test_gemini_main_answer_strips_intermediate_wakeup_blurbs_and_chat_budgets_pass_ratio(self) -> None:
+        import run_dispatch
+
+        for prof, (soft, hard, _, _) in run_dispatch.GEMINI_CHAT_BUDGETS.items():
+            self.assertTrue(10 * hard <= 100 * (hard - soft) <= 15 * hard, prof)
+
+        agy_dir = self.root / "agy-app"
+        session_id = "agy-review-session-1"
+        transcript = agy_dir / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        transcript.parent.mkdir(parents=True)
+        entries = [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "/review-task 7783"},
+            {"type": "PLANNER_RESPONSE", "content": "Waiting for both independent diff-review passes to finish..."},
+            {"type": "PLANNER_RESPONSE", "content": "### Verdict\nready: 0 blocking defects.\n\n### Findings\nnone"},
+        ]
+        transcript.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        glued = "Waiting for both independent diff-review passes to finish...\n### Verdict\nready: 0 blocking defects.\n\n### Findings\nnone"
+        with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(agy_dir)}):
+            cleaned = run_chat._gemini_main_answer(session_id, glued)
+        self.assertTrue(cleaned.startswith("### Verdict\n"))
+        self.assertNotIn("Waiting for both independent", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

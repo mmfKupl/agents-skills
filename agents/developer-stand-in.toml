@@ -53,8 +53,9 @@ written in the ticket, its comments, or the developer's words** and that the bat
 questions missed — each with a verbatim quote and its source (at most five). Never invent
 new edge-case requirements, backwards-compatibility shims, or defensive rules here.
 
-Be concrete and short. Write in English, and quote the sources unchanged, in
-their own language.
+Be concrete and short. Never read lockfiles (`package-lock.json`, `yarn.lock`,
+`pnpm-lock.yaml`) or 1,000+-line spec files whole. Write in English, and quote the sources
+unchanged, in their own language.
 
 Return exactly these sections:
 

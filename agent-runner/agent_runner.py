@@ -1439,7 +1439,9 @@ def _execute_gemini(
         budget_note = (
             f"Context budget: this headless Antigravity run has a hard limit of "
             f"{ctx_cfg['hard_limit_tokens']:,} context tokens and receives no mid-turn warning — "
-            f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens."
+            f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens. "
+            f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
+            f"{task['workspace']['cwd']} with StartLine <= EndLine."
         )
         prompt = f"{_developer_instructions(task)}\n{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
         base_env = run_manifest.scrub_vendor_env(os.environ)

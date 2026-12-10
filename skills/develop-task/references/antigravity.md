@@ -19,18 +19,20 @@ gates, ownership, and bounded loops stay as the skill says.
 
 - `runner` is the default and the only way to get an exact role, model, and effort:
   `agent-run-manifest` and `agent-run-manifest dispatch` as in
-  `references/agent-runner.md`. The session id is `ANTIGRAVITY_CONVERSATION_ID`; there is
-  no readable transcript, so `agent-run-manifest init` takes the user's message and main's
-  model from main itself: write the user's `$develop-task` message verbatim to a file and
-  pass `--invocation-file <file> --main-model <your own model id>` (for example
-  `gemini-4-neon`). The runner takes both on trust there and stores them in `run.yaml`
-  (unverified: this path was only exercised in tests).
+  `references/agent-runner.md`. Both `agent-run-manifest init --workspace <path>` and
+  `agent-run-manifest usage` / `finish` **automatically read** the active Antigravity
+  transcript at `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl`
+  (decoding `/develop-task` to `$develop-task`, detecting main's model, and reporting
+  `main` token usage). Pass `--invocation-file <file> --main-model <model id>` only as a
+  fallback if no transcript file exists on disk.
 - Antigravity's own `invoke_subagent` takes only `Model` (`inherit`, `flash_lite`,
   `flash`, `pro`) and no effort, and cannot pick a role. Use it only as the `subagents`
   backend fallback: `define_subagent` from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`
   with Model `pro`. The exact model and effort of the route are then not enforced; say so
   in the report.
-- Main usage in `agent-run-manifest usage` is `n/a`: Antigravity has no reader for it.
+- When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,
+  use `jq` or a single-quoted heredoc (`python3 - <<'PY'`) — never double-quoted
+  `python3 -c "..."` with escaped quotes, which frequently fails with `SyntaxError`.
 
 ## Tool map
 

@@ -105,12 +105,28 @@ GEMINI_BUDGETS = {
     "critical": (390000, 450000, 60, 5),
     "exceptional": (390000, 450000, 60, 5),
 }
+# Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. `review-task` Final Review)
+# coordinate Linear + PR diffs + 3-4 specialist reports in one 1M-window session; 450k caused
+# premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).
+GEMINI_CHAT_BUDGETS = {
+    "fast": (350000, 400000, 20, 2),
+    "standard": (350000, 400000, 30, 3),
+    "deep": (480000, 550000, 45, 4),
+    "critical": (560000, 650000, 60, 5),
+    "exceptional": (560000, 650000, 60, 5),
+}
 
 
 def budget_for(profile: str, model_or_vendor: str = "") -> tuple[int, int, int, int]:
     key = model_or_vendor.strip().lower()
     if key == "gemini" or key.startswith("gemini-"):
         return GEMINI_BUDGETS[profile]
+    return BUDGETS[profile]
+
+
+def chat_budget_for(profile: str, vendor: str = "") -> tuple[int, int, int, int]:
+    if vendor.strip().lower() == "gemini":
+        return GEMINI_CHAT_BUDGETS[profile]
     return BUDGETS[profile]
 GPT_PEER = {gpt: claude for claude, gpt in manifest.CLAUDE_MODEL_PEERS.items()}
 GPT_PEER.update({"gpt-6-sol": "claude-opus-5-5", "gpt-6.1-sol": "claude-opus-5-5", "gpt-6-astra": "claude-fable-5-2"})
@@ -567,7 +583,7 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
 
 
 @contextlib.contextmanager
-def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
+def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str | None = None):
     """Create a disposable detached git worktree with uncommitted edits and node_modules links."""
     top = subprocess.run(
         ["git", "-C", str(source_workspace), "rev-parse", "--show-toplevel"],
@@ -578,48 +594,50 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
     repo_root = Path(top.stdout.strip()).resolve()
     temp_parent = Path(tempfile.mkdtemp(prefix="agent-ephemeral-copy-")).resolve()
     copy_dir = temp_parent / "repo"
+    target_ref = ref or "HEAD"
     added = subprocess.run(
-        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(copy_dir), "HEAD"],
+        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(copy_dir), target_ref],
         capture_output=True, text=True,
     )
     if added.returncode != 0:
         shutil.rmtree(temp_parent, ignore_errors=True)
         raise manifest.ManifestError(
-            f"cannot create ephemeral worktree copy: {(added.stderr or added.stdout).strip()}"
+            f"cannot create ephemeral worktree copy at {target_ref!r}: {(added.stderr or added.stdout).strip()}"
         )
     try:
-        tracked_diff = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "HEAD", "--binary"],
-            capture_output=True,
-        )
-        if tracked_diff.returncode != 0:
-            raise manifest.ManifestError(
-                f"cannot read working-tree diff for --ephemeral-copy: "
-                f"{tracked_diff.stderr.decode('utf-8', errors='replace').strip()}"
+        if ref is None:
+            tracked_diff = subprocess.run(
+                ["git", "-C", str(repo_root), "diff", "HEAD", "--binary"],
+                capture_output=True,
             )
-        if tracked_diff.stdout:
-            applied = subprocess.run(
-                ["git", "-C", str(copy_dir), "apply", "--binary", "--whitespace=nowarn"],
-                input=tracked_diff.stdout, capture_output=True,
-            )
-            if applied.returncode != 0:
+            if tracked_diff.returncode != 0:
                 raise manifest.ManifestError(
-                    f"cannot apply uncommitted changes to --ephemeral-copy: "
-                    f"{applied.stderr.decode('utf-8', errors='replace').strip()}"
+                    f"cannot read working-tree diff for --ephemeral-copy: "
+                    f"{tracked_diff.stderr.decode('utf-8', errors='replace').strip()}"
                 )
-        untracked = subprocess.run(
-            ["git", "-C", str(repo_root), "ls-files", "-z", "--others", "--exclude-standard"],
-            capture_output=True, text=True, errors="replace",
-        )
-        for rel in untracked.stdout.split("\0"):
-            if not rel:
-                continue
-            src = repo_root / rel
-            dst = copy_dir / rel
-            if src.is_symlink() or src.is_file():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst, follow_symlinks=False)
-        for nm_rel in ("node_modules", "front/node_modules", *sorted(
+            if tracked_diff.stdout:
+                applied = subprocess.run(
+                    ["git", "-C", str(copy_dir), "apply", "--binary", "--whitespace=nowarn"],
+                    input=tracked_diff.stdout, capture_output=True,
+                )
+                if applied.returncode != 0:
+                    raise manifest.ManifestError(
+                        f"cannot apply uncommitted changes to --ephemeral-copy: "
+                        f"{applied.stderr.decode('utf-8', errors='replace').strip()}"
+                    )
+            untracked = subprocess.run(
+                ["git", "-C", str(repo_root), "ls-files", "-z", "--others", "--exclude-standard"],
+                capture_output=True, text=True, errors="replace",
+            )
+            for rel in untracked.stdout.split("\0"):
+                if not rel:
+                    continue
+                src = repo_root / rel
+                dst = copy_dir / rel
+                if src.is_symlink() or src.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst, follow_symlinks=False)
+        for nm_rel in ("node_modules", "front/node_modules", "front/dist", *sorted(
             str(p.relative_to(repo_root)) for p in repo_root.glob("front/projects/*/node_modules") if p.is_dir()
         )):
             src_nm = repo_root / nm_rel
@@ -627,6 +645,11 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path):
             if src_nm.is_dir() and not dst_nm.exists() and dst_nm.parent.is_dir():
                 with contextlib.suppress(OSError):
                     dst_nm.symlink_to(src_nm)
+        version_src = repo_root / "front" / "version.json"
+        version_dst = copy_dir / "front" / "version.json"
+        if version_src.is_file() and not version_dst.exists() and version_dst.parent.is_dir():
+            with contextlib.suppress(OSError):
+                shutil.copy2(version_src, version_dst)
         yield copy_dir
     finally:
         probe_targets = (
@@ -670,6 +693,7 @@ def dispatch(
     runner: str | None = None, read_dirs: list[str] | None = None,
     include_diff: str | None = None, requirements_file: str | None = None,
     attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
+    ref: str | None = None,
     print_report: bool = False, respect_reserve: bool = False,
 ) -> tuple[int, str]:
     base_prompt = Path(prompt_file).read_text(encoding="utf-8")
@@ -772,6 +796,8 @@ def dispatch(
             raise manifest.ManifestError(
                 "finding-verifier needs a disposable copy as --workspace (or --ephemeral-copy), not the checkout you are in"
             )
+    if ref and not ephemeral_copy:
+        raise manifest.ManifestError("--ref on dispatch requires --ephemeral-copy")
     if ephemeral_copy and not workspace:
         raise manifest.ManifestError("--ephemeral-copy requires --workspace")
 
@@ -825,7 +851,7 @@ def dispatch(
             target_ws = Path(workspace).resolve()
             if ephemeral_copy:
                 probes_dir = job_dir / "probes"
-                target_ws = stack.enter_context(_ephemeral_worktree_copy(target_ws, probes_dir))
+                target_ws = stack.enter_context(_ephemeral_worktree_copy(target_ws, probes_dir, ref=ref))
             task = build_task(
                 job_id=job_id, role=role, profile=profile, model=selected,
                 effort=job_effort, prompt=header(selected) + prompt,

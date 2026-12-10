@@ -353,6 +353,20 @@ class AgentProjectsTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("clean git working tree", err)
 
+    def test_ticket_take_prunes_holders_inactive_over_24_hours(self) -> None:
+        self.ok("init")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "old-dead-review"}):
+            self.ok("ticket", "take", "UIB-99", "--workflow", "review")
+        tfile = self.ticket_file("UIB-99")
+        meta, body = agent_projects._load_ticket(tfile, "UIB-99")
+        meta["taken"][0]["since"] = "2020-01-01T00:00:00Z"
+        agent_projects._save_ticket(tfile, meta, body)
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "fresh-dev"}):
+            taken = self.ok("ticket", "take", "UIB-99", "--workflow", "develop")
+        self.assertEqual(taken["also_taken_by"], [])
+        self.assertIn("stale holder (>24h inactive)", agent_projects.ticket_show("UIB-99"))
+
 
 if __name__ == "__main__":
     unittest.main()

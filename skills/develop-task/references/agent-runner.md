@@ -88,11 +88,12 @@ flags (and `--ceiling`) and prints the route without running anything.
   roles too, with no approving preflight.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
   and probes to check a review finding. Pass `--no-manifest --workspace /absolute/repo
-  --ephemeral-copy` so `dispatch` creates an isolated detached git worktree copy (with
-  uncommitted edits overlaid and `node_modules` linked), preserves any `probes/` scripts
-  under `probes_dir`, and removes the copy automatically on exit (or pass a separate
-  manual disposable copy as `--workspace`). It has no network and takes the postflight
-  route of the profile.
+  --ephemeral-copy` (optionally with `--ref <sha|branch>` to check out a specific commit
+  or `origin/dev` instead of overlaying uncommitted `HEAD` edits) so `dispatch` creates an
+  isolated detached git worktree copy (with `node_modules` and `front/dist` linked),
+  preserves any `probes/` scripts under `probes_dir`, and removes the copy automatically
+  on exit (or pass a separate manual disposable copy as `--workspace`). It has no network
+  and takes the postflight route of the profile.
 - `--include-diff <base | base..head>`: attaches `git diff --stat` and splits the filtered
   patch into `### Production Diff` and `### Test Diff` (working tree + untracked new files
   against `<base>`, or committed `<base>..<head>`, excluding lockfiles/snapshots). When a

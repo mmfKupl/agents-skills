@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -670,6 +672,39 @@ class DispatchTests(unittest.TestCase):
             self.assertTrue((copy_dir / "front" / "node_modules").is_symlink())
             self.assertEqual((copy_dir / "front" / "node_modules" / "karma" / "index.js").read_text(encoding="utf-8"), "ok\n")
             self.assertTrue((copy_dir / "front" / "version.json").is_file())
+
+    def test_usage_table_prefers_recorded_manifest_thread_id_and_route_accepts_overrides(self) -> None:
+        agy_dir = self.root / "agy-app"
+        owner_cid = "owner-conv-1111"
+        caller_cid = "caller-conv-2222"
+        for cid, unc, cached, out in ((owner_cid, 12345, 67890, 444), (caller_cid, 999999, 888888, 777)):
+            tp = agy_dir / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True)
+            tp.write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": unc, "cache_read_tokens": cached, "output_tokens": out}) + "\n",
+                encoding="utf-8",
+            )
+        doc = yaml.safe_load(self.run_path.read_text(encoding="utf-8"))
+        doc["run"]["model_policy_source"]["thread_id"] = owner_cid
+        self.run_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(agy_dir), "ANTIGRAVITY_CONVERSATION_ID": caller_cid}):
+            table = run_dispatch.usage_table(str(self.run_path))
+        self.assertIn("| main | | | | 12,345 | 67,890 | 0 | 444 (0) |", table)
+        self.assertNotIn("999,999", table)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_manifest.main([
+                "route", "--role", "finding-verifier", "--profile", "standard",
+                "--vendor", "gemini", "--model", "claude-opus-5-5", "--effort", "high",
+                "--reason", "review-task verifier at review model",
+            ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            buf.getvalue().strip(),
+            "gemini-4-neon high (override: review-task verifier at review model; gemini vendor)",
+        )
 
 
 if __name__ == "__main__":

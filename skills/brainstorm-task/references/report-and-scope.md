@@ -18,14 +18,17 @@ directory, with the file tool. Each section of the scope is a heading there.
 Add `.agent-reports/` to `.git/info/exclude` when it is not there, so that the
 file is never committed.
 
-When the working directory is a worktree of the chat's own, which is any
-path under `.claude/worktrees/`, write the file to `.agent-reports/` of the
-repository's main folder instead, and link that path. This skill changes no
-file of the repository, so such a worktree is removed when the chat ends, and the
-scope would go with it. The main folder is the parent of what
+When the working directory is a linked git worktree of the chat's own — where
+`git rev-parse --path-format=absolute --git-dir` differs from
+`git rev-parse --path-format=absolute --git-common-dir` (including any path under
+`.claude/worktrees/`, `.gemini/antigravity/worktrees/`, or `.codex/worktrees/`) — write
+the file to `.agent-reports/` of the repository's main checkout instead, and link that
+path. This skill changes no file of the repository, so a chat worktree may be removed or
+left behind when the chat ends, stranding the scope from later `develop-task` or
+`post-scope` chats. The main checkout is the parent of what
 `git rev-parse --path-format=absolute --git-common-dir` prints, and the
-`info/exclude` to add the line to is in that git directory. Write one file, not
-a copy in each place.
+`info/exclude` to add `.agent-reports/` to is in that common git directory. Write one
+file, not a copy in each place.
 
 Under `$project-scope`, also keep the file in the
 project's folder as that skill says for the files of a report. Where the scope

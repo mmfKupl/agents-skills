@@ -1722,6 +1722,9 @@ def _argument_parser() -> argparse.ArgumentParser:
     routing.add_argument("--ceiling", help="cap the model, as subagent mode must at every spawn")
     routing.add_argument("--vendor", default="auto", type=vendor_name, help="gemini is the old antigravity",
                          choices=("auto", "home", "cross", "codex", "claude", "gemini"))
+    routing.add_argument("--model", help="override the matrix model, with --effort and --reason")
+    routing.add_argument("--effort", choices=("low", "medium", "high", "xhigh"))
+    routing.add_argument("--reason", help="why this job overrides the matrix")
     usage = commands.add_parser("usage", help="print the agent usage table")
     usage.add_argument("run_manifest", help="absolute path to run.yaml")
     chat = commands.add_parser(
@@ -1814,15 +1817,23 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "route":
             import run_dispatch
 
-            model, effort, rule = run_dispatch.route(
-                args.role, args.profile, slice_kind=args.slice_kind, gate=args.gate,
-                lookup=args.lookup,
-            )
+            if (args.model or args.effort) and not (args.model and args.effort and args.reason):
+                raise ManifestError("--model and --effort need each other and a --reason")
             vendor = run_dispatch.target_vendor(args.role, args.gate, args.vendor)
-            model, effort, rule = run_dispatch.resolve(
-                model, effort, rule, vendor, run_dispatch.ceiling_policy(args.ceiling)
-            )
-            selected = run_dispatch.capped(model, args.ceiling)
+            if args.model:
+                override_model = _model_id(args.model)
+                selected = run_dispatch.capped(run_dispatch.vendor_model(override_model, vendor), args.ceiling)
+                effort = args.effort
+                rule = f"override: {args.reason}"
+            else:
+                model, effort, rule = run_dispatch.route(
+                    args.role, args.profile, slice_kind=args.slice_kind, gate=args.gate,
+                    lookup=args.lookup,
+                )
+                model, effort, rule = run_dispatch.resolve(
+                    model, effort, rule, vendor, run_dispatch.ceiling_policy(args.ceiling)
+                )
+                selected = run_dispatch.capped(model, args.ceiling)
             output = f"{selected} {effort} ({rule}; {vendor} vendor)"
         elif args.command == "usage":
             import run_dispatch

@@ -203,12 +203,19 @@ attempts on the launcher name and the `front/dist` rights.
 The pre-commit hook runs `lint-staged`, which lints every staged `.ts` and `.html` file
 whole with `cd front && npm run lint:ts -- <files>`, so old errors anywhere in a touched
 file block the commit. Run exactly that command on the likely files before preflight, and
-have the writer run it on every file it changed before returning.
+have the writer run it on every file it changed before returning. On the 16 GB VM, when
+linting 15 or more files in one invocation, pass `NODE_OPTIONS=--max-old-space-size=6144`
+so TypeScript-ESLint does not run out of V8 heap.
 
 Choose the narrowest check that proves the changed behavior:
 
 - Angular project changes: run the affected `front` test target and focused
-  lint/typecheck when available.
+  lint/typecheck when available. When adding or editing `*.stories.ts`, also run
+  `cd front && npx tsc -p projects/bakery/.storybook/tsconfig.json --noEmit` (or
+  `projects/workbench/.storybook/tsconfig.json`): `ng test` does not compile stories under
+  Storybook's stricter `tsconfig`. Never run `npm run storybook:test:bakery:prod` or
+  `storybook:serve-and-test:bakery` in non-interactive shells (`npx` without `-y` hangs
+  waiting for `Ok to proceed? (y)`).
 - Chat backend or Custom Apps agent changes: run focused Jest tests in
   `front/projects/chat`; use relevant evals for generated-app, tool, planning,
   datasource sync, screenshot, file-operation, or sandbox behavior changes. Also run
@@ -221,7 +228,8 @@ Choose the narrowest check that proves the changed behavior:
 - Docker sandbox changes: run focused tests in `front/projects/docker-sandbox` (note that
   `npm run test:release-sandbox` requires the `docker-sandbox-runtime:latest` image built
   only in CI's `Docker Sandbox tests` workflow, not locally on the VM).
-- Java backend changes: run a narrow Maven test from `back/projects`, or a
+- Java backend changes: run a narrow Maven test from `back/projects` (there is no
+  `back/pom.xml`; the reactor root is `back/projects/pom.xml`), or a
   compile check when Testcontainers or Docker blocks integration tests. For Maven suites
   that spin up Testcontainers or embedded Tomcat/Spring contexts, reserve a `2.5 GB`
   memory slot first with `agent-projects stand take jvm-tests --ticket UIB-123 --why "UIB-123: Maven Testcontainers" --minutes 15`
@@ -337,7 +345,10 @@ agent-projects stand take bakery workbench back datasource \
   the stand's network, through the script's `exec`. Say in the report that the
   check ran without the frontend and what that leaves unchecked.
 - Name the fewest services the check needs: `back datasource` for an API check,
-  `bakery workbench back datasource` only for the builder in a browser, `chat` for chat.
+  `bakery workbench back datasource` for the builder in a browser or any Playwright e2e
+  spec that uses `baseAuthorizedTest` / `workspacePage` (`testAPI.loadSchemas()` waits for
+  the `workbench` iframe even when the spec itself tests workspace settings or non-builder
+  UI), `chat` for chat.
   Run unit tests, lint, and builds through the script's `exec` with no `up`: they need
   no dev server. `exec` does not install packages, only `up` does (its
   `ensure_front_dependencies`), so in a fresh worktree run

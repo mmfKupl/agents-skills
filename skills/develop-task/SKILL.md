@@ -917,7 +917,7 @@ goes to a file, and the chat gets the short report below it.
 
 ```markdown
 ### What changed
-<how it was and how it is now, as the user or caller sees it, with one real example; for a bug, also the cause in one or two sentences>
+<how it was and how it is now, as the user or caller sees it, with one real example; for a bug, also the cause in one or two sentences; for an infra or external-state change with no repository PR, state explicitly in active voice whether the live change has already been applied, on which resource, and how>
 
 ### How to see it
 <links to the posted video, screenshots, and Storybook stories, or why there are none>
@@ -963,7 +963,7 @@ not read it. So the chat gets only this, in the developer's language, about a sc
 
 ```markdown
 ### What changed
-<two or three sentences: how it was and how it is now, with one real example>
+<two or three sentences: how it was and how it is now, with one real example; for an external/infra change without a PR, say explicitly in active voice whether you already applied it live and how>
 
 ### Needs from you
 <one numbered list: every decision of this report and of the last review, merged, the most important first, each in two or three lines with the options and a recommendation; or nothing>

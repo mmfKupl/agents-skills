@@ -1133,12 +1133,29 @@ def usage_table(run_manifest: str) -> str:
         f"{totals['write']:,} | {totals['output']:,} ({totals['reasoning']:,}) |"
     )
     main = None
-    if os.environ.get("CODEX_THREAD_ID"):
-        main = _codex_main_usage(os.environ["CODEX_THREAD_ID"])
-    elif os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        main = _claude_main_usage(os.environ["CLAUDE_CODE_SESSION_ID"])
-    elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
-        main = _antigravity_main_usage(os.environ["ANTIGRAVITY_CONVERSATION_ID"])
+    policy_source = (document.get("run") or {}).get("model_policy_source") or {}
+    recorded_tid = str(policy_source.get("thread_id") or "").strip()
+    recorded_model = str(policy_source.get("main_model") or "").lower()
+    if recorded_tid:
+        if recorded_model.startswith("gemini-"):
+            main = _antigravity_main_usage(recorded_tid)
+        elif recorded_model.startswith("claude-"):
+            main = _claude_main_usage(recorded_tid)
+        elif recorded_model.startswith("gpt-"):
+            main = _codex_main_usage(recorded_tid)
+        if main is None:
+            main = (
+                _antigravity_main_usage(recorded_tid)
+                or _claude_main_usage(recorded_tid)
+                or _codex_main_usage(recorded_tid)
+            )
+    if main is None:
+        if os.environ.get("CODEX_THREAD_ID"):
+            main = _codex_main_usage(os.environ["CODEX_THREAD_ID"])
+        elif os.environ.get("CLAUDE_CODE_SESSION_ID"):
+            main = _claude_main_usage(os.environ["CLAUDE_CODE_SESSION_ID"])
+        elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+            main = _antigravity_main_usage(os.environ["ANTIGRAVITY_CONVERSATION_ID"])
     if main is None:
         rows.append("| main | | | | n/a | n/a | n/a | n/a |")
     else:

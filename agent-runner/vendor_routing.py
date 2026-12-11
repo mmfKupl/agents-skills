@@ -310,18 +310,6 @@ def select_cross_vendor(
 # Main-chat model suitability recommendations per skill
 # ---------------------------------------------------------------------------
 
-_UTILITY_POLICY: dict[str, Any] = {
-    "min_tier": 1,
-    "max_tier": 2,
-    "recommended": {
-        "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
-        "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
-        "codex": "T1–T2 (gpt-6-luna / gpt-6.1-terra)",
-    },
-    "reason_high": "этот скилл делает шаблонную работу с трекером, PR и скриптами — старшая модель здесь сжигает квоту впустую",
-    "reason_weak": "для координации скриптов и проверки вывода лучше T1–T2",
-}
-
 SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
     "develop-task": {
         "min_tier": 2,
@@ -378,25 +366,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "reason_high": "T4 здесь избыточен для обычного brainstorm (если это не глубокая архитектурная задача)",
         "reason_weak": "архитектурный разбор, интервью и текст скоупа пишет сам основной чат — на T1 качество решений заметно ниже",
     },
-    "trim-diff": {
-        "min_tier": 2,
-        "max_tier": 2,
-        "recommended": {
-            "gemini": "T2 (gemini-4-hydrogen-medium)",
-            "claude": "T2 (claude-sonnet-5-5)",
-            "codex": "T2 (gpt-6.1-terra)",
-        },
-        "reason_high": "для сокращения diff без изменения поведения достаточно T2",
-        "reason_weak": "для аккуратной чистки кода и тестов без поломок лучше T2",
-    },
-    "post-scope": _UTILITY_POLICY,
-    "post-findings": _UTILITY_POLICY,
-    "post-findings-return": _UTILITY_POLICY,
-    "approve-merge-return": _UTILITY_POLICY,
-    "project-trigger": _UTILITY_POLICY,
-    "project-stop": _UTILITY_POLICY,
-    "project-remove": _UTILITY_POLICY,
-    "visual-evidence": _UTILITY_POLICY,
 }
 
 

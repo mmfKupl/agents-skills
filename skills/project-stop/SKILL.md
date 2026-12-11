@@ -5,8 +5,6 @@ description: "Stop one project on this machine: turn off its triggers, drop the 
 
 # Project Stop
 
-At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check project-stop`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
-
 `$project-stop <project>` stops everything that runs by itself for one project, and
 keeps all its files: its reports, its tickets' history, and its worktrees. To remove
 those too, the command is `$project-remove`.

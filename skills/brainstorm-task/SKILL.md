@@ -31,6 +31,8 @@ When the task has a ticket, read
 and record it with the workflow `brainstorm`. The record is a file outside the
 repository, so read-only work allows it.
 
+In an interactive chat (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task [--depth architectural]` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+
 ## Blueprint CLI Discovery (`agent-brainstorm`)
 
 When running in an interactive host chat (neither `AGENT_WORKFLOW_INNER=1` nor
@@ -48,7 +50,7 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-brainstorm <ticket_or_t
 Read the generated `discovery-bundle.md` (and any `approach-planner` report path printed
 by the CLI), write the canonical scope to the returned main-checkout `.agent-reports/...-scope.md` path (never
 stranded in a linked worktree), and deliver the 6-section report (or run the interactive
-interview if `interactive`). If `agent-brainstorm` returns a `Model note` (recommended `T2–T3` for main chat; in direct/manual interactive mode run `agent-projects model-check brainstorm-task [--depth architectural]`), show that 1-line recommendation once at the top of your reply without stopping work. For shell / `project-master` triggers, `agent-brainstorm
+interview if `interactive`). For shell / `project-master` triggers, `agent-brainstorm
 <target> --headless` runs end-to-end and `agent-brainstorm resume <run_dir> --answer "..."`
 continues it.
 

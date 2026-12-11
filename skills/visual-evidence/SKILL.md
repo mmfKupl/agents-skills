@@ -5,8 +5,6 @@ description: "Show how a change looks and behaves: walk its main scenarios by ha
 
 # Visual Evidence
 
-At entry in a standalone interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check visual-evidence`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
-
 The developer should see the result without building it locally. Evidence shows the
 change working, scenario by scenario, as a user or a caller of the API would see it.
 Recording a scenario does not check it: verify expected DOM states, transitions,

@@ -5,8 +5,6 @@ description: "Post what a review asks the author to do, its findings and its sim
 
 # Post Findings
 
-At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check post-findings`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
-
 A review report is written for the developer who asked for it. The author of the change
 needs less: what to fix, why, and where to read the proof. This skill posts only that,
 as one comment that can be read in half a minute and opened where more is needed.

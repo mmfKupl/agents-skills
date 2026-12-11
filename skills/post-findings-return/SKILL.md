@@ -5,8 +5,6 @@ description: "Post a review's findings to the ticket, as post-findings does, and
 
 # Post Findings and Return
 
-At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check post-findings-return`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
-
 One command for the end of a review that sends the work back: the findings go to the
 ticket, and the ticket goes to the person who did the work, with the findings on it.
 `$post-findings` alone posts and changes nothing else; this command is the

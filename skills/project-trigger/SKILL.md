@@ -16,8 +16,6 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
 
 ## What this does
 
-At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check project-trigger`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
-
 A trigger is a file that says "when this happens to a ticket, start that".
 [`../project-master/references/triggers.md`](../project-master/references/triggers.md)
 holds the format, the commands, and the form in which triggers are shown. Read it

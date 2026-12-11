@@ -119,7 +119,7 @@ ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dis
 
 When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`).
 
-In any interactive chat invoking a workflow or utility skill, `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript across Antigravity, Claude Code, and Codex and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill, too weak, or a high-burn variant (`gemini-4-carbon`). Blueprint CLIs (`agent-dev bootstrap`, `agent-review`, `agent-brainstorm`) run this automatically; surface the note once without blocking work.
+In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript across Antigravity, Claude Code, and Codex and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill, too weak, or a high-burn variant (`gemini-4-carbon`). Surface the note once without blocking work; skip in headless/inner runs.
 
 ## Task titles
 

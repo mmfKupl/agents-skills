@@ -1,0 +1,73 @@
+---
+name: ui-mockup
+description: "Build quick throwaway UI mockups in a disposable worktree (Storybook by default, or a local app stand when full app routing is needed), record screenshots and video of 1–3 variants or interactions, deliver them in chat (or into a brainstorm plan), and clean up without touching the working branch. Use when the user writes `$ui-mockup` (or `/ui-mockup` in Claude Code and Antigravity), asks to show how a UI could look, or from `brainstorm-task` for visual choices."
+---
+
+# UI Mockup
+
+Show how a proposed UI change or redesign could look and behave **before** production implementation — using the product's real components, design tokens, and styles in a throwaway worktree, delivered as screenshots and short video.
+
+## Runtime & Entry
+
+- In Claude Code, read [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first.
+- Update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `draft` when invoked standalone (`D` means mockups are delivered and cleaned up). When called inside an outer skill such as `brainstorm-task`, keep the outer workflow's title and type.
+- **Main-chat model check (standalone interactive chat only):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check ui-mockup` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+
+## Core Contract
+
+- **Disposable worktree only:** never edit the user's working checkout, never commit, never push, never open a PR, and never mutate Linear unless the developer explicitly asks to attach `[Mockup]` media to a ticket.
+- **Lightest sufficient runtime first:**
+  1. **Storybook (default)** for components, dialogs, drawers, side panels, toolbars, cards, tables, forms, empty/loading/error states, dark/light themes, or responsive tweaks. Fast startup, instant HMR across variants, zero backend/DB/auth overhead.
+  2. **Local dev stand (full app)** only when the mockup depends on real multi-page routing, full app shell chrome, a builder canvas, or live backend flows that have no Storybook harness.
+- **Shared-VM memory discipline:** on a shared machine where `~/agent-projects` exists, reserve the memory slot right before starting the server (`agent-projects stand take storybook ...` or the minimal Docker stand services) and **stop the server + run `agent-projects stand done` immediately after capture** so zero RAM stays held between turns.
+- **Self-check before presenting:** open every captured PNG screenshot yourself (`read_file`) to confirm the intended UI rendered cleanly with no blank canvas, broken layout, clipped copy, or error overlay before sending it to the developer.
+
+## Workflow
+
+1. **Define 1–3 concrete variants and states:**
+   - Read the request, ticket, or brainstorm context and inspect the target component, styles, and nearest existing `*.stories.ts` in read-only mode first.
+   - Choose 1 focused mockup or 2–3 materially different visual variants (for example, `Variant A: inline toolbar` vs `Variant B: popover panel`), plus the states worth seeing (`before` if changing existing UI, default, open/hover/active, narrow width, or dark/light). Ask one brief question only if the visual target is completely unclear; otherwise build the clearest 1–2 variants right away.
+2. **Create a disposable detached worktree:**
+   - Create it outside the repository (`git worktree add --detach /tmp/ui-mockup-<slug>-<pid> <ref>`, using `origin/<base>` or `HEAD` when prototyping on top of a local branch).
+   - Reuse compatible installed dependencies from the main checkout via symlink (instead of running a slow fresh `npm ci`).
+   - Use real repository components, icons, and design tokens — avoid unstyled placeholder HTML unless explicitly asked for a wireframe.
+3. **Reserve slot, prototype, and capture while warm:**
+   - Reserve the shared-VM slot (`agent-projects stand take ...`), then start Storybook on an unused port (narrowing Storybook's `stories` config in the disposable worktree to the 1–2 relevant story files when supported so startup stays fast) or the minimal local stand.
+   - Capture `before` first when altering existing UI, then apply Variant A, wait for HMR / clean render, capture screenshots of key states and a short Playwright video (`slowMo: 250`, ~5–15 s showing real clicks/hover/transitions), and save `git diff > <scratch>/mockup-variant-a.patch`.
+   - Reuse the warm server via HMR for Variant B / C without restarting it, saving each variant's `.patch` in scratch.
+   - **Tear down immediately after capture:** kill the dev server process group and run `agent-projects stand done` right away (always in a cleanup block / trap so errors never leak processes or slots).
+4. **Iteration and cleanup lifecycle:**
+   - **Standalone interactive chat:** once the server is stopped (`0 MB` RAM), you may keep the lightweight disposable worktree on disk while actively iterating on follow-up tweaks ("сделай кнопку синей и покажи ещё раз"); remove it (`git worktree remove --force <path>`) as soon as the user finishes or chooses a variant.
+   - **Called from `$brainstorm-task`:** remove the disposable worktree right after capture; keep only the copied media and optional `.patch` visual reference in scratch.
+   - Remind the developer if they pick a variant that `.patch` is throwaway visual reference for `$develop-task`, not production code to apply blindly.
+5. **Deliver media where the developer sees it:**
+   - **Antigravity IDE:** copy final PNGs and WebM/MP4 videos into `<appDataDir>/brain/<conversation-id>/ui-mockups/<slug>/`. Present the screenshots inline in a markdown artifact (using a ````carousel```` for variants or `before` → `after` comparisons, embedding only files copied into `<appDataDir>/brain/<conversation-id>/` by absolute path) and link the artifact + video files in chat.
+   - **Claude Code desktop / Remote Control:** deliver via `SendUserFile` (desktop) or a private HTML `Artifact` with `<img>` and `<video controls>` (Remote Control phone, per [`../project-master/references/hosts.md`](../project-master/references/hosts.md)).
+   - **Linear (only if explicitly asked):** upload with `prepare_file_upload` and mark every caption clearly as `[Mockup]` so it is never confused with shipped behavior.
+   - **Called from `$brainstorm-task`:** return the delivered media links/artifact path and variant summary so `brainstorm-task` embeds them directly in its final report (`### Problem and how it will work` / `### Why this way`).
+
+Never paste unrendered scratch paths as the sole output when the host can display images or artifacts.
+
+## Repository Specifics
+
+In the UI Bakery monorepo, read [`references/ui-bakery.md`](references/ui-bakery.md) for the exact Storybook commands, narrowed-story fast start, Playwright iframe capture, `agent-projects stand take storybook`, and local Docker stand fallback.
+
+## Output Format (Standalone)
+
+Write in Russian by default (or the language of the developer's prose request), keeping code/UI/repo terms as-is. When called inside `brainstorm-task`, omit this standalone template and return the mockup media + variant notes for the brainstorm report instead.
+
+```markdown
+### Мокапы: <краткое название>
+<1–2 sentences: what was mocked, which runtime ran (Storybook / local stand), and link to the visual artifact + video(s) clearly labeled `[Mockup]`>
+
+### Варианты
+- **Вариант A — <название>:** <что видно на скрине/видео, плюсы и компромиссы>
+- **Вариант B — <название>:** <что видно на скрине/видео, плюсы и компромиссы>
+- **Рекомендация:** <какой вариант лучше и почему>
+
+### Что дальше
+Напиши правки для следующей итерации (worktree пока на диске, сервер остановлен) или какой вариант фиксируем в план / отдаём в `/develop-task`.
+
+### Suggestions
+<workflow/tooling friction from this run per `../develop-task/references/suggestions.md`, or none>
+```

@@ -209,6 +209,13 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-fable-5-2")["fit"], "too_high")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-4-carbon-high")["fit"], "avoid_variant")
 
+        # ui-mockup: T1 too_weak, T2/T3 ok, T4 too_high, Carbon avoid_variant
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-haiku-5-5")["fit"], "too_weak")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-hydrogen-medium")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-opus-5-5")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-fable-5-2")["fit"], "too_high")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-carbon-high")["fit"], "avoid_variant")
+
         # Headless / inner runs suppress interactive model recommendations
         suppressed = vendor_routing.check_main_model_for_skill("review-task", env={"AGENT_WORKFLOW_INNER": "1"})
         self.assertEqual(suppressed["fit"], "ok")

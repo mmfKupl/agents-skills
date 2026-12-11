@@ -7,7 +7,7 @@ monorepo. Verify every starting assumption against current code.
 
 This section applies **only to the host (main) chat running `$develop-task`**. Delegated
 workers, subagents, and non-development chats (`$review-task`, `$brainstorm-task`,
-`$visual-evidence`, `$post-scope`, `$project-master`) must **not** load `$develop-please`;
+`$visual-evidence`, `$ui-mockup`, `$triage-review`, `$post-scope`, `$project-master`) must **not** load `$develop-please`;
 they read this file only for `## Dev Stands`, `## Validation Hints`, or the Linear
 language rule.
 
@@ -175,7 +175,10 @@ Choose the narrowest check that proves the changed behavior:
   `projects/workbench/.storybook/tsconfig.json --rootDir . --noEmit`): `ng test` does not compile stories under
   Storybook's stricter `tsconfig`. Never run `npm run storybook:test:bakery:prod` or
   `storybook:serve-and-test:bakery` in non-interactive shells (`npx` without `-y` hangs
-  waiting for `Ok to proceed? (y)`).
+  waiting for `Ok to proceed? (y)`). Before starting a local Storybook dev server on the
+  16 GB VM, reserve its `4.0 GB` memory slot with
+  `agent-projects stand take storybook --why "<ticket>: storybook" --minutes 20` and run
+  `agent-projects stand done` right after stopping it.
 - Chat backend or Custom Apps agent changes: run focused Jest tests in
   `front/projects/chat`; use relevant evals for generated-app, tool, planning,
   datasource sync, screenshot, file-operation, or sandbox behavior changes. Also run

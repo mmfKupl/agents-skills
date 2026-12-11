@@ -377,6 +377,17 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "reason_high": "T4 здесь избыточен для разбора комментариев ревью",
         "reason_weak": "разбор замечаний, проверка по коду и аргументация ответов идут в основном чате — на T1 выше риск согласиться с ошибкой ревьюера",
     },
+    "ui-mockup": {
+        "min_tier": 2,
+        "max_tier": 3,
+        "recommended": {
+            "gemini": "T2 (gemini-4-hydrogen-medium)",
+            "claude": "T2 (claude-sonnet-5-5)",
+            "codex": "T2 (gpt-6.1-terra)",
+        },
+        "reason_high": "для быстрых UI-мокапов в Storybook и съёмки Playwright хватает T2–T3, T4 избыточен",
+        "reason_weak": "правки Angular/Storybook-компонентов и Playwright-сценария идут прямо в основном чате — на T1 выше риск сломать сборку или вёрстку",
+    },
 }
 
 

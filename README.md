@@ -56,7 +56,7 @@ the preferred Python 3.10+ interpreter is not discoverable as `python3.12`,
   reports: the result first, plain words, a before and after example, and questions for the
   developer in the visible text. An existing non-empty file of your own is kept, with a
   warning.
-- `develop-task`, `review-task`, `brainstorm-task`, `triage-review`, `trim-diff`,
+- `develop-task`, `review-task`, `brainstorm-task`, `triage-review`, `ui-mockup`, `trim-diff`,
   `project-master`, and `project-scope` read
   `skills/develop-task/references/claude-code.md` when they run in Claude Code. It maps
   `$skill` to `/skill`, and Haiku/Sonnet/Opus/Fable to `haiku`/`sonnet`/`opus`/`fable`. `develop-task` uses `agent-runner` by default here too,
@@ -96,7 +96,8 @@ Skills:
 
 - `chat-title` - one title format for every chat: `<status> <type>: <ticket> <description>`.
 - `ticket-title` - one title format for tracker tickets: `<Type>: <clear title>`. Not in UI Bakery, whose own `linear-issue-writing` skill names tickets.
-- `visual-evidence` - video, screenshots, API logs, Playwright assertions, and Storybook links that show a change working, posted where the developer sees them; mockups before code for brainstorm and drafts.
+- `visual-evidence` - video, screenshots, API logs, Playwright assertions, and Storybook links that show a change working, posted where the developer sees them; points to `ui-mockup` for mockups before code.
+- `ui-mockup` - quick throwaway UI mockups in a disposable detached worktree (narrowed Storybook by default, local app stand fallback), recording screenshots and video of 1–3 variants or interactions via Playwright + HMR, delivered directly in chat or embedded into a `brainstorm-task` plan, with automatic server/stand teardown and shared-VM memory reservation (`agent-projects stand take storybook`).
 - `brainstorm-task` - repository-grounded Spike, Bounded, or Architectural discovery with proportionate approval and optional delivery-slice contracts. Produces a condensed 6-section answer-first report in chat and the canonical scope under `.agent-reports/`. Runs in autopilot by default (`interactive` or "с вопросами" asks questions), using `approach-planner` as a blind challenger, `test-review` and `code-simplicity-review` where justified, and explicit `Assumptions` + `+1/+2 (Skipped by default)` for developer confirmation.
 - `develop-task` - single-writer repository implementation workflow across Claude, Antigravity, and Codex: adaptive model routing and ceilings, optional `approach-planner` (for `Deep`/`Critical` Rev 1 without a fresh Scope or true `replan`), live `implementation-worker` session reuse via `--resume-job` (<200k context), deterministic `agent-projects verify-diff` (diff sizing, base sync, commitlint, chunked `lint:ts` with 6 GB heap, strict `tsc`), conditional Reduction Pass (`>80` prod lines or `>3` prod files), blind Final Review (paired cross-vendor with 15% usage-reserve protection), and compact `$develop-task draft` mode for quick prototypes.
 - `post-findings` - posts what a review asks the author to do, its findings and its simpler code and tests, as one comment on the ticket (or on the pull request when there is no ticket). The title of each finding and why it matters stay visible; what happens, where, the proof, and the fix direction are folded under it, and all of simpler code and tests is one fold, with Linear's `+++` or GitHub's `<details>`. It posts only on the developer's command and changes nothing else.

@@ -76,6 +76,10 @@ Read-only: do not edit product code, tests, configuration, tickets, or
 external systems, implement, write an implementation plan, or invoke an
 implementation workflow. The one file it writes is the scope file under
 `.agent-reports/`, as Report says; `$post-scope` posts the scope to its ticket.
+Exception for visual UI mockups: when generating mockups via
+[`../ui-mockup/SKILL.md`](../ui-mockup/SKILL.md), throwaway edits happen strictly
+inside a disposable detached worktree that is never committed and is removed right
+after capture.
 Invocation authorizes read-only delegation to `approach-planner`, `test-review`,
 and the `code-simplicity-review` cost check. Never delegate to a writer.
 
@@ -406,10 +410,16 @@ with what would go wrong with it: the way the ticket or the developer
 suggested, the simplest obvious way, and the way a neighboring feature does it.
 They are never offered as choices, but the report's Why this way names them.
 
-When the choice is about how something looks or behaves on screen, show it: make a
-mockup of the leading approaches under Mockups before code in
-[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) and put the screenshots
-next to the comparison. Mockups stay outside the repository's history.
+When the choice is about how something looks or behaves on screen — in `interactive`
+mode whenever a visual choice materially affects layout or UX, or in any mode
+(including `autopilot`) when the developer explicitly asks for mockups (for example
+«с мокапом» / «покажи варианты UI») — generate throwaway mockups of the leading
+approaches using [`../ui-mockup/SKILL.md`](../ui-mockup/SKILL.md) (Storybook by
+default, or a local stand only if full app routing is required). Do **not** start
+Storybook or a local stand automatically in default `autopilot` unless the developer
+asked for mockups. Show the captured `[Mockup]` screenshots and video right next to
+the comparison and include them in the final report/plan (`### Problem and how it
+will work` and `### Why this way`). Mockups stay outside the repository's history.
 
 ### 5. Approve the scope
 

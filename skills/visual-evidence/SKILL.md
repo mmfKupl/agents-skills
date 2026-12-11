@@ -118,11 +118,11 @@ Never paste local paths as evidence.
 
 ## Mockups before code
 
-For brainstorm-task and `$develop-task draft`, when the idea is visual, try it before code
-exists: change a story or a page in a disposable worktree, run Storybook or a local
-stand, and capture one or two variants. Show them with the proposal, say they are
-mockups, and commit nothing from that worktree. A mockup needs no inspector: look at it
-yourself before showing it.
+For throwaway UI mockups before production code exists — standalone, during
+`$brainstorm-task`, or for `$develop-task draft` — use
+[`../ui-mockup/SKILL.md`](../ui-mockup/SKILL.md): it handles disposable detached
+worktrees, narrowed Storybook fast start, shared-VM memory reservation, HMR variant
+captures, and clean teardown without touching the working branch.
 
 ## Suggestions
 

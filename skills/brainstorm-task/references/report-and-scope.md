@@ -55,6 +55,7 @@ clear, without padding simple points). Before sending, run the First-read self-c
 Include bullet lines for **Migration**, **Configuration**, **Contracts**, or **Rollout** ONLY when the task actually changes them.>
 
 - **Closest analog in repo:** <how the nearest neighboring feature solves this today in 1–2 sentences, and whether this plan reuses or departs from it>
+- **UI mockups (`[Mockup]`):** <ONLY when mockups were captured via `ui-mockup`: link to the mockup artifact/screenshots and video(s) showing the proposed UI or compared variants; omit when no mockup was made>
 - **Not obvious:** <only what would genuinely surprise a careful reader; omit when nothing is surprising>
 
 ### Why this way
@@ -119,6 +120,7 @@ Skipped by default (+N):    [optional agent-identified edge cases excluded unles
 Later work:                 [only for explicitly deferred work]
 Open questions:             [only when unresolved]
 Assumptions:                [only in autopilot or when a decision could not be obtained]
+UI mockups ([Mockup]):      [only when mockups were captured via ui-mockup: media/artifact link and optional non-binding .patch reference]
 ```
 
 A requirement states an observable outcome, not a mechanism. How data is

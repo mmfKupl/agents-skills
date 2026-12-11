@@ -438,6 +438,34 @@ class StandTests(unittest.TestCase):
         run_chat._remove_ephemeral_worktree(str(base), str(wt2), "ephem-rev-2")
         self.assertFalse(wt2.exists())
 
+    def test_storybook_memory_only_slot_extends_survives_growing_and_expires_when_overdue(self) -> None:
+        plain = self.folder / "plain-wt"
+        subprocess.run(["git", "init", "-q", str(plain)], check=True)
+        taken = project_stands.stand_take(["storybook"], "UIB-99: mockup variants", 20, "UIB-99", 0, str(plain))
+        self.assertEqual(taken["stand"], "mem-plain-wt")
+        self.assertEqual(taken["services"], ["storybook"])
+        self.assertEqual(self.docker_calls, [])
+        self.assertEqual(project_stands._need_gb(["storybook"]), project_stands.SERVICE_GB["storybook"])
+
+        extended = project_stands.stand_extend(35, str(plain))
+        self.assertEqual(extended["stand"], "mem-plain-wt")
+
+        # After GROWING (10m) with zero Docker containers, sweep keeps the live memory-only slot running.
+        grown = project_stands._now() + project_stands.GROWING + timedelta(minutes=2)
+        self.assertEqual(project_stands.sweep(grown), [])
+        self.assertEqual(self.stands()[0]["state"], "running")
+
+        # Once past until + OVERDUE_GRACE, sweep stops the forgotten memory-only slot even without waiters.
+        overdue = project_stands._time(self.stands()[0]["until"]) + project_stands.OVERDUE_GRACE + timedelta(minutes=1)
+        expired = project_stands.sweep(overdue)
+        self.assertEqual(len(expired), 1)
+        self.assertIn("memory reservation ended", expired[0])
+        self.assertEqual(self.stands()[0]["state"], "stopped")
+
+        done = project_stands.stand_done(False, str(plain))
+        self.assertEqual(done["state"], "removed")
+        self.assertEqual(self.stands(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

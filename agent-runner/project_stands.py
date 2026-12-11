@@ -42,9 +42,9 @@ SCRIPT = Path(".codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.
 # `automation` runs with a 16 GB heap of its own and took 6.4 GB; `chat` was not measured.
 SERVICE_GB = {
     "bakery": 4.5, "workbench": 4.5, "back": 1.5, "datasource": 0.5,
-    "chat": 1.0, "automation": 7.0, "jvm-tests": 2.5,
+    "chat": 1.0, "automation": 7.0, "jvm-tests": 2.5, "storybook": 4.0,
 }
-MEMORY_ONLY_SERVICES = {"jvm-tests"}
+MEMORY_ONLY_SERVICES = {"jvm-tests", "storybook"}
 DATABASES_GB = 0.5
 # Memory left free after a stand starts, for the chats, tests, and the system.
 RESERVE_GB = 2.0
@@ -654,6 +654,10 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
     return {"stand": name, "state": "stopped, its databases kept" if keep else "removed"}
 
 
+def _is_memory_only(services: list[str] | None) -> bool:
+    return bool(services) and set(services) <= MEMORY_ONLY_SERVICES
+
+
 def _find_recorded_stand(stands: list[dict[str, Any]], root: Path) -> tuple[dict[str, Any] | None, str]:
     by_holder = next(
         (
@@ -664,8 +668,14 @@ def _find_recorded_stand(stands: list[dict[str, Any]], root: Path) -> tuple[dict
     )
     if by_holder is not None:
         return by_holder, by_holder["name"]
-    own_name = _name(root)
-    return next((stand for stand in stands if stand["name"] == own_name), None), own_name
+    mem_name = f"mem-{root.name}"
+    by_mem = next((stand for stand in stands if stand["name"] == mem_name), None)
+    if by_mem is not None:
+        return by_mem, mem_name
+    if (root / SCRIPT).is_file():
+        own_name = _name(root)
+        return next((stand for stand in stands if stand["name"] == own_name), None), own_name
+    return None, mem_name
 
 
 def stand_drop(services: list[str], cwd: str | None) -> dict[str, Any]:
@@ -705,7 +715,7 @@ def _refusal(waiting: int) -> str:
 
 
 def stand_extend(minutes: int, cwd: str | None) -> dict[str, Any]:
-    root = _worktree(cwd)
+    root = _worktree(cwd, require_script=False)
     path = _path()
     with projects._locked(path):
         now = _now()
@@ -747,16 +757,22 @@ def sweep(now: datetime | None = None) -> list[str]:
                 deferred_to_clean.append(stand)
                 done.append(f"removed the stand {stand['name']}: " + ("its worktree is gone" if gone else "stopped for a day"))
                 continue
+            memory_only = _is_memory_only(stand.get("services"))
             if not stopped and not _alive(stand):
                 _remove(stand["name"], keep=True)
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
                 done.append(f"stopped the stand {stand['name']}: the chat that took it has ended")
             elif (not stopped and now - _time(stand["until"]) > OVERDUE_GRACE
-                  and any(entry["name"] != stand["name"] for entry in waiting)):
+                  and (memory_only or any(entry["name"] != stand["name"] for entry in waiting))):
                 _remove(stand["name"], keep=True)
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
-                done.append(f"stopped the stand {stand['name']}: its time ended at {stand['until']} and another chat waits")
-            elif not stopped and now - _time(stand["started"]) >= GROWING and stand["name"] not in up:
+                reason = (
+                    f"its memory reservation ended at {stand['until']}"
+                    if memory_only and not any(entry["name"] != stand["name"] for entry in waiting)
+                    else f"its time ended at {stand['until']} and another chat waits"
+                )
+                done.append(f"stopped the stand {stand['name']}: {reason}")
+            elif not stopped and not memory_only and now - _time(stand["started"]) >= GROWING and stand["name"] not in up:
                 stand = {**stand, "state": "stopped", "stopped": _stamp(now)}
                 done.append(f"marked the stand {stand['name']} stopped: it has no running containers")
             kept.append(stand)

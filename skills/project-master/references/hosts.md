@@ -117,9 +117,9 @@ step in a chat in the sidebar.
 
 ## Open the chat of a finished run
 
-`agent-projects watch open <id> --title "<title>"` continues the run's own session on
+`agent-projects watch open <id> --title "<title>"` continues a plain chat run's session on
 Claude Code, and falls back to `agent-projects watch attach <id>` on Antigravity, Codex,
-and `engine: blueprint` runs.
+and Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs.
 
 - **A run under Claude Code, on a machine with Remote Control.** Checked on
   2026-11-24 on the VM: the chat appears in the developer's sidebar with the run's
@@ -127,7 +127,7 @@ and `engine: blueprint` runs.
   command puts the run's worktree back when it is gone, answers that the chat is
   open already instead of starting a second one, and wakes a chat that was opened
   before and then stopped.
-- **A run under Antigravity, Codex, or `engine: blueprint`.** `watch open` / `watch attach`
+- **A run under Antigravity, Codex, or Blueprint.** `watch open` / `watch attach`
   returns the run's report path, scope/bundle paths, worktree, and exact continuation
   command (`agent-run-manifest chat-resume` or `agent-dev` / `agent-review` / `agent-brainstorm` `attach`). Passing
   `--open-antigravity` inside an active Antigravity IDE session (`ANTIGRAVITY_LS_ADDRESS`

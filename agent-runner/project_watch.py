@@ -97,8 +97,7 @@ ENTRY_FIELDS = {
     ("github", PULL): {"ticket", "skip", "then", "author", "prefix"},
 }
 TICKET_RULES = {"reviewed_in_current_env": "was reviewed", "worked_on_in_current_env": "was worked on"}
-RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second", "engine"}
-RUN_ENGINES = ("chat", "blueprint")
+RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second"}
 BLUEPRINT_SKILLS = ("review-task", "brainstorm-task", "develop-task")
 # A run that starts nothing: `skip` records one line, `line` also shows one in the news.
 NO_RUN = ("skip", "line")
@@ -306,16 +305,12 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             raise bad(f"run `{key}`: with `vendors` a model is named as a Claude model, such as opus; its peer on another vendor is chosen by the order")
         if run.get("access", "no_writes") not in RUN_ACCESS:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
-        if run.get("engine", "chat") not in RUN_ENGINES:
-            raise bad(f"run `{key}`: `engine` must be {', '.join(RUN_ENGINES)}")
-        if run.get("engine") == "blueprint":
-            cmd_skill = str(run.get("command") or "").lstrip("/$").split()[:1]
-            if not cmd_skill or cmd_skill[0] not in BLUEPRINT_SKILLS:
-                raise bad(f"run `{key}`: `engine: blueprint` requires `command` starting with {', '.join(BLUEPRINT_SKILLS)}")
+        bp_skill = _blueprint_skill(run)
+        if bp_skill:
             if run.get("access") == "notes":
-                raise bad(f"run `{key}`: `engine: blueprint` does not support Claude-only `access: notes`")
-            if cmd_skill[0] == "develop-task" and run.get("access") != "full":
-                raise bad(f"run `{key}`: `engine: blueprint` with `develop-task` requires explicit `access: full`")
+                raise bad(f"run `{key}`: `{bp_skill}` runs via Blueprint and does not support Claude-only `access: notes`")
+            if bp_skill == "develop-task" and run.get("access") != "full":
+                raise bad(f"run `{key}`: `develop-task` trigger runs require explicit `access: full`")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
             raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
         if run.get("second") is True and not vendors:
@@ -410,10 +405,9 @@ def _starts(run: Any) -> str:
     text = run.get("command") or "a prompt: " + " ".join(run["prompt"].split())
     quiet = "; the project chat is not told" if run.get("quiet") else ""
     access = f"; {run['access']}" if run.get("access") else ""
-    engine = "; blueprint" if run.get("engine") == "blueprint" else ""
     other = "the next vendor in the order" if run.get("second") is True else run.get("second")
     second = f"; at once a second run on {other}, then a run that compares the two" if run.get("second") else ""
-    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{engine}{access}{quiet}{second})"
+    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet}{second})"
 
 
 def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, Any]:
@@ -1451,6 +1445,57 @@ def _load_run_record(run_dir: Path) -> dict[str, Any]:
     return {}
 
 
+def _blueprint_skill(run: Any) -> str | None:
+    """Return the Blueprint skill name when `run` calls one of BLUEPRINT_SKILLS."""
+    if not isinstance(run, dict):
+        return None
+    command = str(run.get("command") or "").strip()
+    if not command:
+        return None
+    first_line = command.splitlines()[0].strip().lstrip("/$")
+    head = (first_line.split() or [""])[0]
+    return head if head in BLUEPRINT_SKILLS else None
+
+
+def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tuple[str, dict[str, str], str]:
+    """Extract skill name, CLI option overrides, and combined developer notes from a Blueprint run."""
+    raw_command = str(run.get("command") or "").strip().replace("{ticket}", str(event.get("ticket") or ""))
+    lines = raw_command.splitlines()
+    first_tokens = lines[0].strip().lstrip("/$").split() if lines else []
+    skill = first_tokens[0]
+    rest_tokens = [tok.lower() for tok in first_tokens[1:]]
+
+    options: dict[str, str] = {}
+    note_parts: list[str] = []
+
+    if skill == "review-task":
+        if any(tok in ("audit", "--audit") for tok in rest_tokens):
+            options["depth"] = "audit"
+        elif any(tok in ("deep", "--deep") for tok in rest_tokens) or event.get("run") == "review_deep":
+            options["depth"] = "deep"
+        elif "--depth" in rest_tokens:
+            idx = rest_tokens.index("--depth")
+            if idx + 1 < len(rest_tokens) and rest_tokens[idx + 1] in ("standard", "deep", "audit"):
+                options["depth"] = rest_tokens[idx + 1]
+    elif skill == "brainstorm-task":
+        for tok in rest_tokens:
+            if tok in ("spike", "bounded", "architectural"):
+                options["depth"] = tok
+            elif tok in ("interactive", "autopilot"):
+                options["mode"] = tok
+    elif skill == "develop-task":
+        if "draft" in rest_tokens:
+            note_parts.append("Mode: draft (quick prototype)")
+
+    extra_lines = "\n".join(lines[1:]).strip()
+    if extra_lines:
+        note_parts.append(extra_lines)
+    if event.get("words"):
+        note_parts.append(str(event["words"]).strip())
+
+    return skill, options, "\n\n".join(part for part in note_parts if part)
+
+
 def _spawn_blueprint(
     project_name: str,
     repository: str,
@@ -1463,16 +1508,16 @@ def _spawn_blueprint(
     """Spawn a detached Blueprint CLI (`agent-review` / `agent-brainstorm` / `agent-dev`) process."""
     run_dir.mkdir(parents=True, exist_ok=True)
     _sync_project_repo(Path(repository))
-    skill = str(run.get("command") or "").lstrip("/$").split()[0]
+    skill, options, notes_text = _parse_blueprint_command(run, event)
     vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
     effort = str(run.get("effort") or "high")
     trigger = triggers.get(event.get("trigger") or "") or {}
     vendors_list = trigger.get("vendors")
 
     notes_path: Path | None = None
-    if event.get("words"):
+    if notes_text:
         notes_path = run_dir / "notes.md"
-        notes_path.write_text(str(event["words"]).strip() + "\n", encoding="utf-8")
+        notes_path.write_text(notes_text + "\n", encoding="utf-8")
 
     if skill == "review-task":
         entry_fn = "main_review"
@@ -1481,6 +1526,8 @@ def _spawn_blueprint(
             "--project", project_name, "--vendor", vendor, "--model", resolved_model,
             "--effort", effort, "--no-analysis",
         ]
+        if options.get("depth"):
+            cli_args += ["--depth", options["depth"]]
         if pair_id:
             role_in_pair = "primary" if event["id"] == pair_id else "secondary"
             cli_args += ["--pair-role", role_in_pair]
@@ -1491,6 +1538,10 @@ def _spawn_blueprint(
             "--project", project_name, "--vendor", vendor, "--model", resolved_model,
             "--effort", effort, "--headless",
         ]
+        if options.get("depth"):
+            cli_args += ["--depth", options["depth"]]
+        if options.get("mode"):
+            cli_args += ["--mode", options["mode"]]
     else:
         entry_fn = "main_dev"
         cli_args = [
@@ -1537,7 +1588,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         pair_id = event.get("pair") if event.get("pair") and not event.get("analysis") else None
         stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
-        if run.get("engine") == "blueprint":
+        if _blueprint_skill(run):
             pid = _spawn_blueprint(event["project"], project["repository"], run, event, run_dir, pair_id, triggers)
         else:
             vendor, _ = run_chat.chat_route(run["model"], "auto")

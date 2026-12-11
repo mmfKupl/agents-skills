@@ -98,7 +98,7 @@ run:
     access: no_writes
   # A hard change: the pair, with Fable in place of Opus.
   review_deep:
-    command: /review-task {ticket}
+    command: /review-task {ticket} deep
     model: fable
     second: true
     effort: high

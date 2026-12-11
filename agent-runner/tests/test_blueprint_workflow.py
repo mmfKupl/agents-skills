@@ -294,19 +294,32 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             takeover_mock.assert_not_called()
             self.assertEqual(state["undelivered"], {})
 
-        # 5. engine: blueprint trigger validates & _load_run_record() reads state.yaml
+        # 5. Blueprint skills validate automatically without legacy `engine:` field & _load_run_record() reads state.yaml
         trig_file = self.projects_home / "triggers" / "bp.yaml"
         trig_file.write_text(
             yaml.safe_dump({
                 "name": "bp-review",
                 "vendors": ["gemini", "claude"],
                 "on_any": [{"source": "linear", "event": "status_changed", "to": "In Review", "then": "rev"}],
-                "run": {"rev": {"command": "/review-task {ticket}", "model": "opus", "effort": "high", "engine": "blueprint"}},
+                "run": {"rev": {"command": "/review-task {ticket} deep", "model": "opus", "effort": "high"}},
             }),
             encoding="utf-8",
         )
         checked = project_watch.trigger_check(str(trig_file))
         self.assertTrue(checked["ok"])
+
+        # Obsolete `engine` field is refused so legacy `engine: chat` triggers cannot linger.
+        legacy_file = self.projects_home / "triggers" / "legacy-engine.yaml"
+        legacy_file.write_text(
+            yaml.safe_dump({
+                "name": "legacy-engine",
+                "on_any": [{"source": "linear", "event": "status_changed", "to": "In Review", "then": "rev"}],
+                "run": {"rev": {"command": "/review-task {ticket}", "model": "opus", "effort": "high", "engine": "chat"}},
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(agent_projects.ProjectsError):
+            project_watch.trigger_check(str(legacy_file))
 
         bp_dir = self.root / "bp-run"
         bp_dir.mkdir()
@@ -409,18 +422,26 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             dev_att = project_watch.attach_run(8)
         self.assertTrue(dev_att["resume_command"].startswith("agent-dev attach "))
 
-        # 9. engine: blueprint + develop-task requires explicit access: full
+        # 9. develop-task trigger runs always use Blueprint and require explicit access: full
         bad_dev_trig = self.projects_home / "triggers" / "bad-dev.yaml"
         bad_dev_trig.write_text(
             yaml.safe_dump({
                 "name": "bad-dev",
                 "on_any": [{"source": "linear", "event": "status_changed", "to": "Todo", "then": "d"}],
-                "run": {"d": {"command": "/develop-task {ticket}", "model": "opus", "effort": "high", "engine": "blueprint"}},
+                "run": {"d": {"command": "/develop-task {ticket}", "model": "opus", "effort": "high"}},
             }),
             encoding="utf-8",
         )
         with self.assertRaises(agent_projects.ProjectsError):
             project_watch.trigger_check(str(bad_dev_trig))
+
+        # 10. Shipped triggers both pass validation with multi-vendor order.
+        shipped_dir = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
+        for name in ("my-progress.yaml", "my-review.yaml"):
+            res = project_watch.trigger_check(str(shipped_dir / name))
+            self.assertTrue(res["ok"], name)
+            raw_trig = yaml.safe_load((shipped_dir / name).read_text(encoding="utf-8"))
+            self.assertEqual(raw_trig.get("vendors"), ["gemini", "claude"], name)
 
     def test_code_review_regression_guards(self) -> None:
         # 1. _has_actionable_cuts returns False on realistic lean code-simplicity-review output
@@ -485,8 +506,8 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             return FakeProc()
 
         run_dir = self.root / "bp-spawn"
-        ev = {"id": 12, "ticket": "UIB-12", "trigger": "t1", "words": "check auth edge case"}
-        run_cfg = {"command": "/review-task {ticket}", "model": "neon", "effort": "high", "engine": "blueprint"}
+        ev = {"id": 12, "ticket": "UIB-12", "trigger": "t1", "run": "review_deep", "words": "check auth edge case"}
+        run_cfg = {"command": "/review-task {ticket} deep\nfocus on ACL", "model": "neon", "effort": "high"}
         self.addCleanup(project_watch._children.pop, 43210, None)
         with patch("subprocess.Popen", side_effect=fake_popen):
             pid = project_watch._spawn_blueprint("demo", str(self.repo), run_cfg, ev, run_dir, pair_id=12, triggers={})
@@ -494,10 +515,14 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(pid, 43210)
         self.assertIn("--pair-role", spawned["cmd"])
         self.assertIn("primary", spawned["cmd"])
+        self.assertIn("--depth", spawned["cmd"])
+        self.assertIn("deep", spawned["cmd"])
         self.assertIn("--notes-file", spawned["cmd"])
         self.assertEqual(spawned["env"][agent_projects.EVENT_VARIABLE], "12")
         self.assertEqual(spawned["env"][agent_projects.PAIR_VARIABLE], "12")
-        self.assertTrue((run_dir / "notes.md").is_file())
+        notes_body = (run_dir / "notes.md").read_text(encoding="utf-8")
+        self.assertIn("focus on ACL", notes_body)
+        self.assertIn("check auth edge case", notes_body)
 
     def test_agent_dev_run_headless_seeds_inner_chat_and_cleans_up_on_exit(self) -> None:
         seen: dict = {}

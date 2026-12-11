@@ -1931,7 +1931,7 @@ def dev_run_headless(
     timeout_minutes: float = DEFAULT_DEV_TIMEOUT_MINUTES,
     strict_reserve: bool = False,
 ) -> tuple[int, str, dict[str, Any]]:
-    """Headless entry point (for shell or project_watch `engine: blueprint`): deterministic
+    """Headless entry point (for shell or project_watch Blueprint runs): deterministic
     bootstrap followed by one supervised inner `develop-task` chat pre-seeded with run_dir/bundle."""
     b_code, b_out, state = dev_bootstrap(
         target=target,
@@ -2153,6 +2153,47 @@ def _review_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _record_early_failure(
+    run_dir: str | None,
+    *,
+    workflow: str,
+    target: str | None,
+    vendor: str | None,
+    error: Exception,
+) -> None:
+    if not run_dir:
+        return
+    folder = Path(run_dir).expanduser().resolve()
+    state_file = _state_path(folder)
+    if state_file.is_file():
+        with contextlib.suppress(Exception):
+            existing = wctx.load_yaml_mapping(state_file)
+            if existing.get("status") not in (None, "running"):
+                return
+    with contextlib.suppress(Exception):
+        folder.mkdir(parents=True, exist_ok=True)
+        resolved_vendor = None
+        if vendor and vendor not in ("auto", "home"):
+            resolved_vendor = manifest.vendor_name(vendor)
+        _save_state(
+            folder,
+            {
+                "kind": "agent-blueprint",
+                "schema_version": 1,
+                "workflow": workflow,
+                "run_id": folder.name,
+                "status": "failed",
+                "phase": "failed",
+                "target": str(target or ""),
+                "vendor": resolved_vendor,
+                "error": str(error),
+                "created": wctx.utc_now(),
+                "finished": wctx.utc_now(),
+                "turns": [],
+            },
+        )
+
+
 def main_review(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or (raw[0] not in ("run", "status", "attach", "-h", "--help")):
@@ -2178,6 +2219,8 @@ def main_review(argv: list[str] | None = None) -> int:
         print(output, end="")
         return code
     except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+        if args.subcommand == "run":
+            _record_early_failure(args.run_dir, workflow="review", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-review: {exc}", file=sys.stderr)
         return 2
 
@@ -2254,6 +2297,8 @@ def main_brainstorm(argv: list[str] | None = None) -> int:
         print(output, end="")
         return code
     except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+        if args.subcommand in ("run", "prefetch"):
+            _record_early_failure(args.run_dir, workflow="brainstorm", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-brainstorm: {exc}", file=sys.stderr)
         return 2
 
@@ -2406,5 +2451,7 @@ def main_dev(argv: list[str] | None = None) -> int:
             return code
         raise BlueprintError(f"unknown subcommand: {args.subcommand}")
     except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+        if args.subcommand == "run":
+            _record_early_failure(args.run_dir, workflow="develop", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-dev: {exc}", file=sys.stderr)
         return 2

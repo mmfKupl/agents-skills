@@ -23,7 +23,7 @@ In an interactive host chat (when `agent-dev` is installed next to `agent-runner
 
 **Recursion guard:**
 - When `AGENT_WORKFLOW_INNER=1` is set (inside `agent-dev run --headless`): do **not** call `agent-dev run` or `agent-dev bootstrap` again — reuse the provided `run_dir`, `discovery-bundle.md`, and `run.yaml`, calling `exec-cycle`, `review-cycle`, and `closeout` directly.
-- When `AGENT_RUNNER_HEADLESS_CHAT=1` is set without `AGENT_WORKFLOW_INNER=1` (legacy `project-master` `engine: chat` run): do **not** wrap the run inside `agent-dev run`; follow the direct `agent-run-manifest` workflow below.
+- When `AGENT_RUNNER_HEADLESS_CHAT=1` is set without `AGENT_WORKFLOW_INNER=1` (direct `agent-run-manifest chat` run): do **not** wrap the run inside `agent-dev run`; follow the direct `agent-run-manifest` workflow below.
 
 ## Core Contract
 

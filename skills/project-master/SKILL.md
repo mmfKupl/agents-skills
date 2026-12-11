@@ -356,8 +356,8 @@ UIB-123", and never on your own.
   agent-projects watch open <id> --title "<title>"
   ```
 
-  On Claude Code this resumes the run's session in the sidebar via Remote Control. On
-  Antigravity, Codex, or `engine: blueprint` runs, `watch open` falls back cleanly to
+  On Claude Code this resumes a plain chat run's session in the sidebar via Remote Control. On
+  Antigravity, Codex, or Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs, `watch open` falls back cleanly to
   `agent-projects watch attach <id>`, printing the report path, discovery bundle, worktree,
   and continuation command (pass `--open-antigravity` inside Antigravity IDE to seed a new
   conversation pointing to the report). The title follows `chat-title`, with `R` when the

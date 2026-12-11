@@ -1,9 +1,12 @@
 # Work that lands on the current user, and what comes back on work an agent did here.
 # Format and rules: skills/project-master/references/triggers.md.
 name: my progress
+# Where runs and the check go, the one to prefer first: Antigravity while it has more than the reserve of its limit
+# left, else Claude. A model below is named as Claude's, and its peer on the other vendor is chosen by the order.
+vendors: [gemini, claude]
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Progress на тебя: проверка решает, что запустить. Новые комментарии к таким тикетам разбирает проверка"
+about: "Тикет перевели в In Progress на тебя: дешёвая проверка решает, что запустить (сначала Antigravity, потом Claude при остатке лимита ниже резерва). Крупная новая задача запускает brainstorm через Blueprint; мелкие задачи и новые комментарии разбираются коротким отчётом"
 on_any:
   - source: linear
     event: status_changed

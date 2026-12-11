@@ -126,6 +126,7 @@ class VerifyDiffTests(unittest.TestCase):
         self.assertIn("front:lint:styles", by_name)
         self.assertIn("chat:tsc", by_name)
         self.assertIn("storybook:tsc:bakery", by_name)
+        self.assertIn("--rootDir", by_name["storybook:tsc:bakery"][0])
         self.assertEqual(report["checks_passed"], len(seen))
 
     def test_cli_verify_diff_and_clean_head_receipt_recording(self) -> None:

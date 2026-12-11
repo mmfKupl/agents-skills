@@ -394,7 +394,16 @@ def verify_diff(
                     checks.append(
                         _run_check(
                             f"storybook:tsc:{project_name}",
-                            ["npx", "--no-install", "tsc", "-p", f"projects/{project_name}/.storybook/tsconfig.json", "--noEmit"],
+                            [
+                                "npx",
+                                "--no-install",
+                                "tsc",
+                                "-p",
+                                f"projects/{project_name}/.storybook/tsconfig.json",
+                                "--rootDir",
+                                ".",
+                                "--noEmit",
+                            ],
                             front_dir,
                             env=env,
                         )

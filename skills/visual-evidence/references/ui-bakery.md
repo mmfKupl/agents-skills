@@ -48,13 +48,15 @@ How to capture on the preview:
 
 Storybook:
 
-- The preview serves one Storybook per project under `https://storybook.<preview host>/`,
-  for example `/bakery/` and `/workbench/`. Read story IDs from
-  `https://storybook.<preview host>/<project>/index.json` and link each story as
-  `https://storybook.<preview host>/<project>/?path=/story/<id>`.
-- Post them as a Storybook comment of its own on the Linear issue, before the final
-  report, with what to look at or click for each story. The final report links to that
-  comment and does not repeat the list, in Details or anywhere else.
+- The preview serves one Storybook per project under `https://storybook-<preview host>/`
+  (hyphen, e.g. `https://storybook-ip-162-55-180-211.pr.uibakery.dev/bakery/` and `/workbench/`).
+  Read story IDs from `https://storybook-<preview host>/<project>/index.json` when reachable
+  and link each touched or relevant story as
+  `https://storybook-<preview host>/<project>/?path=/story/<id>`.
+- Embed those Storybook story links directly in the Linear issue description under
+  `Solution` alongside the after screenshots and video (with a short note on what to check
+  for each story). Do **not** post a separate Storybook comment on Linear or duplicate the
+  story list inside the `$develop-please:` final comment.
 
 Where to post:
 
@@ -62,14 +64,14 @@ Where to post:
   beside the text they show, as the repository's
   `.codex/skills/linear-issue-writing/SKILL.md` asks (`git show origin/dev:<that path>`
   when the checkout is older than the file): the before screenshot under
-  Problem, the video and after screenshots under Solution, each video on its own
-  `▶ Video` line. When the description has no such section, put them at its end. Keep
-  them out of the issue's resource attachments;
-- change only that media: keep the author's text, the status line, and the Claude chat
-  link as they are. On a later run, replace the media of the earlier one instead of
-  adding more below it;
+  Problem, and the video, after screenshots, and preview Storybook links under Solution,
+  each video on its own `▶ Video` line. When the description has no such section, put them
+  at its end. Keep them out of the issue's resource attachments;
+- change only that media and Storybook block: keep the author's text, the status line, and
+  any chat link as they are. On a later run, replace the earlier media/Storybook block
+  instead of adding another copy below it;
 - in the final Linear report, say in one line per scenario what the media confirms,
-  with API logs and details in its collapsible block; link the issue from the PR;
+  with API logs and details in its collapsible block (do not edit the GitHub PR body);
 - do not paste local filesystem paths as Linear evidence;
 - acceptable evidence: a Linear upload, an accessible Playwright report URL, or another
   stable HTTPS artifact;

@@ -1760,8 +1760,11 @@ def dev_exec_cycle(
     )
     fix_rounds_run = 0
     while v_code != 0 and fix_rounds_run < max(0, max_fix_rounds) and worker_job_id:
-        fix_rounds_run += 1
         failing = [c for c in v_report.get("checks") or [] if c.get("status") == "fail"]
+        if not failing:
+            # Checks were skipped (e.g. missing node_modules in a fresh worktree), not code failures.
+            break
+        fix_rounds_run += 1
         fix_prompt = folder / f"autofix-{len(state['turns']) + 1}.md"
         fail_blocks = [
             f"### Failed check: {c['name']}\nCommand: `{c.get('command', '')}`\n```\n{c.get('error_tail', '')}\n```"
@@ -1926,26 +1929,49 @@ def dev_exec_cycle(
     state["phase"] = "verified" if v_code == 0 else "verify_failed"
     state["last_verify_diff"] = v_report
     state["last_reduction"] = reduction_summary
-    _save_state(folder, state)
 
     diff_stats = v_report.get("diff") or {}
+    effective_profile = profile
+    fast_upgraded_reason: str | None = None
+    if profile == "fast" and diff_stats.get("fast_profile_disallowed"):
+        effective_profile = "standard"
+        fast_upgraded_reason = str(diff_stats.get("fast_profile_reason") or "diff exceeds fast scope")
+    state["effective_profile"] = effective_profile
+    state["fast_profile_upgraded_reason"] = fast_upgraded_reason
+    _save_state(folder, state)
+
     lines = [
-        f"### exec-cycle {'passed' if v_code == 0 else 'failed'}",
+        f"### exec-cycle {'passed' if v_code == 0 else v_report.get('status', 'failed')}",
         f"- **Worker job:** `{worker_job_id}` (autofix rounds: {fix_rounds_run})",
         f"- **Diff:** prod `{diff_stats.get('prod_changed', 0)}` lines ({diff_stats.get('prod_files_count', 0)} files), test `{diff_stats.get('test_changed', 0)}` lines ({diff_stats.get('test_files_count', 0)} files), base_behind={v_report.get('base_behind')}",
         f"- **verify-diff:** `{v_report.get('status')}` ({v_report.get('checks_passed', 0)} passed, {v_report.get('checks_failed', 0)} failed, {v_report.get('checks_skipped', 0)} skipped)",
         f"- **Reduction Pass:** ran={reduction_summary['ran']}, applied={reduction_summary['applied']}",
     ]
+    if fast_upgraded_reason:
+        lines.append(
+            f"- **Profile auto-upgraded:** `fast` -> `standard` ({fast_upgraded_reason}); blind Final Review is required"
+        )
     for chk in v_report.get("checks") or []:
         if chk.get("status") == "fail":
             lines.append(f"  - FAILED `{chk['name']}`: {(chk.get('error_tail') or '').splitlines()[-1:] or ['failed']}")
+        elif chk.get("status") == "skipped":
+            lines.append(f"  - SKIPPED `{chk['name']}`: {chk.get('reason') or 'skipped'}")
 
     directives = [
         f"run_dir: {folder}",
         f"last_worker_job_id: {worker_job_id}",
+        f"effective_profile: {effective_profile}",
     ]
     if v_code == 0:
-        directives.append("run focused unit/integration tests (and local stand if needed), commit, record clean-HEAD validation receipt, sync base, open/update PR, then run `agent-dev review-cycle`")
+        directives.append(
+            f"run focused unit/integration tests (and local stand if needed), commit, record clean-HEAD validation receipt, sync base, open/update PR, then run `agent-dev review-cycle {folder} --target <pr_or_branch> --profile {effective_profile}`"
+        )
+        if (state.get("uibakery") or {}).get("is_uibakery") and diff_stats.get("ui_or_story_changed"):
+            directives.append(
+                "UI/Storybook files changed: read skills/visual-evidence/references/ui-bakery.md and embed after screenshot/video + preview Storybook links under Solution in the Linear issue description before closeout"
+            )
+    elif v_report.get("status") == "incomplete":
+        directives.append("install/link missing dependencies noted in SKIPPED checks above and rerun `agent-projects verify-diff` before committing")
     else:
         directives.append("inspect remaining verify-diff failures (consider diagnosis-review if repeated) before committing")
     return v_code, wctx.format_for_chat("\n".join(lines), directives), state
@@ -1965,28 +1991,33 @@ def dev_review_cycle(
     folder, state = _load_state(run_dir)
     if state.get("workflow") != "develop":
         raise BlueprintError(f"{folder} is a {state.get('workflow')} run, not develop")
-    if profile == "fast":
+    last_diff = (state.get("last_verify_diff") or {}).get("diff") or {}
+    effective_profile = profile
+    if profile == "fast" and (
+        state.get("effective_profile") == "standard" or last_diff.get("fast_profile_disallowed")
+    ):
+        effective_profile = "standard"
+    if effective_profile == "fast":
         return 0, wctx.format_for_chat(
             "Final Review skipped for `fast` profile (rely on verify-diff + focused tests).",
             [f"run_dir: {folder}"],
         ), state
 
-    last_diff = (state.get("last_verify_diff") or {}).get("diff") or {}
     total_changed = int(last_diff.get("prod_changed", 0)) + int(last_diff.get("test_changed", 0))
     if paired is None:
-        paired = profile in ("deep", "critical", "exceptional") or total_changed > 300
+        paired = effective_profile in ("deep", "critical", "exceptional") or total_changed > 300
 
     round_num = len(state.get("final_reviews") or []) + 1
     review_dir = folder / f"final-review-{round_num}"
     code, msg, rev_state = run_review(
         target=target,
         workspace=str(state["workspace"]),
-        depth="deep" if profile in ("deep", "critical", "exceptional") else "standard",
+        depth="deep" if effective_profile in ("deep", "critical", "exceptional") else "standard",
         cross=paired,
         vendor=vendor or state.get("vendor") or "auto",
         vendors=vendors,
         for_develop_task=True,
-        profile=profile,
+        profile=effective_profile,
         decisions_file=decisions_file,
         original_request_file=state.get("original_request_path"),
         run_dir=str(review_dir),

@@ -53,8 +53,10 @@ When `$develop-please` wraps `$develop-task`, let `$develop-please` own:
   prefixes `[Working]` / `[Needs reply]` / `[Blocked]`, chat link, terminal closeout, and
   threaded `$develop-please:` report comments);
 - branch source, base, naming, and cleanup policy;
-- PR target (`dev` by default), title, and ready vs draft state (default to a **ready PR**
-  when validation is complete, not a draft PR);
+- PR target (`dev` by default), title, empty PR body (never write or edit the PR body —
+  GitHub Actions inserts and updates the `<!-- preview-hetzner -->` and `<!-- suggest-e2e -->`
+  blocks automatically), and ready vs draft state (default to a **ready PR** when
+  validation is complete, not a draft PR);
 - GitHub checks, opaque Azure diagnostics, and base branch sync;
 - Hetzner preview, `/suggest-e2e run` (required-target + broad 30-test validation), evals,
   and DB migration gates;
@@ -75,35 +77,12 @@ locally).
 
 ### Overrides On Top Of `$develop-please`
 
-Where the rules below conflict with `$develop-please`, these rules win:
+Keep `$develop-please`'s PR body rule (empty PR body, never edit), Linear report comment
+format (`$develop-please:` -> `Problem` -> `Solution` -> `Ready confirmation`/`Blocker`/`Outcome`
+-> `+++ Details`, with no `Needs from you` section in Linear), and Linear lifecycle
+completely unchanged so every Linear issue and PR matches the team's standard `$develop-please`
+output. Only the engineering/VM rules below add to or adjust `$develop-please`:
 
-- **PR description (override `$develop-please`'s "no PR body" rule):** the developer wants
-  a PR description in English, passed via `--body-file` to
-  `node "$SKILL_DIR/scripts/pr-open.js" create --title "<type(scope): subject>" --body-file <file>`
-  (or `gh pr create --body-file` on legacy checkouts):
-
-```markdown
-Closes UIB-123
-
-## What changes
-<what a user or caller sees: how it was and how it is now, with one real example>
-
-## Why
-<the problem behind it>
-
-## How to check
-<the checks that ran, and the steps to see it on the preview>
-```
-
-  Keep any runtime-added attribution block at the end. **Critical on `gh pr edit`:**
-  before updating an existing PR body, always fetch the current body first
-  (`gh pr view <pr> --json body -q .body`) and preserve **verbatim** every automation HTML
-  comment block (`<!-- preview-hetzner:start -->...<!-- preview-hetzner:end -->`,
-  `<!-- suggest-e2e-run:start -->...<!-- suggest-e2e-run:end -->`,
-  `<!-- suggest-e2e-coverage:start -->...<!-- suggest-e2e-coverage:end -->`) as well as
-  any human-added blocks — overwriting `preview-hetzner` drops preview ownership and fails
-  `publish-core-ready` (`Preview ownership changed.`), and overwriting `suggest-e2e-*`
-  breaks active `/suggest-e2e run` tracking. Statuses and reports still stay in Linear.
 - **Commit and PR title length:** keep the first line within **100 characters**
   (`header-max-length` in `commitlint.config.js`; `AGENTS.md` says 120, but commitlint
   rejects > 100).
@@ -118,18 +97,15 @@ Closes UIB-123
 - **Visual Evidence:** `$develop-task`'s Visual Evidence step
   ([`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md))
   replaces the Screenshot Evidence section of `$develop-please`'s
-  `references/validation.md` and its review check for missing screenshots. Its separate
-  Storybook comment is part of the Linear closeout, not an extra report that
-  `$develop-please`'s comment rules would fold into the final one. Do not close out as
-  Ready while a defect from its inspection is open.
-- **Final chat response:** `$develop-please` asks for a compact five-line handoff with no
-  extra sections. Use `$develop-task`'s Report Format instead (full report in
-  `.agent-reports/...`, short report in chat) and place `$develop-please`'s five handoff
-  lines unchanged inside the `State` section of both.
-- **Linear report `Needs from you`:** never put a question or decision for the developer
-  inside `+++ Details`. Put it in its own visible section, `### Needs from you`, right
-  after `### Solution`, as a numbered question with options and a recommendation; omit the
-  section when nothing is needed.
+  `references/validation.md` and its review check for missing screenshots. Embed after
+  screenshots, video, and preview Storybook links directly in the Linear issue description
+  under `Solution` (do not post a separate Storybook comment). Do not close out as Ready
+  while a defect from its inspection is open.
+- **Final chat response:** use `$develop-task`'s Report Format (full report in
+  `.agent-reports/...`, short report in chat) and place `$develop-please`'s `Final Chat
+  Response` bullet block verbatim inside `### State` (omitting `$develop-please`'s
+  `Suggestions` bullet so `Suggestions` appears once at the end of `$develop-task`'s report).
+  Keep `### Needs from you` in chat only, never in Linear.
 - **Timebox:** `$develop-please`'s 3-hour invocation timebox does not stop a
   `$develop-task` run. Stop only on `$develop-task`'s Bounded Review Loop, a real blocker,
   or a decision only the developer can make, keeping `$develop-please`'s Linear and PR
@@ -140,11 +116,12 @@ Closes UIB-123
   parallel. Push any fix round as new commits to the same PR, and run the second review on
   the new head when Final Review calls for one. Do not close out as Ready before Final
   Review finishes.
-- **VPN-gated Hetzner preview on the shared VM:** `*.preview.uibakery.io` URLs are gated
-  behind VPN and cannot be `curl`ed or browsed directly from the shared VM. Run remote
-  checks via `/suggest-e2e run` or `/e2e-preview projects/e2e/tests/<dir-or-spec>` (always
-  include the `projects/e2e/tests/` prefix), and use a local `agent-projects stand take`
-  for browser/Playwright inspection.
+- **Hetzner preview & environment access on the shared VM:** `*.pr.uibakery.dev` previews
+  (and `test.uibakery.io`) require VPN or an allowlisted VM IP in
+  `HETZNER_PREVIEW_HTTPS_ALLOWED_SOURCES`, whereas `next.uibakery.io` is public. Run remote
+  e2e via `/suggest-e2e run` or `/e2e-preview projects/e2e/tests/<dir-or-spec>` (always
+  include the `projects/e2e/tests/` prefix). For browser/Playwright visual evidence, use the
+  PR preview if reachable from this host; otherwise use a local `agent-projects stand take`.
 - **Local Docker stands & delegation:** treat a `$develop-task` request in UI Bakery as
   user intent to use `$develop-task` review/worker delegation (overriding
   `$develop-please`'s "Do not use subagents" checklist item for `$develop-task`'s own
@@ -194,8 +171,8 @@ Choose the narrowest check that proves the changed behavior:
 
 - Angular project changes: run the affected `front` test target and focused
   lint/typecheck when available. When adding or editing `*.stories.ts`, also run
-  `cd front && npx tsc -p projects/bakery/.storybook/tsconfig.json --noEmit` (or
-  `projects/workbench/.storybook/tsconfig.json`): `ng test` does not compile stories under
+  `cd front && npx tsc -p projects/bakery/.storybook/tsconfig.json --rootDir . --noEmit` (or
+  `projects/workbench/.storybook/tsconfig.json --rootDir . --noEmit`): `ng test` does not compile stories under
   Storybook's stricter `tsconfig`. Never run `npm run storybook:test:bakery:prod` or
   `storybook:serve-and-test:bakery` in non-interactive shells (`npx` without `-y` hangs
   waiting for `Ok to proceed? (y)`).

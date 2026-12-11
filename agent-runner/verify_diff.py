@@ -128,6 +128,24 @@ def _collect_diff_stats(repo: Path, base: str) -> dict[str, Any]:
         prod_changed > REDUCTION_PROD_LINES_THRESHOLD
         or len(prod_files) > REDUCTION_PROD_FILES_THRESHOLD
     )
+    ui_files = [
+        f for f in all_files
+        if f.endswith((".html", ".scss", ".css")) and not f.startswith(E2E_PREFIX)
+    ]
+    story_files = [f for f in all_files if f.endswith((".stories.ts", ".stories.tsx"))]
+    e2e_files = [
+        f for f in all_files
+        if f.startswith(E2E_PREFIX) or "/e2e/" in f or f.endswith((".e2e.ts", ".e2e-spec.ts"))
+    ]
+    fast_reasons: list[str] = []
+    if len(all_files) > 2:
+        fast_reasons.append(f"{len(all_files)} files changed (>2)")
+    if ui_files:
+        fast_reasons.append("UI templates/styles changed")
+    if story_files:
+        fast_reasons.append("Storybook stories changed")
+    if e2e_files:
+        fast_reasons.append("E2E tests changed")
     return {
         "files_total": len(all_files),
         "all_files": all_files,
@@ -140,6 +158,9 @@ def _collect_diff_stats(repo: Path, base: str) -> dict[str, Any]:
         "test_removed": test_removed,
         "test_changed": test_changed,
         "reduction_pass_recommended": reduction_recommended,
+        "ui_or_story_changed": bool(ui_files or story_files),
+        "fast_profile_disallowed": bool(fast_reasons),
+        "fast_profile_reason": "; ".join(fast_reasons) if fast_reasons else None,
     }
 
 
@@ -303,6 +324,22 @@ def verify_diff(
     # 3. UI Bakery frontend checks (front/package.json + node_modules)
     front_dir = repo / "front"
     front_has_nm = (front_dir / "node_modules").exists()
+    main_front_nm: Path | None = None
+    if not front_has_nm and front_dir.is_dir():
+        common = _git(repo, "rev-parse", "--git-common-dir")
+        if common.returncode == 0 and common.stdout.strip():
+            common_path = Path(common.stdout.strip())
+            if not common_path.is_absolute():
+                common_path = (repo / common_path).resolve()
+            candidate_nm = common_path.parent / "front" / "node_modules"
+            if candidate_nm.exists() and candidate_nm.resolve() != (front_dir / "node_modules").resolve():
+                main_front_nm = candidate_nm
+    missing_nm_hint = (
+        f"front/node_modules is not installed in this worktree "
+        f"(run `ln -s {main_front_nm} {front_dir / 'node_modules'}` or `cd front && npm ci`)"
+        if main_front_nm
+        else "front/node_modules is not installed (run `cd front && npm ci`)"
+    )
     if front_dir.is_dir() and (front_dir / "package.json").is_file():
         front_ts_html = [
             f[len("front/"):]
@@ -316,7 +353,7 @@ def verify_diff(
                     "status": "skipped",
                     "command": "npm run lint:ts",
                     "duration_s": 0.0,
-                    "reason": "front/node_modules is not installed",
+                    "reason": missing_nm_hint,
                 })
             else:
                 lint_env = {**env, "NODE_OPTIONS": f"--max-old-space-size={ESLINT_HEAP_MB}"}
@@ -341,15 +378,24 @@ def verify_diff(
             for f in existing_files
             if f.startswith("front/") and (f.endswith(".scss") or f.endswith(".component.ts"))
         ]
-        if not skip_lint and style_files and front_has_nm:
-            checks.append(
-                _run_check(
-                    "front:lint:styles",
-                    ["npm", "run", "lint:styles", "--", *style_files],
-                    front_dir,
-                    env=env,
+        if not skip_lint and style_files:
+            if not front_has_nm:
+                checks.append({
+                    "name": "front:lint:styles",
+                    "status": "skipped",
+                    "command": "npm run lint:styles",
+                    "duration_s": 0.0,
+                    "reason": missing_nm_hint,
+                })
+            else:
+                checks.append(
+                    _run_check(
+                        "front:lint:styles",
+                        ["npm", "run", "lint:styles", "--", *style_files],
+                        front_dir,
+                        env=env,
+                    )
                 )
-            )
 
         chat_docs = [f for f in existing_files if f.startswith("front/projects/chat/app/agent/tools/docs/")]
         if not skip_lint and chat_docs and (front_dir / "projects/chat/node_modules").exists():
@@ -385,29 +431,38 @@ def verify_diff(
                 )
 
         # Strict Storybook tsc for touched *.stories.ts
-        if not skip_typecheck and front_has_nm:
+        if not skip_typecheck:
             for project_name in ("bakery", "workbench"):
                 prefix = f"front/projects/{project_name}/"
                 touched_stories = [f for f in existing_files if f.startswith(prefix) and f.endswith(".stories.ts")]
                 tsconfig = front_dir / f"projects/{project_name}/.storybook/tsconfig.json"
                 if touched_stories and tsconfig.is_file():
-                    checks.append(
-                        _run_check(
-                            f"storybook:tsc:{project_name}",
-                            [
-                                "npx",
-                                "--no-install",
-                                "tsc",
-                                "-p",
-                                f"projects/{project_name}/.storybook/tsconfig.json",
-                                "--rootDir",
-                                ".",
-                                "--noEmit",
-                            ],
-                            front_dir,
-                            env=env,
+                    if not front_has_nm:
+                        checks.append({
+                            "name": f"storybook:tsc:{project_name}",
+                            "status": "skipped",
+                            "command": f"npx --no-install tsc -p projects/{project_name}/.storybook/tsconfig.json --rootDir . --noEmit",
+                            "duration_s": 0.0,
+                            "reason": missing_nm_hint,
+                        })
+                    else:
+                        checks.append(
+                            _run_check(
+                                f"storybook:tsc:{project_name}",
+                                [
+                                    "npx",
+                                    "--no-install",
+                                    "tsc",
+                                    "-p",
+                                    f"projects/{project_name}/.storybook/tsconfig.json",
+                                    "--rootDir",
+                                    ".",
+                                    "--noEmit",
+                                ],
+                                front_dir,
+                                env=env,
+                            )
                         )
-                    )
 
     # 4. Python syntax check for touched .py files (never writes __pycache__ into the repo)
     py_files = [f for f in existing_files if f.endswith(".py")]
@@ -427,7 +482,7 @@ def verify_diff(
 
     failed = [c for c in checks if c["status"] == "fail"]
     skipped = [c for c in checks if c["status"] == "skipped"]
-    overall = "fail" if failed else "pass"
+    overall = "fail" if failed else ("incomplete" if skipped else "pass")
 
     output: dict[str, Any] = {
         "status": overall,
@@ -449,6 +504,9 @@ def verify_diff(
             "test_removed": stats["test_removed"],
             "test_changed": stats["test_changed"],
             "reduction_pass_recommended": stats["reduction_pass_recommended"],
+            "ui_or_story_changed": stats["ui_or_story_changed"],
+            "fast_profile_disallowed": stats["fast_profile_disallowed"],
+            "fast_profile_reason": stats["fast_profile_reason"],
         },
         "checks_passed": sum(1 for c in checks if c["status"] == "pass"),
         "checks_failed": len(failed),

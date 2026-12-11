@@ -397,6 +397,69 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertIn("Original User Request (Verbatim)", captured_review_bundles[0])
         self.assertIn(verbatim_phrase, captured_review_bundles[0])
 
+    def test_agent_dev_fast_profile_auto_upgrades_on_ui_diff_and_incomplete_verify_skips_autofix(self) -> None:
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+        ):
+            b_code, _, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
+        self.assertEqual(b_code, 0)
+        run_dir = str(Path(b_state["bundle_path"]).parent)
+        contract = Path(run_dir) / "contract.md"
+        contract.write_text("Goal: tweak UI component\n", encoding="utf-8")
+
+        worker_calls = 0
+
+        def fake_dispatch(**kwargs):
+            nonlocal worker_calls
+            worker_calls += 1
+            rep = Path(run_dir) / f"job-{worker_calls}.md"
+            (self.repo / "btn.component.html").write_text("<button>ok</button>\n", encoding="utf-8")
+            rep.write_text("implemented\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"job": f"00{worker_calls}-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+
+        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
+            e_code, e_out, e_state = bw.dev_exec_cycle(
+                run_dir=run_dir, contract_file=str(contract), profile="fast", base="dev", max_fix_rounds=2
+            )
+        self.assertEqual(e_code, 0)
+        self.assertEqual(e_state["effective_profile"], "standard")
+        self.assertIn("Profile auto-upgraded", e_out)
+
+        # Even if caller still passes profile="fast", review_cycle runs standard Final Review!
+        reviewed = []
+
+        def fake_review_start(**kwargs):
+            reviewed.append(kwargs["model"])
+            rdir = Path(kwargs["run_dir"])
+            res = rdir / "result-1.md"
+            res.write_text("### Verdict\nready\n\n### Findings\nnone\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"], "effort": kwargs["effort"], "session": "s1", "turn": 1, "status": "completed", "result": str(res)})
+
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_review_start),
+        ):
+            r_code, _, _ = bw.dev_review_cycle(run_dir=run_dir, target="local", profile="fast", paired=False)
+        self.assertEqual(r_code, 0)
+        self.assertEqual(reviewed, ["claude-opus-5-5"])
+
+        # Missing front/node_modules returns incomplete -> exec_cycle does NOT burn autofix worker rounds
+        (self.repo / "front").mkdir()
+        (self.repo / "front/package.json").write_text('{"name":"front"}\n', encoding="utf-8")
+        (self.repo / "front/a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+        worker_calls = 0
+        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
+            inc_code, inc_out, _ = bw.dev_exec_cycle(
+                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=2
+            )
+        self.assertEqual(inc_code, 1)
+        self.assertEqual(worker_calls, 1)  # NO wasted autofix retries on skipped checks!
+        self.assertIn("incomplete", inc_out)
+        self.assertIn("SKIPPED", inc_out)
+
     def test_project_watch_vendor_agnostic_discovery_unit_deliver_and_blueprint_engine(self) -> None:
         # 1. trigger_folders() and project_messages.files() include gemini in exact precedence order
         with patch.dict(

@@ -136,7 +136,7 @@ Pick the smallest profile supported by repository evidence. Treat `Deep` as `Cri
 
 | Profile | Use when | Planning (`approach-planner`) | Implementation (`implementation-worker`) | Final Review / Verifier |
 | --- | --- | --- | --- | --- |
-| Fast | Clear local change, established pattern, low blast radius | Skip | `T2 medium` (`sonnet` / `hydrogen` / `terra`) | Skip Final Review (rely on `verify-diff` + focused tests) |
+| Fast | 1–2 local non-UI/non-E2E files, established pattern, low blast radius (`agent-dev` auto-upgrades UI/Storybook/E2E or `>2`-file diffs to `Standard`) | Skip | `T2 medium` (`sonnet` / `hydrogen` / `terra`) | Skip Final Review (rely on `verify-diff` + focused tests) |
 | Standard | Bounded non-trivial change with clear requirements | Skip (unless stale Scope needs Two Plans) | `T2 high` (`sonnet` / `hydrogen` / `terra`) | `T3 medium` (`opus` / `neon` / `sol`) |
 | Deep | Cross-layer, novel, ambiguous, high-risk, or hard to validate | `T3 high` on Rev 1 if no fresh Scope | `T3 high`; `T2 high` for visual/prose slice | `T3 high` |
 | Critical | Combined critical risks, low reversibility, or failed lower tier | `T3 xhigh` (Claude: `T4 high` Fable) on Rev 1 if no fresh Scope | `T3 high` bounded; `T3 xhigh` (Claude `T4 high`) for `critical-combined` slice | `T3 xhigh` (Claude `T4 high`) |
@@ -225,7 +225,7 @@ Before ending the turn, verify:
 
 ## Report Format
 
-Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develop.md` (adding `.agent-reports/` to `.git/info/exclude`), appending the last Final Review report below `---` (moving its `Suggestions` into this report's `Suggestions`). Under `$project-scope`, file the same text as the report.
+Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develop.md` (adding `.agent-reports/` to `$(git rev-parse --git-path info/exclude)` so linked worktrees work), appending the last Final Review report below `---` (moving its `Suggestions` into this report's `Suggestions`). Under `$project-scope`, file the same text as the report.
 
 **Full report template (file):**
 
@@ -279,7 +279,7 @@ Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develo
 <verdict in one line; fixed items in short lines; how many stay and where in the file>
 
 ### State
-<PR link and state, branch, CI, ticket; in UI Bakery include the 5 `$develop-please` handoff lines>
+<PR link and state, branch, CI, ticket; in UI Bakery include `$develop-please`'s `Final Chat Response` bullet block verbatim (without duplicating `Suggestions`)>
 
 **Full report:** <clickable link to `.agent-reports/...-develop.md`>
 

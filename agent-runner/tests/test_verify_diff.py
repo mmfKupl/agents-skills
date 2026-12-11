@@ -149,6 +149,34 @@ class VerifyDiffTests(unittest.TestCase):
         self.assertTrue(shown["found"])
         self.assertIn("verify-diff", shown["checks"][-1]["command"])
 
+    def test_missing_front_node_modules_returns_incomplete_not_pass_and_flags_fast_profile(self) -> None:
+        (self.repo / "front" / "node_modules").mkdir(parents=True)
+        (self.repo / "front" / "package.json").write_text('{"name":"front"}\n', encoding="utf-8")
+        self.git("add", "front/package.json")
+        self.git("commit", "-q", "-m", "chore: add front")
+        wt = self.root / "wt-front"
+        self.git("worktree", "add", "-q", "-b", "feat/ui-wt", str(wt))
+
+        sb_cfg = wt / "front/projects/bakery/.storybook/tsconfig.json"
+        sb_cfg.parent.mkdir(parents=True)
+        sb_cfg.write_text("{}\n", encoding="utf-8")
+        (wt / "front/projects/bakery/src/btn.component.html").parent.mkdir(parents=True)
+        (wt / "front/projects/bakery/src/btn.component.html").write_text("<button></button>\n", encoding="utf-8")
+        (wt / "front/projects/bakery/src/btn.component.scss").write_text(".x {}\n", encoding="utf-8")
+        (wt / "front/projects/bakery/src/btn.stories.ts").write_text("export default {};\n", encoding="utf-8")
+
+        code, report = verify_diff.verify_diff(cwd=str(wt), base="feat/test")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["status"], "incomplete")
+        skipped_names = {c["name"] for c in report["checks"] if c["status"] == "skipped"}
+        self.assertEqual(skipped_names, {"front:lint:ts", "front:lint:styles", "storybook:tsc:bakery"})
+        # Suggests symlinking from main checkout's front/node_modules
+        self.assertIn(str(self.repo / "front" / "node_modules"), report["checks"][0]["reason"])
+        self.assertTrue(report["diff"]["ui_or_story_changed"])
+        self.assertTrue(report["diff"]["fast_profile_disallowed"])
+        self.assertIn("UI templates/styles", report["diff"]["fast_profile_reason"])
+        self.assertIn("Storybook stories", report["diff"]["fast_profile_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

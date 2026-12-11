@@ -5,6 +5,8 @@ description: "Remove one project from this machine: stop it, then delete all the
 
 # Project Remove
 
+At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check project-remove`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+
 `$project-remove <project>` removes a project from this machine as if it had never been
 made here. The tracker, the pull requests, and the repository's branches stay as they
 are: they are the team's, not this machine's.

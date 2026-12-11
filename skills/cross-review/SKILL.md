@@ -5,6 +5,8 @@ description: "Review a ticket, a pull request, or a diff twice at once, by Claud
 
 # Cross Review
 
+At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+
 Two families of models miss different things, so the developer often wants both to
 review a change. Two reviews help only when neither saw the other: both start at once,
 and neither prompt names the other review. Each files its own report. When both are in,

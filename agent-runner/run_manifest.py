@@ -363,16 +363,27 @@ def _antigravity_entries(path: Path) -> Iterator[dict[str, Any]]:
             yield entry
 
 
-def _antigravity_model(entry: dict[str, Any]) -> str | None:
+_ANTIGRAVITY_EFFORT_SUFFIX = re.compile(r"-(none|low|medium|high|xhigh|max)$")
+
+
+def _antigravity_raw_model(entry: dict[str, Any]) -> tuple[str, str, str | None] | None:
     if entry.get("type") != "PLANNER_RESPONSE":
         return None
     raw = entry.get("model")
     if not isinstance(raw, str) or not raw.strip():
         return None
-    normalized = _model_id(raw.strip())
+    cleaned = raw.strip()
+    effort_match = _ANTIGRAVITY_EFFORT_SUFFIX.search(cleaned.lower())
+    effort = effort_match.group(1) if effort_match else None
+    normalized = _model_id(cleaned)
     if normalized in GEMINI_MODELS or normalized in CLAUDE_MODEL_PEERS or normalized in MODEL_ORDER:
-        return normalized
+        return normalized, cleaned, effort
     return None
+
+
+def _antigravity_model(entry: dict[str, Any]) -> str | None:
+    found = _antigravity_raw_model(entry)
+    return found[0] if found else None
 
 
 def _antigravity_user_text(entry: dict[str, Any]) -> str:
@@ -544,24 +555,28 @@ def _recorded_model(item: dict[str, Any]) -> str | None:
     return candidate if isinstance(candidate, str) and candidate.strip() else None
 
 
-def resolve_main_model(
+def resolve_main_model_info(
     thread_id: str | None = None, codex_home: Path | None = None
-) -> str:
+) -> dict[str, Any]:
+    """Return normalized model ID, raw model slug, optional effort, and vendor for the active chat."""
     thread_id = thread_id or _session_id()
     agy_transcript = _antigravity_transcript(thread_id) if _antigravity_session() or not os.environ.get("CODEX_THREAD_ID") else None
     if agy_transcript is not None:
-        models = [m for m in map(_antigravity_model, _antigravity_entries(agy_transcript)) if m]
+        models = [m for m in map(_antigravity_raw_model, _antigravity_entries(agy_transcript)) if m]
         if not models:
             raise ManifestError("the Antigravity transcript does not record the current model")
-        return models[-1]
+        normalized, raw, effort = models[-1]
+        return {"vendor": "gemini", "model": normalized, "raw_model": raw, "effort": effort}
     transcript = None if _not_claude_session() else _claude_transcript(thread_id)
     if transcript is not None:
         models = [m for m in map(_claude_model, _claude_entries(transcript)) if m]
         if not models:
             raise ManifestError("the Claude transcript does not record the current model")
-        return models[-1]
+        raw = models[-1]
+        return {"vendor": "claude", "model": _model_id(raw) or raw, "raw_model": raw, "effort": None}
     paths = _rollout_paths(thread_id, codex_home)
     model = None
+    effort = None
     model_order: tuple[str, int, int] | None = None
     for path_index, path in enumerate(paths):
         for item_index, item in enumerate(_rollout_items(path)):
@@ -576,10 +591,23 @@ def resolve_main_model(
             )
             if model_order is None or order > model_order:
                 model = candidate
+                payload = item.get("payload") or {}
+                raw_effort = (
+                    payload.get("effort")
+                    or (payload.get("thread_settings") or {}).get("reasoning_effort")
+                    or (payload.get("state") or {}).get("reasoning_effort")
+                )
+                effort = str(raw_effort).strip().lower() if isinstance(raw_effort, str) and raw_effort.strip() else None
                 model_order = order
     if model is None:
         raise ManifestError("matching rollouts do not record the current model")
-    return model
+    return {"vendor": "codex", "model": _model_id(model) or model, "raw_model": model, "effort": effort}
+
+
+def resolve_main_model(
+    thread_id: str | None = None, codex_home: Path | None = None
+) -> str:
+    return str(resolve_main_model_info(thread_id=thread_id, codex_home=codex_home)["model"])
 
 
 def _invocation_text(message: str) -> str:

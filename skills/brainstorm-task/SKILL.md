@@ -48,7 +48,7 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-brainstorm <ticket_or_t
 Read the generated `discovery-bundle.md` (and any `approach-planner` report path printed
 by the CLI), write the canonical scope to the returned main-checkout `.agent-reports/...-scope.md` path (never
 stranded in a linked worktree), and deliver the 6-section report (or run the interactive
-interview if `interactive`). For shell / `project-master` triggers, `agent-brainstorm
+interview if `interactive`). If `agent-brainstorm` returns a `Model note` (recommended `T2–T3` for main chat; in direct/manual interactive mode run `agent-projects model-check brainstorm-task [--depth architectural]`), show that 1-line recommendation once at the top of your reply without stopping work. For shell / `project-master` triggers, `agent-brainstorm
 <target> --headless` runs end-to-end and `agent-brainstorm resume <run_dir> --answer "..."`
 continues it.
 

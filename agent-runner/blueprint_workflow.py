@@ -929,6 +929,11 @@ def run_review(
         f"state: {folder / 'state.yaml'}",
         f"bundle: {bundle_info['bundle_path']}",
     ]
+    if not for_develop_task:
+        mcheck = vendor_routing.check_main_model_for_skill("review-task")
+        if mcheck.get("message"):
+            visible_lines.insert(1, f"- **Model note:** {mcheck['message']}")
+            directives.insert(0, f"show this model recommendation once in 1 line at the top of your reply (do not stop work): {mcheck['message']}")
     if state["report_path"]:
         directives.append(f"read full report from {state['report_path']} and present it to the developer per review-task format")
     return (0 if state["status"] == "completed" else 1), wctx.format_for_chat("\n".join(visible_lines), directives), state
@@ -1198,6 +1203,10 @@ def run_brainstorm(
                 f"write canonical scope to {target_scope_path} (include Base-SHA: {snap['base_sha']}, Owning-modules, Fresh-plan-checked)",
                 "present the 6-section brainstorm-task report in chat (or ask interactive questions if mode=interactive)",
             ]
+            mcheck = vendor_routing.check_main_model_for_skill("brainstorm-task", depth=depth)
+            if mcheck.get("message"):
+                lines.insert(1, f"- **Model note:** {mcheck['message']}")
+                directives.insert(0, f"show this model recommendation once in 1 line at the top of your reply (do not stop work): {mcheck['message']}")
             return 0, wctx.format_for_chat("\n".join(lines), directives), state
 
         # Headless synthesis chat (for shell / project_watch triggers)
@@ -1540,6 +1549,14 @@ def dev_bootstrap(
         f"read {bundle_info['bundle_path']} to confirm requirements, Execution Profile, and Implementation Contract",
         f"next: write contract file and run `agent-dev exec-cycle {folder} --contract-file <path> --profile <profile>`",
     ]
+    resolved_policy_mode = mode
+    with contextlib.suppress(Exception):
+        mdata = wctx.load_yaml_mapping(manifest_path)
+        resolved_policy_mode = ((mdata.get("run") or {}).get("model_policy") or {}).get("mode") or mode
+    mcheck = vendor_routing.check_main_model_for_skill("develop-task", policy_mode=resolved_policy_mode)
+    if mcheck.get("message"):
+        lines.insert(1, f"- **Model note:** {mcheck['message']}")
+        directives.insert(0, f"show this model recommendation once in 1 line in your next reply (do not stop work): {mcheck['message']}")
     if ctx["uibakery"]["scripts"]:
         directives.append(f"UI Bakery scripts available under {ctx['uibakery']['skill_dir']}/scripts/")
     return (1 if planner_failed else 0), wctx.format_for_chat("\n".join(lines), directives), state

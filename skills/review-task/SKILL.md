@@ -45,7 +45,7 @@ It prefetches Linear/PR/CI/validation-receipt context with zero LLM tokens (wrap
 nonce fences), checks out PR heads into unique ephemeral worktrees (or reviews dirty local
 diffs read-only in place), routes primary and optional `--cross` reviewers across
 available vendors with 15% usage-reserve protection, saves the report under
-`.agent-reports/`, and prints `=== for the chat, not for the developer ===` pointers. Read the saved report file
+`.agent-reports/`, checks whether the calling chat's model fits `review-task` (recommended `T1–T2`), and prints `=== for the chat, not for the developer ===` pointers. If a `Model note` is returned, show that 1-line recommendation once at the top of your reply without stopping work (in direct/manual interactive mode, run `agent-projects model-check review-task` once at entry). Read the saved report file
 and present it directly to the developer in their language; stay available in chat for
 follow-up questions.
 

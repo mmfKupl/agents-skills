@@ -11,6 +11,7 @@ description: Engineering workflow for repository implementation with adaptive mo
 - In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`references/antigravity.md`](references/antigravity.md) first (it points back to `claude-code.md` for shared rules).
 - At entry, update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` means implementation, validation, Final Review, and outer-workflow closeout are complete).
 - When the task has a known ticket, record it via [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md) with workflow `develop`.
+- **Main-chat model check:** `agent-dev bootstrap` automatically checks whether this interactive chat's model fits `develop-task` (recommended `T2`, skipping when `M` ceiling is used). In manual/non-blueprint mode, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` once at entry. If `fit != ok`, mention the returned `message` once in one line without stopping work.
 
 ### Blueprint CLI Accelerator (`agent-dev`)
 

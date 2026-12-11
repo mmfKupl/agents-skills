@@ -17,6 +17,8 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
 
 ## Goal
 
+At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check trim-diff`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+
 Make the diff smaller while keeping what it does. This skill only removes code:
 it never adds behavior, guards, tests, or validation, and it does not review
 correctness. Use `review-task` for that.

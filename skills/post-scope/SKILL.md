@@ -5,6 +5,8 @@ description: "Post the scope that brainstorm-task made to its ticket, so that th
 
 # Post Scope
 
+At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check post-scope`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+
 `brainstorm-task` leaves its scope in a file on the machine. The team and a later
 `develop-task` read the ticket. This skill puts the scope there, so that the developer
 does not have to say where and how each time.

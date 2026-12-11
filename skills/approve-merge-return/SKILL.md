@@ -5,6 +5,8 @@ description: "Accept a reviewed change: approve the ticket's pull request, merge
 
 # Approve, Merge, and Return
 
+At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check approve-merge-return`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+
 One command for the end of a review that accepts the work: the pull request is
 approved and merged, and the ticket goes back to the person who did the work, as done.
 `$post-findings-return` is the other end, for work that goes back with findings.

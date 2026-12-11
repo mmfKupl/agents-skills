@@ -151,6 +151,89 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertEqual(auto_res["vendor"], "codex")
         self.assertEqual(cross_res["vendor"], "codex")
 
+    def test_main_model_check_across_skills_vendors_and_guards(self) -> None:
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+        import yaml
+        import agent_projects
+
+        # develop-task: T2 ok, T1 too_weak, T3/T4 too_high, Carbon avoid_variant, main_ceiling skipped
+        self.assertEqual(
+            vendor_routing.check_main_model_for_skill("develop-task", model="gemini-4-hydrogen-medium")["fit"],
+            "ok",
+        )
+        weak_dev = vendor_routing.check_main_model_for_skill("develop-task", model="gemini-4-hydrogen-low")
+        self.assertEqual(weak_dev["fit"], "too_weak")
+        self.assertIn("gemini-4-hydrogen-medium", weak_dev["message"])
+        self.assertIn("/develop-task", weak_dev["message"])
+
+        high_dev = vendor_routing.check_main_model_for_skill("develop-task", model="claude-opus-5-5")
+        self.assertEqual(high_dev["fit"], "too_high")
+        self.assertIn("claude-sonnet-5-5", high_dev["message"])
+
+        codex_dev = vendor_routing.check_main_model_for_skill("develop-task", model="gpt-6.2-sol")
+        self.assertEqual(codex_dev["fit"], "too_high")
+        self.assertIn("$develop-task", codex_dev["message"])
+        self.assertIn("gpt-6.1-terra", codex_dev["message"])
+
+        carbon = vendor_routing.check_main_model_for_skill("review-task", model="gemini-4-carbon-high")
+        self.assertEqual(carbon["fit"], "avoid_variant")
+        self.assertIn("gemini-4-hydrogen-low", carbon["message"])
+
+        ceiling = vendor_routing.check_main_model_for_skill(
+            "develop-task", model="claude-opus-5-5", policy_mode="main_ceiling"
+        )
+        self.assertEqual(ceiling["fit"], "ok")
+        self.assertEqual(ceiling["skipped"], "main_ceiling")
+
+        # review-task & project-master: T1/T2 ok, T3/T4 too_high
+        self.assertEqual(vendor_routing.check_main_model_for_skill("review-task", model="claude-haiku-5-5")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("project-master", model="gemini-4-hydrogen-low")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("project-master", model="gemini-4-neon-medium")["fit"], "too_high")
+
+        # brainstorm-task: T1 too_weak, T2/T3 ok, T4 too_high unless architectural
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="claude-haiku-5-5")["fit"], "too_weak")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="claude-opus-5-5")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-neon-xhigh")["fit"], "too_high")
+        self.assertEqual(
+            vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-neon-xhigh", depth="architectural")["fit"],
+            "ok",
+        )
+
+        # Headless / inner runs suppress interactive model recommendations
+        suppressed = vendor_routing.check_main_model_for_skill("review-task", env={"AGENT_WORKFLOW_INNER": "1"})
+        self.assertEqual(suppressed["fit"], "ok")
+        self.assertEqual(suppressed["skipped"], "headless_or_inner")
+
+        # Live Antigravity transcript detection preserves effort suffix + CLI `agent-projects model-check`
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "agy"
+            logs = app_dir / "brain" / "conv-42" / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript.jsonl").write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh"}) + "\n",
+                encoding="utf-8",
+            )
+            env = {"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-42", "ANTIGRAVITY_APP_DATA_DIR": str(app_dir)}
+            with patch.dict(os.environ, env, clear=True):
+                info = manifest.resolve_main_model_info()
+                self.assertEqual(info, {
+                    "vendor": "gemini",
+                    "model": "gemini-4-neon",
+                    "raw_model": "gemini-4-neon-xhigh",
+                    "effort": "xhigh",
+                })
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = agent_projects.main(["model-check", "review-task"])
+                self.assertEqual(rc, 0)
+                parsed = yaml.safe_load(buf.getvalue())
+                self.assertEqual(parsed["fit"], "too_high")
+                self.assertEqual(parsed["current_model"], "gemini-4-neon-xhigh")
+                self.assertIn("gemini-4-hydrogen-low", parsed["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

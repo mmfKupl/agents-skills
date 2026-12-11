@@ -840,6 +840,15 @@ def _argument_parser() -> argparse.ArgumentParser:
     val_check.add_argument("--sha", help="commit SHA; defaults to HEAD in --cwd")
     val_check.add_argument("--cwd", help="worktree to resolve HEAD and git common dir")
 
+    mcheck = commands.add_parser(
+        "model-check", help="check whether the current interactive chat model fits a skill and recommend a peer if not"
+    )
+    mcheck.add_argument("skill", help="skill name, e.g. develop-task, review-task, brainstorm-task, project-master")
+    mcheck.add_argument("--depth", help="optional workflow depth, e.g. architectural")
+    mcheck.add_argument("--policy-mode", help="optional develop-task model policy mode, e.g. main_ceiling")
+    mcheck.add_argument("--model", help="override detected model id (mainly for testing)")
+    mcheck.add_argument("--vendor", help="override vendor hint (gemini|claude|codex)")
+
     import project_stands
     import project_watch
     import verify_diff
@@ -1096,6 +1105,16 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
         except ValueError as error:
             raise ProjectsError(str(error)) from error
         return ("__exit__", code, report)
+    if args.command == "model-check":
+        import vendor_routing
+
+        return vendor_routing.check_main_model_for_skill(
+            args.skill,
+            model=args.model,
+            vendor=args.vendor,
+            depth=args.depth,
+            policy_mode=args.policy_mode,
+        )
     if args.command == "stand":
         import project_stands
 

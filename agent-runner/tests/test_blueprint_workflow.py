@@ -181,6 +181,61 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertTrue(Path(state["bundle_path"]).is_file())
         self.assertIn(wctx.FOR_CHAT_MARKER, out)
 
+        # Headless & interactive runs include `<tier> <effort> (<exact model id>)` next to each pre-run specialist report.
+        captured_prompts: list[str] = []
+
+        def fake_dispatch(**kwargs):
+            role = kwargs["role"]
+            rep = self.root / f"{role}.md"
+            rep.write_text(f"# {role} report\n", encoding="utf-8")
+            by_role = {
+                "approach-planner": ("gemini-4-neon", "high"),
+                "code-simplicity-review": ("gemini-4-hydrogen", "high"),
+                "test-review": ("claude-sonnet-5-5", "medium"),
+            }
+            model_id, eff = by_role[role]
+            return 0, yaml.safe_dump({
+                "execution_status": "completed",
+                "model": model_id,
+                "effort": eff,
+                "report_path": str(rep),
+                "usage": {"input_tokens": 10},
+            })
+
+        def fake_synth(**kwargs):
+            captured_prompts.append(Path(kwargs["prompt_file"]).read_text(encoding="utf-8"))
+            rdir = Path(kwargs["run_dir"])
+            res = rdir / "result-1.md"
+            res.write_text("### Verdict\nready to develop\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"status": "completed", "result": str(res), "session": "s-bs"})
+
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
+            patch("run_chat.start", side_effect=fake_synth),
+        ):
+            code_i, out_i, state_i = bw.run_brainstorm(
+                target="UIB-999", workspace=str(self.repo), depth="bounded",
+                with_planner=True, with_cost_check=True, with_test_review=True, headless=False,
+            )
+            code_h, _, state_h = bw.run_brainstorm(
+                target="UIB-999", workspace=str(self.repo), depth="bounded",
+                with_planner=True, with_cost_check=True, with_test_review=True, headless=True,
+            )
+
+        self.assertEqual((code_i, code_h), (0, 0))
+        self.assertIn("T3 high (gemini-4-neon)", out_i)
+        self.assertIn("T2 high (gemini-4-hydrogen)", out_i)
+        self.assertIn("T2 medium (claude-sonnet-5-5)", out_i)
+        self.assertEqual(state_h["planner_model"], "T3 high (gemini-4-neon)")
+        self.assertEqual(state_h["cost_check_model"], "T2 high (gemini-4-hydrogen)")
+        self.assertEqual(state_h["test_review_model"], "T2 medium (claude-sonnet-5-5)")
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertIn("[T3 high (gemini-4-neon)]", captured_prompts[0])
+        self.assertIn("[T2 high (gemini-4-hydrogen)]", captured_prompts[0])
+        self.assertIn("[T2 medium (claude-sonnet-5-5)]", captured_prompts[0])
+
     def test_agent_dev_bootstrap_exec_cycle_autofix_reduction_and_closeout(self) -> None:
         env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
         with (

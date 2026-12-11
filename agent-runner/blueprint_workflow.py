@@ -153,6 +153,14 @@ def _safe_report_add(
     return None
 
 
+def _dispatch_model_label(parsed: dict[str, Any], role: str) -> str:
+    model = str(parsed.get("model") or parsed.get("requested_model") or "").strip()
+    effort = str(parsed.get("effort") or "").strip()
+    if not model:
+        return ""
+    return run_dispatch.format_model_tier(model, effort, role=role)
+
+
 def _extract_verdict(report_text: str) -> str | None:
     match = re.search(r"(?im)^###\s+Verdict\s*\n+([^\n]+)", report_text or "")
     if not match:
@@ -1066,8 +1074,11 @@ def run_brainstorm(
         "scope_path": str(target_scope_path),
         "report_path": None,
         "planner_report_path": None,
+        "planner_model": None,
         "cost_check_path": None,
+        "cost_check_model": None,
         "test_review_path": None,
+        "test_review_model": None,
         "created": wctx.utc_now(),
         "finished": None,
         "turns": [],
@@ -1107,12 +1118,17 @@ def run_brainstorm(
             )
             p_parsed = yaml.safe_load(p_yaml) or {}
             p_status = p_parsed.get("execution_status") or ("completed" if p_code == 0 else "failed")
+            p_label = _dispatch_model_label(p_parsed, "approach-planner")
             if p_code == 0 and p_status == "completed":
                 state["planner_report_path"] = p_parsed.get("report_path")
+                state["planner_model"] = p_label or None
             state["turns"].append({
                 "number": len(state["turns"]) + 1,
                 "phase": "approach-planner",
                 "status": p_status,
+                "model": p_parsed.get("model") or p_parsed.get("requested_model"),
+                "effort": p_parsed.get("effort"),
+                "model_label": p_label or None,
                 "result": p_parsed.get("report_path"),
                 "usage": p_parsed.get("usage"),
                 "error": (p_parsed.get("error") or {}).get("message") if isinstance(p_parsed.get("error"), dict) else None,
@@ -1139,11 +1155,16 @@ def run_brainstorm(
                 read_dirs=[str(folder)],
             )
             c_parsed = yaml.safe_load(c_yaml) or {}
+            c_label = _dispatch_model_label(c_parsed, "code-simplicity-review")
             state["cost_check_path"] = c_parsed.get("report_path")
+            state["cost_check_model"] = c_label or None
             state["turns"].append({
                 "number": len(state["turns"]) + 1,
                 "phase": "cost-check",
                 "status": c_parsed.get("execution_status") or ("completed" if c_code == 0 else "failed"),
+                "model": c_parsed.get("model") or c_parsed.get("requested_model"),
+                "effort": c_parsed.get("effort"),
+                "model_label": c_label or None,
                 "result": c_parsed.get("report_path"),
                 "usage": c_parsed.get("usage"),
             })
@@ -1164,11 +1185,16 @@ def run_brainstorm(
                 read_dirs=[str(folder)],
             )
             t_parsed = yaml.safe_load(t_yaml) or {}
+            t_label = _dispatch_model_label(t_parsed, "test-review")
             state["test_review_path"] = t_parsed.get("report_path")
+            state["test_review_model"] = t_label or None
             state["turns"].append({
                 "number": len(state["turns"]) + 1,
                 "phase": "test-review",
                 "status": t_parsed.get("execution_status") or ("completed" if t_code == 0 else "failed"),
+                "model": t_parsed.get("model") or t_parsed.get("requested_model"),
+                "effort": t_parsed.get("effort"),
+                "model_label": t_label or None,
                 "result": t_parsed.get("report_path"),
                 "usage": t_parsed.get("usage"),
             })
@@ -1187,11 +1213,14 @@ def run_brainstorm(
                 f"- **Target scope file:** `{target_scope_path}`",
             ]
             if state["planner_report_path"]:
-                lines.append(f"- **approach-planner report:** `{state['planner_report_path']}`")
+                m_suffix = f" — `{state['planner_model']}`" if state.get("planner_model") else ""
+                lines.append(f"- **approach-planner report:** `{state['planner_report_path']}`{m_suffix}")
             if state["cost_check_path"]:
-                lines.append(f"- **cost check report:** `{state['cost_check_path']}`")
+                m_suffix = f" — `{state['cost_check_model']}`" if state.get("cost_check_model") else ""
+                lines.append(f"- **cost check (code-simplicity-review) report:** `{state['cost_check_path']}`{m_suffix}")
             if state["test_review_path"]:
-                lines.append(f"- **test-review report:** `{state['test_review_path']}`")
+                m_suffix = f" — `{state['test_review_model']}`" if state.get("test_review_model") else ""
+                lines.append(f"- **test-review report:** `{state['test_review_path']}`{m_suffix}")
             directives = [
                 f"run_dir: {folder}",
                 f"read {bundle_info['bundle_path']}" + (f" and {state['planner_report_path']}" if state["planner_report_path"] else ""),
@@ -1214,11 +1243,16 @@ def run_brainstorm(
             f"Record `Base-SHA: {snap['base_sha']}` in the scope header.",
         ]
         if state["planner_report_path"]:
-            prompt_lines.append(f"Blind approach-planner output already completed: {state['planner_report_path']} (set `Fresh-plan-checked: yes`).")
+            m_tag = f" [{state['planner_model']}]" if state.get("planner_model") else ""
+            prompt_lines.append(
+                f"Blind approach-planner output already completed{m_tag}: {state['planner_report_path']} (set `Fresh-plan-checked: yes`)."
+            )
         if state["cost_check_path"]:
-            prompt_lines.append(f"Cost check output: {state['cost_check_path']}")
+            m_tag = f" [{state['cost_check_model']}]" if state.get("cost_check_model") else ""
+            prompt_lines.append(f"Cost check (code-simplicity-review) output{m_tag}: {state['cost_check_path']}")
         if state["test_review_path"]:
-            prompt_lines.append(f"Validation test-review output: {state['test_review_path']}")
+            m_tag = f" [{state['test_review_model']}]" if state.get("test_review_model") else ""
+            prompt_lines.append(f"Validation test-review output{m_tag}: {state['test_review_path']}")
         synth_prompt.write_text("\n".join(prompt_lines) + "\n", encoding="utf-8")
 
         scode, syaml = run_chat.start(
@@ -1496,9 +1530,11 @@ def dev_bootstrap(
             )
             pparsed = yaml.safe_load(pyaml) or {}
             p_status = pparsed.get("execution_status") or ("completed" if pcode == 0 else "failed")
+            p_label = _dispatch_model_label(pparsed, "approach-planner")
             if pcode == 0 and p_status == "completed":
                 state["planner_job_id"] = pparsed.get("job")
                 state["planner_report_path"] = pparsed.get("report_path")
+                state["planner_model"] = p_label or None
             else:
                 planner_failed = True
                 state["error"] = f"approach-planner ended with {p_status}"
@@ -1506,6 +1542,9 @@ def dev_bootstrap(
                 "number": 1,
                 "phase": "plan",
                 "status": p_status,
+                "model": pparsed.get("model") or pparsed.get("requested_model"),
+                "effort": pparsed.get("effort"),
+                "model_label": p_label or None,
                 "result": pparsed.get("report_path"),
                 "usage": pparsed.get("usage"),
             })
@@ -1530,7 +1569,8 @@ def dev_bootstrap(
     if ctx["uibakery"]["is_uibakery"]:
         lines.append(f"- **UI Bakery develop-please:** `{ctx['uibakery']['skill_dir']}` ({len(ctx['uibakery']['scripts'])} scripts)")
     if state["planner_report_path"]:
-        lines.append(f"- **Planner report:** `{state['planner_report_path']}` (job `{state['planner_job_id']}`)")
+        m_suffix = f", `{state['planner_model']}`" if state.get("planner_model") else ""
+        lines.append(f"- **Planner report:** `{state['planner_report_path']}` (job `{state['planner_job_id']}`{m_suffix})")
     if planner_failed and state.get("error"):
         lines.append(f"- **Planner error:** {state['error']}")
 

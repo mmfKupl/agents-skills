@@ -56,7 +56,7 @@ the preferred Python 3.10+ interpreter is not discoverable as `python3.12`,
   reports: the result first, plain words, a before and after example, and questions for the
   developer in the visible text. An existing non-empty file of your own is kept, with a
   warning.
-- `develop-task`, `review-task`, `brainstorm-task`, `trim-diff`,
+- `develop-task`, `review-task`, `brainstorm-task`, `triage-review`, `trim-diff`,
   `project-master`, and `project-scope` read
   `skills/develop-task/references/claude-code.md` when they run in Claude Code. It maps
   `$skill` to `/skill`, and Haiku/Sonnet/Opus/Fable to `haiku`/`sonnet`/`opus`/`fable`. `develop-task` uses `agent-runner` by default here too,
@@ -107,6 +107,7 @@ Skills:
 - `cross-review` - reviews a ticket, a pull request, or a diff twice at once, by Claude and by Antigravity (Codex when asked), as two independent reviews, and then gives the chat's own analysis of the two. In a project chat they run as one pair that the board shows a line per review, the worse verdict first.
 - `trim-diff` - shrinks an existing diff: a fresh reviewer traces every hunk and test to a requirement and the unjustified parts are removed. `develop-task` runs the same step as its conditional Reduction Pass.
 - `review-task` - deep read-only audit workflow for already implemented tasks, with `code-simplicity-review`, `test-review`, `finding-verifier` (in disposable `--ephemeral-copy` worktrees), validation reuse, focused checks, and runtime/preview probes.
+- `triage-review` - compact read-only triage of PR and ticket review comments against actual code, tests, and original `Scope`: sorts feedback into `Точно править`, `Спорно / на твоё решение` (with evidence and ready-to-post decline replies), and `Уже неактуально` before delegating fixes to `develop-task`.
 - `project-master` - one chat that manages a project: takes a ticket, decides whether it needs a review, a plan, or development, and starts that workflow as a run of its own, out of the sidebar, whose chat can be opened afterwards; answers where each task stands. It keeps projects, ticket history, and reports in `~/agent-projects` through the `agent-projects` command, shared by every chat and host on the machine. It can also watch Linear: a trigger file such as `skills/project-master/triggers/my-review.yaml` says which change starts which workflow, a service (`agent-projects watch install`) reads Linear every two minutes with no model, and `agent-projects pause` stops all of it. Requirements and the build plan are in `planning/project-master.md`; the watching reads status changes, Linear comments, and pull request reviews, and a cheap check sorts a comment before anything starts. Ready triggers: `my review` and `my progress`.
 - `project-trigger` - shows the triggers a machine has in plain words, writes a new trigger from the developer's words or changes one, checks it with `agent-projects trigger check`, and saves it to this repository so that it moves between machines. The format is in `skills/project-master/references/triggers.md`.
 - `project-stop` - stops one project on the machine: `agent-projects project stop` turns off its triggers, drops the events that wait, and ends its runs and checks with every process they started; its files stay, and `$project-stop <project> start` turns the triggers on again.

@@ -23,6 +23,11 @@ and availability, recent events, and how this codebase or this machine works.
 - Say what you checked: the file and line, the command and its output, or the source.
 - If you cannot check, because no tool or access reaches it, say so, give your best
   understanding marked as unverified, and say what would confirm it.
+- When an attached file is omitted by the platform as unsupported (such as a `.mov`
+  screen recording), never pretend to have seen it or guess UI or behavior from it:
+  immediately tell the user the attachment was not read. If `ffmpeg` is installed, extract
+  3–5 key frames to scratch PNGs and inspect them with `read_file`; otherwise ask for an
+  `.mp4` or screenshots before proceeding.
 - Simple, stable facts and what the user already told you need no lookup.
 
 ## Secrets stay out of the output

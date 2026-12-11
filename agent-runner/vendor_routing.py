@@ -366,6 +366,17 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "reason_high": "T4 здесь избыточен для обычного brainstorm (если это не глубокая архитектурная задача)",
         "reason_weak": "архитектурный разбор, интервью и текст скоупа пишет сам основной чат — на T1 качество решений заметно ниже",
     },
+    "triage-review": {
+        "min_tier": 2,
+        "max_tier": 3,
+        "recommended": {
+            "gemini": "T2–T3 (gemini-4-hydrogen-medium / gemini-4-neon-medium)",
+            "claude": "T2–T3 (claude-sonnet-5-5 / claude-opus-5-5)",
+            "codex": "T2–T3 (gpt-6.1-terra / gpt-6.2-sol)",
+        },
+        "reason_high": "T4 здесь избыточен для разбора комментариев ревью",
+        "reason_weak": "разбор замечаний, проверка по коду и аргументация ответов идут в основном чате — на T1 выше риск согласиться с ошибкой ревьюера",
+    },
 }
 
 

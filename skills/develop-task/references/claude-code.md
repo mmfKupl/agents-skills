@@ -11,7 +11,7 @@ lifecycle rules stay exactly as the skill describes them.
 ## Invocation
 
 - `$skill-name` in the skill text means `/skill-name` in Claude Code. Treat
-  `/develop-task`, `/review-task`, and `/brainstorm-task`
+  `/develop-task`, `/review-task`, `/brainstorm-task`, and `/triage-review`
   (with the same trailing arguments, such as `/develop-task E Sol`) as the
   explicit invocations the skills require.
 - Mentions of a skill in quoted text, examples, or analysis-only questions

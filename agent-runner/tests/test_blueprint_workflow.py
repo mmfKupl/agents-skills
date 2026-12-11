@@ -291,6 +291,111 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(c_code, 0)
         self.assertEqual(c_state["status"], "completed")
         self.assertIn("| Job | Model / effort |", c_out)
+        # Outside a live develop-task session with no notes_file, synthetic CLI invocation is NOT saved as original-request.md.
+        self.assertIsNone(b_state.get("original_request_path"))
+
+    def test_agent_dev_verbatim_request_flows_to_bootstrap_worker_reduction_and_final_review(self) -> None:
+        verbatim_phrase = "сейчас там простенько сделано у других кнопок, нужно так же сделать"
+        app_dir = self.root / "agy"
+        logs = app_dir / "brain" / "conv-verbatim" / ".system_generated" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript.jsonl").write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "USER_INPUT",
+                    "step_index": 0,
+                    "content": f"<USER_REQUEST>/develop-task UIB-6950 {verbatim_phrase}</USER_REQUEST>",
+                }),
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-medium"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        env = {
+            "AGENT_PROJECTS_HOME": str(self.projects_home),
+            "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing"),
+            "ANTIGRAVITY_AGENT": "1",
+            "ANTIGRAVITY_CONVERSATION_ID": "conv-verbatim",
+            "ANTIGRAVITY_APP_DATA_DIR": str(app_dir),
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+        ):
+            b_code, b_out, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
+        self.assertEqual(b_code, 0)
+        orig_path = Path(str(b_state["original_request_path"]))
+        self.assertTrue(orig_path.is_file())
+        self.assertIn(verbatim_phrase, orig_path.read_text(encoding="utf-8"))
+        self.assertIn("Original request (verbatim)", b_out)
+        self.assertIn(verbatim_phrase, Path(b_state["bundle_path"]).read_text(encoding="utf-8"))
+
+        run_dir = str(Path(b_state["bundle_path"]).parent)
+        contract = Path(run_dir) / "contract.md"
+        contract.write_text("Goal: add hover bg-basic-transparent-100! to button\n", encoding="utf-8")
+
+        captured_worker_prompts: list[str] = []
+        captured_red_req_files: list[str] = []
+
+        def fake_dispatch(**kwargs):
+            role = kwargs["role"]
+            rep = Path(run_dir) / f"{role}-{len(captured_worker_prompts)}.md"
+            if role == "implementation-worker":
+                captured_worker_prompts.append(Path(kwargs["prompt_file"]).read_text(encoding="utf-8"))
+                # Trigger Reduction Pass (>80 changed lines)
+                (self.repo / "app.py").write_text("x = 1\n" * 90, encoding="utf-8")
+                rep.write_text("implemented\n", encoding="utf-8")
+                return 0, yaml.safe_dump({"job": "001-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+            if role == "code-simplicity-review":
+                captured_red_req_files.append(Path(kwargs["requirements_file"]).read_text(encoding="utf-8"))
+                rep.write_text("Cut list: none\n", encoding="utf-8")
+                return 0, yaml.safe_dump({"job": "002-simplicity", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+            raise AssertionError(f"unexpected role: {role}")
+
+        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
+            e_code, _, _ = bw.dev_exec_cycle(
+                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=0
+            )
+        self.assertEqual(e_code, 0)
+        self.assertEqual(len(captured_worker_prompts), 1)
+        self.assertIn("## Original User Request (Verbatim)", captured_worker_prompts[0])
+        self.assertIn(verbatim_phrase, captured_worker_prompts[0])
+        # Caller's contract.md must remain untouched on disk
+        self.assertNotIn(verbatim_phrase, contract.read_text(encoding="utf-8"))
+        # Reduction Pass also received the verbatim request as requirements
+        self.assertEqual(len(captured_red_req_files), 1)
+        self.assertIn(verbatim_phrase, captured_red_req_files[0])
+
+        # Final Review via dev_review_cycle receives verbatim request inside review-bundle.md and prompt directive
+        captured_review_prompts: list[str] = []
+        captured_review_bundles: list[str] = []
+
+        def fake_review_start(**kwargs):
+            prompt_text = Path(kwargs["prompt_file"]).read_text(encoding="utf-8")
+            captured_review_prompts.append(prompt_text)
+            rdir = Path(kwargs["run_dir"])
+            bundle_path = rdir.parent / "review-bundle.md"
+            captured_review_bundles.append(bundle_path.read_text(encoding="utf-8"))
+            res = rdir / "result-1.md"
+            res.write_text("### Verdict\nready\n\n### Findings\nnone\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
+                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 10}, "cost_usd": 0.01, "error": None,
+            })
+
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_review_start),
+        ):
+            r_code, _, _ = bw.dev_review_cycle(
+                run_dir=run_dir, target="local", profile="standard", paired=False
+            )
+        self.assertEqual(r_code, 0)
+        self.assertEqual(len(captured_review_prompts), 1)
+        self.assertIn("Original User Request (Verbatim)", captured_review_prompts[0])
+        self.assertIn("Original User Request (Verbatim)", captured_review_bundles[0])
+        self.assertIn(verbatim_phrase, captured_review_bundles[0])
 
     def test_project_watch_vendor_agnostic_discovery_unit_deliver_and_blueprint_engine(self) -> None:
         # 1. trigger_folders() and project_messages.files() include gemini in exact precedence order

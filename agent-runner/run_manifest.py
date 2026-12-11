@@ -773,6 +773,24 @@ def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
     )
 
 
+def resolve_verbatim_request(source: dict[str, Any] | None = None) -> str | None:
+    """Return the developer's verbatim develop-task message when backed by a real chat or
+    stated invocation, or None for synthetic Blueprint CLI invocations."""
+    if source is not None:
+        thread_id = str(source.get("thread_id") or "")
+        turn_id = str(source.get("turn_id") or "")
+        if thread_id.startswith("blueprint:") and turn_id == "cli":
+            return None
+    try:
+        invocation = resolve_invocation(source)
+    except ManifestError:
+        return None
+    if invocation.thread_id.startswith("blueprint:") and invocation.turn_id == "cli":
+        return None
+    text = invocation.message.strip()
+    return text or None
+
+
 def _model_id(value: str | None) -> str | None:
     if value is None:
         return None

@@ -254,7 +254,7 @@ Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develo
 <unfixed edge cases with likelihood and rationale; or none>
 
 ### State
-<completed | blocked | needs_user_input | stopped_by_user; PR URL and state; branch and git state; UI Bakery handoff lines when applicable>
+<completed | blocked | needs_user_input | stopped_by_user; clickable ticket link (`- **Ticket:** [<ID>](<url>)`) when tracked; PR URL and state; branch and git state; UI Bakery handoff lines when applicable>
 
 ### Details
 <Execution Profile summary with `<tier> <effort> (<exact model id>)`; model policy/caps; approach-planner / worker `--resume-job` / verify-diff / Reduction Pass summary; contract revisions; backend and vendor; then the `agent-run-manifest finish` Agent Usage table verbatim>
@@ -279,7 +279,7 @@ Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develo
 <verdict in one line; fixed items in short lines; how many stay and where in the file>
 
 ### State
-<PR link and state, branch, CI, ticket; in UI Bakery include `$develop-please`'s `Final Chat Response` bullet block verbatim (without duplicating `Suggestions`)>
+<clickable ticket link (`- **Ticket:** [<ID>](<url>)`, or `- **Linear:** [UIB-123](<url>)` in UI Bakery) when tracked; PR link and state, branch, CI; in UI Bakery include `$develop-please`'s `Final Chat Response` bullet block verbatim (without duplicating `Suggestions`)>
 
 **Full report:** <clickable link to `.agent-reports/...-develop.md`>
 

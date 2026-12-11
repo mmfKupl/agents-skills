@@ -102,9 +102,10 @@ output. Only the engineering/VM rules below add to or adjust `$develop-please`:
   under `Solution` (do not post a separate Storybook comment). Do not close out as Ready
   while a defect from its inspection is open.
 - **Final chat response:** use `$develop-task`'s Report Format (full report in
-  `.agent-reports/...`, short report in chat) and place `$develop-please`'s `Final Chat
-  Response` bullet block verbatim inside `### State` (omitting `$develop-please`'s
-  `Suggestions` bullet so `Suggestions` appears once at the end of `$develop-task`'s report).
+  `.agent-reports/...`, short report in chat) and place `- **Linear:** [UIB-123](<issue url>)`
+  together with `$develop-please`'s `Final Chat Response` bullet block verbatim inside
+  `### State` (omitting `$develop-please`'s `Suggestions` bullet so `Suggestions` appears
+  once at the end of `$develop-task`'s report).
   Keep `### Needs from you` in chat only, never in Linear.
 - **Timebox:** `$develop-please`'s 3-hour invocation timebox does not stop a
   `$develop-task` run. Stop only on `$develop-task`'s Bounded Review Loop, a real blocker,

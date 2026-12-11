@@ -18,10 +18,23 @@ develop-task run it uses that run's manifest.
 Resolve one `agent-runner` once per run, in this order: an exact path the user
 supplied, the nonempty `CODEX_AGENT_RUNNER` variable,
 `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-runner`, then `PATH`. Take
-`agent-run-manifest` from the same directory, then from `PATH`. Require both `--help` to
-succeed before preflight. Do not install, upgrade, or repair them from inside the
-workflow. If either is missing, fail closed and report it; only an explicit user
-instruction selects direct subagents.
+`agent-run-manifest`, `agent-projects`, `agent-dev`, `agent-review`, and
+`agent-brainstorm` from the same directory, then from `PATH`. Require `--help` on the
+required binaries to succeed before starting. Do not install, upgrade, or repair them from
+inside the workflow. If `agent-runner` or `agent-run-manifest` is missing, fail closed
+and report it; only an explicit user instruction selects direct subagents.
+
+### Blueprint CLI Companion Commands
+
+`agent-dev`, `agent-review`, and `agent-brainstorm` wrap `run_dispatch`, `run_chat`,
+`verify_diff`, and quota-aware multi-vendor selection (`vendor_routing.py`) with atomic
+`state.yaml` persistence and zero-LLM Linear/GitHub/git prefetching (`workflow_context.py`).
+Every inner chat spawned by a Blueprint CLI receives `AGENT_WORKFLOW_INNER=1` (in addition
+to `AGENT_RUNNER_HEADLESS_CHAT=1`) via per-call `extra_env` without mutating global
+`os.environ`, preventing recursive re-invocation. Outside a live develop-task chat
+transcript (shell or `project-master` trigger), `agent-run-manifest init --blueprint-run-id <id>`
+records a verifiable stated policy; inside a live chat session with a develop-task
+transcript, `init` always verifies and enforces the real transcript ceiling (`M`/`E`).
 
 ## Initialize The Run And Model Policy
 

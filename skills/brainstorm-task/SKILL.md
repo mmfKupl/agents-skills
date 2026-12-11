@@ -31,6 +31,32 @@ When the task has a ticket, read
 and record it with the workflow `brainstorm`. The record is a file outside the
 repository, so read-only work allows it.
 
+## Blueprint CLI Discovery (`agent-brainstorm`)
+
+When running in an interactive host chat (neither `AGENT_WORKFLOW_INNER=1` nor
+`AGENT_RUNNER_HEADLESS_CHAT=1` is set, the runner is installed, and the user did not ask
+for manual/subagent execution), start with `agent-brainstorm` to offload zero-LLM
+Linear/Scope/sibling/`Base-SHA` prefetching and optional blind challenger jobs into one
+stateful call:
+
+```bash
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-brainstorm <ticket_or_topic> \
+  --workspace /absolute/repo --depth <auto|spike|bounded|architectural> \
+  [--with-planner] [--with-cost-check] [--with-test-review] [--cross]
+```
+
+Read the generated `discovery-bundle.md` (and any `approach-planner` report path printed
+by the CLI), write the canonical scope to the returned main-checkout `.agent-reports/...-scope.md` path (never
+stranded in a linked worktree), and deliver the 6-section report (or run the interactive
+interview if `interactive`). For shell / `project-master` triggers, `agent-brainstorm
+<target> --headless` runs end-to-end and `agent-brainstorm resume <run_dir> --answer "..."`
+continues it.
+
+**Inner / Direct Mode:** when `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`
+is set (or in manual/subagent mode), do **not** call `agent-brainstorm` again — read any
+provided `discovery-bundle.md` first and execute the discovery and synthesis rules below
+directly.
+
 ## Outcome and boundary
 
 The skill has two results, the first more important than the second:

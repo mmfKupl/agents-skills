@@ -228,8 +228,19 @@ def verify_diff(
     dirty = bool(dirty_proc.stdout.strip())
     behind_proc = _git(repo, "merge-base", "--is-ancestor", resolved_base, "HEAD")
     base_behind = behind_proc.returncode != 0
+    behind_count_proc = _git(repo, "rev-list", "--count", f"HEAD..{resolved_base}") if base_behind else None
+    base_behind_count = (
+        int(behind_count_proc.stdout.strip())
+        if behind_count_proc is not None and behind_count_proc.returncode == 0 and behind_count_proc.stdout.strip().isdigit()
+        else 0
+    )
+    diff_base = resolved_base
+    if resolved_base != "HEAD" and base_behind:
+        mb_proc = _git(repo, "merge-base", resolved_base, "HEAD")
+        if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+            diff_base = mb_proc.stdout.strip()
 
-    stats = _collect_diff_stats(repo, resolved_base)
+    stats = _collect_diff_stats(repo, diff_base)
     all_files: list[str] = stats["all_files"]
     existing_files = [rel for rel in all_files if (repo / rel).is_file()]
     env = _node_env()
@@ -414,8 +425,10 @@ def verify_diff(
         "repo": str(repo),
         "head_sha": head_sha,
         "base": resolved_base,
+        "diff_base": diff_base,
         "dirty": dirty,
         "base_behind": base_behind,
+        "base_behind_count": base_behind_count,
         "diff": {
             "files_total": stats["files_total"],
             "prod_files_count": len(stats["prod_files"]),

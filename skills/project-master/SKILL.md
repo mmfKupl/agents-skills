@@ -52,8 +52,12 @@ agents-skills repository.
 - `ticket take | release | note | show`: who works on a ticket, and its history.
 - `watch add`: queue a step the developer asked for; see Starting a step.
 - `watch wait`, `ticket wait`: last while work goes; see Showing work that is going.
-- `watch open`: put the chat of a finished run into the sidebar; see Opening the chat
+- `watch open`: put the chat of a finished Claude run into the sidebar, or fall back to
+  `watch attach` on Antigravity, Codex, and Blueprint runs; see Opening the chat
   that did the work.
+- `watch attach`: print vendor-agnostic paths, report/scope pointers, and resume commands
+  for any finished run (`--open-antigravity` creates a new seeded Antigravity IDE conversation
+  when running inside Antigravity).
 - `report add`: file a report into a project. `report copy`: put a file of the project
   where the developer can open it; `board` and `news` do that themselves for a report.
 - `board <project>`, `board <project> <ticket>`, `news <project>`: text to show the
@@ -352,9 +356,13 @@ UIB-123", and never on your own.
   agent-projects watch open <id> --title "<title>"
   ```
 
-  The title follows `chat-title`, with `R` when the report needs an answer from the
-  developer and `D` otherwise, such as `R review: UIB-123 Billing limits`. The chat
-  cannot rename itself later. Show the line under `say` in the answer.
+  On Claude Code this resumes the run's session in the sidebar via Remote Control. On
+  Antigravity, Codex, or `engine: blueprint` runs, `watch open` falls back cleanly to
+  `agent-projects watch attach <id>`, printing the report path, discovery bundle, worktree,
+  and continuation command (pass `--open-antigravity` inside Antigravity IDE to seed a new
+  conversation pointing to the report). The title follows `chat-title`, with `R` when the
+  report needs an answer from the developer and `D` otherwise, such as
+  `R review: UIB-123 Billing limits`. Show the line under `say` in the answer.
 - A step that was started as a chat in the sidebar is there already: name its title.
 
 The opened chat holds the run's whole conversation, with the full report as its last

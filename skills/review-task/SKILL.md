@@ -29,6 +29,31 @@ When the audited task has a ticket, read
 and record it with the workflow `review`. The record is a file outside the repository,
 so read-only work allows it.
 
+## Blueprint CLI Mode (`agent-review`)
+
+When running in an interactive host chat (neither `AGENT_WORKFLOW_INNER=1` nor
+`AGENT_RUNNER_HEADLESS_CHAT=1` is set, the runner is installed, and the user did not ask
+for manual/subagent execution), delegate the full review orchestration to the
+vendor-agnostic `agent-review` CLI:
+
+```bash
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
+  --workspace /absolute/repo --depth <standard|deep|audit> [--cross] [--vendor <auto|home|gemini|claude|codex>]
+```
+
+It prefetches Linear/PR/CI/validation-receipt context with zero LLM tokens (wrapped in
+nonce fences), checks out PR heads into unique ephemeral worktrees (or reviews dirty local
+diffs read-only in place), routes primary and optional `--cross` reviewers across
+available vendors with 15% usage-reserve protection, saves the report under
+`.agent-reports/`, and prints `=== for the chat, not for the developer ===` pointers. Read the saved report file
+and present it directly to the developer in their language; stay available in chat for
+follow-up questions.
+
+**Inner / Direct Mode:** when `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`
+is set (or in manual/subagent mode), do **not** call `agent-review` again — read any
+provided `review-bundle.md` first instead of re-fetching Linear/GitHub, and execute the
+Core Contract and Workflow below directly.
+
 ## Core Contract
 
 Audit one implemented task for credible correctness, requirement, testing,

@@ -105,6 +105,9 @@ VENDOR_SESSION_VARS = (
     "ANTIGRAVITY_CSRF_TOKEN",
     "ANTIGRAVITY_PROJECT_ID",
     "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_SOURCE_METADATA",
+    "ANTIGRAVITY_VSCODE_HOST",
+    "ANTIGRAVITY_AGENTAPI_EXE",
 )
 
 
@@ -642,6 +645,32 @@ def stated_invocation(invocation_file: str | None, main_model: str | None) -> In
     return Invocation(
         _nonempty(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"), "ANTIGRAVITY_CONVERSATION_ID"), "stated", message, model, stated=True
     )
+
+
+def blueprint_invocation(
+    run_id: str,
+    mode: str | None = None,
+    maximum_model: str | None = None,
+    main_model: str | None = None,
+) -> Invocation:
+    """Build a verifiable stated invocation for Blueprint CLI runs outside a develop-task chat."""
+    clean_id = _nonempty(run_id, "blueprint_run_id")
+    effective_mode = mode or ("explicit_ceiling" if maximum_model else "adaptive")
+    if effective_mode not in MODEL_POLICY_MODES:
+        raise ManifestError(f"unsupported model policy mode: {effective_mode!r}")
+    resolved_main = _model_id(main_model) if main_model else TIER_MODELS["t2"]
+    if resolved_main not in MODEL_RANK:
+        raise ManifestError(f"unsupported --blueprint-main-model: {main_model!r}")
+    if effective_mode == "explicit_ceiling":
+        resolved_max = _model_id(maximum_model)
+        if resolved_max not in MODEL_RANK:
+            raise ManifestError("explicit_ceiling blueprint requires a supported --maximum-model")
+        message = f"$develop-task E {resolved_max}"
+    elif effective_mode == "main_ceiling":
+        message = "$develop-task M"
+    else:
+        message = "$develop-task"
+    return Invocation(f"blueprint:{clean_id}", "cli", message, resolved_main, stated=True)
 
 
 def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
@@ -1438,20 +1467,41 @@ def _locked_manifest(path: Path) -> Iterator[dict[str, Any]]:
 def init_manifest(
     workspace_argument: str, mode: str | None = None, maximum_model: str | None = None,
     invocation_file: str | None = None, main_model: str | None = None,
+    *, blueprint_run_id: str | None = None, blueprint_main_model: str | None = None,
 ) -> Path:
     workspace = _absolute_path(workspace_argument, "workspace").resolve()
     if not workspace.is_dir():
         raise ManifestError(f"workspace is not a directory: {workspace}")
+    has_live_session = bool(
+        os.environ.get("CODEX_THREAD_ID")
+        or os.environ.get("CLAUDECODE") == "1"
+        or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        or _antigravity_session()
+    )
     if _antigravity_session():
         conversation_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or ""
         if not invocation_file and not main_model and _antigravity_transcript(conversation_id) is not None:
-            invocation = resolve_invocation()
+            try:
+                invocation = resolve_invocation()
+            except ManifestError as exc:
+                if blueprint_run_id and "cannot find the source develop-task invocation" in str(exc):
+                    invocation = blueprint_invocation(blueprint_run_id, mode, maximum_model, blueprint_main_model)
+                else:
+                    raise
         else:
             invocation = stated_invocation(invocation_file, main_model)
     elif invocation_file or main_model:
         raise ManifestError("--invocation-file and --main-model are only for an Antigravity session")
+    elif blueprint_run_id and not has_live_session:
+        invocation = blueprint_invocation(blueprint_run_id, mode, maximum_model, blueprint_main_model)
     else:
-        invocation = resolve_invocation()
+        try:
+            invocation = resolve_invocation()
+        except ManifestError as exc:
+            if blueprint_run_id and "cannot find the source develop-task invocation" in str(exc):
+                invocation = blueprint_invocation(blueprint_run_id, mode, maximum_model, blueprint_main_model)
+            else:
+                raise
     policy = _invocation_policy(invocation, mode, maximum_model)
     matrix, _ = _invocation_routing(invocation)
     run_dir = Path(tempfile.mkdtemp(prefix="codex-agent-run-")).resolve()
@@ -1646,6 +1696,12 @@ def _argument_parser() -> argparse.ArgumentParser:
     initialize.add_argument(
         "--main-model", help="Antigravity only: the model id of the main chat"
     )
+    initialize.add_argument(
+        "--blueprint-run-id", help="Blueprint CLI run id when initialized outside a develop-task chat"
+    )
+    initialize.add_argument(
+        "--blueprint-main-model", help="optional model id for Blueprint CLI stated invocation"
+    )
     commands.add_parser(
         "current-model", help="print the model recorded for the current Codex thread"
     )
@@ -1770,7 +1826,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             output = str(init_manifest(
-                args.workspace, args.mode, args.maximum_model, args.invocation_file, args.main_model
+                args.workspace, args.mode, args.maximum_model, args.invocation_file, args.main_model,
+                blueprint_run_id=args.blueprint_run_id, blueprint_main_model=args.blueprint_main_model,
             ))
         elif args.command == "current-model":
             output = resolve_main_model()

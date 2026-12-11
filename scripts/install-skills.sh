@@ -61,6 +61,9 @@ install_agent_runner() {
   "${target_venv}/bin/agent-runner" --help >/dev/null
   "${target_venv}/bin/agent-run-manifest" --help >/dev/null
   "${target_venv}/bin/agent-projects" --help >/dev/null
+  "${target_venv}/bin/agent-dev" --help >/dev/null
+  "${target_venv}/bin/agent-review" --help >/dev/null
+  "${target_venv}/bin/agent-brainstorm" --help >/dev/null
 
   echo "Installed agent-runner to ${target_venv}/bin/agent-runner"
 

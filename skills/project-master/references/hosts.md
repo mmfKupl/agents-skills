@@ -117,8 +117,9 @@ step in a chat in the sidebar.
 
 ## Open the chat of a finished run
 
-`agent-projects watch open <id> --title "<title>"` continues the run's own session as
-a chat that the developer reaches through Remote Control.
+`agent-projects watch open <id> --title "<title>"` continues the run's own session on
+Claude Code, and falls back to `agent-projects watch attach <id>` on Antigravity, Codex,
+and `engine: blueprint` runs.
 
 - **A run under Claude Code, on a machine with Remote Control.** Checked on
   2026-11-24 on the VM: the chat appears in the developer's sidebar with the run's
@@ -126,8 +127,25 @@ a chat that the developer reaches through Remote Control.
   command puts the run's worktree back when it is gone, answers that the chat is
   open already instead of starting a second one, and wakes a chat that was opened
   before and then stopped.
-- **A run under Codex, or any other host.** The command refuses. Tell the developer
-  that this run has no chat to open, and give the report.
+- **A run under Antigravity, Codex, or `engine: blueprint`.** `watch open` / `watch attach`
+  returns the run's report path, scope/bundle paths, worktree, and exact continuation
+  command (`agent-run-manifest chat-resume` or `agent-dev` / `agent-review` / `agent-brainstorm` `attach`). Passing
+  `--open-antigravity` inside an active Antigravity IDE session (`ANTIGRAVITY_LS_ADDRESS`
+  and `ANTIGRAVITY_CSRF_TOKEN` set) creates a **new** seeded Antigravity conversation via
+  `ConversationService/CreateConversation` pointing to the report (it does not replay the
+  headless CLI session history).
+
+## Non-Claude project chats (Antigravity and Codex)
+
+When a project's recorded chat host is `gemini` (Antigravity) or `codex`, the watching
+service never starts Claude `--bg --remote-control` takeovers and does not accumulate
+undelivered Claude messages. All trigger runs, reports, and news are kept identically in
+`~/agent-projects` and read via `agent-projects news <project>` and
+`agent-projects board <project>`. Systemd units installed via `agent-projects watch install`
+forward allowlisted non-secret config vars for all three vendors (`AGENT_RUNNER_*_BIN`,
+`AGENT_RUNNER_CROSS_VENDOR`, `AGENT_RUNNER_RESERVE_PERCENT`, `AGENT_RUNNER_VENDOR_ORDER`,
+`GEMINI_CONFIG_DIR`, `ANTIGRAVITY_APP_DATA_DIR`, etc.) and read triggers/messages from
+`~/.gemini/config/skills` as well as `~/.claude/skills` and `~/.codex/skills`.
 
 ## A project chat that Claude Code stopped
 

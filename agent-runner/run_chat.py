@@ -176,15 +176,22 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
     return [*command, "-"] if record["vendor"] == "codex" else command
 
 
-def _child_env() -> dict[str, str]:
+def _child_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
     env = manifest.scrub_vendor_env(os.environ)
     env["AGENT_RUNNER_HEADLESS_CHAT"] = "1"
+    if extra_env:
+        for key, value in extra_env.items():
+            if key not in manifest.VENDOR_SESSION_VARS and value is not None:
+                env[str(key)] = str(value)
     return env
 
 
-def _run(command: list[str], cwd: str, prompt: str, stdout: Path, stderr: Path, timeout: float) -> int | None:
+def _run(
+    command: list[str], cwd: str, prompt: str, stdout: Path, stderr: Path, timeout: float,
+    *, extra_env: dict[str, str] | None = None,
+) -> int | None:
     """Run one turn; return its exit code, or None when it was stopped for running too long."""
-    environment = _child_env()
+    environment = _child_env(extra_env)
     with stdout.open("wb") as out, stderr.open("wb") as err:
         process = subprocess.Popen(
             command, cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True,
@@ -217,7 +224,8 @@ def _worktree_paths(workspace: str) -> set[str]:
 
 
 def _supervised(
-    record: dict[str, Any], binary: str, first: bool, prompt: str, files: dict[str, Path], timeout: float
+    record: dict[str, Any], binary: str, first: bool, prompt: str, files: dict[str, Path], timeout: float,
+    *, extra_env: dict[str, str] | None = None,
 ) -> tuple[int | None, str, str | None, list[dict[str, Any]], str | None, dict[str, int] | None]:
     """Run one turn of a Claude or Antigravity chat under its context budget, as a job runs:
     past the soft limit Claude is asked for a checkpoint, and past the hard limit, or the
@@ -228,7 +236,7 @@ def _supervised(
     soft, hard, grace, attempts = run_dispatch.chat_budget_for(
         record.get("profile") or DEFAULT_PROFILE, record["vendor"]
     )
-    environment = _child_env()
+    environment = _child_env(extra_env)
     steer = None
     if record["vendor"] == "claude":
         # Claude's own compaction waits until past the hard limit, so the rotation comes first.
@@ -465,7 +473,8 @@ def _gemini_main_answer(session: str, last: str) -> str:
 
 
 def _turn(
-    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float, *, print_report: bool = False
+    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float,
+    *, print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
     record["vendor"] = manifest.vendor_name(record["vendor"])
@@ -494,7 +503,7 @@ def _turn(
             # A first turn starts in the repository folder, or in the worktree made for it.
             cmd_record = {**record, "worktree": None} if precreated else record
             code = _run(_command(cmd_record, binary, first), record["cwd"], prompt,
-                        files["output"], files["stderr"], timeout_minutes * 60)
+                        files["output"], files["stderr"], timeout_minutes * 60, extra_env=extra_env)
             if managed:
                 # Codex names its managed worktree itself and does not print the path, so
                 # it is the one that appeared during the turn. With none or several, later
@@ -506,7 +515,7 @@ def _turn(
             ended = "timed_out" if code is None else None
         else:
             code, text, session, rotated, ended, step_usage = _supervised(
-                record, binary, first, prompt, files, timeout_minutes * 60
+                record, binary, first, prompt, files, timeout_minutes * 60, extra_env=extra_env
             )
         parsed = PARSERS[record["vendor"]](text)
         if not parsed.get("usage") and step_usage is not None:
@@ -560,12 +569,13 @@ def _turn(
 
 
 def _turn_on_opus_past_fable_limit(
-    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float, *, print_report: bool = False
+    run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float,
+    *, print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     """Run one turn; when Fable's own usage limit stops it, send the same message again on
     Opus. A stopped first turn starts over in the same worktree: its message may be a
     skill's command, which must stay the first thing a session gets."""
-    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report)
+    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env)
     last = record["turns"][-1]
     if not (record["vendor"] == "claude" and record["model"].startswith("claude-fable-")
             and last["status"] == "failed" and run_dispatch.FABLE_LIMIT.search(str(last.get("error") or ""))):
@@ -577,7 +587,7 @@ def _turn_on_opus_past_fable_limit(
         record.update(session=None)
         if not record.get("precreated_worktree"):
             record.update(cwd=record["workspace"])
-    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report)
+    code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env)
     summary = yaml.safe_load(output)
     summary["fable_limit"] = stopped
     return code, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
@@ -590,6 +600,7 @@ def start(
     unrestricted: bool = False, access: str | None = None, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
     profile: str = DEFAULT_PROFILE, ephemeral_worktree: bool = False, print_report: bool = False,
     respect_reserve: bool = False, ignore_reserve: bool = False,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     access = access or ("full" if unrestricted else "default")
@@ -660,7 +671,7 @@ def start(
         record["cwd"] = created_copy
     try:
         return _turn_on_opus_past_fable_limit(
-            target, record, prompt, timeout_minutes, print_report=print_report
+            target, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env
         )
     finally:
         if ephemeral_worktree and created_copy and worktree:
@@ -668,7 +679,8 @@ def start(
 
 
 def resume(
-    *, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES, print_report: bool = False
+    *, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
+    print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     if not prompt.strip():
@@ -684,5 +696,5 @@ def resume(
     if not record.get("session"):
         raise manifest.ManifestError("this chat has no session to continue: its first turn did not start one")
     return _turn_on_opus_past_fable_limit(
-        target, record, prompt, timeout_minutes, print_report=print_report
+        target, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env
     )

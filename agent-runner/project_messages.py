@@ -204,6 +204,7 @@ DEFAULTS: dict[str, Any] = {
     "opened": 'The chat is in the sidebar: "{chat}". Its first answer costs more than a usual one, '
               "because it reads the whole conversation again.",
     "opened_already": 'The chat is open already: "{chat}".',
+    "attached": 'Run {event} ({vendor}, {model}): report and context are in {run_dir}.',
     "queued": "Queued: {tickets}.",
     "dismissed": "Dropped: {tickets}.",
 
@@ -229,9 +230,10 @@ def files() -> list[Path]:
     if configured is not None:
         return [Path(item).expanduser() for item in configured.split(os.pathsep) if item]
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    gemini = Path(os.environ.get("GEMINI_CONFIG_DIR") or Path.home() / ".gemini" / "config")
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    # Claude Code's skills are links into the repository, so they are never older than Codex's copy.
-    return [*(base / "skills" / "project-master" / "messages.yaml" for base in (codex, claude)),
+    # Claude Code's skills are links into the repository, so they are never older than copies.
+    return [*(base / "skills" / "project-master" / "messages.yaml" for base in (codex, gemini, claude)),
             projects.home() / "messages.yaml"]
 
 

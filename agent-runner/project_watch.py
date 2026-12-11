@@ -97,7 +97,9 @@ ENTRY_FIELDS = {
     ("github", PULL): {"ticket", "skip", "then", "author", "prefix"},
 }
 TICKET_RULES = {"reviewed_in_current_env": "was reviewed", "worked_on_in_current_env": "was worked on"}
-RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second"}
+RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second", "engine"}
+RUN_ENGINES = ("chat", "blueprint")
+BLUEPRINT_SKILLS = ("review-task", "brainstorm-task", "develop-task")
 # A run that starts nothing: `skip` records one line, `line` also shows one in the news.
 NO_RUN = ("skip", "line")
 # What a run of a trigger may do, as `run_chat.ACCESS` says; `no_writes` when a run says nothing.
@@ -235,11 +237,12 @@ def trigger_folders() -> list[Path]:
     if configured:
         return [Path(item).expanduser() for item in configured.split(os.pathsep) if item]
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    gemini = Path(os.environ.get("GEMINI_CONFIG_DIR") or Path.home() / ".gemini" / "config")
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     # A trigger saved on this machine wins over a ready one with the same name. Claude
-    # Code's skills are links into the repository, so they are never older than Codex's copy.
+    # Code's skills are links into the repository, so they are never older than copies.
     return [projects.home() / "triggers",
-            *(base / "skills" / "project-master" / "triggers" for base in (claude, codex))]
+            *(base / "skills" / "project-master" / "triggers" for base in (claude, gemini, codex))]
 
 
 def _trigger(path: Path) -> dict[str, Any]:
@@ -303,6 +306,16 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             raise bad(f"run `{key}`: with `vendors` a model is named as a Claude model, such as opus; its peer on another vendor is chosen by the order")
         if run.get("access", "no_writes") not in RUN_ACCESS:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
+        if run.get("engine", "chat") not in RUN_ENGINES:
+            raise bad(f"run `{key}`: `engine` must be {', '.join(RUN_ENGINES)}")
+        if run.get("engine") == "blueprint":
+            cmd_skill = str(run.get("command") or "").lstrip("/$").split()[:1]
+            if not cmd_skill or cmd_skill[0] not in BLUEPRINT_SKILLS:
+                raise bad(f"run `{key}`: `engine: blueprint` requires `command` starting with {', '.join(BLUEPRINT_SKILLS)}")
+            if run.get("access") == "notes":
+                raise bad(f"run `{key}`: `engine: blueprint` does not support Claude-only `access: notes`")
+            if cmd_skill[0] == "develop-task" and run.get("access") != "full":
+                raise bad(f"run `{key}`: `engine: blueprint` with `develop-task` requires explicit `access: full`")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
             raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
         if run.get("second") is True and not vendors:
@@ -397,9 +410,10 @@ def _starts(run: Any) -> str:
     text = run.get("command") or "a prompt: " + " ".join(run["prompt"].split())
     quiet = "; the project chat is not told" if run.get("quiet") else ""
     access = f"; {run['access']}" if run.get("access") else ""
+    engine = "; blueprint" if run.get("engine") == "blueprint" else ""
     other = "the next vendor in the order" if run.get("second") is True else run.get("second")
     second = f"; at once a second run on {other}, then a run that compares the two" if run.get("second") else ""
-    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{access}{quiet}{second})"
+    return f"{text[:117] + '...' if len(text) > 120 else text} ({run['model']}, {run['effort']}{engine}{access}{quiet}{second})"
 
 
 def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, Any]:
@@ -476,7 +490,14 @@ def trigger_check(file: str) -> dict[str, Any]:
 
 def linear_key_file() -> Path:
     configured = os.environ.get(KEY_VARIABLE)
-    return Path(configured).expanduser() if configured else Path.home() / ".config" / "agent-projects" / "linear-api-key"
+    if configured:
+        return Path(configured).expanduser()
+    primary = Path.home() / ".config" / "agent-projects" / "linear-api-key"
+    if primary.is_file():
+        return primary
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    fallback = xdg / "linear" / "api-key"
+    return fallback if fallback.is_file() else primary
 
 
 def linear(query: str, variables: dict[str, Any] | None = None, timeout: float = 30) -> dict[str, Any]:
@@ -1418,47 +1439,139 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         event["state"] = "held" if event.pop("hold", False) else "waiting"
 
 
+def _load_run_record(run_dir: Path) -> dict[str, Any]:
+    """Load either a Blueprint `state.yaml` or a headless chat `chat.yaml` record."""
+    for name in ("state.yaml", "chat.yaml"):
+        candidate = run_dir / name
+        if candidate.is_file():
+            try:
+                return projects._load_mapping(candidate)
+            except ProjectsError:
+                return {}
+    return {}
+
+
+def _spawn_blueprint(
+    project_name: str,
+    repository: str,
+    run: dict[str, Any],
+    event: dict[str, Any],
+    run_dir: Path,
+    pair_id: int | None,
+    triggers: dict[str, dict[str, Any]],
+) -> int:
+    """Spawn a detached Blueprint CLI (`agent-review` / `agent-brainstorm` / `agent-dev`) process."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _sync_project_repo(Path(repository))
+    skill = str(run.get("command") or "").lstrip("/$").split()[0]
+    vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
+    effort = str(run.get("effort") or "high")
+    trigger = triggers.get(event.get("trigger") or "") or {}
+    vendors_list = trigger.get("vendors")
+
+    notes_path: Path | None = None
+    if event.get("words"):
+        notes_path = run_dir / "notes.md"
+        notes_path.write_text(str(event["words"]).strip() + "\n", encoding="utf-8")
+
+    if skill == "review-task":
+        entry_fn = "main_review"
+        cli_args = [
+            "run", event["ticket"], "--workspace", repository, "--run-dir", str(run_dir),
+            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
+            "--effort", effort, "--no-analysis",
+        ]
+        if pair_id:
+            role_in_pair = "primary" if event["id"] == pair_id else "secondary"
+            cli_args += ["--pair-role", role_in_pair]
+    elif skill == "brainstorm-task":
+        entry_fn = "main_brainstorm"
+        cli_args = [
+            "run", event["ticket"], "--workspace", repository, "--run-dir", str(run_dir),
+            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
+            "--effort", effort, "--headless",
+        ]
+    else:
+        entry_fn = "main_dev"
+        cli_args = [
+            "run", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
+            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
+            "--effort", effort, "--access", _access(event, run),
+        ]
+    if notes_path is not None:
+        cli_args += ["--notes-file", str(notes_path)]
+    if vendors_list:
+        cli_args += ["--vendors", ",".join(str(v) for v in vendors_list)]
+
+    modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
+    base_env = manifest.scrub_vendor_env(os.environ)
+    for stale_key in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, "AGENT_PROJECTS_PROJECT"):
+        base_env.pop(stale_key, None)
+    environment = {
+        **base_env,
+        "PYTHONPATH": os.pathsep.join(item for item in modules if item),
+        projects.EVENT_VARIABLE: str(event["id"]),
+        "AGENT_PROJECTS_PROJECT": project_name,
+        **({projects.PAIR_VARIABLE: str(pair_id)} if pair_id else {}),
+    }
+    command = [
+        sys.executable, "-c",
+        f"import blueprint_workflow, sys; raise SystemExit(blueprint_workflow.{entry_fn}(sys.argv[1:]))",
+        *cli_args,
+    ]
+    with (run_dir / "blueprint.log").open("ab") as log:
+        process = subprocess.Popen(
+            command, cwd=repository, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True, env=environment,
+        )
+    _children[process.pid] = process
+    return process.pid
+
+
 def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]]) -> None:
     try:
         _, project = projects._load_project(root, event["project"])
         run = _run(event, triggers)
         if not isinstance(run, dict):
             raise ProjectsError(f"the trigger {event['trigger']!r} no longer has the run {event['run']!r}")
-        vendor, _ = run_chat.chat_route(run["model"], "auto")
-        # A skill is a slash command in Claude Code and in Antigravity; only Codex takes `$`.
-        sigil = "$" if vendor == "codex" else "/"
-        text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
-        if "command" in run:
-            text = sigil + text.lstrip("/$")
-        if event.get("words"):
-            # What the developer wrote when they sent the ticket to the project chat.
-            text += f"\n{event['words']}"
-        origin = ("Started from the project chat, where the developer asked for it.\n" if "asked" in event else
-                  f"Started by the trigger \"{event['trigger']}\": {event['ticket']} was {event['what']}.\n"
-                  + (f"A check sorted this event as `{event['run']}`.\n" if event.get("check_dir") else ""))
-        prompt = (
-            f"{sigil}project-scope {event['project']} {text}\n\n{origin}"
-            "The developer is not in this chat. Do not wait for an answer: put every question into the report.\n"
-        )
         pair_id = event.get("pair") if event.get("pair") and not event.get("analysis") else None
-        if pair_id:
-            role_in_pair = "primary" if event["id"] == pair_id else "secondary"
-            # The two reviews of a pair rarely end together, and the later one finds the
-            # report of the earlier one on the ticket's record. A review that read the
-            # other is a repeat of it, so each is told to leave the other alone.
-            prompt += (
-                f"Paired review: {role_in_pair}\n"
-                "Another review of the same change runs at the same time, as a second opinion, and a later run "
-                "compares the two. Work as if it did not exist: do not read its report, its chat, or the files "
-                f"of its run, and that is any review report of {event['ticket']} filed after {_stamp()}; do not "
-                "mention it or compare with it in your report. Reports of earlier reviews are yours to read as "
-                "usual.\n"
-            )
         stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
-        pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
-                          name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
-                          event=event["id"], pair=pair_id)
+        if run.get("engine") == "blueprint":
+            pid = _spawn_blueprint(event["project"], project["repository"], run, event, run_dir, pair_id, triggers)
+        else:
+            vendor, _ = run_chat.chat_route(run["model"], "auto")
+            # A skill is a slash command in Claude Code and in Antigravity; only Codex takes `$`.
+            sigil = "$" if vendor == "codex" else "/"
+            text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
+            if "command" in run:
+                text = sigil + text.lstrip("/$")
+            if event.get("words"):
+                # What the developer wrote when they sent the ticket to the project chat.
+                text += f"\n{event['words']}"
+            origin = ("Started from the project chat, where the developer asked for it.\n" if "asked" in event else
+                      f"Started by the trigger \"{event['trigger']}\": {event['ticket']} was {event['what']}.\n"
+                      + (f"A check sorted this event as `{event['run']}`.\n" if event.get("check_dir") else ""))
+            prompt = (
+                f"{sigil}project-scope {event['project']} {text}\n\n{origin}"
+                "The developer is not in this chat. Do not wait for an answer: put every question into the report.\n"
+            )
+            if pair_id:
+                role_in_pair = "primary" if event["id"] == pair_id else "secondary"
+                # The two reviews of a pair rarely end together, and the later one finds the
+                # report of the earlier one on the ticket's record. A review that read the
+                # other is a repeat of it, so each is told to leave the other alone.
+                prompt += (
+                    f"Paired review: {role_in_pair}\n"
+                    "Another review of the same change runs at the same time, as a second opinion, and a later run "
+                    "compares the two. Work as if it did not exist: do not read its report, its chat, or the files "
+                    f"of its run, and that is any review report of {event['ticket']} filed after {_stamp()}; do not "
+                    "mention it or compare with it in your report. Reports of earlier reviews are yours to read as "
+                    "usual.\n"
+                )
+            pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
+                              name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
+                              event=event["id"], pair=pair_id)
     except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
@@ -1493,8 +1606,17 @@ def _release_run(event: dict[str, Any], root: Path, record: dict[str, Any], why:
     that only this run works in."""
     copy = f"/.claude/worktrees/{Path(event['run_dir']).name[11:]}/"
     taken = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]["taken"]
+    own_ids = {str(val) for val in (record.get("session"), record.get("chat_id")) if val}
+    run_folder = Path(event["run_dir"])
+    for sub_name in ("primary", "secondary", "synthesis", "orchestrator-chat"):
+        sub_chat = run_folder / sub_name / "chat.yaml"
+        if sub_chat.is_file():
+            with contextlib.suppress(ProjectsError, OSError):
+                sub_rec = projects._load_mapping(sub_chat)
+                if sub_rec.get("session"):
+                    own_ids.add(str(sub_rec["session"]))
     for entry in taken:
-        if (record.get("session") and entry.get("id") == str(record["session"])) or copy in f"{entry.get('cwd')}/":
+        if str(entry.get("id")) in own_ids or copy in f"{entry.get('cwd')}/":
             projects.ticket_release(event["ticket"], why, None, str(entry["id"]))
 
 
@@ -1504,11 +1626,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     quiet run sends nothing unless it failed."""
     if _alive(event.get("pid"), event["run_dir"]):
         return None
-    record_path = Path(event["run_dir"]) / "chat.yaml"
-    try:
-        record = projects._load_mapping(record_path) if record_path.is_file() else {}
-    except ProjectsError:
-        record = {}
+    record = _load_run_record(Path(event["run_dir"]))
     last = (record.get("turns") or [{}])[-1]
     event["finished"] = _stamp()
     event.pop("pid", None)
@@ -1531,8 +1649,8 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
             return f"{event['ticket']}: {reports[-1].get('kind')} report ready, {_by(event)}. {reports[-1].get('path')}"
         event["note"] = "the run ended without filing a report"
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
-    known = record.get("status") in ("failed", "timed_out")
-    reason = str(last.get("error") or "no reason recorded") if known else "the run stopped without a result"
+    known = record.get("status") in ("failed", "timed_out", "blocked")
+    reason = str(record.get("error") or last.get("error") or "no reason recorded") if known else "the run stopped without a result"
     vendor = manifest.vendor_name(str(record.get("vendor") or "claude"))
     if known and _limit_reached(reason, vendor):
         # Not the ticket's failure: the run starts again when the limit ends.
@@ -1623,11 +1741,32 @@ def _live_chats() -> dict[str, str] | None:
     return None if rows is None else {str(row.get("sessionId")): str(row.get("name") or "") for row in rows if _runs(row)}
 
 
+def _has_claude_chat(root: Path, project_names: list[str] | None = None, *, require_explicit: bool = False) -> bool:
+    """Return True if any inspected non-stopped project uses a Claude Code chat."""
+    names = projects._project_names(root) if project_names is None else project_names
+    for name in names:
+        try:
+            doc = projects._load_project(root, name)[1]
+        except ProjectsError:
+            continue
+        if doc.get("stopped"):
+            continue
+        host = (doc.get("chat") or {}).get("host")
+        if require_explicit:
+            if host == "claude":
+                return True
+        elif host in (None, "", "claude"):
+            return True
+    return False
+
+
 def _wake_chats(root: Path, state: dict[str, Any]) -> list[str]:
     """Wake the project chats that Claude Code has stopped. It retires a chat started from
     the shell after hours of sitting idle; the developer then sees the chat as
     disconnected and cannot write to it, and no line reaches it. A woken chat keeps its
     title and its place in the sidebar, and calls no model until a message arrives."""
+    if not _has_claude_chat(root, require_explicit=True):
+        return []
     stopped = {str(row.get("sessionId")): row for row in _agents() or [] if not _runs(row)}
     lines = []
     recently = _stamp(datetime.now(timezone.utc) - timedelta(hours=RESEND_HOURS))
@@ -1713,6 +1852,11 @@ def _deliver(root: Path, state: dict[str, Any], project_name: str, text: str,
         if chat.get("host") == "claude" and chat.get("title") and (live is None or chat.get("id") in live):
             _send(root, state, project_name, project, (live or {}).get(chat.get("id")), [line], text)
             return None
+        if chat.get("host") and chat.get("host") != "claude":
+            # Non-Claude hosts (Antigravity, Codex) read news via `agent-projects news <project>`
+            # directly and must never trigger a Claude Remote Control takeover or leak undelivered lines.
+            state["undelivered"].pop(project_name, None)
+            return None
         state["undelivered"].setdefault(project_name, []).append(line)
         recently = _stamp(datetime.now(timezone.utc) - timedelta(hours=TAKEOVER_HOURS))
         if live is not None and state["takeover"].get(project_name, "") < recently:
@@ -1736,6 +1880,9 @@ def _flush(root: Path, state: dict[str, Any], live: dict[str, str] | None) -> No
         except ProjectsError:
             continue
         chat = project.get("chat") or {}
+        if chat.get("host") and chat.get("host") != "claude":
+            del state["undelivered"][project_name]
+            continue
         if (not waiting or live is None or chat.get("id") not in live
                 or state["takeover"].get(project_name, "") > settled or state["unsent"].get(project_name, "") > retried):
             continue
@@ -1758,7 +1905,7 @@ def _summary(state: dict[str, Any], project_name: str, since: str, triggers: dic
     cost = 0.0
     for event in ended:
         try:
-            record = projects._load_mapping(Path(event.get("run_dir", "")) / "chat.yaml")
+            record = _load_run_record(Path(event.get("run_dir", "")))
             cost += sum(float(turn.get("cost_usd") or 0) for turn in record.get("turns") or [])
         except (ProjectsError, OSError, TypeError, ValueError):
             continue
@@ -2006,10 +2153,8 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
         chat.append(f"to run {ticket} again when the developer says so: agent-projects watch start {event['id']}")
         tail += earlier
     elif over and event["state"] == "finished" and event.get("note") and not report:
-        try:
-            last = (projects._load_mapping(Path(event["run_dir"]) / "chat.yaml").get("turns") or [{}])[-1].get("result")
-        except (ProjectsError, OSError, KeyError):
-            last = None
+        record = _load_run_record(Path(event["run_dir"])) if event.get("run_dir") else {}
+        last = (record.get("turns") or [{}])[-1].get("result") or record.get("report_path")
         if last and Path(str(last)).is_file():
             tail.append(say("card_last", name=Path(str(last)).name, link=_copy(str(last))))
     elif path and Path(path).is_file() and (report or event is None or event["state"] == "finished"
@@ -2056,14 +2201,14 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
         # read as the outcome of that step.
         tail += earlier
     if over and event.get("run_dir") and not event.get("chat"):
-        try:
-            record = projects._load_mapping(Path(event["run_dir"]) / "chat.yaml")
-        except (ProjectsError, OSError):
-            record = {}
+        record = _load_run_record(Path(event["run_dir"]))
         if record.get("vendor") == "claude" and record.get("session"):
             tail.append(say("card_open", ticket=ticket))
             chat.append(f"to open the chat of {ticket} when the developer asks: "
                         f"agent-projects watch open {event['id']} --title \"<title>\"")
+        elif record:
+            chat.append(f"to inspect or attach the run of {ticket} on any host: "
+                        f"agent-projects watch attach {event['id']}")
     head = say("card_head_needs" if asked else "card_head", ticket=_tick(ticket, known.get("url")), where=words, count=asked)
     title = _title(known.get("title")) if known.get("title") else ""
     pull = str((meta.get("links") or {}).get("pr") or "")
@@ -2557,6 +2702,11 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
                  for event, run, found in zip(reviews, runs, filed)]
         state["next_id"] = state.get("next_id", 0) + 1
         model, effort = ANALYSIS_RUN
+        trigger_obj = triggers.get(reviews[0].get("trigger") or "") or {}
+        if trigger_obj.get("vendors"):
+            routes = _by_order(state, trigger_obj["vendors"], model, effort, False)[0]
+            if routes:
+                model, effort = routes[0][1], routes[0][2]
         state["events"].append({
             "id": state["next_id"], "key": f"analysis|{ticket}|{state['next_id']}", "project": project, "ticket": ticket,
             "found": _stamp(), "trigger": None, "run": "cross-review", "title": reviews[0].get("title"),
@@ -2849,11 +2999,7 @@ def _git_remove(workspace: str, copy: str, branch: str | None) -> str | None:
 
 def _remove_copy(run_dir: Path) -> str | None:
     """Remove the worktree a run worked in. Return why it stays, when it does."""
-    record_path = run_dir / "chat.yaml"
-    try:
-        record = projects._load_mapping(record_path) if record_path.is_file() else {}
-    except ProjectsError:
-        record = {}
+    record = _load_run_record(run_dir)
     workspace, copy = record.get("workspace"), record.get("cwd")
     if record.get("vendor") == "claude" and workspace and record.get("worktree"):
         # Where Claude Code keeps the copy, also one that `watch open` put back later.
@@ -3095,7 +3241,8 @@ def cycle(read_tracker: bool = True) -> list[str]:
             # First, so that a line finds its chat running.
             lines += _wake_chats(root, state)
         if to_tell or state["undelivered"]:
-            live = _live_chats()
+            target_projects = sorted({name for name, _ in to_tell} | set(state["undelivered"]))
+            live = _live_chats() if _has_claude_chat(root, target_projects) else None
             for project_name, line in to_tell:
                 problem = _deliver(root, state, project_name, line, live)
                 problems += [problem] if problem else []
@@ -3318,10 +3465,7 @@ def _stop_event(event: dict[str, Any]) -> bool:
         _stop_tree(event["check_pid"])
         ran = True
     if event["state"] == "started" and event.get("run_dir"):
-        try:
-            record = projects._load_mapping(Path(event["run_dir"]) / "chat.yaml")
-        except (ProjectsError, OSError):
-            record = {}
+        record = _load_run_record(Path(event["run_dir"]))
         with contextlib.suppress(ProjectsError, OSError, KeyError):
             _release_run(event, projects.home(), record, "the run was stopped with its project, without a report")
         event["finished"] = _stamp()
@@ -3624,17 +3768,23 @@ def add_sorted(project: str, ticket: str, words: str, trigger: str, title: str |
     return {**answer, "say": say("asked_sorting", line=_line(ticket, event["title"], event["url"], say("where_sorting")))}
 
 
-def _pair_models(model: str, effort: str) -> list[tuple[str, str, str]]:
-    """The two runs of a pair, Claude first: each agent's model and effort, and its name.
-    The model runs with its peer of the other agent, the one cross review goes to, at
-    the same effort."""
+def _pair_models(model: str, effort: str, *, vendors: list[str] | None = None) -> list[tuple[str, str, str]]:
+    """The two runs of a pair: each agent's model and effort, and its display name.
+    When `vendors` is given (from an active trigger's vendor order), pairs its first two
+    vendors; otherwise preserves the default Claude + cross-vendor pair."""
+    claude = run_dispatch.vendor_model(manifest._model_id(model), "claude")
+    if claude not in manifest.CLAUDE_MODEL_PEERS:
+        raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
+    if vendors and len(vendors) >= 2:
+        first_v, second_v = manifest.vendor_name(vendors[0]), manifest.vendor_name(vendors[1])
+        return [
+            (run_dispatch.vendor_model(claude, first_v), effort, _vendor_name(first_v)),
+            (run_dispatch.vendor_model(claude, second_v), effort, _vendor_name(second_v)),
+        ]
     try:
         other = run_dispatch.cross_vendor()
     except manifest.ManifestError as error:
         raise ProjectsError(str(error)) from error
-    claude = run_dispatch.vendor_model(manifest._model_id(model), "claude")
-    if claude not in manifest.CLAUDE_MODEL_PEERS:
-        raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
     return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other),
                                          effort, _vendor_name(other))]
 
@@ -3663,8 +3813,12 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                   if isinstance(run, dict) and run.get("command", "").lstrip("/$").split()[:1] == [skill.group(1)]),
                  DEFAULT_RUN)
     if pair:
-        # What a review usually gets, and its peer: the developer names a stronger model when they want one.
-        runs = _pair_models(model or usual[0], effort or usual[1])
+        # What a review usually gets, and its peer: honor an active trigger's `vendors` order when set.
+        pair_vendors = next(
+            (triggers[name]["vendors"] for name in on if name in triggers and triggers[name].get("vendors")),
+            None,
+        )
+        runs = _pair_models(model or usual[0], effort or usual[1], vendors=pair_vendors)
         for each, level, _ in runs:
             problem = _model_problem(each, level)
             if problem:
@@ -3760,23 +3914,119 @@ def wait(number: int) -> str:
                "shows its report." if moved else ""))
 
 
-def open_run(number: int, title: str | None) -> dict[str, Any]:
-    """Continue the run of an event as a chat the developer finds in the sidebar: the
-    same session with its whole history, in the run's worktree, reached through
-    Remote Control. Nothing opens by itself: the developer asks for it."""
+LOOPBACK_LS_ADDRESS = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$")
+BLUEPRINT_CLI_NAMES = {"develop": "agent-dev", "review": "agent-review", "brainstorm": "agent-brainstorm"}
+
+
+def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -> dict[str, Any]:
+    """Seed a new Antigravity IDE conversation via the documented ConversationService API.
+    Requires loopback ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN; never logs the CSRF token."""
+    address = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    token = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if not address or not token:
+        raise ProjectsError(
+            "--open-antigravity requires an active Antigravity IDE session "
+            "(ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN must be set)"
+        )
+    matched = LOOPBACK_LS_ADDRESS.fullmatch(address)
+    if not matched or not (1 <= int(matched.group(1)) <= 65535):
+        raise ProjectsError("ANTIGRAVITY_LS_ADDRESS must be a loopback host:port (127.0.0.1, localhost, or [::1])")
+    payload: dict[str, Any] = {"prompt": [{"text": prompt}], "model": "pro"}
+    if title:
+        payload["title"] = title
+    project_id = (os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
+    if project_id:
+        payload["projectId"] = project_id
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(
+        f"http://{address}/product.v1.ConversationService/CreateConversation",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": token,
+        },
+        method="POST",
+    )
+    try:
+        with opener.open(request, timeout=30) as response:
+            return json.load(response)
+    except Exception as error:  # noqa: BLE001 - never echo token in error
+        raise ProjectsError(f"Antigravity ConversationService/CreateConversation failed: {type(error).__name__}") from None
+
+
+def attach_run(number: int, *, open_antigravity: bool = False, title: str | None = None) -> dict[str, Any]:
+    """Return vendor-agnostic paths, resume command, and report pointers for any finished run
+    (Claude, Antigravity, Codex, chat.yaml, or Blueprint state.yaml). Optionally seeds a new
+    Antigravity IDE conversation when `--open-antigravity` is requested."""
+    root = projects._require_home()
+    event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
+    if event is None:
+        raise ProjectsError(f"no event {number}; `agent-projects watch list --all` shows them")
+    if event["state"] in MOVING_STATES or not event.get("run_dir"):
+        raise ProjectsError(f"event {number} has no finished run to attach")
+    run_dir = Path(event["run_dir"])
+    record = _load_run_record(run_dir)
+    vendor = str(record.get("vendor") or "unknown")
+    model = str(record.get("model") or "unknown")
+    effort = str(record.get("effort") or "")
+    report_path = record.get("report_path") or (record.get("turns") or [{}])[-1].get("result")
+    resume_cmd: str | None = None
+    if record.get("kind") == "agent-blueprint":
+        wf = str(record.get("workflow") or "develop")
+        cli_bin = BLUEPRINT_CLI_NAMES.get(wf, f"agent-{wf}")
+        resume_cmd = f"{cli_bin} attach {run_dir}"
+    elif record.get("session") and not record.get("ephemeral_worktree"):
+        resume_cmd = f"agent-run-manifest chat-resume {run_dir} --prompt-file <file>"
+    answer: dict[str, Any] = {
+        "event": number,
+        "ticket": event["ticket"],
+        "vendor": vendor,
+        "model": model,
+        "effort": effort,
+        "status": record.get("status") or event["state"],
+        "run_dir": str(run_dir),
+        "workspace": record.get("workspace"),
+        "worktree": record.get("worktree"),
+        "report_path": report_path,
+        "scope_path": record.get("scope_path"),
+        "bundle_path": record.get("bundle_path"),
+        "resume_command": resume_cmd,
+        "say": say("attached", event=number, vendor=_vendor_name(vendor), model=model, run_dir=str(run_dir)),
+    }
+    if open_antigravity:
+        seed = (
+            f"Continue discussing {event['ticket']} (new seeded Antigravity conversation; does not replay headless session history).\n"
+            f"Run folder: {run_dir}\n"
+            + (f"Report: {report_path}\n" if report_path else "")
+            + (f"Scope: {record['scope_path']}\n" if record.get("scope_path") else "")
+            + "Read the report and wait for the developer's question."
+        )
+        created = _create_antigravity_conversation(seed, title=title)
+        conv_obj = created.get("conversation") if isinstance(created.get("conversation"), dict) else {}
+        conv_id = conv_obj.get("id") or created.get("conversationId") or created.get("conversation_id")
+        answer["antigravity_conversation_id"] = conv_id
+        answer["antigravity_note"] = "created a new seeded Antigravity conversation (not a headless session resume)"
+    return answer
+
+
+def open_run(number: int, title: str | None, *, open_antigravity: bool = False) -> dict[str, Any]:
+    """Continue the run of an event as a chat the developer finds in the sidebar on Claude Code,
+    or return vendor-agnostic attach context (and optional seeded Antigravity conversation) for
+    Antigravity, Codex, and Blueprint runs."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
     if event is None:
         raise ProjectsError(f"no event {number}; `agent-projects watch list --all` shows them")
     if event["state"] in MOVING_STATES or not event.get("run_dir"):
         raise ProjectsError(f"event {number} has no finished run to open")
-    record = projects._load_mapping(Path(event["run_dir"]) / "chat.yaml")
+    record = _load_run_record(Path(event["run_dir"]))
     session, workspace, name = record.get("session"), record.get("workspace"), record.get("worktree")
     # Where Claude Code keeps a worktree with this name. The run's record names the
     # repository folder instead when the copy was gone by the time the run ended.
     copy = str(Path(str(workspace)) / ".claude" / "worktrees" / str(name))
-    if record.get("vendor") != "claude" or not session or not workspace or not name:
-        raise ProjectsError(f"the run of event {number} cannot be opened: only a run under Claude Code keeps what it takes")
+    if open_antigravity or record.get("vendor") != "claude" or not session or not workspace or not name:
+        return attach_run(number, open_antigravity=open_antigravity, title=title)
     live = _live_chats()
     if live is None:
         raise ProjectsError("the chats on this machine cannot be listed, and opening a chat that runs would start a copy")
@@ -3814,8 +4064,9 @@ def open_run(number: int, title: str | None) -> dict[str, Any]:
 def _close_chat(run_dir: Path) -> None:
     """Stop the chat that `watch open` started for a run, before its worktree goes."""
     try:
-        session = str(projects._load_mapping(run_dir / "chat.yaml").get("session") or "")
-        if session:
+        record = _load_run_record(run_dir)
+        session = str(record.get("session") or "")
+        if record.get("vendor") == "claude" and session:
             subprocess.run([run_chat._binary("claude"), "stop", session[:8]], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
     except (ProjectsError, manifest.ManifestError, OSError, subprocess.TimeoutExpired):
@@ -3859,10 +4110,30 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             "say": say("queued" if target == "waiting" else "dismissed", tickets=tickets)}
 
 
+UNIT_ENV_ALLOWLIST = (
+    projects.HOME_VARIABLE,
+    KEY_VARIABLE,
+    TRIGGERS_VARIABLE,
+    messages.MESSAGES_VARIABLE,
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "GEMINI_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "CODEX_AGENT_RUNNER",
+    "AGENT_RUNNER_CLAUDE_BIN",
+    "AGENT_RUNNER_CODEX_BIN",
+    "AGENT_RUNNER_ANTIGRAVITY_BIN",
+    "AGENT_RUNNER_CROSS_VENDOR",
+    "AGENT_RUNNER_RESERVE_PERCENT",
+    "AGENT_RUNNER_VENDOR_ORDER",
+    "AGENT_RUNNER_PATH_PREFIX",
+    "ANTIGRAVITY_APP_DATA_DIR",
+)
+
+
 def _unit(command: Path) -> str:
     variables = [f"PATH={os.environ.get('PATH', '')}"]
-    variables += [f"{name}={os.environ[name]}" for name in (projects.HOME_VARIABLE, KEY_VARIABLE, TRIGGERS_VARIABLE,
-                                                             "CODEX_HOME", "CLAUDE_CONFIG_DIR") if os.environ.get(name)]
+    variables += [f"{name}={os.environ[name]}" for name in UNIT_ENV_ALLOWLIST if os.environ.get(name)]
     if any(character in variable for variable in variables for character in '"\n\\'):
         raise ProjectsError("PATH or a folder variable holds a quote, a backslash, or a line break; "
                             "the service file cannot carry it")
@@ -3980,9 +4251,16 @@ def add_commands(commands: Any, project: Any) -> None:
     watch.add_parser("dismiss", help="drop events without running them").add_argument("ids", nargs="+", type=int)
     watch.add_parser("wait", help="last while an event moves; a chat runs this in the background to show "
                                   "the run").add_argument("id", type=int)
-    opening = watch.add_parser("open", help="continue an event's finished run as a chat in the developer's sidebar")
+    opening = watch.add_parser("open", help="continue an event's finished run as a chat, or attach context on non-Claude hosts")
     opening.add_argument("id", type=int)
     opening.add_argument("--title", help="the chat's title; needed the first time a run is opened")
+    opening.add_argument("--open-antigravity", action="store_true",
+                         help="create a new seeded Antigravity IDE conversation via ConversationService")
+    attaching = watch.add_parser("attach", help="print vendor-agnostic paths and resume info for any finished run")
+    attaching.add_argument("id", type=int)
+    attaching.add_argument("--title", help="optional suggested title when using --open-antigravity")
+    attaching.add_argument("--open-antigravity", action="store_true",
+                           help="create a new seeded Antigravity IDE conversation via ConversationService")
     watch.add_parser("limit", help="show or set how many runs may go at once; the rest wait in the queue").add_argument(
         "number", nargs="?", type=int)
     watch.add_parser("reserve", help="show or set the percent of an agent's usage limit that must be left for a run to "
@@ -4036,7 +4314,9 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.action == "wait":
         return wait(args.id)
     if args.action == "open":
-        return open_run(args.id, args.title)
+        return open_run(args.id, args.title, open_antigravity=args.open_antigravity)
+    if args.action == "attach":
+        return attach_run(args.id, open_antigravity=args.open_antigravity, title=args.title)
     if args.action == "limit":
         return limit(args.number)
     if args.action == "reserve":

@@ -35,7 +35,7 @@ main() {
       # The old code refuses new fields of the trigger files, so it stops for the update.
       systemctl --user stop $service
       sleep 2
-      if pgrep -f '/agent-(run-manifest|runner)([[:space:]]|$)' >/dev/null; then
+      if pgrep -f '(/agent-(run-manifest|runner|dev|review|brainstorm)([[:space:]]|$)|blueprint_workflow)' >/dev/null; then
         systemctl --user start $service
         sleep 20
         continue
@@ -61,7 +61,7 @@ idle() {
   out=$($projects watch list 2>/dev/null) || return 1
   [ "$(echo "$out" | awk '/^  running:/{print $2}')" = "0" ] &&
     [ "$(echo "$out" | awk '/^  waiting:/{print $2}')" = "0" ] &&
-    ! pgrep -f '/agent-(run-manifest|runner)([[:space:]]|$)' >/dev/null
+    ! pgrep -f '(/agent-(run-manifest|runner|dev|review|brainstorm)([[:space:]]|$)|blueprint_workflow)' >/dev/null
 }
 
 report() {

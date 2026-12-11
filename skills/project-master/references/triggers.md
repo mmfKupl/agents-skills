@@ -205,6 +205,12 @@ them as they are, so write them in the developer's language:
   of their own agent to end.
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
+- `engine: blueprint` (default `chat`) runs a `review-task`, `brainstorm-task`, or
+  `develop-task` outcome through the vendor-agnostic Blueprint CLI (`agent-review`,
+  `agent-brainstorm --headless`, or `agent-dev run --headless`) instead of wrapping a raw
+  `$project-scope` chat turn. It performs zero-LLM context prefetching, records `state.yaml`
+  in the run folder, honors `vendors:` and the 15% usage reserve across Antigravity, Claude
+  Code, and Codex, and files its report into the project automatically.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,
   `terra`, `sol`, `astra`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.

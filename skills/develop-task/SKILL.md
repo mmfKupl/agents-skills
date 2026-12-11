@@ -12,6 +12,19 @@ description: Engineering workflow for repository implementation with adaptive mo
 - At entry, update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` means implementation, validation, Final Review, and outer-workflow closeout are complete).
 - When the task has a known ticket, record it via [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md) with workflow `develop`.
 
+### Blueprint CLI Accelerator (`agent-dev`)
+
+In an interactive host chat (when `agent-dev` is installed next to `agent-runner`, backend is `runner`, and the user did not ask for manual/subagent execution), use the deterministic `agent-dev` Blueprint phases to eliminate mechanical orchestration loops across Claude, Antigravity, and Codex:
+
+1. **Bootstrap:** `agent-dev bootstrap <ticket_or_target> --workspace <repo> [--base <base>] [--vendor <v>] [--plan]` — runs zero-LLM Linear/Scope/PR prefetch, evaluates the Fresh Scope shortcut, detects UI Bakery `develop-please` scripts, initializes `run.yaml` (strictly honoring live-chat `M`/`E` ceilings), and takes the ticket record.
+2. **Implement + Verify + Reduce:** after framing the `Implementation Contract` and choosing the Execution Profile, run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p> [--contract-revision N] [--continue-worker]` — executes `implementation-worker`, runs merge-base `verify-diff`, automatically retries up to 2 `--resume-job` autofix rounds on check failures, and runs the conditional Reduction Pass when recommended.
+3. **Blind Final Review:** after running focused tests/stands, committing, recording clean-HEAD receipts, syncing base, and opening/updating the PR, run `agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>` — runs 1 or 2 parallel blind reviews with 15% usage-reserve protection.
+4. **Closeout:** `agent-dev closeout <run_dir> --status <completed|blocked|needs_user_input|stopped> [--pr <url>] [--report-file <path>]` — finishes `run.yaml`, prints verbatim `Agent Usage`, releases the ticket, and files the report.
+
+**Recursion guard:**
+- When `AGENT_WORKFLOW_INNER=1` is set (inside `agent-dev run --headless`): do **not** call `agent-dev run` or `agent-dev bootstrap` again — reuse the provided `run_dir`, `discovery-bundle.md`, and `run.yaml`, calling `exec-cycle`, `review-cycle`, and `closeout` directly.
+- When `AGENT_RUNNER_HEADLESS_CHAT=1` is set without `AGENT_WORKFLOW_INNER=1` (legacy `project-master` `engine: chat` run): do **not** wrap the run inside `agent-dev run`; follow the direct `agent-run-manifest` workflow below.
+
 ## Core Contract
 
 Implement one coherent repository task at a time. Main owns task framing, model/vendor routing, integration, deterministic verification, Final Review coordination, and lifecycle actions. Do not invent business requirements.

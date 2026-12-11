@@ -1,0 +1,531 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent_projects
+import blueprint_workflow as bw
+import project_messages
+import project_watch
+import run_chat
+import run_manifest as manifest
+import workflow_context as wctx
+
+
+class BlueprintWorkflowAndWatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "dev")
+        (self.repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "app.py")
+        self.git("commit", "-q", "-m", "chore: init")
+        self.projects_home = self.root / "agent-projects"
+        self.projects_home.mkdir()
+        (self.projects_home / "tickets").mkdir()
+        (self.projects_home / "triggers").mkdir()
+
+    def git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_run_manifest_blueprint_outside_session_and_no_ceiling_bypass_inside_session(self) -> None:
+        # 1. Outside any live chat session, blueprint_run_id initializes and verifies cleanly.
+        with patch.dict(os.environ, {}, clear=True):
+            path = manifest.init_manifest(
+                str(self.repo),
+                mode="explicit_ceiling",
+                maximum_model="sonnet",
+                blueprint_run_id="bp-1",
+                blueprint_main_model="gemini-4-hydrogen",
+            )
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["run"]["model_policy"]["mode"], "explicit_ceiling")
+            self.assertEqual(doc["run"]["model_policy"]["maximum_model"], "claude-sonnet-5-5")
+            # Re-verify succeeds via existing _verify_model_policy!
+            manifest._verify_model_policy(doc["run"])
+
+        # 2. Inside a live Claude session invoked with `/develop-task E Haiku`, blueprint_run_id
+        #    MUST NOT bypass the transcript ceiling!
+        claude_dir = self.root / ".claude"
+        proj_dir = claude_dir / "projects" / "test"
+        proj_dir.mkdir(parents=True)
+        session_id = "claude-sess-1"
+        (proj_dir / f"{session_id}.jsonl").write_text(
+            json.dumps({
+                "type": "user",
+                "uuid": "u1",
+                "message": {"content": "/develop-task E Haiku fix auth"},
+            }) + "\n",
+            encoding="utf-8",
+        )
+        env = {"CLAUDE_CONFIG_DIR": str(claude_dir), "CLAUDE_CODE_SESSION_ID": session_id, "CLAUDECODE": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(manifest.ManifestError):
+                manifest.init_manifest(
+                    str(self.repo),
+                    mode="adaptive",
+                    blueprint_run_id="bp-bypass-attempt",
+                )
+            # Passing matching policy succeeds and keeps Haiku ceiling!
+            valid = manifest.init_manifest(str(self.repo), blueprint_run_id="bp-ok")
+            vdoc = yaml.safe_load(valid.read_text(encoding="utf-8"))
+            self.assertEqual(vdoc["run"]["model_policy"]["maximum_model"], "claude-haiku-5-5")
+
+        # 3. Inside Antigravity with NO transcript on disk, blueprint_run_id MUST fail closed (no bypass!).
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "missing-conv"}, clear=True):
+            with self.assertRaises(manifest.ManifestError):
+                manifest.init_manifest(str(self.repo), blueprint_run_id="bp-agy-bypass")
+
+        # 4. Inside CLAUDECODE=1 without CLAUDE_CODE_SESSION_ID, blueprint_run_id MUST also fail closed.
+        with patch.dict(os.environ, {"CLAUDECODE": "1"}, clear=True):
+            with self.assertRaises(manifest.ManifestError):
+                manifest.init_manifest(str(self.repo), blueprint_run_id="bp-claude-bypass")
+
+    def test_run_chat_child_env_threads_extra_env_and_scrubs_antigravity_metadata(self) -> None:
+        base_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin"),
+            "ANTIGRAVITY_AGENT": "1",
+            "ANTIGRAVITY_SOURCE_METADATA": '{"conversationId":"secret"}',
+            "ANTIGRAVITY_VSCODE_HOST": "1",
+            "ANTIGRAVITY_AGENTAPI_EXE": "/bin/x",
+            "CLAUDECODE": "1",
+        }
+        with patch.dict(os.environ, base_env, clear=True):
+            child = run_chat._child_env({"AGENT_WORKFLOW_INNER": "1", "AGENT_PROJECTS_PAIR": "p1", "CLAUDECODE": "1"})
+        self.assertEqual(child["AGENT_WORKFLOW_INNER"], "1")
+        self.assertEqual(child["AGENT_PROJECTS_PAIR"], "p1")
+        self.assertEqual(child["AGENT_RUNNER_HEADLESS_CHAT"], "1")
+        for leaked in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_SOURCE_METADATA", "ANTIGRAVITY_VSCODE_HOST", "ANTIGRAVITY_AGENTAPI_EXE", "CLAUDECODE"):
+            self.assertNotIn(leaked, child)
+
+    def test_agent_review_paired_cross_runs_parallel_with_inner_env_and_reserve_degradation(self) -> None:
+        seen_envs: list[dict[str, str]] = []
+
+        def fake_chat_start(**kwargs):
+            seen_envs.append(dict(kwargs.get("extra_env") or {}))
+            rdir = Path(kwargs["run_dir"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            res = rdir / "result-1.md"
+            res.write_text("### Verdict\nready: looks clean\n\n### Findings\nnone\n", encoding="utf-8")
+            summary = {
+                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "session": "s1", "turn": 1, "status": "completed",
+                "result": str(res), "usage": {"input_tokens": 100, "output_tokens": 20}, "cost_usd": 0.01, "error": None,
+            }
+            return 0, yaml.safe_dump(summary)
+
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.select_cross_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_chat_start),
+        ):
+            code, out, state = bw.run_review(
+                target="local", workspace=str(self.repo), depth="deep", cross=True, no_analysis=True
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(len(state["reviews"]), 2)
+        self.assertTrue(Path(state["report_path"]).is_file())
+        self.assertEqual(len(seen_envs), 2)
+        for e in seen_envs:
+            self.assertEqual(e.get("AGENT_WORKFLOW_INNER"), "1")
+            self.assertTrue(e.get("AGENT_PROJECTS_PAIR"))
+
+        # Reserve degradation: when cross vendor is skipped_reserve, runs single primary review cleanly.
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.select_cross_vendor", return_value={"vendor": None, "model": None, "status": "skipped_reserve", "reason": "claude < 15%"}),
+            patch("run_chat.start", side_effect=fake_chat_start),
+        ):
+            code2, out2, state2 = bw.run_review(
+                target="local", workspace=str(self.repo), depth="deep", cross=True, no_analysis=True
+            )
+        self.assertEqual(code2, 0)
+        self.assertEqual(len(state2["reviews"]), 1)
+        self.assertEqual(state2["secondary_skipped_reason"], "claude < 15%")
+        self.assertIn("secondary skipped", out2)
+
+    def test_agent_brainstorm_writes_main_checkout_scope_path_from_linked_worktree(self) -> None:
+        wt = self.root / "wt-brainstorm"
+        self.git("worktree", "add", "-q", "-b", "feat/bs", str(wt))
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+        ):
+            code, out, state = bw.run_brainstorm(target="UIB-999", workspace=str(wt), depth="bounded")
+        self.assertEqual(code, 0)
+        self.assertEqual(state["status"], "ready_for_synthesis")
+        self.assertTrue(state["scope_path"].startswith(str(self.repo / ".agent-reports")))
+        self.assertTrue(Path(state["bundle_path"]).is_file())
+        self.assertIn(wctx.FOR_CHAT_MARKER, out)
+
+    def test_agent_dev_bootstrap_exec_cycle_autofix_reduction_and_closeout(self) -> None:
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+        ):
+            b_code, _, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
+        self.assertEqual(b_code, 0)
+        run_dir = str(Path(b_state["bundle_path"]).parent)
+        contract = Path(run_dir) / "contract.md"
+        contract.write_text("Goal: add feature\n", encoding="utf-8")
+
+        calls: list[dict] = []
+
+        def fake_dispatch(**kwargs):
+            calls.append(kwargs)
+            idx = len(calls)
+            rep = Path(run_dir) / f"job-{idx}.md"
+            if kwargs["role"] == "implementation-worker" and idx == 1:
+                # Introduce a Python syntax error + >80 lines to trigger BOTH autofix AND Reduction Pass!
+                (self.repo / "app.py").write_text("def broken(:\n" + "x = 1\n" * 90, encoding="utf-8")
+                rep.write_text("implemented\n", encoding="utf-8")
+                return 0, yaml.safe_dump({"job": "001-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+            if kwargs["role"] == "implementation-worker" and idx == 2:
+                # Autofix round fixes syntax error (keeping >80 lines so Reduction Pass triggers!)
+                self.assertEqual(kwargs.get("resume_job"), "001-implementation")
+                (self.repo / "app.py").write_text("x = 1\n" * 90, encoding="utf-8")
+                rep.write_text("fixed syntax\n", encoding="utf-8")
+                return 0, yaml.safe_dump({"job": "002-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+            if kwargs["role"] == "code-simplicity-review":
+                rep.write_text("- Delete 80 duplicate assignment lines in app.py\n", encoding="utf-8")
+                return 0, yaml.safe_dump({"job": "003-simplicity", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+            # Reduction apply via --resume-job
+            self.assertEqual(kwargs.get("resume_job"), "002-implementation")
+            (self.repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+            rep.write_text("reduced\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"job": "004-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
+
+        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
+            e_code, e_out, e_state = bw.dev_exec_cycle(
+                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=2
+            )
+        self.assertEqual(e_code, 0)
+        self.assertEqual(len(calls), 4)  # worker -> autofix -> simplicity -> reduction-apply
+        self.assertTrue(e_state["last_reduction"]["ran"])
+        self.assertTrue(e_state["last_reduction"]["applied"])
+        self.assertEqual(e_state["last_worker_job_id"], "004-implementation")
+        self.assertIn("exec-cycle passed", e_out)
+
+        # Closeout finishes run.yaml cleanly
+        with patch.dict(os.environ, env, clear=True):
+            c_code, c_out, c_state = bw.dev_closeout(run_dir=run_dir, status="completed")
+        self.assertEqual(c_code, 0)
+        self.assertEqual(c_state["status"], "completed")
+        self.assertIn("| Job | Model / effort |", c_out)
+
+    def test_project_watch_vendor_agnostic_discovery_unit_deliver_and_blueprint_engine(self) -> None:
+        # 1. trigger_folders() and project_messages.files() include gemini in exact precedence order
+        with patch.dict(
+            os.environ,
+            {
+                "AGENT_PROJECTS_HOME": str(self.projects_home),
+                "CLAUDE_CONFIG_DIR": str(self.root / ".claude"),
+                "GEMINI_CONFIG_DIR": str(self.root / ".gemini/config"),
+                "CODEX_HOME": str(self.root / ".codex"),
+            },
+            clear=True,
+        ):
+            tfolders = project_watch.trigger_folders()
+            mfiles = project_messages.files()
+        self.assertEqual([p.parents[2].name for p in tfolders[1:]], [".claude", "config", ".codex"])
+        self.assertEqual([p.parents[2].name for p in mfiles[:-1]], [".codex", "config", ".claude"])
+
+        # 2. linear_key_file() respects explicit KEY_VARIABLE (never leaks fallback when set)
+        with patch.dict(os.environ, {project_watch.KEY_VARIABLE: str(self.root / "explicit-missing")}, clear=True):
+            self.assertEqual(project_watch.linear_key_file(), self.root / "explicit-missing")
+
+        # 3. _unit() forwards allowlisted multi-vendor vars and strips secrets & session vars
+        with patch.dict(
+            os.environ,
+            {
+                "PATH": "/usr/bin",
+                "AGENT_RUNNER_CROSS_VENDOR": "gemini",
+                "AGENT_RUNNER_RESERVE_PERCENT": "20",
+                "AGENT_RUNNER_VENDOR_ORDER": "gemini,claude",
+                "LINEAR_API_KEY": "lin_secret_nope",
+                "ANTHROPIC_API_KEY": "sk-ant-nope",
+                "ANTIGRAVITY_CSRF_TOKEN": "csrf-nope",
+                "CODEX_THREAD_ID": "t-nope",
+                "CLAUDECODE": "1",
+                "ANTIGRAVITY_AGENT": "1",
+            },
+            clear=True,
+        ):
+            unit = project_watch._unit(Path("/usr/local/bin/agent-projects"))
+        self.assertIn("AGENT_RUNNER_CROSS_VENDOR=gemini", unit)
+        self.assertIn("AGENT_RUNNER_RESERVE_PERCENT=20", unit)
+        self.assertIn("AGENT_RUNNER_VENDOR_ORDER=gemini,claude", unit)
+        for forbidden in ("LINEAR_API_KEY", "ANTHROPIC_API_KEY", "ANTIGRAVITY_CSRF_TOKEN", "CODEX_THREAD_ID", "CLAUDECODE", "ANTIGRAVITY_AGENT"):
+            self.assertNotIn(forbidden, unit)
+
+        # 4. _deliver() for non-Claude (gemini) project chat skips Claude takeover & undelivered leak
+        with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
+            agent_projects.project_create("demo", str(self.repo), "linear", ["linear_project=Demo"], [])
+            with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-chat-1"}):
+                agent_projects.project_chat("demo", "R project: demo", None)
+            state = {"undelivered": {}, "takeover": {}, "messages": [], "unsent": {}}
+            with patch("project_watch._takeover") as takeover_mock:
+                err = project_watch._deliver(self.projects_home, state, "demo", "hello", live={})
+            self.assertIsNone(err)
+            takeover_mock.assert_not_called()
+            self.assertEqual(state["undelivered"], {})
+
+        # 5. engine: blueprint trigger validates & _load_run_record() reads state.yaml
+        trig_file = self.projects_home / "triggers" / "bp.yaml"
+        trig_file.write_text(
+            yaml.safe_dump({
+                "name": "bp-review",
+                "vendors": ["gemini", "claude"],
+                "on_any": [{"source": "linear", "event": "status_changed", "to": "In Review", "then": "rev"}],
+                "run": {"rev": {"command": "/review-task {ticket}", "model": "opus", "effort": "high", "engine": "blueprint"}},
+            }),
+            encoding="utf-8",
+        )
+        checked = project_watch.trigger_check(str(trig_file))
+        self.assertTrue(checked["ok"])
+
+        bp_dir = self.root / "bp-run"
+        bp_dir.mkdir()
+        (bp_dir / "state.yaml").write_text(
+            yaml.safe_dump({"kind": "agent-blueprint", "workflow": "review", "vendor": "gemini", "model": "gemini-4-neon", "effort": "high", "status": "completed", "report_path": "/tmp/rep.md", "turns": []}),
+            encoding="utf-8",
+        )
+        loaded = project_watch._load_run_record(bp_dir)
+        self.assertEqual(loaded["vendor"], "gemini")
+        self.assertEqual(loaded["status"], "completed")
+
+        # 6. open_run() falls back cleanly to attach_run() for non-Claude / blueprint runs
+        watch_state = {
+            "events": [{
+                "id": 7, "project": "demo", "ticket": "UIB-7", "state": "finished",
+                "run_dir": str(bp_dir), "run": "rev", "trigger": None, "found": "2026-12-10T00:00:00Z",
+            }],
+            "board": {}, "links": {}, "undelivered": {}, "takeover": {}, "unsent": {}, "messages": [],
+            "limited": {}, "usage": {}, "problems": [], "woken": {}, "ask_places": {},
+        }
+        (self.projects_home / "watch.yaml").write_text(yaml.safe_dump(watch_state), encoding="utf-8")
+        with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
+            opened = project_watch.open_run(7, "R review: UIB-7")
+        self.assertEqual(opened["vendor"], "gemini")
+        self.assertEqual(opened["report_path"], "/tmp/rep.md")
+        self.assertIn("agent-review attach", opened["resume_command"])
+
+        # 7. attach_run(..., open_antigravity=True) fails closed outside Antigravity IDE or on non-loopback address,
+        #    and sends x-antigravity-csrf-token + [{"text": ...}] + title + projectId + model="pro".
+        with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
+            with self.assertRaises(agent_projects.ProjectsError):
+                project_watch.attach_run(7, open_antigravity=True)
+
+        with patch.dict(
+            os.environ,
+            {
+                "AGENT_PROJECTS_HOME": str(self.projects_home),
+                "ANTIGRAVITY_LS_ADDRESS": "evil.example.com:4242",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-secret",
+            },
+            clear=True,
+        ):
+            with self.assertRaises(agent_projects.ProjectsError):
+                project_watch.attach_run(7, open_antigravity=True)
+
+        captured_req = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"conversation": {"id": "agy-new-123"}}).encode("utf-8")
+
+        class FakeOpener:
+            def open(self, req, timeout=30):
+                captured_req["url"] = req.full_url
+                captured_req["body"] = json.loads(req.data.decode("utf-8"))
+                captured_req["csrf"] = req.get_header("X-antigravity-csrf-token")
+                return FakeResp()
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "AGENT_PROJECTS_HOME": str(self.projects_home),
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:4242",
+                    "ANTIGRAVITY_CSRF_TOKEN": "tok-secret",
+                    "ANTIGRAVITY_PROJECT_ID": "proj-99",
+                },
+                clear=True,
+            ),
+            patch("urllib.request.build_opener", return_value=FakeOpener()),
+        ):
+            attached = project_watch.attach_run(7, open_antigravity=True, title="R review: UIB-7")
+        self.assertEqual(attached["antigravity_conversation_id"], "agy-new-123")
+        self.assertEqual(captured_req["body"]["model"], "pro")
+        self.assertEqual(captured_req["body"]["projectId"], "proj-99")
+        self.assertEqual(captured_req["body"]["title"], "R review: UIB-7")
+        self.assertIsInstance(captured_req["body"]["prompt"], list)
+        self.assertIn("text", captured_req["body"]["prompt"][0])
+        self.assertEqual(captured_req["csrf"], "tok-secret")
+
+        # 8. attach_run maps workflow="develop" -> "agent-dev attach" (never "agent-develop")
+        dev_bp = self.root / "dev-bp"
+        dev_bp.mkdir()
+        (dev_bp / "state.yaml").write_text(
+            yaml.safe_dump({"kind": "agent-blueprint", "workflow": "develop", "vendor": "gemini", "model": "gemini-4-hydrogen", "status": "completed", "turns": []}),
+            encoding="utf-8",
+        )
+        watch_state["events"].append({
+            "id": 8, "project": "demo", "ticket": "UIB-8", "state": "finished",
+            "run_dir": str(dev_bp), "run": "dev", "trigger": None, "found": "2026-12-10T00:00:00Z",
+        })
+        (self.projects_home / "watch.yaml").write_text(yaml.safe_dump(watch_state), encoding="utf-8")
+        with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
+            dev_att = project_watch.attach_run(8)
+        self.assertTrue(dev_att["resume_command"].startswith("agent-dev attach "))
+
+        # 9. engine: blueprint + develop-task requires explicit access: full
+        bad_dev_trig = self.projects_home / "triggers" / "bad-dev.yaml"
+        bad_dev_trig.write_text(
+            yaml.safe_dump({
+                "name": "bad-dev",
+                "on_any": [{"source": "linear", "event": "status_changed", "to": "Todo", "then": "d"}],
+                "run": {"d": {"command": "/develop-task {ticket}", "model": "opus", "effort": "high", "engine": "blueprint"}},
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(agent_projects.ProjectsError):
+            project_watch.trigger_check(str(bad_dev_trig))
+
+    def test_code_review_regression_guards(self) -> None:
+        # 1. _has_actionable_cuts returns False on realistic lean code-simplicity-review output
+        lean_report = (
+            "Scope:\n- 2 files changed\n\n"
+            "Ledger:\n- app.py:1-10 -> R1\n\n"
+            "Cut list:\n- none\n"
+            "Requirement-changing cuts: none\n\n"
+            "Keep:\n- app.py:1-10 required\n\n"
+            "Reduction Verdict:\n- **lean**\n"
+        )
+        self.assertFalse(bw._has_actionable_cuts(lean_report))
+        cut_report = "Scope:\n- 1 file\n\nCut list:\n- app.py:20-50 delete unused helper\n\nReduction Verdict:\n- cut\n"
+        self.assertTrue(bw._has_actionable_cuts(cut_report))
+
+        # 2. _infer_ticket_id skips UTF-8 / SHA-256 and picks real ticket ID
+        self.assertEqual(bw._infer_ticket_id("fix UTF-8 and SHA-256 handling for UIB-55"), "UIB-55")
+        self.assertIsNone(bw._infer_ticket_id("fix UTF-8 and SHA-256"))
+
+        # 3. agent-dev run without --headless fails closed (exit 2)
+        self.assertEqual(bw.main_dev(["run", "UIB-1"]), 2)
+
+        # 4. run_review fails closed on nonexistent git ref AND on ticket with unfetchable PR
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+        ):
+            with self.assertRaises(bw.BlueprintError):
+                bw.run_review(target="refs/heads/does-not-exist", workspace=str(self.repo))
+
+        fake_lin = {
+            "available": True,
+            "issue": {"identifier": "UIB-77", "title": "t"},
+            "documents": [],
+            "scope_document": None,
+            "siblings": [],
+            "pr_urls": ["https://github.com/org/repo/pull/999"],
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+            patch("workflow_context.fetch_linear_context", return_value=fake_lin),
+            patch("workflow_context.fetch_github_pr_context", return_value={"available": False}),
+            patch("workflow_context.fetch_pr_head_ref", return_value=None),
+        ):
+            with self.assertRaises(bw.BlueprintError):
+                bw.run_review(target="UIB-77", workspace=str(self.repo))
+
+        # 5. _spawn_blueprint invokes _sync_project_repo(Path(repository)) cleanly and passes pair-role & env
+        spawned: dict = {}
+        real_popen = subprocess.Popen
+
+        class FakeProc:
+            pid = 43210
+
+        def fake_popen(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd and cmd[0] == "git":
+                return real_popen(cmd, *args, **kwargs)
+            spawned["cmd"] = cmd
+            spawned["env"] = kwargs["env"]
+            return FakeProc()
+
+        run_dir = self.root / "bp-spawn"
+        ev = {"id": 12, "ticket": "UIB-12", "trigger": "t1", "words": "check auth edge case"}
+        run_cfg = {"command": "/review-task {ticket}", "model": "neon", "effort": "high", "engine": "blueprint"}
+        self.addCleanup(project_watch._children.pop, 43210, None)
+        with patch("subprocess.Popen", side_effect=fake_popen):
+            pid = project_watch._spawn_blueprint("demo", str(self.repo), run_cfg, ev, run_dir, pair_id=12, triggers={})
+        project_watch._children.pop(pid, None)
+        self.assertEqual(pid, 43210)
+        self.assertIn("--pair-role", spawned["cmd"])
+        self.assertIn("primary", spawned["cmd"])
+        self.assertIn("--notes-file", spawned["cmd"])
+        self.assertEqual(spawned["env"][agent_projects.EVENT_VARIABLE], "12")
+        self.assertEqual(spawned["env"][agent_projects.PAIR_VARIABLE], "12")
+        self.assertTrue((run_dir / "notes.md").is_file())
+
+    def test_agent_dev_run_headless_seeds_inner_chat_and_cleans_up_on_exit(self) -> None:
+        seen: dict = {}
+
+        def fake_chat_start(**kwargs):
+            seen.update(kwargs)
+            rdir = Path(kwargs["run_dir"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            res = rdir / "result-1.md"
+            res.write_text("### What changed\ndone\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "session": "s-dev", "turn": 1, "status": "completed",
+                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 10}, "cost_usd": 0.0, "error": None,
+            })
+
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_chat_start),
+        ):
+            code, out, state = bw.dev_run_headless(target="UIB-42", workspace=str(self.repo), base="dev")
+        self.assertEqual(code, 0)
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(seen["extra_env"]["AGENT_WORKFLOW_INNER"], "1")
+        self.assertIn("UIB-42", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

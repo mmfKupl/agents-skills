@@ -18,6 +18,9 @@ dependencies = [
 agent-runner = "agent_runner:main"
 agent-run-manifest = "run_manifest:main"
 agent-projects = "agent_projects:main"
+agent-dev = "blueprint_workflow:main_dev"
+agent-review = "blueprint_workflow:main_review"
+agent-brainstorm = "blueprint_workflow:main_brainstorm"
 
 [tool.setuptools]
-py-modules = ["agent_runner", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "verify_diff"]
+py-modules = ["agent_runner", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "verify_diff", "vendor_routing", "workflow_context", "blueprint_workflow"]

@@ -348,6 +348,118 @@ def _build_pr_sections(pr_ctx: dict[str, Any]) -> tuple[list[tuple[str, str, boo
     return sections, raw
 
 
+def _select_pr_for_workspace(
+    pr_urls: list[str],
+    workspace_root: str,
+) -> tuple[int | None, str | None, dict[str, Any]]:
+    """Select the PR linked from Linear that belongs to `workspace_root`'s origin repo.
+
+    When multiple PRs belong to the same repo, prefer the first open PR; when no linked PR
+    belongs to `workspace_root`'s repo, fall back to the first parsed PR so downstream fetch
+    fails closed with a clear repo-mismatch error rather than silently reviewing local HEAD.
+    """
+    parsed: list[dict[str, Any]] = []
+    for raw_url in pr_urls:
+        info = wctx.parse_target(raw_url)
+        if info.get("pr") is not None:
+            parsed.append(info)
+    if not parsed:
+        return None, None, {"available": False}
+
+    workspace_repo: str | None = None
+    try:
+        owner, name = projects._infer_github_repo(None, workspace_root)
+        workspace_repo = f"{owner}/{name}".lower()
+    except projects.ProjectsError:
+        workspace_repo = None
+
+    same_repo = (
+        [item for item in parsed if (item.get("repo") or "").lower() == workspace_repo]
+        if workspace_repo
+        else []
+    )
+    if len(same_repo) == 1:
+        chosen = same_repo[0]
+        return chosen["pr"], chosen.get("repo"), wctx.fetch_github_pr_context(
+            chosen["pr"], repo=chosen.get("repo"), cwd=workspace_root
+        )
+    if len(same_repo) > 1:
+        first_ctx: dict[str, Any] = {"available": False}
+        for idx, candidate in enumerate(same_repo):
+            ctx = wctx.fetch_github_pr_context(candidate["pr"], repo=candidate.get("repo"), cwd=workspace_root)
+            if idx == 0:
+                first_ctx = ctx
+            if ctx.get("available") and str((ctx.get("pr") or {}).get("state") or "").upper() == "OPEN":
+                return candidate["pr"], candidate.get("repo"), ctx
+        return same_repo[0]["pr"], same_repo[0].get("repo"), first_ctx
+
+    fallback = parsed[0]
+    return fallback["pr"], fallback.get("repo"), wctx.fetch_github_pr_context(
+        fallback["pr"], repo=fallback.get("repo"), cwd=workspace_root
+    )
+
+
+def _rewrite_ephemeral_worktree_links(
+    text: str,
+    *,
+    workspace_root: str,
+    worktree_names: list[str],
+    commit_sha: str | None,
+) -> str:
+    """Rewrite dead `.claude/worktrees/<ephemeral>/...` paths in saved reports to clickable
+    GitHub blob URLs at `commit_sha` (for links) and repo-root-relative paths (for plain paths)."""
+    if not text or not worktree_names:
+        return text
+    names = [name for name in worktree_names if name]
+    if not names:
+        return text
+
+    gh_blob: str | None = None
+    if commit_sha and wctx.SHA_RE.fullmatch(commit_sha.strip()):
+        try:
+            owner, repo = projects._infer_github_repo(None, workspace_root)
+            gh_blob = f"https://github.com/{owner}/{repo}/blob/{commit_sha.strip()}"
+        except projects.ProjectsError:
+            gh_blob = None
+
+    resolved_root = str(Path(workspace_root).resolve()).rstrip("/")
+    raw_root = str(workspace_root).rstrip("/")
+    roots = list(dict.fromkeys(r for r in (resolved_root, raw_root) if r))
+    names_alt = "|".join(re.escape(n) for n in names)
+    roots_alt = "|".join(re.escape(r) for r in roots)
+
+    def _link_target(rel_path: str, fragment: str) -> str:
+        clean_rel = rel_path.lstrip("/")
+        if gh_blob:
+            return f"{gh_blob}/{clean_rel}{fragment}"
+        return f"file://{resolved_root}/{clean_rel}{fragment}"
+
+    # 1. `file://<root>/.claude/worktrees/<name>/<rel>(#L...)?`
+    file_uri_re = re.compile(
+        rf"file://(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?"
+    )
+    out = file_uri_re.sub(lambda m: _link_target(m.group(1), m.group(2) or ""), text)
+
+    # 2. Markdown links with relative `.claude/worktrees/<name>/<rel>(#L...)?`
+    rel_md_re = re.compile(
+        rf"(\]\()(?:\./)?\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?(\))"
+    )
+    out = rel_md_re.sub(lambda m: f"{m.group(1)}{_link_target(m.group(2), m.group(3) or '')}{m.group(4)}", out)
+
+    # 3. Markdown links with bare absolute `<root>/.claude/worktrees/<name>/<rel>(#L...)?`
+    abs_md_re = re.compile(
+        rf"(\]\()(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?(\))"
+    )
+    out = abs_md_re.sub(lambda m: f"{m.group(1)}{_link_target(m.group(2), m.group(3) or '')}{m.group(4)}", out)
+
+    # 4. Remaining plain/backticked absolute or relative ephemeral worktree prefixes -> repo-root relative path
+    plain_abs_re = re.compile(rf"(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/")
+    out = plain_abs_re.sub("", out)
+    plain_rel_re = re.compile(rf"(?<![A-Za-z0-9_/-])(?:\./)?\.claude/worktrees/(?:{names_alt})/")
+    out = plain_rel_re.sub("", out)
+    return out
+
+
 def _collect_shared_context(
     *,
     target_info: dict[str, Any],
@@ -364,24 +476,24 @@ def _collect_shared_context(
         ticket = _infer_ticket_id(snap["branch"])
 
     linear_ctx: dict[str, Any] = {"available": False}
+    pr_ctx: dict[str, Any] = {"available": False}
+    pr_fetched = False
     if ticket:
         linear_ctx = wctx.fetch_linear_context(ticket, include_siblings=include_siblings)
         if pr_num is None and linear_ctx.get("pr_urls"):
-            parsed_pr = wctx.parse_target(linear_ctx["pr_urls"][0])
-            pr_num = parsed_pr.get("pr")
-            pr_repo = parsed_pr.get("repo")
+            pr_num, pr_repo, pr_ctx = _select_pr_for_workspace(linear_ctx["pr_urls"], snap["repo_root"])
+            pr_fetched = pr_num is not None
 
-    pr_ctx: dict[str, Any] = {"available": False}
-    if pr_num is not None:
+    if pr_num is not None and not pr_fetched:
         pr_ctx = wctx.fetch_github_pr_context(pr_num, repo=pr_repo, cwd=snap["repo_root"])
-        if not ticket and pr_ctx.get("available"):
-            pr_obj = pr_ctx["pr"]
-            for text_src in (pr_obj.get("title") or "", pr_obj.get("headRefName") or "", pr_obj.get("body") or ""):
-                found_id = _infer_ticket_id(text_src)
-                if found_id:
-                    ticket = found_id
-                    linear_ctx = wctx.fetch_linear_context(ticket, include_siblings=include_siblings)
-                    break
+    if pr_num is not None and not ticket and pr_ctx.get("available"):
+        pr_obj = pr_ctx["pr"]
+        for text_src in (pr_obj.get("title") or "", pr_obj.get("headRefName") or "", pr_obj.get("body") or ""):
+            found_id = _infer_ticket_id(text_src)
+            if found_id:
+                ticket = found_id
+                linear_ctx = wctx.fetch_linear_context(ticket, include_siblings=include_siblings)
+                break
 
     local_scope = wctx.find_local_scope_file(snap["repo_root"], ticket)
     scope_text = ""
@@ -815,6 +927,24 @@ def run_review(
                             "verdict": None, "findings": [], "report_text": "",
                         })
 
+        # Rewrite dead ephemeral worktree paths in saved reports before cross-analysis and persistence.
+        ephemeral_names = [str(j["worktree_name"]) for j in jobs if use_ephemeral and j.get("worktree_name")]
+        report_commit_sha = checkout_ref or snap.get("head_sha") or None
+        if ephemeral_names:
+            for rev in results:
+                if rev.get("report_text"):
+                    cleaned = _rewrite_ephemeral_worktree_links(
+                        rev["report_text"],
+                        workspace_root=snap["repo_root"],
+                        worktree_names=ephemeral_names,
+                        commit_sha=report_commit_sha,
+                    )
+                    if cleaned != rev["report_text"]:
+                        rev["report_text"] = cleaned
+                        if rev.get("result_path") and Path(str(rev["result_path"])).is_file():
+                            with contextlib.suppress(OSError):
+                                Path(str(rev["result_path"])).write_text(cleaned, encoding="utf-8")
+
         # Optional cross-review synthesis turn when paired standalone review completed both sides.
         analysis_result: dict[str, Any] | None = None
         completed_reviews = [r for r in results if r["status"] == "completed" and r.get("result_path")]
@@ -879,7 +1009,12 @@ def run_review(
                         + rev["report_text"].strip()
                     )
                 body = "\n\n---\n\n".join(parts)
-            rendered_body = body.rstrip() + "\n"
+            rendered_body = _rewrite_ephemeral_worktree_links(
+                body.rstrip() + "\n",
+                workspace_root=snap["repo_root"],
+                worktree_names=ephemeral_names,
+                commit_sha=report_commit_sha,
+            )
             run_report_path = folder / "report.md"
             run_report_path.write_text(rendered_body, encoding="utf-8")
             rep_dir = wctx.ensure_reports_dir(snap["repo_root"], prefer_main_checkout=False)

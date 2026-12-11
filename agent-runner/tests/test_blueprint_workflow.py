@@ -774,6 +774,119 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(seen["extra_env"]["AGENT_WORKFLOW_INNER"], "1")
         self.assertIn("UIB-42", out)
 
+    def test_select_pr_for_workspace_prefers_matching_origin_repo_and_open_pr(self) -> None:
+        # 1. Mixed repos: docs-next#2 listed before uibakery#7761 -> picks uibakery#7761.
+        fetched_calls: list[tuple[int | None, str | None]] = []
+
+        def fake_fetch(pr_num, *, repo=None, cwd=None):
+            fetched_calls.append((pr_num, repo))
+            state = "CLOSED" if pr_num == 7431 else "OPEN"
+            return {"available": True, "pr": {"number": pr_num, "state": state, "url": f"https://github.com/{repo}/pull/{pr_num}"}}
+
+        with (
+            patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")),
+            patch.object(wctx, "fetch_github_pr_context", side_effect=fake_fetch),
+        ):
+            pr_num, pr_repo, pr_ctx = bw._select_pr_for_workspace(
+                [
+                    "https://github.com/uibakery/docs-next/pull/2",
+                    "https://github.com/uibakery/uibakery/pull/7761",
+                ],
+                str(self.repo),
+            )
+            self.assertEqual((pr_num, pr_repo), (7761, "uibakery/uibakery"))
+            self.assertTrue(pr_ctx["available"])
+            self.assertEqual(fetched_calls, [(7761, "uibakery/uibakery")])
+
+            # 2. Multiple PRs in same repo: closed #7431 before open #7783 -> prefers open #7783.
+            fetched_calls.clear()
+            pr_num2, pr_repo2, pr_ctx2 = bw._select_pr_for_workspace(
+                [
+                    "https://github.com/uibakery/uibakery/pull/7431",
+                    "https://github.com/uibakery/uibakery/pull/7783",
+                ],
+                str(self.repo),
+            )
+            self.assertEqual((pr_num2, pr_repo2), (7783, "uibakery/uibakery"))
+            self.assertEqual(pr_ctx2["pr"]["state"], "OPEN")
+
+            # 3. Only another repo's PR attached -> preserves mismatch so downstream fails closed.
+            fetched_calls.clear()
+            pr_num3, pr_repo3, _ = bw._select_pr_for_workspace(
+                ["https://github.com/uibakery/docs-next/pull/2"],
+                str(self.repo),
+            )
+            self.assertEqual((pr_num3, pr_repo3), (2, "uibakery/docs-next"))
+
+    def test_rewrite_ephemeral_worktree_links_to_github_blob_and_clean_paths(self) -> None:
+        wt_name = "uib-6867-p-5108ca"
+        sha = "efc3a70b92deadbeef1234567890abcdef123456"
+        root = str(self.repo.resolve())
+        sample = "\n".join([
+            f"- Finding at [foo.ts:12](file://{root}/.claude/worktrees/{wt_name}/front/src/foo.ts#L12-L18)",
+            f"- Relative link [.claude/worktrees/{wt_name}/front/src/bar.ts](.claude/worktrees/{wt_name}/front/src/bar.ts#L5)",
+            f"- Bare abs `{root}/.claude/worktrees/{wt_name}/back/App.java:9`",
+            f"- Bare rel `.claude/worktrees/{wt_name}/back/Other.java`",
+        ])
+
+        with patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")):
+            rewritten = bw._rewrite_ephemeral_worktree_links(
+                sample,
+                workspace_root=root,
+                worktree_names=[wt_name],
+                commit_sha=sha,
+            )
+        self.assertNotIn(".claude/worktrees/", rewritten)
+        self.assertIn(f"[foo.ts:12](https://github.com/uibakery/uibakery/blob/{sha}/front/src/foo.ts#L12-L18)", rewritten)
+        self.assertIn(f"[front/src/bar.ts](https://github.com/uibakery/uibakery/blob/{sha}/front/src/bar.ts#L5)", rewritten)
+        self.assertIn("`back/App.java:9`", rewritten)
+        self.assertIn("`back/Other.java`", rewritten)
+
+        # Fallback when origin is not GitHub -> points file:// links to repo root instead of deleted ephemeral dir.
+        with patch.object(agent_projects, "_infer_github_repo", side_effect=agent_projects.ProjectsError("no origin")):
+            fallback = bw._rewrite_ephemeral_worktree_links(
+                sample,
+                workspace_root=root,
+                worktree_names=[wt_name],
+                commit_sha=sha,
+            )
+        self.assertNotIn(".claude/worktrees/", fallback)
+        self.assertIn(f"[foo.ts:12](file://{root}/front/src/foo.ts#L12-L18)", fallback)
+
+    def test_agent_review_rewrites_ephemeral_links_in_saved_report(self) -> None:
+        captured_wt_name: dict[str, str] = {}
+
+        def fake_chat_start(**kwargs):
+            wt_name = kwargs["worktree"]
+            captured_wt_name["name"] = wt_name
+            rdir = Path(kwargs["run_dir"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            res = rdir / "result-1.md"
+            res.write_text(
+                f"### Verdict\nready\n\n### Findings\n- [foo.ts](file://{self.repo.resolve()}/.claude/worktrees/{wt_name}/src/foo.ts#L4)\n",
+                encoding="utf-8",
+            )
+            return 0, yaml.safe_dump({
+                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
+                "result": str(res), "usage": {"input_tokens": 20, "output_tokens": 10}, "cost_usd": 0.0, "error": None,
+            })
+
+        head_sha = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_chat_start),
+        ):
+            code, _out, state = bw.run_review(target="local", workspace=str(self.repo), cross=False)
+        self.assertEqual(code, 0)
+        self.assertIn("name", captured_wt_name)
+        saved = Path(state["report_path"]).read_text(encoding="utf-8")
+        self.assertNotIn(".claude/worktrees/", saved)
+        self.assertIn(f"https://github.com/uibakery/uibakery/blob/{head_sha}/src/foo.ts#L4", saved)
+
 
 if __name__ == "__main__":
     unittest.main()

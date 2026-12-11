@@ -46,6 +46,10 @@ Look especially for:
 - out-of-scope edits: adjacent cleanup, reformatting, renames, unrelated files.
   A fix the commit hook requires in a touched file, such as old lint errors the
   hook reports for that whole file, is justified; do not cut it;
+- leftover files after a partial revert or scope trim: inspect the full
+  `git diff --stat <base>..HEAD` for files whose only remaining hunks are
+  reformatting, `_var` renames, eslint comments, or prior-scope leftovers no
+  current requirement needs — cut the whole file via `git checkout <base> -- <file>`;
 - dead code left by the change, debug output, and leftover scaffolding.
 
 Prove each rule once, at the lowest level that can prove it, plus one end-to-end

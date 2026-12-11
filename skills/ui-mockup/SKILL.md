@@ -20,7 +20,10 @@ Show how a proposed UI change or redesign could look and behave **before** produ
   1. **Storybook (default)** for components, dialogs, drawers, side panels, toolbars, cards, tables, forms, empty/loading/error states, dark/light themes, or responsive tweaks. Fast startup, instant HMR across variants, zero backend/DB/auth overhead.
   2. **Local dev stand (full app)** only when the mockup depends on real multi-page routing, full app shell chrome, a builder canvas, or live backend flows that have no Storybook harness.
 - **Shared-VM memory discipline:** on a shared machine where `~/agent-projects` exists, reserve the memory slot right before starting the server (`agent-projects stand take storybook ...` or the minimal Docker stand services) and **stop the server + run `agent-projects stand done` immediately after capture** so zero RAM stays held between turns.
-- **Self-check before presenting:** open every captured PNG screenshot yourself (`read_file`) to confirm the intended UI rendered cleanly with no blank canvas, broken layout, clipped copy, or error overlay before sending it to the developer.
+- **Smooth video & crisp screenshots (two separate contexts — never mix):**
+  - Capture **Retina PNG screenshots** (`deviceScaleFactor: 2`, including `locator.screenshot()`) in a dedicated browser context **without** `recordVideo`.
+  - Capture **videos** using [`scripts/smooth-video.mjs`](scripts/smooth-video.mjs) (`recordSmoothVideo` + `cursor.hover` / `cursor.click` / `cursor.type`) in a separate context with `deviceScaleFactor: 1`, **zero `slowMo`** (`slowMo` turns stepped mouse moves and typing into ~1–4 FPS stop-motion), and **zero `locator.screenshot()` calls during recording** (element screenshots inside `recordVideo` resize the compositor and inject solid grey `#808080` strobe frames). The helper injects a visible smooth cursor + click ripple, trims the white page-load intro, and outputs constant-30fps H.264 `.mp4`.
+- **Self-check before presenting:** open every captured PNG screenshot yourself (`read_file`) to confirm the intended UI rendered cleanly with no blank canvas, broken layout, clipped copy, or error overlay, and sanity-check each `.mp4` with `ffprobe` (valid H.264 stream, non-zero duration) before sending it to the developer.
 
 ## Workflow
 
@@ -33,7 +36,7 @@ Show how a proposed UI change or redesign could look and behave **before** produ
    - Use real repository components, icons, and design tokens — avoid unstyled placeholder HTML unless explicitly asked for a wireframe.
 3. **Reserve slot, prototype, and capture while warm:**
    - Reserve the shared-VM slot (`agent-projects stand take ...`), then start Storybook on an unused port (narrowing Storybook's `stories` config in the disposable worktree to the 1–2 relevant story files when supported so startup stays fast) or the minimal local stand.
-   - Capture `before` first when altering existing UI, then apply Variant A, wait for HMR / clean render, capture screenshots of key states and a short Playwright video (`slowMo: 250`, ~5–15 s showing real clicks/hover/transitions), and save `git diff > <scratch>/mockup-variant-a.patch`.
+   - Capture `before` first when altering existing UI, then apply Variant A, wait for HMR / clean render, capture crisp 2× PNG screenshots (no `recordVideo`) and a smooth H.264 `.mp4` walkthrough via [`scripts/smooth-video.mjs`](scripts/smooth-video.mjs) (~5–15 s showing smooth cursor glide, hover transitions, clicks, and typing), and save `git diff > <scratch>/mockup-variant-a.patch`.
    - Reuse the warm server via HMR for Variant B / C without restarting it, saving each variant's `.patch` in scratch.
    - **Tear down immediately after capture:** kill the dev server process group and run `agent-projects stand done` right away (always in a cleanup block / trap so errors never leak processes or slots).
 4. **Iteration and cleanup lifecycle:**

@@ -56,20 +56,28 @@ section of [`../../develop-task/references/ui-bakery.md`](../../develop-task/ref
    (Ensure `~/.local/node-v24.22.1-linux-x64/bin` is first on `PATH` if `/usr/bin/node` is
    older than `front/package.json`'s engine range. Measured on this VM: cold start ~70 s,
    peak RSS `3.75 GB`, subsequent HMR edits reflect in ~3.5 s.)
-6. **Capture clean screenshots and video with Playwright:**
+6. **Capture crisp screenshots and smooth `.mp4` video with Playwright:**
    - Wait until `http://127.0.0.1:<port>/index.json` returns `200` and read the exact
      story IDs from `entries`.
    - Load `http://127.0.0.1:<port>/iframe.html?id=<story-id>&viewMode=story` (pure
      component canvas without Storybook's sidebar/toolbar), waiting for
      `#storybook-root > *` and `networkidle`.
    - Import `{ chromium }` from the matched `front/node_modules/playwright/index.mjs`
-     (Chromium binaries live in `~/.cache/ms-playwright`).
-   - Record key states (default, hover/open/active, narrow width, and `args=theme:...`
-     variants if relevant) plus a short WebM video (`recordVideo`, `slowMo: 250`) of the
-     main interaction.
+     (Chromium binaries live in `~/.cache/ms-playwright`), and launch **without** `slowMo`
+     (`chromium.launch({ headless: true })`).
+   - **Pass 1 — Retina PNGs:** open a context with `deviceScaleFactor: 2` and **no**
+     `recordVideo` to capture all key state screenshots (`default`, `hover`, open popover,
+     narrow width, `args=theme:...`, including element-cropped `locator.screenshot()`).
+   - **Pass 2 — Smooth H.264 `.mp4` video:** import `{ recordSmoothVideo }` from this
+     skill's `scripts/smooth-video.mjs` (in `~/.gemini/config/skills/ui-mockup/scripts/smooth-video.mjs`,
+     `~/.claude/skills/ui-mockup/scripts/smooth-video.mjs`, or `~/.codex/skills/ui-mockup/scripts/smooth-video.mjs`).
+     It runs a separate `deviceScaleFactor: 1` context with a visible synthetic cursor +
+     click ripple, ease-in-out cursor glides (`cursor.hover`, `cursor.click`, `cursor.type`),
+     no `locator.screenshot()` flashes, trims the white page-load intro, and outputs
+     constant-30fps H.264 `.mp4`.
    - Apply Variant B / C edits while the same Storybook server is warm (~3.5 s HMR
      rebuild per variant), saving `git diff > <scratch>/mockup-<variant>.patch` for each.
-   - Open every PNG with `read_file` to verify rendering before presenting.
+   - Open every PNG with `read_file` and verify each `.mp4` with `ffprobe` before presenting.
 7. **Immediate teardown (always in `finally` / `trap`):**
    - Kill the Storybook process group (`SIGTERM`, fallback `SIGKILL`).
    - Run `agent-projects stand done --cwd /tmp/ui-mockup-<slug>-$$` immediately so zero

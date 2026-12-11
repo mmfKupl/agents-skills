@@ -37,7 +37,10 @@ How to capture on the preview:
 - Write a scratch spec under `front/projects/e2e/tests/<scratch>/` on
   `baseAuthorizedTest`, which registers a new organization user on the preview, and the
   existing page objects. Set `video: 'on'`, `ignoreHTTPSErrors: true`, and
-  `launchOptions: { slowMo: 250 }` with `test.use`, and log the API responses the
+  `deviceScaleFactor: 1` with `test.use` (avoid `launchOptions.slowMo` — use explicit
+  `500–800 ms` holds or `../../ui-mockup/scripts/smooth-video.mjs` for smooth cursor
+  walkthroughs + `.mp4` transcode; never call `locator.screenshot()` during video
+  recording, which inserts `#808080` grey flash frames), and log the API responses the
   scenario depends on. Never commit the spec.
 - Run it from `front` with `E2E_BASE_URL=<preview URL>`,
   `NODE_EXTRA_CA_CERTS=../.github/workflows/preview-hetzner/PREVIEW_CA_CERT.crt`, and

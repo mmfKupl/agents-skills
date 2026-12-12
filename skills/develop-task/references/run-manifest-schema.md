@@ -16,7 +16,7 @@ run:
   routing_matrix: D (A only in historical runs)
   model_policy:
     mode: adaptive | explicit_ceiling | main_ceiling
-    maximum_model: supported GPT or Claude model | null
+    maximum_model: supported Claude, Antigravity (gemini-*), or GPT model | null
   model_policy_source:
     thread_id: session the invocation came from
     turn_id: invocation turn or message
@@ -37,6 +37,10 @@ jobs:
     status: pending | running | completed | blocked | needs_approval | failed | interrupted |
             worktree_locked | invalid_task | context_exhausted
     execution_id: string | null
+    session_id: string | null
+    vendor: claude | gemini | codex
+    report_path: absolute path | null
+    context_peak_tokens: integer | null
     usage: null | mapping
       input_tokens: integer, includes cached input and cache writes
       cached_input_tokens: integer

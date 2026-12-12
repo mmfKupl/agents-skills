@@ -71,7 +71,7 @@ When costly agent-proposed edge cases or safeguards were kept out of the default
 ### Checked and not checked
 - **Checked:** <2–3 lines on the key code paths, docs, or probes verified>
 - **Not checked:** <what could not be verified and what would check it, or `none`>
-- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; main model/effort + answering jobs with model/effort>
+- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; main model/effort + delegated jobs (`approach-planner`, `code-simplicity-review`, `test-review`) formatted as `<tier> <effort> (<exact model id>)`>
 
 ### Suggestions
 <as the Suggestions section says, or `none`>
@@ -158,8 +158,7 @@ user explicitly asks for them now.
   - **Rollout**: the order of deploys and steps, what works while old and new
     versions run together, and how to roll back.
 
-  At most the three or four places in the code that matter, as in What has to be
-  done. Not a file list and not code.
+  At most the three or four places in the code that matter (not a file list and not code).
 - Implementation constraints: only approved technical rules whose omission
   could cause a materially wrong solution. An owner, file, class, helper, or
   test location only when the user required it or it is part of the approved

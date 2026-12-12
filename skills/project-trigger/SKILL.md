@@ -73,8 +73,10 @@ machines, when the developer asks or says yes to the offer:
 ## Rules
 
 - Write the trigger's name, prompts, and comments in English.
-- A prompt for a run that must not open a pull request or move a status ends with
-  `Start nothing.`
+- A prompt for a run that must not open a pull request or move a status states
+  explicitly what it must not do (`Open no pull request, post nothing, and move no
+  status; tests and a stand are part of this check.`) — never write bare `Start nothing.`
+  in a code-checking prompt, which models misread as "run no tests".
 - Never put a key, a token, or a person's private data into a trigger.
 - Do not turn a trigger on, change a project, or start a run unless the developer
   said so in this chat.

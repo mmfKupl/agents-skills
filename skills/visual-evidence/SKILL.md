@@ -1,11 +1,14 @@
 ---
 name: visual-evidence
-description: "Show how a change looks and behaves: walk its main scenarios by hand on a running build with Playwright assertions, record video and screenshots, keep the matching API or agent output, and post them where the developer will see them. Use when the user asks to see a change, and from develop-task, develop-please, brainstorm-task, and review-task when a change has visible or runtime behavior."
+description: "Capture and verify how a change looks and behaves: walk main scenarios on a running build with Playwright assertions (DOM, API, boundingBox geometry), record smooth video and screenshots, collect API/agent logs and Storybook story URLs, and hand the verified media back to the calling workflow (or chat). Does not own tracker/PR posting when called from an outer workflow."
 ---
 
 # Visual Evidence
 
-> **UI Bakery monorepo (`front/projects/bakery` exists):** read [`references/ui-bakery.md`](references/ui-bakery.md) FIRST — it overrides `## Storybook` and `## Where to post` below. In UI Bakery, embed screenshots, videos, and preview Storybook links directly inside the Linear **issue description under `Solution`** (before screenshot under `Problem`), **NEVER** as a separate Linear comment!
+> **Capture & verification only — caller owns posting:** this skill captures and verifies screenshots, smooth `.mp4` videos, Playwright assertions, API logs, and Storybook story links. It does **not** decide how or where to post to trackers/PRs when invoked from another workflow:
+> - **Outer development workflow (e.g. `$develop-task` + `$develop-please` in UI Bakery):** follow the outer workflow's publishing rules exclusively (in UI Bakery, read [`references/ui-bakery.md`](references/ui-bakery.md) for capture/Storybook URLs and let `$develop-please` own all Linear & PR updates — media goes inside the Linear **issue description under `Solution`/`Problem`**, never as a separate comment or PR body edit).
+> - **Read-only review (`$review-task`):** **strictly read-only** — never upload to Linear or edit tickets/PRs. Keep media locally (`files/<ticket>/` under `$project-scope`, or `.agent-reports/` / chat artifact) and reference it in the review report.
+> - **Standalone `/visual-evidence`:** deliver screenshots and videos directly in chat; upload/post to a tracker only when the developer explicitly asks.
 
 The developer should see the result without building it locally. Evidence shows the
 change working, scenario by scenario, as a user or a caller of the API would see it.
@@ -61,9 +64,10 @@ repository's Storybook.
 
 - Walk the scenarios with a scratch Playwright spec that reuses the repository's e2e
   fixtures and page objects for sign-up, sign-in, and navigation. Put it in a disposable
-  worktree at the change's commit, never in the task's worktree, and never commit it.
-  Only when the change is not committed yet, keep the spec in a git-ignored folder of
-  the task's worktree, and remove it when done.
+  worktree at the change's commit (or a `git archive` export into `/tmp/` when worktree
+  creation is disallowed, such as in Claude `--worktree` or Project Threads), never in
+  the task's worktree, and never commit it. Only when the change is not committed yet,
+  keep the spec in a git-ignored folder of the task's worktree, and remove it when done.
 - Install that worktree's own dependencies and the Playwright browser it pins; another
   checkout's `node_modules` can be weeks older.
 - Turn on video at `deviceScaleFactor: 1` and the e2e viewport, and log the API responses
@@ -109,40 +113,25 @@ and timing bugs. Instead, verify the walkthrough deterministically and visually:
   screenshots, and Playwright assertion summary directly so the developer can judge
   real motion and UX in seconds.
 
-## Storybook
+## Storybook & Delivery
 
-When the build serves Storybook and the change adds or touches stories, or components
-that have them, post a Storybook comment of its own: a direct link to each affected story,
-with what to look at or click, for example "open the popover, check the `this chat`
-badge". Take the story IDs from Storybook's `index.json`. Post it before the final report,
-never inside the report or one of its collapsible blocks, and link it from the report.
-
-## Where to post
-
-*(In UI Bakery, [`references/ui-bakery.md`](references/ui-bakery.md) overrides this section: embed all media and preview Storybook links directly in the Linear **issue description under `Solution`** / `Problem`, never as a separate comment, and write Linear text in English.)*
-
-Post only after the inspection, and add one line with it: what was inspected, and what it
-found and how that was resolved, or that it found nothing.
-
-- Upload files to the tracker, for Linear with `prepare_file_upload` and a PUT of the
-  raw bytes, and post them in a ticket comment: the video and screenshots first with one
-  line per scenario, API logs and details in a collapsible block.
-- Trackers such as Linear show an uploaded video only as a plain link, which is easy to
-  miss. Put each video on its own line that says it is a video, what it shows, and how
-  long it is, for example `▶ Video (40 s): sign in, open the app, the 500 page appears`,
-  next to the screenshot of its final state. Never hide a video link inside a sentence or
-  a collapsible block.
-- Link the same comment from the PR when the outer workflow owns a PR.
-- In a chat app that can show files, also send the files to the developer. A chat
-  reached through Remote Control cannot send a file: there, keep the files where the
-  report names them, say so in one line, and when the developer asks to see them,
-  publish the report with its videos and screenshots as one private page, as
-  [`../project-master/references/hosts.md`](../project-master/references/hosts.md)
-  says under "Show a file on the phone".
-- Ask before posting on a ticket or PR that another person owns, unless the active
-  workflow already authorizes its comments.
-
-Never paste local paths as evidence.
+- **Storybook links:** when the build serves Storybook and the change adds or touches
+  stories (or components that have them), collect direct links to each affected story from
+  Storybook's `index.json` with a short note on what to check (for example, "open the
+  popover, check the `this chat` badge") and hand them to the calling workflow together
+  with the captured media. Do **not** post a separate Storybook comment when an outer
+  workflow owns tracker updates.
+- **Formatting videos & screenshots for humans:** when delivering media (in chat or when
+  an outer workflow / explicit user request embeds it in a tracker), put each video on its
+  own `▶ Video (<duration>): <what it shows>` line next to the screenshot of its key state,
+  never hidden inside a sentence or collapsible block, and add one line stating what was
+  verified (Playwright assertions + visual parity check) and whether any defect was found.
+- **Standalone delivery (only when invoked directly by the user):**
+  - Show screenshots and videos in chat (inline artifact / `SendUserFile` / private Remote
+    Control page per [`../project-master/references/hosts.md`](../project-master/references/hosts.md)).
+  - Upload to Linear (`prepare_file_upload` + raw-bytes `PUT`) and post/embed ONLY if the
+    developer explicitly asked to update the ticket (and never paste raw local paths into
+    a tracker). Never post on another person's ticket or PR without asking.
 
 ## Mockups before code
 

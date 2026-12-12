@@ -52,23 +52,26 @@ you send, check that no section of the format is missing.
 
 ## Write so I understand on the first read
 
-I read answers, reports, ticket comments, and PR text between other tasks, often hours
+I read answers, chat reports, and local notes between other tasks, often hours
 after I asked, and I do not remember the details. Write for that reader. A skill's format
 decides the sections; these rules decide the text inside them.
 
 - Say first what happened or what the answer is, then what you need from me, if anything.
 - Use the words of my request, the ticket, and the UI. Coin no terms, labels, or
   abbreviations.
-- Write in Russian by default (including when my prompt has no Russian words, such as a
-  bare slash command and ticket or PR ID like `/brainstorm-task UIB-123`,
-  `/develop-task UIB-123`, or `/review-task 7763`; switch to another language only when I
-  write a prose request in that language), and keep the names of the product's and the repository's
-  things as the code, the UI, and the ticket call them, such as datasource, automation,
-  workflow, or action, instead of translating them. Not "анонимный доступ к источникам
-  данных", but "анонимный доступ к datasource". A translation is a word I have to map
-  back to the code before I can act on it. A workflow's internal words, such as the names of its steps, jobs, and
-  gates, stay out of text for me, except where a skill tells you to report them or in its
-  details section.
+- Write chat answers, local reports, and ticket-record history in Russian by default
+  (including when my prompt has no Russian words, such as a bare slash command and ticket
+  or PR ID like `/brainstorm-task UIB-123`, `/develop-task UIB-123`, or `/review-task 7763`;
+  switch to another language only when I write a prose request in that language). For
+  external tracker tickets, comments, and PR text, repository/team language rules take
+  precedence (for example, UI Bakery Linear issues/comments and PR text stay in English).
+  Keep the names of the product's and the repository's things as the code, the UI, and the
+  ticket call them, such as datasource, automation, workflow, or action, instead of
+  translating them. Not "анонимный доступ к источникам данных", but "анонимный доступ к
+  datasource". A translation is a word I have to map back to the code before I can act on
+  it. A workflow's internal words, such as the names of its steps, jobs, and gates, stay
+  out of text for me, except where a skill tells you to report them or in its details
+  section.
 - Write Russian the way the developers of a team say it aloud. A development term stays
   the English word or the borrowed form they say, never a literary translation: not
   «выкладка» or «развёртывание» but «релиз» and «деплой»; not «откат», «откатить», or
@@ -128,12 +131,13 @@ message** — load and execute `/develop-task` (which in UI Bakery automatically
 - **Never abandon a PR right after `git push`:** NEVER end your turn saying «пуш сделал,
   CI сейчас крутится — если нужно, могу дождаться или прогнать `/e2e-preview`». Every
   push to a PR must complete the full closeout loop (`verify-diff`, blind Final Review
-  when non-Fast, waiting for green CI via `pr-watch.js`, `/suggest-e2e run` and Visual
-  Evidence when behavior/UI changed, and Linear closeout) unless I explicitly wrote
-  «не жди CI», «оставь локально», or «без develop-please».
+  when non-Fast, the outer workflow's CI/E2E gates and Visual Evidence when behavior/UI
+  changed, and tracker closeout) unless I explicitly wrote «не жди CI», «оставь локально»,
+  or «без develop-please».
 - **Freeform investigations before coding:** if a chat started as a freeform question,
   log analysis, or investigation and the architecture/scope is not settled yet, switch
   into `/brainstorm-task` first (never slide silently into a multi-file PR without scope
   or workflow gates).
-- **Model check on transition:** if the chat is on `T4` / `neon-xhigh` when switching to
-  implementation, remind me in one line that `T2` saves substantial quota.
+- **Model check on transition:** if the chat is on `T4` (`gemini-4-neon-xhigh`) when
+  switching to implementation, run `agent-projects model-check develop-task` (or remind me
+  in one line that `T2` saves substantial quota).

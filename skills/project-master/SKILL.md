@@ -268,22 +268,23 @@ peer, each with a report of its own that names its run, so that neither reads th
 other. Once both are in, a third run compares them. The board and the news give the
 ticket and its title, then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
-analysis is in. A trigger whose run names a `second` model, as `my review` does,
-starts the same kind of pair by itself. Under `my review` a cheap check reads the size
-of the pull request and picks the review: one review on Opus for a small change, with
-no pair; Opus on Claude and Gemini 4 Neon on Antigravity for an ordinary one; Fable on
-Claude and Gemini 4 Neon for a hard one. Each review of a pair is told in its first message to leave
+analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a `second` model, as `my review` does,
+starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads the size
+and risk of the pull request and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
+(Gemini 4 Neon while above reserve, else Claude Opus) for a small change with no pair; a pair on `T3 high`
+(Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair on `T4 high` (Gemini 4 Neon `xhigh` + Claude Fable)
+for a hard one. Each review of a pair is told in its first message to leave
 the other's report alone, since the later one finds the earlier report on the ticket. Never start
 the second review of a pair after the first: that one would read the first report, and
 it is no longer a second opinion.
 
-A pair does not wait for the review on the other agent. When that agent's usage limit
-stops it, or it fails, such as with no `agy` command or no sign-in, that review is over:
+A pair does not wait for the secondary review. When the secondary agent's usage limit
+stops it, or it fails (such as with a missing CLI or expired sign-in), that second review is over:
 nothing starts it again, no other model takes its place, and no comparison runs. The
-news then gives the first review as a single review, with one line that says why
+news then gives the primary review as a single review, with one line that says why
 there is no second one. Show that line as it is, and do not start the second review
-again by yourself. The review on Claude still waits in the queue when Claude's limit
-is reached.
+again by yourself. The primary review still waits or falls back per `vendors` when its
+limit is reached.
 
 ### Through a trigger's check
 
@@ -475,21 +476,21 @@ when; show it as it is. The event stays held when the limit comes back:
 `agent-projects watch start <id>` starts it when the developer says so, and
 `agent-projects watch dismiss <id>` drops it. What the developer asks for, a
 `watch add` or a start of a held event, starts whatever is left. Under a pair, a
-second review on Antigravity with little of its limit left does not run, and the first
-runs alone. The comparison of a pair is held like any run. The limits are read from
+second review on the secondary vendor with little of its limit left does not run, and the primary
+review runs alone. The comparison of a pair is held like any run. The limits are read from
 `claude`, `agy`, and `codex` themselves. When a limit cannot be read, such as with a
 sign-in that has expired, runs on that agent start as before and `problems` says so; a
 trigger with `vendors` (the order of agents it prefers, see its reference) skips such an
 agent instead and holds the event when no agent of the order has the reserve left.
 `agent-projects watch reserve <percent>` changes the 15, and `0` turns the rule off.
 
-At the start of each answer to the developer, run `agent-projects status --project
-<project>` and show its `vendor_order` as one short table row per trigger, in the
-developer's language: the trigger, the order, the reserve, what is left on each agent,
-and where the next run of each outcome goes (`goes`: "gemini neon high + claude opus
-high", "alone on gemini neon high", or "held"). It reads the kept usage limits, again
-when they are stale, and calls no model. With no `vendor_order` in the output, show
-nothing.
+When reporting project status, quota, or trigger routing (not on verbatim `news` or
+one-line `say` replies), run `agent-projects status --project <project>` and show its
+`vendor_order` as one short table row per trigger, in the developer's language: the trigger,
+the order, the reserve, what is left on each agent, and where the next run of each outcome
+goes (`goes`: "gemini neon high + claude opus high", "alone on gemini neon high", or
+"held"). It reads the kept usage limits, again when they are stale, and calls no model.
+With no `vendor_order` in the output, show nothing.
 
 Once a day each project chat can get a summary: the state of the project, the same
 text as `agent-projects board <project>`, and one line with what the runs of the day
@@ -517,12 +518,12 @@ asks which to run, as in step 3.
 
 All of the following holds for every run, also one that this chat queued. When the
 developer asks to run a failed run again, the part for the chat in its news gave the
-command: `agent-projects watch start <id>`. To send the developer's answer to a run
-that asked a question, write the answer to a file
-and run this in the background, with `run_dir` from `agent-projects watch list --all`:
-`agent-run-manifest chat-resume <run_dir> --prompt-file <file>`. The command lives next
-to `agent-projects`. Not for a run whose chat is open, which shows as `chat` in the
-event: the developer answers in that chat.
+command: `agent-projects watch start <id>`. To send the developer's answer to a run that asked a question, run
+`agent-projects watch attach <id>` first to get the run's exact continuation command:
+Blueprint runs use their own resume/attach CLI (e.g., `agent-brainstorm resume <run_dir> --answer-file <file>`),
+while plain prompt-chat runs use `agent-run-manifest chat-resume <run_dir> --prompt-file <file>`.
+Run the continuation in the background when long-running. Not for a run whose chat is
+open, which shows as `chat` in the event: the developer answers in that chat.
 
 ## When the watching script starts or wakes this chat
 

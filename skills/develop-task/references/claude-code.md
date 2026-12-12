@@ -57,7 +57,8 @@ lifecycle rules stay exactly as the skill describes them.
 - In runner mode, `agent-run-manifest usage` prints the usage table, with main's row read
   from this session's transcript. In `subagents` mode the Agent tool reports only a total:
   get per-column numbers for subagents from
-  `python3 <this skill>/scripts/claude_usage.py` (it reads `$CLAUDE_CODE_SESSION_ID`;
+  `python3 ${CODEX_HOME:-$HOME/.codex}/skills/develop-task/scripts/claude_usage.py`
+  (or `~/.claude/skills/develop-task/scripts/claude_usage.py`; it reads `$CLAUDE_CODE_SESSION_ID`;
   `--session <id>`, `--json`), matched by the agent ID the Agent tool returns. Its output
   is `n/a` or a lower bound when a Claude Code version did not record final usage.
 
@@ -71,7 +72,7 @@ This table applies only to the `subagents` backend.
 | `fork_turns: "none"` or bounded history | A fresh Agent call with a compact, self-contained packet. Never use `subagent_type: "fork"` for a gate, specialist, or worker: it inherits the whole conversation and breaks review independence. |
 | Explicit model ID | Agent `model` parameter (see the model map below) |
 | Explicit reasoning effort | Agent `effort` parameter. This skill explicitly requires it on every delegated job, so always pass it. |
-| Follow-up turn to the same live gate or writer | `SendMessage` to that Claude subagent's ID. Start a fresh Agent call when the skill asks for a fresh gate or job. A GPT runner job is one-shot: follow up with a fresh runner job that carries the prior report, as the Vendor section says. |
+| Follow-up turn to the same live writer | `SendMessage` to that Claude subagent's ID (in runner mode, `implementation-worker` supports live `--resume-job` across Claude, Antigravity, and Codex when inside the same `contract_revision` and `< 200k` context). Always start a fresh call for read-only reviewers. |
 | Read-only sandbox | Read-only roles are installed with read-only tools only (no Edit or Write). Still state the read-only contract in the packet, because Bash is available to them. |
 | Workspace-write sandbox | `implementation-worker` has the full tool set. Keep the single-writer rule: never run two writers at once. |
 
@@ -84,7 +85,7 @@ role.
 
 The skills name Claude models. A job that runs on Antigravity or on Codex, under
 `cross-agent` or a vendor the user named, takes the peer of its model there at the same
-effort (`low`, `medium`, `high`, `xhigh`, `max`); `dispatch` maps it by itself.
+effort (`low`, `medium`, `high`, `xhigh`); `dispatch` maps it by itself.
 
 | Tier | Name in the skill | Claude Agent `model` | Runner `agent.model` | Peer on Antigravity (`gemini`) | GPT peer on Codex |
 | --- | --- | --- | --- | --- | --- |
@@ -113,13 +114,13 @@ Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `f
 with the earlier GPT generations `gpt-6-sol` and `gpt-6.1-sol` below Opus and
 `gpt-6-astra` below Fable. For `M`, the ceiling is the main session's
 model at invocation time. A capped job keeps its vendor: under `E Sonnet`, a
-Codex postflight runs on `gpt-6.1-terra`. In `subagents` mode nothing enforces the
+Codex Final Review runs on `gpt-6.1-terra`. In `subagents` mode nothing enforces the
 ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
 --no-manifest` for every job off the home vendor.
 
 When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`).
 
-In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript across Antigravity, Claude Code, and Codex and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill, too weak, or a high-burn variant (`gemini-4-carbon`). Surface the note once without blocking work; skip in headless/inner runs.
+In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript across Antigravity, Claude Code, and Codex and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill, too weak, or a high-burn variant (`gemini-4-carbon`). Surface the note once without blocking work; skip in headless/inner runs (`AGENT_WORKFLOW_INNER=1` / `AGENT_RUNNER_HEADLESS_CHAT=1`) or when an explicit `M` ceiling is active.
 
 ## Task titles
 
@@ -190,8 +191,8 @@ a phone and hours later. Apply these rules on top of the mappings above.
   the first commit, run the repository's setup (for UI Bakery, `npm ci` at the
   repository root) so the Git hooks run. Never bypass hooks instead.
 - Long waits (CI, previews, e2e): do not sleep or poll inside a turn. Start
-  the wait as a background command (Bash `run_in_background`, for example
-  `gh pr checks <number> --watch`), update the checklist with what is
-  pending, and end the turn. The command's exit wakes you to continue the
-  same wait loop, and user messages can be handled in between. Timeboxes
+  the wait as a background command (Bash `run_in_background`, using the outer workflow's
+  watch script such as `pr-watch.js` when present, else `gh pr checks <number> --watch`),
+  update the checklist with what is pending, and end the turn. The command's exit wakes you
+  to continue the same wait loop, and user messages can be handled in between. Timeboxes
   still count wall-clock time.

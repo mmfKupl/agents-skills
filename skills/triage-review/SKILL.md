@@ -11,7 +11,7 @@ Read-only analysis of review feedback on a pull request or ticket before making 
 
 - In Claude Code, read [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first.
 - Update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `review` (`D` means the triage is delivered).
-- **Main-chat model check (interactive chat only):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check triage-review` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check triage-review` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
 
 ## Core Contract
 
@@ -43,7 +43,7 @@ Write in Russian by default (or the language of the developer's prose request), 
 <1 sentence: total items — X точно править, Y спорно, Z уже неактуально>
 
 ### Точно править
-1. **<короткий заголовок>** (`<author>`, <PR thread / Linear>) — <почему это реально проблема по коду/требованиям> ([`<path>:<line>`](file:///<abs_path>#L<line>)).
+1. **<короткий заголовок>** (`<author>`, <PR thread / Linear>) — <почему это реально проблема по коду/требованиям> (<clickable file link from repo root per `global/AGENTS.md`>).
    - **Минимальный фикс:** <что поменять, ~объём>.
 
 ### Спорно / на твоё решение
@@ -56,7 +56,7 @@ Write in Russian by default (or the language of the developer's prose request), 
 3. **<короткий заголовок>** (`<author>`) — <исправлено в `<sha>` / `file:line`>.
 
 ### Что делаем дальше
-Напиши номера, которые берём в правку (передам в `/develop-task`) и по каким спорным пунктам отправить ответы.
+Напиши номера, которые берём в правку (передам в `develop-task`) и по каким спорным пунктам отправить ответы.
 
 ### Suggestions
 <workflow/tooling friction from this run per `../develop-task/references/suggestions.md`, or none>

@@ -2458,14 +2458,16 @@ def _verdict_word(text: str) -> str | None:
 
 def _verdict(path: str, kind: str, run: dict[str, Any] | None, triggers: dict[str, dict[str, Any]]) -> str:
     """How a report ended, in a status line: its verdict, else that its step is done."""
+    step = _status_step(run, triggers, kind)
+    if kind and kind not in ("review", "analysis"):
+        return say("status_done", step=step)
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     verdict = _verdict_word(text)
-    step = _status_step(run, triggers, kind)
     if not verdict:
         return say("status_done", step=step)
     # The bare verdict read as "the review is ready", so the line says what was found
     # and what to do with the change: "review: 2 P2, fix first".
-    found = re.findall(r"^#{2,6}\s*[*_`]*(P[0-3])\b", _section(text, "Findings"), re.MULTILINE)
+    found = re.findall(r"^#{2,6}\s*[*_`\[\(]*(P[0-3])\b", _section(text, "Findings"), re.MULTILINE)
     counts = say("status_join").join(say("verdict_count", count=found.count(priority), priority=priority)
                                      for priority in ("P0", "P1", "P2", "P3") if priority in found)
     advice = say(f"verdict_{verdict.replace(' ', '_')}")

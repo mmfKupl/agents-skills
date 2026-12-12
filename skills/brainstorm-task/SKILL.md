@@ -24,14 +24,14 @@ scope. For a Spike, `D` means the requested feasibility findings and recommendat
 are complete. In autopilot, the default, it means the requested report is complete,
 not approved.
 
-## Ticket record
+## Ticket record & model check
 
-When the task has a ticket, read
+When the task has a ticket and you are NOT delegating to `agent-brainstorm` (e.g., manual/subagent mode), read
 [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md)
 and record it with the workflow `brainstorm`. The record is a file outside the
-repository, so read-only work allows it.
+repository, so read-only work allows it. When delegating to `agent-brainstorm` below, skip manual `ticket take` and `model-check`: `agent-brainstorm` takes the ticket (preserving the lease until interactive synthesis finishes) and runs `model-check` automatically (surface its one-line warning once when printed).
 
-In an interactive chat (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task [--depth architectural]` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+In manual/subagent interactive chat (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`, and not delegating to `agent-brainstorm`), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task [--depth architectural]` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
 
 ## Blueprint CLI Discovery (`agent-brainstorm`)
 
@@ -39,7 +39,8 @@ When running in an interactive host chat (neither `AGENT_WORKFLOW_INNER=1` nor
 `AGENT_RUNNER_HEADLESS_CHAT=1` is set, the runner is installed, and the user did not ask
 for manual/subagent execution), start with `agent-brainstorm` to offload zero-LLM
 Linear/Scope/sibling/`Base-SHA` prefetching and optional blind challenger jobs into one
-stateful call:
+stateful call (in `interactive` mode, omit `--with-planner` on the initial prefetch or
+wait until Stage 1 readback confirms the boundary before running `approach-planner`):
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-brainstorm <ticket_or_topic> \
@@ -314,8 +315,7 @@ story matrix; extend the established feature matrix for it unasked.
 
 Run `test-review` once, on the draft scope, only when changed behavior involves
 permissions or billing rules, a UI flow has multiple affected supported
-variants, or coverage adequacy remains uncertain after inspection; it is not in
-the Bounded answering pool. Give it the
+variants, or coverage adequacy remains uncertain after inspection. Give it the
 intent, affected behavior, coverage, and proposed checks (with exact spec file paths and
 relevant `describe`/line pointers, reminding it to inspect scenario outlines and targeted
 line slices rather than reading 1,000–2,700-line spec files whole), and ask for
@@ -468,8 +468,9 @@ Checkpoints, the canonical scope after approval, and what a checkpoint message h
 
 Run every stage internally, including the viability filter, coverage plan,
 test-review where Plan validation requires it, and final synthesis audit against the original user
-messages. Other agents answer the interview in the developer's place, as
-Answering agents says; re-run research when an answer changes the boundary.
+messages. Settle facts from evidence and record open product choices under `Assumptions` and
+`Needs from you`, as Autopilot decisions and blind challenger says; re-run research whenever
+new facts change the boundary.
 
 Nobody saw the research here, so the report carries all of the explanation:
 the developer meets the task, the approach, and the ways you dropped for the

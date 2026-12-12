@@ -35,7 +35,10 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
    `$skill` in it is an explicit invocation of that skill, and all of that skill's
    rules, gates, chat title, and report format apply unchanged. This skill sets no
    title of its own.
-3. When the command names a ticket, record it before the work starts:
+3. When the command names a ticket and does **not** delegate directly to a Blueprint CLI
+   (`agent-review`, `agent-brainstorm`, `agent-dev`, which take/release the ticket and
+   file the report themselves when passed `--project <project>`), record it before the
+   work starts:
 
    ```bash
    agent-projects ticket take <ticket> --workflow <review|brainstorm|develop|draft> \
@@ -46,9 +49,11 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
    a command that is none of these workflows, use `--workflow other` and, for the
    report, a one-word kind of your own, such as `note`.
 4. When the command reaches its final report, or stops blocked:
-   - file the report, with the same text the developer gets, on standard input:
+   - if a Blueprint CLI did not already file the report and release the ticket via
+     `--project <project>`, file the report (with the same text the developer gets, on
+     standard input):
      `agent-projects report add --project <project> --ticket <ticket> --kind <review|brainstorm|develop|draft>`;
-   - release the ticket: `agent-projects ticket release <ticket> --result "<one line: the outcome>"`.
+   - release the ticket (if not already released by the Blueprint CLI): `agent-projects ticket release <ticket> --result "<one line: the outcome>"`.
      Write the line in the language of the report: the project chat shows it to the
      developer as it is, as the outcome of the step;
    - tell the project chat in one line, as

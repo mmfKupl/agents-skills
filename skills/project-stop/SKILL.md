@@ -53,7 +53,8 @@ In the developer's language, two lines:
 
 1. What was stopped: the triggers turned off, the runs ended as ticket and step, and
    how many waiting events were dropped, and that the project chat stops in a minute and a half when the answer has a `chat` line; or that nothing was on. Then how to start it
-   again: `/project-stop <project> start`. For example: "**billing** остановлен:
+   again, using the active host's sigil (`$project-stop <project> start` in Codex,
+   `/project-stop <project> start` in Claude Code and Antigravity). For example: "**billing** остановлен:
    триггеры `my review`, `my progress` выключены, остановлены запуски UIB-6788 review и
    UIB-6806 develop, снято из очереди 2. Включить снова: `/project-stop billing start`."
 2. `Suggestions:` what this run showed could be better in this skill or in

@@ -46,7 +46,7 @@ Rejected Hypotheses:
 - alternatives excluded by evidence, or "none".
 
 Corrective Direction:
-- smallest evidence-based direction for the next preflight, or "none" when unknown.
+- smallest evidence-based direction for the next revision / `approach-planner`, or "none" when unknown.
 
 Validation Target:
 - observation or focused check that would prove the correction.

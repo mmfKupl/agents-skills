@@ -1,5 +1,5 @@
 name = "approach-planner"
-description = "Read-only technical planner and repository/best-practice checker. Use in brainstorm discovery, Two Plans, or before implementation on Deep/Critical tasks without a fresh Scope."
+description = "Read-only technical planner and repository/best-practice checker. Use in brainstorm discovery, Two Plans, blind PR Architecture & Scope Sanity, or before implementation on Standard+ tasks without a fresh Scope."
 sandbox_mode = "read-only"
 nickname_candidates = ["Fresh Planner", "Plan Checker", "Approach Scout"]
 

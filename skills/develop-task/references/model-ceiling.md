@@ -2,17 +2,20 @@
 
 Read this when the invocation or the user sets a ceiling, in `M`, `E`, or plain words.
 
-The order is Haiku (`claude-haiku-5-5`) < Sonnet (`claude-sonnet-5-5`) < Opus
-(`claude-opus-5-5`) < Fable (`claude-fable-5-2`). A job on Codex runs the GPT peer of its
-model: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`. The earlier GPT
-generations sit between them, `gpt-6-sol` and `gpt-6.1-sol` below Opus's peer and
-`gpt-6-astra` below Fable's; a full earlier ID such as `gpt-6.1-sol` requests that
-generation.
+The order is `T1` (`claude-haiku-5-5` / Haiku) < `T2` (`claude-sonnet-5-5` / Sonnet) < `T3`
+(`claude-opus-5-5` / Opus) < `T4` (`claude-fable-5-2` / Fable). A job on Antigravity (`gemini`)
+runs the Antigravity peer (`gemini-4-hydrogen` for `T1`–`T2`, `gemini-4-neon` for `T3`,
+`gemini-4-neon` at `xhigh` for `T4`; `gemini-4-carbon` runs only when explicitly named). A job
+on Codex runs the GPT peer of its model: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`,
+`gpt-6.2-astra`. The earlier GPT generations sit between them, `gpt-6-sol` and `gpt-6.1-sol`
+below Opus's peer and `gpt-6-astra` below Fable's; a full earlier ID such as `gpt-6.1-sol`
+requests that generation.
 
 - `adaptive` is the default: no ceiling.
-- `explicit_ceiling` (`E`) uses the model the user named: `E Opus`, `E: Haiku`, or
-  "не выше модели Opus". Short names are Haiku, Sonnet, Opus, and Fable; the GPT names
-  Luna, Terra, Sol, and Astra still work and mean their peers.
+- `explicit_ceiling` (`E`) uses the model or tier the user named: `E Opus`, `E: Haiku`,
+  `E Hydrogen`, `E T2`, or "не выше модели Opus". Short names are `T1`–`T4`, Haiku, Sonnet,
+  Opus, and Fable; the Antigravity names Hydrogen, Carbon, and Neon and the GPT names Luna,
+  Terra, Sol, and Astra also work and map to their tier (`Hydrogen` permits up to `T2`).
 - `main_ceiling` (`M`) uses the model of the main chat at the invocation turn: `M`, or "не
   используй модели сильнее модели этого чата".
 

@@ -837,6 +837,7 @@ def _review_prompt(
     decisions_text: str | None,
     notes_text: str | None = None,
     has_original_request: bool = False,
+    reduction_pass_ran: bool | None = None,
 ) -> str:
     sigil = _skill_sigil(vendor)
     lines = [
@@ -853,6 +854,8 @@ def _review_prompt(
         )
     if for_develop_task:
         lines.append("For: develop-task")
+        if reduction_pass_ran is not None:
+            lines.append(f"Reduction Pass ran: {'yes' if reduction_pass_ran else 'no'}")
     if pair_role:
         lines.extend([
             f"Paired review: {pair_role}",
@@ -886,6 +889,7 @@ def _run_one_review_chat(
     timeout_minutes: float,
     extra_env: dict[str, str],
     has_original_request: bool = False,
+    reduction_pass_ran: bool | None = None,
 ) -> dict[str, Any]:
     sub_run_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = sub_run_dir / "review-prompt.md"
@@ -900,6 +904,7 @@ def _run_one_review_chat(
             decisions_text=decisions_text,
             notes_text=notes_text,
             has_original_request=has_original_request,
+            reduction_pass_ran=reduction_pass_ran,
         ),
         encoding="utf-8",
     )
@@ -965,6 +970,7 @@ def run_review(
     no_analysis: bool = False,
     no_sanity_check: bool = False,
     strict_reserve: bool = False,
+    reduction_pass_ran: bool | None = None,
 ) -> tuple[int, str, dict[str, Any]]:
     target_info = wctx.parse_target(target)
     work_path = Path(workspace or os.getcwd()).expanduser().resolve()
@@ -1263,6 +1269,7 @@ def run_review(
                         ephemeral_worktree=use_ephemeral, timeout_minutes=timeout_minutes,
                         extra_env=dict(base_extra_env),
                         has_original_request=bool(original_request_text),
+                        reduction_pass_ran=reduction_pass_ran,
                     )
                 )
             except Exception as exc:  # noqa: BLE001
@@ -1287,6 +1294,7 @@ def run_review(
                         ephemeral_worktree=use_ephemeral, timeout_minutes=timeout_minutes,
                         extra_env=dict(base_extra_env),
                         has_original_request=bool(original_request_text),
+                        reduction_pass_ran=reduction_pass_ran,
                     ): j
                     for j in jobs
                 }
@@ -1347,6 +1355,9 @@ def run_review(
                 ]) + "\n",
                 encoding="utf-8",
             )
+            an_worktree_name = (
+                f"{wctx.safe_slug(slug, 'rev', 18)}-an-{secrets.token_hex(3)}" if use_ephemeral else None
+            )
             acode, ayaml = run_chat.start(
                 workspace=snap["repo_root"],
                 model=an_model,
@@ -1355,6 +1366,9 @@ def run_review(
                 vendor=an_vendor,
                 run_dir=str(an_dir),
                 name=f"cross-analysis:{slug}",
+                worktree=an_worktree_name,
+                ref=checkout_ref if use_ephemeral else None,
+                ephemeral_worktree=use_ephemeral,
                 access="no_writes",
                 timeout_minutes=30.0,
                 profile="standard",
@@ -1362,11 +1376,23 @@ def run_review(
                 extra_env=dict(base_extra_env),
             )
             aparsed = yaml.safe_load(ayaml) or {}
+            an_result_path = aparsed.get("result")
+            if an_worktree_name and an_result_path and Path(str(an_result_path)).is_file():
+                with contextlib.suppress(OSError):
+                    raw_an = Path(str(an_result_path)).read_text(encoding="utf-8", errors="replace")
+                    cleaned_an = _rewrite_ephemeral_worktree_links(
+                        raw_an,
+                        workspace_root=snap["repo_root"],
+                        worktree_names=[an_worktree_name],
+                        commit_sha=report_commit_sha,
+                    )
+                    if cleaned_an != raw_an:
+                        Path(str(an_result_path)).write_text(cleaned_an, encoding="utf-8")
             analysis_result = {
                 "vendor": aparsed.get("vendor") or an_vendor,
                 "model": aparsed.get("model") or an_model,
                 "status": aparsed.get("status") or ("completed" if acode == 0 else "failed"),
-                "result_path": aparsed.get("result"),
+                "result_path": an_result_path,
                 "usage": aparsed.get("usage"),
                 "cost_usd": aparsed.get("cost_usd"),
                 "error": aparsed.get("error"),
@@ -1974,7 +2000,10 @@ def run_brainstorm(
         _save_state(folder, state)
         raise
     finally:
-        _safe_ticket_release(ticket, f"brainstorm {state['status']}", None, chat_id)
+        # Interactive discovery hands synthesis back to the active chat; keep the lease
+        # until that synthesis finishes (only release on failure or headless completion).
+        if headless or state.get("status") != "ready_for_synthesis":
+            _safe_ticket_release(ticket, f"brainstorm {state['status']}", None, chat_id)
 
 
 def resume_brainstorm(
@@ -2368,9 +2397,10 @@ def dev_bootstrap(
             f"{skill_dir}/references/linear.md, and visual-evidence/references/ui-bakery.md BEFORE any git/PR/Linear action"
         )
         directives.append(
-            f"UI Bakery lifecycle rules: use {skill_dir}/scripts/ (`pr-watch.js --mode full` incl. /suggest-e2e run, "
-            "`linear-sync.js closeout` in English), embed Visual Evidence + preview Storybook links inside the Linear "
-            "issue DESCRIPTION under `Solution` (NEVER as a separate Linear comment or in Russian), and keep PR body empty"
+            f"UI Bakery lifecycle rules: use {skill_dir}/scripts/ (`pr-watch.js --mode ci-preview` in parallel with Final Review, "
+            "then `/suggest-e2e run` + `pr-watch.js --mode full --suggest-comment-id <id>`, and `linear-sync.js closeout` in English), "
+            "embed Visual Evidence + preview Storybook links inside the Linear issue DESCRIPTION under `Solution` "
+            "(NEVER as a separate Linear comment or in Russian), and keep PR body empty"
         )
     return (1 if planner_failed else 0), wctx.format_for_chat("\n".join(lines), directives), state
 
@@ -2797,6 +2827,7 @@ def dev_review_cycle(
         run_dir=str(review_dir),
         timeout_minutes=timeout_minutes,
         no_analysis=True,
+        reduction_pass_ran=bool((state.get("last_reduction") or {}).get("ran")),
     )
     state.setdefault("final_reviews", []).append({
         "round": round_num,
@@ -2862,9 +2893,9 @@ def dev_closeout(
     if (state.get("uibakery") or {}).get("is_uibakery") and status == "completed":
         skill_dir = (state.get("uibakery") or {}).get("skill_dir") or "~/.local/share/uibakery-develop-please-override"
         closeout_dirs.append(
-            f"UI Bakery closeout verification: confirm `pr-watch.js --mode full` (CI + /suggest-e2e run), "
-            f"Visual Evidence embedded in Linear issue DESCRIPTION under `Solution` (NOT a comment), "
-            f"and English `{skill_dir}/scripts/linear-sync.js closeout` are complete before replying"
+            f"UI Bakery closeout verification: confirm `pr-watch.js --mode full --suggest-comment-id <id>` "
+            f"(CI + /suggest-e2e run green), Visual Evidence embedded in Linear issue DESCRIPTION under `Solution` "
+            f"(NOT a comment), and English `{skill_dir}/scripts/linear-sync.js closeout` are complete before replying"
         )
     return 0, wctx.format_for_chat("\n".join(visible), closeout_dirs), state
 

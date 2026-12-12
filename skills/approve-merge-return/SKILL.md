@@ -36,8 +36,11 @@ Stop, change nothing, and say what you saw when:
 - it has conflicts with its base;
 - a required check failed or is still running. Do not wait for it, and do not turn on
   auto-merge: say which check, and that the command can be run again when it is green;
-- its author is the developer's own GitHub account: GitHub lets nobody approve their
-  own pull request, and there is nobody to return the ticket to.
+- its author is the developer's own GitHub account **and** the ticket is NOT in
+  `In AI Review`: GitHub lets nobody approve their own pull request, and there is nobody
+  else to return the ticket to (when the ticket IS in `In AI Review`, an agent opened the
+  PR under the developer's account for their review — proceed, skipping step 2 approval
+  and moving `In AI Review` → `Done` while keeping the same assignee).
 
 Ask once, and go on only after a yes, when:
 
@@ -52,7 +55,11 @@ A yes to one of these covers that one question, not the next.
 ## 2. Approve
 
 `gh pr review <n> --approve`, with no text unless the developer gave some. When an
-approval of this account on this head is already there, do not add a second.
+approval of this account on this head is already there, do not add a second. When the PR
+is self-authored on an `In AI Review` ticket, skip `gh pr review --approve` (GitHub
+rejects self-approval) and proceed directly to step 3 if repository branch protection
+allows merging without an external approval (otherwise stop and report that another
+reviewer's approval is required).
 
 ## 3. Merge with a squash
 
@@ -73,6 +80,8 @@ Read the pull request back and check that it is merged, and take the merge commi
 
 1. **Who did the work**, the first that is known:
    - the person the developer names;
+   - when the ticket is in `In AI Review`, its current assignee (or the developer when
+     unassigned): keep the same assignee and move to `Done`;
    - the author of the merged pull request, found in the tracker by the name or the
      email of that GitHub account;
    - the person the ticket was assigned to before the developer, when the tracker

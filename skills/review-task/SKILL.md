@@ -22,14 +22,14 @@ At entry, read [`../chat-title/SKILL.md`](../chat-title/SKILL.md) and follow it 
 the type `review`. `D` means the requested audit and report are complete, not that the implementation
 has no findings or is merged.
 
-## Ticket record
+## Ticket record & model check
 
-When the audited task has a ticket, read
+When the audited task has a ticket and you are running in **Inner / Direct Mode** (not delegating to `agent-review`), read
 [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md)
 and record it with the workflow `review`. The record is a file outside the repository,
-so read-only work allows it.
+so read-only work allows it. When delegating to `agent-review` below, skip manual `ticket take` and `model-check`: `agent-review` handles both automatically (surface its one-line host-model warning once when printed).
 
-In an interactive chat (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check review-task` once at entry before launching `agent-review`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+In manual/subagent interactive chat (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`, and not delegating to `agent-review`), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check review-task` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
 
 ## Blueprint CLI Mode (`agent-review`)
 
@@ -116,10 +116,10 @@ takes the peer of its model there at the same effort, from the Model map of
 Haiku is Hydrogen or Luna, Sonnet is Hydrogen or Terra, Opus and Fable are Neon, or Sol
 and Astra. The runner maps it by itself; a subagent is given the peer explicitly.
 
-- `standard`: `claude-sonnet-5-5` high; `deep`: `claude-opus-5-5` high; `audit`:
-  `claude-opus-5-5` xhigh by default.
-- `claude-opus-5-5` max only when several critical risks combine, failure is
-  especially costly or hard to validate, or a lower Opus tier made a conceptual
+- `standard`: `claude-sonnet-5-5` high (`T2 high`); `deep`: `claude-opus-5-5` high (`T3 high`); `audit`:
+  `claude-opus-5-5` xhigh (`T3 xhigh`; runs on `claude-fable-5-2` high on Claude when ceiling allows) by default.
+- Use `T4` (`claude-fable-5-2` high / `gemini-4-neon` xhigh / `gpt-6.2-astra` high) only when several critical risks combine, failure is
+  especially costly or hard to validate, or a lower `T3` tier made a conceptual
   mistake.
 - Runtime, preview, and visual probes (rendered UI, screenshots, Playwright)
   use `claude-sonnet-5-5` high at any depth; the depth's model judges defects.
@@ -145,9 +145,9 @@ report the delegation gap; never silently downgrade.
 3. Reconstruct intent from the request, ticket, PR, commits, OpenSpec, and acceptance criteria. Report missing business requirements as uncertainty; do not invent them. To read PR inline comments, review threads (`isResolved`), or check-run failure annotations in a `no_writes` chat where `gh api` is blocked, use `agent-projects gh-read pr-comments <pr>`, `agent-projects gh-read review-threads <pr>`, and `agent-projects gh-read check-runs <pr_or_sha>`. When the same change was reviewed before (the ticket's record lists the report; otherwise look in the ticket and the PR), read that review and take each of its findings as a candidate: say for each whether it is fixed, still there, or no longer applies. Never read a partner review report from the same active paired run. A finding that a comment of post-findings lists as not posted, with the developer's reason, stays settled: name it as deferred, and do not ask about it again unless the change made it worse. The same holds for each line of a `Decisions` list in the request: the developer decided it or accepted it as a risk, so name it as decided and raise it again only when the code contradicts the decision itself.
 4. Map changed files, subsystems, contracts, state flow, persistence, runtime paths, and likely failure modes. For every changed function or check that other code calls, an access or permission check above all, list its callers and read each one: two P1 regressions of one change were in callers that the diff did not show. When the request gives the patch of a fix round, do this for what that patch changed first.
 5. Collect existing validation evidence first, including any clean-HEAD receipt from `agent-projects validation show` on the reviewed commit. Run only missing focused validation that can change confidence, preferring narrow checks or temporary probes over broad suites. The tests the change adds or changes are always part of it: when you see no run of one on this commit, you run it, as Tests of the change says.
-6. In `standalone` mode, run the Simpler code and tests specialists in parallel with the rest of the review according to the mode flags in the prompt:
-   - **Normal standalone or `Paired review: primary` (without `For: develop-task`):** start both `code-simplicity-review` and `test-review`.
-   - **`For: develop-task` (on `primary` or single Final Review):** skip `code-simplicity-review` (when `develop-task`'s Reduction Pass already ran simplicity cuts) and start only `test-review`; write `Code: none (checked in develop-task Reduction Pass)` under `Simpler code and tests` unless an obvious cut stood out while reading.
+6. Run the Simpler code and tests specialists in parallel with the rest of the review according to the mode flags in the prompt:
+   - **Normal standalone, `Paired review: primary` (without `For: develop-task`), or `For: develop-task` with `Reduction Pass ran: no` (or omitted):** start both `code-simplicity-review` and `test-review`.
+   - **`For: develop-task` with `Reduction Pass ran: yes` (on `primary` or single Final Review):** skip `code-simplicity-review` (since `develop-task`'s Reduction Pass already ran simplicity cuts) and start only `test-review`; write `Code: none (checked in develop-task Reduction Pass)` under `Simpler code and tests` unless an obvious cut stood out while reading.
    - **`Paired review: secondary`:** skip both Step 6 specialists (`code-simplicity-review` and `test-review`) so paired reviews do not pay twice for the same advisory checklist; focus strictly on `P0`–`P2` defect discovery and verification, and write `Code: covered by primary paired review` / `Tests: covered by primary paired review` under `Simpler code and tests`.
 7. Audit the diff directly yourself against the Review Checklist, repository conventions, and callers (on a large change `> 20` files or `> 500` lines, partition by module/layer and read targeted hunks systematically instead of skimming). Delegate `diagnosis-review` only when a failing runtime/test root cause is genuinely unclear. Attach diffs to specialists via `--include-diff` instead of rewriting patches by hand.
 8. Correlate all evidence yourself; specialist output is evidence, not the verdict. The result is a list of candidate findings. A problem that two specialists report is one candidate.
@@ -247,7 +247,7 @@ A change a user can see in the UI is checked this way and captured at every dept
 already attached screenshots or video to the ticket or the PR. The author's media show
 what the author meant to show; they are not this review's check.
 
-In `standalone` mode, capture visual evidence as
+Capture visual evidence locally as
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes when running
 alone or as `Paired review: primary` (without `For: develop-task`, where `develop-task`
 runs Visual Evidence itself). Under `Paired review: secondary`, skip routine visual-evidence
@@ -255,12 +255,14 @@ gallery capture (to avoid duplicate media walkthroughs), **but still use the liv
 whenever you need to verify a runtime/UI/API hypothesis or test: `agent-projects stand take`
 automatically attaches both paired reviewers on the same clean `HEAD` commit to **one
 shared Docker stand** (when `stand take` returns `"shared": true` and `"stand_worktree"`,
-invoke `<stand_worktree>/.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+invoke `<stand_worktree>/.agents/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+— fallback `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh` —
 for `e2e` or `exec` so Compose targets that shared project, use unique test user/entity
 emails per check so parallel requests do not collide, and run `agent-projects stand done`
 when finished — containers stop only after the last holder releases). This review stays
-read-only, so it posts nothing to the PR or the ticket. What the inspection finds wrong
-is a finding.
+strictly read-only: keep captured media local and report paths in the review report —
+**never** upload media to Linear, edit issue descriptions, or post PR/Linear comments.
+What the inspection finds wrong is a finding.
 
 ## Review Checklist
 
@@ -278,14 +280,13 @@ acceptance criteria, and deviation from repository practice without a justified 
 Tests that overfit the implementation, miss the actual regression, duplicate coverage,
 or are brittle, and unnecessary abstractions, scope expansion, dead code, or custom
 logic where repository helpers or libraries exist, belong to the two specialists of
-Workflow step 6. In `embedded` mode check them yourself.
+Workflow step 6.
 
 ## Simpler code and tests
 
 A change can be correct and still larger than it needs to be, or covered by tests that
 prove little. The developer wants to see that in every review, apart from the
-findings, so in `standalone` mode the report always has the section Simpler code and
-tests.
+findings, so the report always has the section Simpler code and tests.
 
 Give the specialists of Step 6 a compact packet: the reconstructed requirements as a
 numbered list, the diff (`--include-diff <base>..<head>` or `<base>`), and collected
@@ -345,10 +346,8 @@ does not understand, explain the same finding again more simply before moving on
 
 ## Finding verification
 
-In `standalone` mode no candidate finding reaches the report until a fresh agent
-has tried to disprove it. A reviewer asked to find problems always finds some;
-this step removes the ones that are not real. In `embedded` mode skip it: the
-gate and main's challenges do that work.
+No candidate finding reaches the report until a fresh agent has tried to disprove it.
+A reviewer asked to find problems always finds some; this step removes the ones that are not real.
 
 Give each candidate a severity (see Output), then start fresh verifiers with no
 conversation history, in parallel when the tool layer allows. A verifier is the
@@ -447,24 +446,13 @@ is a full review: its candidates go to verifiers the same way, because nothing i
 fixed after it and what it reports goes to the developer. If verifier agents are unavailable, verify each candidate
 yourself the same way, starting from the claim alone, and say so under Details.
 
-## Report Mode
-
-Use `standalone` only when the end user's active request directly invokes
-`$review-task` or asks for this review as the deliverable and you own the final
-response; an implementation step,
-self-review, gate, or input to another agent or workflow is `embedded`. An
-explicit mode from the user or calling workflow wins; never ask. `embedded`
-reports only actionable findings, validation evidence and gaps, delegation,
-and the verdict.
-
 ## Output
 
-In `standalone` mode, write the report from this template. Keep every heading and
-field in this order and write `none` where a section has nothing. When the request
-says `For: develop-task`, leave out the three sections about the PR, What this PR
-does, Why it is needed, and How it works, and start with the title line and Verdict:
-the run that reads the report wrote the change, and every line of it is read in
-full there. Keep the
+Write the report from this template. Keep every heading and field in this order and
+write `none` where a section has nothing. When the request says `For: develop-task`,
+omit the three explanatory PR sections (`What this PR does`, `Why it is needed`, and
+`How it works`) and start directly with `### Verdict`: the run that reads the report
+wrote the change, and every line of it is read in full there. Keep the
 headings and field names in English exactly as written, whatever language the
 text under them is in. Before sending, check that no heading or field is missing.
 

@@ -31,9 +31,11 @@ For each claim:
    repository's own test command for the touched area before you give up.
 4. Find out how the base revision behaves. To run the same check on the base
    code, reverse the change in this copy with `git apply -R` on the diff of the
-   files involved, run the check, and apply the diff again. Git commands that
-   write to the repository's own data, such as `checkout`, `stash`, `reset`, and
-   `commit`, are blocked here.
+   files involved (using the inline diff or spilled `prod-diff.patch`/`test-diff.patch`
+   paths from the packet, and removing any newly added files temporarily if needed),
+   run the check, and re-apply the diff afterward. Git commands that write to the
+   repository's own data, such as `checkout`, `stash`, `reset`, and `commit`, are
+   blocked here.
 
 Give each claim exactly one result:
 - `confirmed`: you reproduced the problem or traced the exact failing path.

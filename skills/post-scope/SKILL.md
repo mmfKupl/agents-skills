@@ -20,8 +20,9 @@ Take the scope in this order and say which one you took:
 1. the scope or the file the developer names;
 2. the last scope `brainstorm-task` returned in this chat: its file under
    `.agent-reports/`;
-3. in a project chat, the last brainstorm report of the ticket the developer names:
-   `agent-projects board <project> <ticket>` prints its path.
+3. in a project chat, the canonical `.agent-reports/...-scope.md` file linked inside the
+   last brainstorm report of the ticket (`agent-projects board <project> <ticket>` prints
+   the report path — follow its scope link; never post the 6-section chat summary).
 
 Post the whole canonical scope, with its Technical approach: never a summary of it.
 When the scope is the agent's conclusion in autopilot and the developer has not
@@ -47,16 +48,21 @@ description as it is. Write in the language of the ticket.
 ## In UI Bakery
 
 All Linear text is in English, as [`../develop-task/references/ui-bakery.md`](../develop-task/references/ui-bakery.md) and the
-repository's `.codex/skills/linear-issue-writing/SKILL.md` say. Read the repository's
+repository's `.agents/skills/linear-issue-writing/SKILL.md` (fallback
+`.codex/skills/linear-issue-writing/SKILL.md`) say. Read the repository's
 `linear-issue-writing/SKILL.md` before writing, with `git show origin/dev:<path>` when the
 checkout is older than the file.
 Translate the scope; keep code, names, values, and quoted output as they are.
 
 **The scope** is a document of the ticket, titled `Scope`: `save_document` with the
-ticket as its `issue`. It holds the whole canonical scope, each section a heading, and
-first a line with the date, the source, and whether the developer approved it. On a
-later post, update the same document: its first section is then the revision summary
-from the scope, `Changes from previous version`. Never make a second one.
+ticket as its `issue`. Keep the canonical single-line metadata headers (`Base-SHA:`,
+`Owning-modules:`, `Fresh-plan-checked:`) at the **very top** of the document (within the
+first lines, above the date/source line and any `Changes from previous version` section)
+so `$develop-task`'s Fresh Scope check always parses them. Below those headers, include a
+line with the date, the source, and whether the developer approved it, then the whole
+canonical scope (each section a heading). On a later post, update the same document and
+place `Changes from previous version` directly after the date line. Never make a second
+one.
 
 **The description** is fitted to the team's issue format, from the scope:
 
@@ -68,9 +74,10 @@ from the scope, `Changes from previous version`. Never make a second one.
 - **Scope and decisions**: the developer's decisions and what is out of scope, only
   what affects the work; then a line `Full scope: [Scope](<document link>)`.
 
-Keep from the current description, in place: the line `🤖 Agent status: …`, images
-and videos (the before screenshot under Problem, the rest under Solution), the
-`Open Claude chat` link, links to other tickets and pull requests, and any block that
+Keep from the current description, in place: the line `🤖 Agent status: …`, images,
+videos, and preview Storybook links (the before screenshot under Problem, the rest under
+Solution), all chat links (`Open Claude chat`, `Open Codex chat`, `Open Antigravity chat`),
+any `Regression origin` line, links to other tickets and pull requests, and any block that
 automation added. Drop the old scope text that the document now holds, such as old
 `Agent notes` with requirements and tests.
 

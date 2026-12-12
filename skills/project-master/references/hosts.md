@@ -111,8 +111,8 @@ step in a chat in the sidebar.
   none when the chat stops the command. The stop button stops the command only,
   never the work.
 - **Antigravity.** Run the command with `run_command` asynchronously and stop it with
-  `manage_task` (names from the audit, not checked here). It has no sidebar, push
-  notification, or message to another chat.
+  `manage_task`. It has no Claude sidebar, push notification, or Claude `SendMessage` to
+  other project chats.
 - **Otherwise.** Skip it. Results arrive as lines all the same.
 
 ## Open the chat of a finished run
@@ -201,10 +201,13 @@ needs no approval, and moving another chat does.
 This is best effort, like a chat title: when a tool is missing or refuses, carry on
 and say nothing. Do it once per chat.
 
-## What works the same under Codex
+## What works the same across Antigravity, Claude Code, and Codex
 
-The project files, the watching script, the triggers, and the runs are shared. A
-trigger whose run names a Codex model (`luna`, `terra`, `sol`, `astra`) starts
-`codex exec` with `$project-scope`; one that names a Claude model starts `claude -p`
-with `/project-scope`. Either kind can be continued with an answer through
-`agent-run-manifest chat-resume`.
+The project files, the watching service, the triggers, and the runs are shared across all
+three hosts. Workflow triggers (`review-task`, `brainstorm-task`, `develop-task`) execute
+through the vendor-agnostic Blueprint CLIs (`agent-review`, `agent-brainstorm`, `agent-dev`),
+honoring `vendors:` and the 15% usage reserve across Antigravity (`gemini`), Claude Code
+(`claude`), and Codex (`codex`). Plain `prompt:` runs execute as headless chats (`agy`,
+`claude -p`, or `codex exec`). Use `agent-projects watch attach <id>` to inspect any run's
+report/bundle paths and its exact continuation command (`agent-brainstorm resume`,
+`agent-dev` / `agent-review`, or `agent-run-manifest chat-resume` for plain prompt chats).

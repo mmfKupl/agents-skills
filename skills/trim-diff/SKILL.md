@@ -10,7 +10,7 @@ description: Shrink an existing diff without changing behavior by removing code 
 If you are running in Claude Code rather than Codex, read
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
 anything else. It maps Codex tools, model names, and delegation to Claude
-Code. Only its spawning and model-map sections apply here.
+Code. Its delegation-backend, spawning, and model-map sections apply here.
 
 In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
 `claude-code.md` for what stays the same.
@@ -21,7 +21,7 @@ Make the diff smaller while keeping what it does. This skill only removes code:
 it never adds behavior, guards, tests, or validation, and it does not review
 correctness. Use `review-task` for that.
 
-`develop-task` runs the same step as its mandatory Reduction Pass. Use this
+`develop-task` runs the same step as its conditional Reduction Pass. Use this
 skill for work outside that workflow.
 
 ## Workflow
@@ -35,10 +35,17 @@ skill for work outside that workflow.
 3. Dispatch a fresh read-only `code-simplicity-review` agent with no
    conversation history. Give it only the requirements, the base revision, the
    full diff, and the paths of related existing tests. Do not give it the
-   reasoning behind the implementation. Use a capable model (Sonnet/`sonnet` or
-   higher). When the request names the `cross-agent` skill, run it on the other agent,
-   as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. If the role is
-   unavailable, run its checklist yourself and say so.
+   reasoning behind the implementation. In runner mode (the default), run:
+   ```bash
+   ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
+     --no-manifest --workspace /absolute/repo --role code-simplicity-review \
+     --profile standard --model t2 --effort high --reason "trim-diff" \
+     --include-diff <base> --prompt-file /absolute/packet.md
+   ```
+   When the request names the `cross-agent` skill, add `--vendor <other> --respect-reserve`
+   as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. In subagent mode (only
+   when explicitly requested), use `T2 high` (`sonnet` / `hydrogen` / `terra`) or higher.
+   If the role is unavailable, run its checklist yourself and say so.
 4. Check each cut against the code before applying it. Apply the ones that are
    behavior-preserving. Skip a cut when the code shows it would change required
    behavior or break a check, and record why.
@@ -46,7 +53,9 @@ skill for work outside that workflow.
 6. Rerun the checks that cover the changed files: the affected tests, lint, and
    typecheck. If a cut breaks a check, revert that cut rather than fixing
    forward.
-7. Do not commit, push, or update a PR unless the user asked for it.
+7. Do not commit, push, or update a PR unless the user asked for it. If the user asks
+   to commit and push to an existing tracked PR, run through `develop-task` closeout
+   (CI / Final Review / outer workflow) unless they explicitly opted out.
 
 ## Output
 

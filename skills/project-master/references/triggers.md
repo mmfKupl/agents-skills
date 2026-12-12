@@ -81,11 +81,11 @@ run:
     effort: medium
     access: notes
   author_fixed:
-    prompt: Report which review points the author closed. Start nothing.
+    prompt: Report which review points the author closed. Open no pull request, post nothing, and move no status; tests and a stand are part of this check.
     label: the author's answer
     model: sonnet
     effort: medium
-    access: notes
+    access: no_writes
   author_replied: line
   noise: skip
 ```
@@ -168,9 +168,11 @@ them as they are, so write them in the developer's language:
     and Bash runs in Claude's sandbox. It needs a Claude model;
   - `full`: everything, for a run that must push or comment.
 
-  On Codex only `full` holds: it has no rules that forbid a command, so `no_writes`
-  is the prompt's word there. A run the developer asks for in the project chat gets
-  `no_writes` for `review-task` and `brainstorm-task`, and `full` otherwise.
+  Neither Codex nor Antigravity (`agy`) enforces `no_writes` at the CLI tool-rule level:
+  `no_writes` is enforced by prompt instructions and guardrails there (whereas Claude Code
+  enforces `no_writes` and `notes` via CLI rules). A run the developer asks for in the
+  project chat gets `no_writes` for `review-task` and `brainstorm-task`, and `full`
+  otherwise.
 - `vendors: [gemini, claude]` at the top of a trigger is an optional order of vendors,
   the one to prefer first; they are `claude`, `gemini` (Antigravity), and `codex`. With it
   a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
@@ -216,11 +218,11 @@ them as they are, so write them in the developer's language:
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,
   `terra`, `sol`, `astra`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
-- Write `Start nothing.` in a prompt whose run must not open a pull request or move a
-  status. A run read it as "run no tests" and closed review points by the diff alone,
-  so where a run checks code, say instead what it must not do and that tests and a
-  stand are part of it. A run works with approvals off, because nobody is there to approve; its
-  `access` is what limits it.
+- Never write bare `Start nothing.` in a prompt whose run checks code: a run read it as
+  "run no tests" and closed review points by the diff alone. Instead state explicitly what
+  it must not do (for example: `Open no pull request, post nothing, and move no status;
+  tests and a stand are part of this check.`). A run works with approvals off, because
+  nobody is there to approve; its `access` is what limits it.
 - The script refuses a whole file that has anything it does not read, so that a
   misspelled condition never widens what a trigger starts.
 

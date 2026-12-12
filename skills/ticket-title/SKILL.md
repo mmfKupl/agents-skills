@@ -1,6 +1,6 @@
 ---
 name: ticket-title
-description: "Give tracker tickets a clear title in one format, `<Type>: <clear title>`. Use whenever you work with a ticket, ideally always: when creating one, when starting implementation on one, and to suggest a better title when only reading one. Workflow skills also call it."
+description: "Give tracker tickets a clear title in one format, `<Type>: <clear title>`. Use when creating or starting work on a ticket in repositories without their own title convention (not used in UI Bakery)."
 ---
 
 # Ticket title
@@ -22,7 +22,8 @@ An outer workflow's own ticket-title rule wins over this one.
 
 In the UI Bakery repository this skill does nothing: it renames no ticket and
 suggests no title. There a ticket is named as the repository's
-`.codex/skills/linear-issue-writing/SKILL.md` says, by its outcome and with no type in
+`.agents/skills/linear-issue-writing/SKILL.md` (fallback
+`.codex/skills/linear-issue-writing/SKILL.md`) says, by its outcome and with no type in
 front, for example `Preserve table filters after refresh`. The team writes its
 tickets that way and asks for no renaming.
 
@@ -50,8 +51,8 @@ rules require another.
 ## Limits
 
 Rename only the task's own ticket, never related or similar ones, and change only
-its title. Keep a leading status prefix that an outer workflow manages, such as
-`[Working]` from `$develop-please`, and rename only the part after it. Leave titles that other automation creates or matches, such as
-`[E2E Auto]` issues, unchanged. This authorizes no other tracker change. It is best
+its title. Keep any leading status prefix that an outer workflow manages (such as `[WIP]`),
+and rename only the part after it. Leave titles that automation creates or matches (such as
+`[Auto]` alert issues) unchanged. This authorizes no other tracker change. It is best
 effort and never a gate: if the tracker tool is unavailable or the edit fails, carry
 on and mention it in the final report.

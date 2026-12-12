@@ -22,14 +22,13 @@ section of [`../../develop-task/references/ui-bakery.md`](../../develop-task/ref
 
 ## Fast Storybook Workflow (Disposable Worktree)
 
-1. **Create a detached disposable worktree outside the repo:**
+1. **Create a detached disposable worktree outside the repo (or `git archive` fallback):**
    ```bash
    git worktree add --detach /tmp/ui-mockup-<slug>-$$ origin/dev
    ```
-   (Use `HEAD` instead of `origin/dev` when prototyping on top of an uncommitted/local branch.)
+   (Use `HEAD` instead of `origin/dev` when prototyping on top of an uncommitted/local branch. In sessions where worktree creation is disallowed, export `origin/dev` or `HEAD` via `git archive` into `/tmp/ui-mockup-<slug>-$$`.)
 2. **Reuse a verified matching `front/node_modules` via symlink (<1 s):**
-   - **Never** blindly symlink `/home/codex-ivan/uibakery/front/node_modules` — the main
-     checkout's `node_modules` can lag weeks behind `origin/dev` even after `git pull`.
+   - **Never** blindly symlink the main checkout's `front/node_modules` — it can lag weeks behind `origin/dev` even after `git pull`.
    - Scan `git worktree list --porcelain` and compare each candidate's
      `front/node_modules/.package-lock.json` (what npm actually installed, **not**
      `front/package-lock.json`) against the disposable worktree's `front/package-lock.json`
@@ -53,7 +52,7 @@ section of [`../../develop-task/references/ui-bakery.md`](../../develop-task/ref
    node --max-old-space-size=4096 ./node_modules/@angular/cli/bin/ng.js \
      run <bakery|workbench>:storybook --port <free-port> --host 127.0.0.1 --ci --no-open
    ```
-   (Ensure `~/.local/node-v24.22.1-linux-x64/bin` is first on `PATH` if `/usr/bin/node` is
+   (Ensure the newest `~/.local/node-v24*/bin` is first on `PATH` if `/usr/bin/node` is
    older than `front/package.json`'s engine range. Measured on this VM: cold start ~70 s,
    peak RSS `3.75 GB`, subsequent HMR edits reflect in ~3.5 s.)
 6. **Capture crisp screenshots and smooth `.mp4` video with Playwright:**

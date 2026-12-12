@@ -24,7 +24,7 @@ Removing cannot be undone, so ask once before it, in one message, with what goes
 it from `agent-projects project show <project>` and
 `agent-projects status --project <project>`:
 
-- the project's folder, with how many reports it holds;
+- the project's folder (from `project show`, checking `reports/` inside it if you want a count);
 - the runs that go now, by ticket and step, which end without a report;
 - the tickets whose history goes, and those that stay because another project or a
   chat still has them;

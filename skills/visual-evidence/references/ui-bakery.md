@@ -1,9 +1,15 @@
 # UI Bakery
 
 Load this reference only after repository evidence identifies the UI Bakery monorepo.
-It replaces the Screenshot Evidence section of `$develop-please`'s
-`references/validation.md`; the rest of `$develop-please` still owns the Linear report and
-the PR. Capture once the PR Hetzner preview is Ready, or on a local stand before one exists.
+This reference covers **how to capture** Playwright videos, screenshots, Storybook story
+URLs, and Preview MCP evidence in UI Bakery. **`$develop-please` owns all Linear and PR
+publishing** (Linear description updates, English closeout comments via
+`linear-sync.js closeout`, and keeping the PR body untouched). When invoked from a
+read-only `$review-task`, stay strictly read-only: capture and inspect locally, keep
+media in `files/<ticket>/` (project run) or `.agent-reports/` / chat artifact, and
+**never** upload to Linear or mutate tickets/PRs.
+
+Capture once the PR Hetzner preview is Ready, or on a local stand before one exists.
 Start a local stand only as the Dev Stands section of
 [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)
 says, and run `agent-projects stand done` as soon as the capture is over.
@@ -62,37 +68,30 @@ How to capture on the preview:
   file and run the file: the certificate's path holds `.github`, and the command is
   refused as one that names git (see the Claude Code notes of `$develop-task`).
 
-Storybook:
+Storybook story URLs:
 
 - The preview serves one Storybook per project under `https://storybook-<preview host>/`
   (hyphen, e.g. `https://storybook-ip-162-55-180-211.pr.uibakery.dev/bakery/` and `/workbench/`).
   Read story IDs from `https://storybook-<preview host>/<project>/index.json` when reachable
-  and link each touched or relevant story as
-  `https://storybook-<preview host>/<project>/?path=/story/<id>`.
-- Embed those Storybook story links directly in the Linear issue description under
-  `Solution` alongside the after screenshots and video (with a short note on what to check
-  for each story). Do **not** post a separate Storybook comment on Linear or duplicate the
-  story list inside the `$develop-please:` final comment.
+  and collect each touched or relevant story URL as
+  `https://storybook-<preview host>/<project>/?path=/story/<id>` with a one-line check note.
 
-Where to post:
+Handing captured media to `$develop-please` (development runs only — skip in read-only `$review-task`):
 
-- upload the videos and screenshots to Linear and embed them in the issue description,
-  beside the text they show, as the repository's
-  `.codex/skills/linear-issue-writing/SKILL.md` asks (`git show origin/dev:<that path>`
-  when the checkout is older than the file): the before screenshot under
-  Problem, and the video, after screenshots, and preview Storybook links under Solution,
-  each video on its own `▶ Video` line. When the description has no such section, put them
-  at its end. Keep them out of the issue's resource attachments;
-- change only that media and Storybook block: keep the author's text, the status line, and
-  any chat link as they are. On a later run, replace the earlier media/Storybook block
-  instead of adding another copy below it;
-- in the final Linear report, say in one line per scenario what the media confirms,
-  with API logs and details in its collapsible block (do not edit the GitHub PR body);
-- do not paste local filesystem paths as Linear evidence;
-- acceptable evidence: a Linear upload, an accessible Playwright report URL, or another
-  stable HTTPS artifact;
-- if no preview/browser/upload path exists, state that evidence could not be captured or
-  embedded and include the blocker.
+- Upload the videos and screenshots to Linear (`prepare_file_upload` + raw-bytes `PUT`) and
+  embed them in the Linear **issue description** per
+  `.agents/skills/linear-issue-writing/SKILL.md` (fallback `.codex/skills/linear-issue-writing/SKILL.md`
+  or `git show origin/dev:.agents/skills/linear-issue-writing/SKILL.md`): before screenshot
+  under `Problem`, and video (`▶ Video` on its own line), after screenshots, and collected
+  preview Storybook story links under `Solution` (or at the end if those headings are absent).
+  Keep media out of the issue's resource attachments, never post a separate Linear comment
+  or Storybook comment, and never edit the GitHub PR body.
+- Preserve the existing author text, `🤖 Agent status:` line, `Regression origin`, and any
+  chat links untouched (on a later run, replace only the previous media/Storybook block
+  instead of appending a duplicate copy).
+- Summarize what the media confirms in `$develop-please`'s English `linear-sync.js closeout`
+  report (`details` collapsible block for API logs); never paste local paths into Linear.
+- If no preview/browser/upload path exists, record the blocker for `$develop-please`.
 
 ## Preview MCP
 

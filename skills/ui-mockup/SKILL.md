@@ -11,7 +11,7 @@ Show how a proposed UI change or redesign could look and behave **before** produ
 
 - In Claude Code, read [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first.
 - Update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `draft` when invoked standalone (`D` means mockups are delivered and cleaned up). When called inside an outer skill such as `brainstorm-task`, keep the outer workflow's title and type.
-- **Main-chat model check (standalone interactive chat only):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check ui-mockup` once at entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work.
+- **Main-chat model check (standalone interactive chat only):** skip when `AGENT_WORKFLOW_INNER=1`, `AGENT_RUNNER_HEADLESS_CHAT=1`, or an `M` ceiling is active; otherwise run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check ui-mockup` once at entry and show its one-line `message` once in your first reply if `fit != ok` without stopping work.
 
 ## Core Contract
 
@@ -31,9 +31,9 @@ Show how a proposed UI change or redesign could look and behave **before** produ
 1. **Define 1–3 concrete variants and states:**
    - Read the request, ticket, or brainstorm context and inspect the target component, styles, and nearest existing `*.stories.ts` in read-only mode first.
    - Choose 1 focused mockup or 2–3 materially different visual variants (for example, `Variant A: inline toolbar` vs `Variant B: popover panel`), plus the states worth seeing (`before` if changing existing UI, default, open/hover/active, narrow width, or dark/light). Ask one brief question only if the visual target is completely unclear; otherwise build the clearest 1–2 variants right away.
-2. **Create a disposable detached worktree:**
-   - Create it outside the repository (`git worktree add --detach /tmp/ui-mockup-<slug>-<pid> <ref>`, using `origin/<base>` or `HEAD` when prototyping on top of a local branch).
-   - Reuse compatible installed dependencies from the main checkout via symlink (instead of running a slow fresh `npm ci`).
+2. **Create a disposable detached worktree (or `git archive` export):**
+   - Create it outside the repository (`git worktree add --detach /tmp/ui-mockup-<slug>-<pid> <ref>`, using `origin/<base>` or `HEAD` when prototyping on top of a local branch). When worktree creation is disallowed (e.g. Claude `--worktree` or Project Threads), export `<ref>` with `git archive` into `/tmp/ui-mockup-<slug>-<pid>` instead.
+   - Reuse installed dependencies via symlink ONLY after verifying the donor's installed `.package-lock.json` matches the disposable checkout's `package-lock.json` (scan `git worktree list --porcelain` if the main checkout is stale; run `npm ci` only when no matching donor exists).
    - Use real repository components, icons, and design tokens — avoid unstyled placeholder HTML unless explicitly asked for a wireframe.
 3. **Reserve slot, prototype, and capture while warm:**
    - Reserve the shared-VM slot (`agent-projects stand take ...`), then start Storybook on an unused port (narrowing Storybook's `stories` config in the disposable worktree to the 1–2 relevant story files when supported so startup stays fast) or the minimal local stand.

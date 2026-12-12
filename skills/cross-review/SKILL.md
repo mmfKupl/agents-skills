@@ -5,7 +5,7 @@ description: "Review a ticket, a pull request, or a diff twice at once, by Claud
 
 # Cross Review
 
-At entry in an interactive chat, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+In a project chat or manual fallback (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`, and not delegating to `agent-review --cross` which runs `model-check` itself), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
 
 Two families of models miss different things, so the developer often wants both to
 review a change. Two reviews help only when neither saw the other: both start at once,
@@ -20,10 +20,11 @@ peers pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md).
 Never pick a stronger model yourself: the developer asks for one when they want it.
 
-The other agent is Antigravity, Google's `agy` command line. When the developer asks
-for Codex, such as «ревью от кодекса и от клода», the second review runs there on the
-GPT peer: name its model, such as `--model sol`, in the commands below; a pair in a
-project then needs the two runs queued by hand, each with its own `--model`.
+The other agent is Antigravity, Google's `agy` command line (`gemini`). When the developer
+asks for Codex, such as «ревью от кодекса и от клода», pass `--vendors claude,codex` to
+`agent-review --cross` (outside a project) or set the project's `cross_review_vendor` /
+`vendor_order` (inside a project) so both reviews stay linked in one pair and trigger the
+automatic analysis.
 
 ## In a project chat
 
@@ -44,23 +45,42 @@ the background command for each, as `$project-master` says under "Showing work t
 going".
 
 Nothing else is yours to do, and do not read the reports. When both reviews are in, the
-watching script starts the analysis as a run of its own, on `sonnet` at `medium`. The
+watching script starts the analysis as a run of its own, at `T2 medium` (routed via the
+machine's `vendor_order`: Sonnet / Hydrogen / Terra). The
 news shows the ticket and its title, then a line for each review, the worse verdict
 first, each with the model that ran it and its own questions, then a line for the
 analysis. The phone hears of it once, when the analysis is in.
 
 ## In any other chat
 
-Start the two reviews with two commands at once, in the background: runner chats, the
-same kind of run that a project's watching script starts, not subagents of this chat.
-Through `agent-runner`
-([`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)):
+When `agent-review` is installed (the default), delegate the paired review + automatic
+cross-analysis in one vendor-agnostic command:
 
 ```bash
-agent-run-manifest chat --workspace /absolute/repository --model <home-peer-model> --effort high \
-  --access no_writes --worktree <target>-cross-1 --ephemeral-worktree \
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
+  --workspace /absolute/repository --depth <standard|deep|audit> --cross \
+  [--vendors claude,gemini|claude,codex]
+```
+
+`agent-review --cross` prefetches the Linear/PR context once, runs both independent reviews
+in parallel inside separate ephemeral worktrees at the exact target commit (with `Paired
+review: primary|secondary`, 15% usage-reserve protection, and automatic parallel blind
+`Architecture & Scope Sanity` on bloated PRs), runs the cross-analysis in its own ephemeral
+worktree when both finish, rewrites ephemeral paths before saving, and writes one combined
+report under `.agent-reports/`. Read that saved report and present it in the developer's
+language.
+
+Only in manual fallback (without `agent-review`), start the two reviews in parallel via
+`agent-run-manifest chat` ([`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)),
+passing `--vendor home` on the first and `--vendor cross` on the second (never omit
+`--vendor home` when naming a Claude model from a non-Claude host), with separate
+`--worktree <name> --ephemeral-worktree [--ref <commit>]` and `Paired review: primary|secondary`:
+
+```bash
+agent-run-manifest chat --workspace /absolute/repository --model t3 --effort high \
+  --vendor home --access no_writes --worktree <target>-cross-1 --ephemeral-worktree \
   --prompt-file /absolute/primary-prompt.md
-agent-run-manifest chat --workspace /absolute/repository --model <home-peer-model> --effort high \
+agent-run-manifest chat --workspace /absolute/repository --model t3 --effort high \
   --vendor cross --access no_writes --worktree <target>-cross-2 --ephemeral-worktree \
   --prompt-file /absolute/secondary-prompt.md
 ```
@@ -87,17 +107,20 @@ Claude and Antigravity and `$review-task <target>` for Codex, with the developer
 Do not review here meanwhile, and do not pass one review's findings to the other. Each
 answer gives the chat's last message, its report.
 
-Before you start, check that both command lines answer a real request, as
+Before starting a manual fallback, check that both command lines answer a real request, as
 [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says under "How to call it". When one is missing or not logged in, stop and ask; never run that
 review here instead.
 
 ## Analysis
 
-Outside a project, this chat writes it once both answers are in. In a project, the
-analysis run writes it: its prompt is `$cross-review analyze <ticket>` with the paths of
-the two reports. That run checks out the change the reports reviewed in its
-worktree, such as the ticket's pull request, writes the analysis as a report with the
-headings below, and files it with the kind `analysis`, as `$project-scope` says.
+When invoked with `analyze` (automatically by `agent-review --cross` or by a project's
+watching script once both reviews are in), the prompt is `$cross-review analyze <ticket>`
+(or `/cross-review analyze <ticket>`) with the paths of the two reports. That run works
+inside its own isolated ephemeral worktree already checked out at the reviewed PR/commit
+(never run `git checkout` inside a shared repository checkout!), writes the analysis with
+the headings below, and — when running under `$project-scope` — files it with the kind
+`analysis`. Outside `agent-review` and outside a project, this chat writes the analysis
+once both manual reviews return.
 
 The two reports may also come from two models of one agent, when a trigger gave its
 review a `second` model: the analysis is the same, and each review is named by its
@@ -133,11 +156,11 @@ report for them.
 
 In the developer's language:
 
-1. Each review's verdict, the worse first, with the model that ran it and the path of
+1. Each review's verdict, the worse first, with the model (`<tier> <effort> (<exact model id>)`) that ran it and the path of
    its report; in a project chat, the news as it is.
-2. The analysis above.
+2. The analysis sections above (`Verdict`, `Where they agree`, `Where they part`, `Needs from you`).
 3. A review that could not start and why; or none.
-4. `Suggestions:` what this run showed could be better in this skill, the
+4. One single `### Suggestions` section at the very end (never duplicated inside both `Analysis` and `Output`): what this run showed could be better in this skill, the
    repository's instructions, or its checks, as
    [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)
    says, or `none`.

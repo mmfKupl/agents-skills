@@ -44,7 +44,7 @@ the current repository. Only revise the decomposition when repository evidence
 shows the approved handoff is impossible or unsafe;
 do not silently merge, reorder, or reinterpret an approved slice contract.
 
-When `approach-planner` runs (`Deep`+ Revision 1 without a fresh Scope, or `replan`),
+When `approach-planner` runs (`Standard+` Revision 1 without a fresh Scope, or `replan`),
 have it lock either one implementation job or an exact ordered slice plan. Every slice
 must state its responsibility and owned paths, dependencies, consumed and produced
 behavior or interfaces, acceptance evidence, focused validation, and replan triggers.
@@ -80,16 +80,14 @@ For Critical implementation, keep a bounded slice with an established
 repository pattern on `claude-opus-5-5` high. Use Opus xhigh only when the exact slice
 combines several concrete factors: security/auth reasoning, concurrency, complex
 migration, costly public-contract change, difficult validation or rollback,
-or a prior conceptual failure by Opus high. Reserve Opus max for quality-first
-work after a lower Opus tier fails conceptually; do not apply it automatically.
+or a prior conceptual failure by Opus high.
 
 For Exceptional implementation, start ordinary bounded slices on `claude-opus-5-5`
 high. Use `claude-fable-5-2` high only for the exact slice carrying the Exceptional
 evidence. Do not promote mechanical writing, deterministic migrations,
 generated bindings, or straightforward UI work merely because another slice is
 Exceptional. Use Fable xhigh only after Fable high makes a conceptual error or
-when preflight cites several inseparable Exceptional factors; never select
-Fable max automatically.
+when `approach-planner` cites several inseparable Exceptional factors.
 
 Every planning result names one profile, its slice types, and any route override, never
 a range; `dispatch` turns them into exact models. Use `claude-haiku-5-5` medium (`--lookup`) for bounded
@@ -115,8 +113,9 @@ Always apply the selected ceiling to diagnosis and specialists.
 
 On Claude, every route at `claude-opus-5-5` xhigh runs as `claude-fable-5-2` high instead of
 `claude-opus-5-5` xhigh. That covers Critical planning, review, finding verification, diagnosis,
-the specialists of a Critical review, and the `critical-combined` slice. Fable 5.2 scores higher
-at about the same cost per task. `dispatch` and `route` apply this; Jobs on Codex keep the GPT peer of Opus at xhigh.
+the specialists of a Critical review, and the `critical-combined` slice. Fable 5.2 scores higher at about the same cost per task. `dispatch` and `route` apply
+this; jobs on Antigravity run `gemini-4-neon` at `xhigh`, and jobs on Codex keep the GPT
+peer of Opus (`gpt-6.2-sol`) at `xhigh`.
 Under a ceiling below Fable (`E Opus`, or `M` on Opus) the job stays on Opus xhigh.
 
 Fable's safeguards refuse much security work. A refusal is not a result: use a simpler

@@ -17,8 +17,8 @@ is Claude. Models pair at the same effort:
 | Tier | Claude | Antigravity (`gemini`) | Codex | Typical role |
 |---|---|---|---|---|
 | `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Luna (`gpt-6-luna`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, conditional `Reduction Pass` |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | `approach-planner`, Deep/Critical writer, `review-task`, `finding-verifier`, `diagnosis-review` |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, standard `review-task`, conditional `Reduction Pass`, `Standard` `approach-planner` |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | `Deep` `approach-planner`, Deep/Critical writer, `deep` `review-task`, `finding-verifier`, `diagnosis-review` |
 | `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.)*
@@ -35,12 +35,11 @@ writer there: the code is written by this chat or its own workers.
 ## With a skill that has a model matrix
 
 When the request also names a workflow skill, that skill keeps its gates and its
-matrix, and its reviews run on the other agent. The writer and the preflight stay
-here.
+matrix, and its reviews run on the other agent. The writer stays here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | conditional Reduction Pass (`code-simplicity-review --for review`), `diagnosis-review`, `finding-verifier`, and `approach-planner` fresh challenger (`--vendor cross`); the second reviewer of the first Final Review is the other vendor with or without this skill |
+| `develop-task`, and `brainstorm-task` through it | conditional Reduction Pass (`code-simplicity-review --for review`), `diagnosis-review`, `finding-verifier` (via `--vendor cross`), and `approach-planner` fresh challenger (`--vendor <other> --respect-reserve`); the second reviewer of a paired Final Review is the other vendor with or without this skill |
 | `brainstorm-task` alone, in autopilot | `approach-planner` fresh challenger (`--vendor <other> --respect-reserve`) |
 | `review-task` | `code-simplicity-review`, `test-review`, and `finding-verifier` |
 | `trim-diff` | the `code-simplicity-review` job |

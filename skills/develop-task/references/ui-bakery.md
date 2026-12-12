@@ -42,8 +42,25 @@ polling loops or raw Linear edits:
 - `node "$SKILL_DIR/scripts/linear-sync.js"` (`auth-check`, `phase`, `link-chat`, `closeout`).
 
 Never improvise the Linear, PR, or e2e lifecycle from memory: without the full outer
-skill loaded, gates get skipped or fall back to `$develop-task`'s standalone draft-PR
-default.
+skill loaded, required Linear/PR/e2e gates get skipped.
+
+For `$develop-task draft` (explicit quick prototype) in UI Bakery: pass `--draft` to
+`pr-open.js`, skip `/suggest-e2e run` and the `In AI Review` transition, and keep the
+ticket in `In Progress` unless the developer asks to promote it to Ready.
+
+### Combined Sequence (`$develop-task` + `$develop-please`)
+
+Follow this exact order in UI Bakery so the two workflows never duplicate or fight over steps:
+
+1. **Entry & planning:** `linear-sync.js auth-check`, `linear-sync.js phase planning`, `linear-sync.js link-chat`, `git-branch-sync.js ensure`, then `agent-dev bootstrap <UIB-ID> --workspace <repo> --profile <preliminary_profile>`.
+2. **Contract & UI alignment:** read bootstrap outputs (`discovery-bundle.md`, blind `approach-planner`, pre-code cost check), apply the Pre-code UI Alignment Gate (`/ui-mockup` or exact sibling token quotes), and mark `linear-sync.js phase implementation`.
+3. **Implement + verify + reduce:** run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>` plus any Main-only checks (Docker stands via `agent-projects stand take`, `only-test-database`, etc.).
+4. **Commit + PR:** commit cleanly (title `<= 100` chars), record clean-HEAD receipts (`agent-projects validation record`), run `git-branch-sync.js sync-base`, and open/update the PR with `pr-open.js create` (empty PR body — never edit it).
+5. **Parallel Final Review + initial CI/preview:** run `agent-dev review-cycle <run_dir> --target <pr> --profile <p>` in parallel with `pr-watch.js watch --pr <pr> --mode ci-preview`.
+6. **Fix round (if needed):** apply actionable Final Review or CI fixes via `agent-dev exec-cycle ... --continue-worker` (`--skip-reduction` unless `bloat_warning` is true), commit, push, and run the second Final Review only if production logic changed.
+7. **E2E & full PR watch:** on the final head, post `/suggest-e2e run` (when required by `$develop-please`) and wait with `pr-watch.js watch --pr <pr> --mode full --suggest-comment-id <id>` until CI, preview, and E2E are green and review threads are resolved.
+8. **Visual Evidence:** capture after screenshots/video per `visual-evidence/references/ui-bakery.md`; embed media and preview Storybook links inside the Linear **issue description under `Solution`** (preserving `🤖 Agent status:` and all chat links — never as a separate comment).
+9. **Closeout:** run English `linear-sync.js closeout`, release any active `agent-projects stand done`, run `agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`, update `chat-title`, and return the short chat report.
 
 ### Ownership Split
 
@@ -71,9 +88,10 @@ environments, or resolve review threads outside `$develop-please`'s steps unless
 outer workflow delegates that exact action. The Linear issue keeps its title: the
 `ticket-title` skill does not apply in this repository, and `$develop-please` changes only
 its state prefix. Write every Linear text in English per
-`.codex/skills/linear-issue-writing/SKILL.md` (read once before the first Linear write,
-using `git show origin/dev:.codex/skills/linear-issue-writing/SKILL.md` if absent
-locally).
+`.agents/skills/linear-issue-writing/SKILL.md` (fallback
+`.codex/skills/linear-issue-writing/SKILL.md`, or
+`git show origin/dev:.agents/skills/linear-issue-writing/SKILL.md` if absent locally; read
+once before the first Linear write).
 
 ### Overrides On Top Of `$develop-please`
 
@@ -94,18 +112,20 @@ output. Only the engineering/VM rules below add to or adjust `$develop-please`:
   working tree, record passed test commands with
   `agent-projects validation record --ticket UIB-123 --command "<exact command>"` so Final
   Review and follow-up reviews can verify and reuse them without rerunning heavy suites.
-- **Visual Evidence:** `$develop-task`'s Visual Evidence step
-  ([`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md))
-  replaces the Screenshot Evidence section of `$develop-please`'s
-  `references/validation.md` and its review check for missing screenshots. Embed after
+- **Visual Evidence:** capture walkthrough screenshots, video, and Playwright assertions
+  via [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md)
+  (which fulfills `$develop-please`'s Screenshot Evidence requirement without duplicating
+  manual screenshot steps); `$develop-please` owns publishing them by embedding after
   screenshots, video, and preview Storybook links directly in the Linear issue description
-  under `Solution` (do not post a separate Storybook comment). Do not close out as Ready
-  while a defect from its inspection is open.
+  under `Solution` (preserving `🤖 Agent status:` and all chat links; never post a separate
+  Visual Evidence or Storybook comment). Do not close out as Ready while a defect from its
+  inspection is open.
 - **Final chat response:** use `$develop-task`'s Report Format (full report in
-  `.agent-reports/...`, short report in chat) and place `- **Linear:** [UIB-123](<issue url>)`
-  together with `$develop-please`'s `Final Chat Response` bullet block verbatim inside
-  `### State` (omitting `$develop-please`'s `Suggestions` bullet so `Suggestions` appears
-  once at the end of `$develop-task`'s report).
+  `.agent-reports/...`, short report in chat) and place `$develop-please`'s
+  `Final Chat Response` bullet block verbatim inside `### State` (that block already
+  starts with `- **Linear:** [UIB-123](<issue url>)`, so do not duplicate `- **Linear:**`
+  or `- **Ticket:**`; omit `$develop-please`'s `Suggestions` bullet so `Suggestions`
+  appears once at the end of `$develop-task`'s report).
   Keep `### Needs from you` in chat only, never in Linear.
 - **Timebox:** `$develop-please`'s 3-hour invocation timebox does not stop a
   `$develop-task` run. Stop only on `$develop-task`'s Bounded Review Loop, a real blocker,
@@ -147,7 +167,7 @@ Use this map only as a starting point:
 - Datasource runtime and connectors: `front/projects/datasource`
 - Automations frontend/server: `front/projects/automation`
 - Chat backend service: `front/projects/chat`
-- Docker sandbox service: `front/projects/docker-sandbox`
+- Sandbox API service: `front/projects/bakery-sandbox-api` (the legacy `front/projects/docker-sandbox` service was retired in PR #7776)
 - Java backend: `back/projects/bakery` and `back/projects/bakery-cloud`
 
 ## Validation Hints
@@ -163,8 +183,8 @@ attempts on the launcher name and the `front/dist` rights.
 
 The pre-commit hook runs `lint-staged`, which lints every staged `.ts` and `.html` file
 whole with `cd front && npm run lint:ts -- <files>`, so old errors anywhere in a touched
-file block the commit. Run exactly that command on the likely files before preflight, and
-have the writer run it on every file it changed before returning. On the 16 GB VM, when
+file block the commit. Run exactly that command on the likely files before committing (and
+before Final Review), and have the writer run it on every file it changed before returning. On the 16 GB VM, when
 linting 15 or more files in one invocation, pass `NODE_OPTIONS=--max-old-space-size=6144`
 so TypeScript-ESLint does not run out of V8 heap.
 
@@ -197,9 +217,7 @@ Choose the narrowest check that proves the changed behavior:
   The writer runs it in its sandbox. It needs current dependencies in both `front` and
   `front/projects/chat`; a stale `node_modules` reports errors that are not in the code.
 - Datasource changes: run focused tests in `front/projects/datasource`.
-- Docker sandbox changes: run focused tests in `front/projects/docker-sandbox` (note that
-  `npm run test:release-sandbox` requires the `docker-sandbox-runtime:latest` image built
-  only in CI's `Docker Sandbox tests` workflow, not locally on the VM).
+- Sandbox API changes: run focused tests in `front/projects/bakery-sandbox-api`.
 - Java backend changes: run a narrow Maven test from `back/projects` (there is no
   `back/pom.xml`; the reactor root is `back/projects/pom.xml`), or a
   compile check when Testcontainers or Docker blocks integration tests. For Maven suites
@@ -234,7 +252,8 @@ Choose the narrowest check that proves the changed behavior:
   `env-setup.js` and would otherwise overwrite `prepare`'s values).
 - A Playwright e2e test: take a stand as Dev Stands says, with the services the test
   opens, and run the test alone with the stand script:
-  `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh e2e projects/e2e/tests/<spec> -g "<test name>"`.
+  `.agents/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh e2e projects/e2e/tests/<spec> -g "<test name>"`
+  (legacy path `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`).
   Write `git rev-parse HEAD` into the run's log first, so that the run shows which commit
   it checked.
   A PR's e2e runs against its Hetzner preview, so a PR whose preview failed or never
@@ -326,8 +345,9 @@ agent-projects stand take bakery workbench back datasource \
   `ensure_front_dependencies`), so in a fresh worktree run
   `bakery-dev-docker.sh exec bash -lc 'cd front && npm ci'` first: without it a review's first `npm run uibakery-docs:check` failed
   with `tsx: not found`. Off the stand, on the VM's host, the system `node`
-  (`/usr/bin/node`, v24.14) is older than the Angular CLI accepts: put
-  `~/.local/node-v24.22.1-linux-x64/bin` first in `PATH` for `ng test` and Karma. Include `chat`
+  (`/usr/bin/node`, v24.14) is older than the Angular CLI accepts: put the newest
+  `~/.local/node-v24*/bin` (`$(ls -d ~/.local/node-v24*/bin 2>/dev/null | sort -V | tail -1)`)
+  first in `PATH` for `ng test` and Karma. Include `chat`
   in `stand take` for any `vibe` / Custom App e2e spec (`workspacePage.createVibeProject()`,
   `createVibeProjectWithPlanning()`, and `createVibeModule()` await `/message` from the `chat`
   service during project creation, even when the test itself is about server actions, auth, or
@@ -338,8 +358,9 @@ agent-projects stand take bakery workbench back datasource \
   migrations of `chat` the sample datasource is not created. Run them in CI or on the
   preview, and say so under Checked and not checked.
 - `workspace-agent` Playwright e2e specs (`front/projects/e2e/tests/workspace-agent/`)
-  require `docker-sandbox`, which the local `run-bakery-dev-in-docker` stand does not run:
-  run them on the PR Hetzner preview via `/e2e-preview projects/e2e/tests/workspace-agent/<spec>.spec.ts`
+  require the full preview sandbox runtime (`bakery-sandbox-api`), which the local
+  `run-bakery-dev-in-docker` stand does not run: run them on the PR Hetzner preview via
+  `/e2e-preview projects/e2e/tests/workspace-agent/<spec>.spec.ts`
   (or note under `Checked and not checked` during read-only reviews that `workspace-agent`
   e2e requires the PR preview).
 - For a host-side Playwright walkthrough or smoke script against a local stand (such as
@@ -353,7 +374,8 @@ agent-projects stand take bakery workbench back datasource \
   breaks the other's: `npm ci` on the host makes the container fail (`oracledb` asks
   for `GLIBC_2.38`), and an install inside the stand makes Jest fail on the host. So
   remove that folder before `stand take` and install it on the host again after
-  `stand done`. The script `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+  `stand done`. The script `.agents/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`
+  (legacy `.codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.sh`)
   is the team's: a check of its own for host-built modules goes there only through a
   PR the developer asks for.
 - Take the stand when the check is about to run, not at the start of the work, and say

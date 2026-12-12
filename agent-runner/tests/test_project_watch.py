@@ -2792,6 +2792,19 @@ run:
         self.assertEqual(project_watch._question_count(needs), 0)
         with_q = "1. Keep old format?\n\n**Skipped by default:**\n- **+1:** extra check\n"
         self.assertEqual(project_watch._question_count(with_q), 1)
+        # Brainstorm reports must NOT render review verdict phrases like "nothing found".
+        bfile = self.root / "brainstorm.md"
+        bfile.write_text(report, encoding="utf-8")
+        self.assertEqual(project_watch._verdict(str(bfile), "brainstorm", None, {}), "brainstorm done")
+        # Review reports with [P2] / (P1) bracketed finding headings are counted accurately.
+        rfile = self.root / "review.md"
+        rfile.write_text(
+            "### Verdict\nready after fixes\n\n### Findings\n#### [P2] Edge case\nBody text\n#### (P1) Crash\nBody text\n",
+            encoding="utf-8",
+        )
+        verdict_line = project_watch._verdict(str(rfile), "review", None, {})
+        self.assertIn("1 P1", verdict_line)
+        self.assertIn("1 P2", verdict_line)
 
     def test_sync_project_repo_fast_forwards_local_default_branch_to_origin_default(self) -> None:
         import subprocess

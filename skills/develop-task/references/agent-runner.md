@@ -2,7 +2,7 @@
 
 Read this completely when the backend is `runner`, and before the first job off the
 home vendor (the Vendor section of the skill). Without the runner backend, read Resolve The Command,
-Dispatch A Job (its `--no-manifest` form), Claude And Codex Engines, and Wait And Interpret,
+Dispatch A Job (its `--no-manifest` form), Claude, Antigravity, And Codex Engines, and Wait And Interpret,
 and skip every other `agent-run-manifest` step.
 
 The run manifest belongs to a `develop-task` run: `init` reads the latest unquoted
@@ -38,7 +38,11 @@ transcript (shell or `project-master` trigger), `agent-run-manifest init --bluep
 records a verifiable stated policy; inside a live chat session with a develop-task
 transcript, `init` always verifies and enforces the real transcript ceiling (`M`/`E`).
 
-## Initialize The Run And Model Policy
+## Initialize The Run And Model Policy (Manual / Headless Fallback)
+
+Interactive `develop-task` runs use `agent-dev bootstrap` (which calls `init` and writes
+`run.yaml` automatically). Use the manual `agent-run-manifest` commands below only when
+running without the `agent-dev` Blueprint CLI (manual fallback or direct headless chat):
 
 Once the target worktree is known, before the first job:
 
@@ -57,8 +61,8 @@ if no transcript is available, write the user's `$develop-task` message verbatim
 file and pass `--invocation-file <file> --main-model <its own model id>`.
 
 `init` reads the latest unquoted develop-task invocation from real user messages, in
-the rollouts for `CODEX_THREAD_ID` or the Claude transcript for
-`CLAUDE_CODE_SESSION_ID`; never delete or move those files. It resolves `D` (an alias for
+the rollouts for `CODEX_THREAD_ID`, the Claude transcript for `CLAUDE_CODE_SESSION_ID`,
+or the Antigravity transcript for `ANTIGRAVITY_CONVERSATION_ID`; never delete or move those files. It resolves `D` (an alias for
 the single matrix; `A` is rejected), `M` (the model of the invocation turn), and `E
 <model>`; without them the policy is `adaptive`. For a plain-language limit, pass your
 reading as `--mode main_ceiling` or `--mode explicit_ceiling --maximum-model Haiku`; these
@@ -103,7 +107,8 @@ usage limit reruns it the same way, under `fable_limit`. `agent-run-manifest rou
 flags (and `--ceiling`) and prints the route without running anything.
 
 - `--role`: the 7 active roles — `implementation-worker`, `approach-planner` (brainstorm
-  discovery, Two Plans, and `Deep`/`Critical` Rev 1 planning without a fresh Scope),
+  discovery, Two Plans, `Standard+` Rev 1 blind planning without a fresh Scope, and blind
+  PR Architecture & Scope Sanity),
   `code-simplicity-review` (conditional Reduction Pass and `review-task` / `trim-diff`),
   `test-review` (`review-task` and validation audits), `finding-verifier`,
   `diagnosis-review`, and `project-check` (`project-master` triggers).
@@ -141,13 +146,13 @@ flags (and `--ceiling`) and prints the route without running anything.
 - `--profile`: the confirmed Execution Profile. For `diagnosis-review`, it is the profile
   of the unresolved cause, not of the task.
 - `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
-- `--for review` (alias `--for postflight`) or `--for diagnosis`: routes specialists at
+- `--for review` (legacy alias `--for postflight`) or `--for diagnosis`: routes specialists at
   the review or diagnosis tier (and onto the other vendor under `--vendor cross`).
 - `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen` / `luna`).
 - `--vendor auto|home|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI). `auto`
   (default) keeps every job on the home vendor, `cross` sends `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` specialists to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
 - `--model` and `--effort` with `--reason`: a promotion or explicit override; the ceiling still applies.
-- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional metadata (pass an `approach-planner` job ID when one ran, or omit when skipped). Increment `--contract-revision` only on a true `replan` or major scope change.
+- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (pass an `approach-planner` job ID when one ran, or omit when skipped). Increment `--contract-revision` only on a true `replan` or major scope change.
 - `--runner <path>`: an exact runner path the user supplied.
 - `--unrestricted`: full access and network for a writer, only when the user explicitly
   allowed unrestricted execution. Never broaden a job because it needs network or an
@@ -175,10 +180,11 @@ Without the runner backend, use `dispatch --no-manifest --workspace /absolute/wo
 [--ceiling <model>]` with the same role and routing flags. It writes a private task, runs it,
 and prints the same summary, with no manifest.
 
-## Claude And Codex Engines
+## Claude, Antigravity, And Codex Engines
 
-A `claude-*` model runs through the runner's Claude Code engine, every other model through
-Codex, with the same schemas, permissions, worktree lock, and results. The Claude engine
+A `claude-*` model runs through the runner's Claude Code engine, a `gemini-*` model runs
+through the Antigravity (`agy`) engine, and a `gpt-*` model runs through Codex, all with
+the same schemas, permissions, worktree lock, and results. The Claude engine
 needs a signed-in `claude` on `PATH` or `AGENT_RUNNER_CLAUDE_BIN`. Its Bash runs in Claude's
 sandbox, which blocks writes and network for read-only jobs and fails the job when it cannot
 start (for example on Linux without bubblewrap). A Claude writer may use Unix sockets and
@@ -230,15 +236,16 @@ reports and raw specialist evidence, never a whole prior result. Run independent
 reviews as separate parallel calls when the tool layer allows, otherwise in sequence; never
 use shell `&`, a daemon, or a scheduler, and keep one implementation job per worktree.
 
-## Start A Review Chat
+## Start A Review Chat (Manual / Non-Blueprint Fallback)
 
-The Final Review runs as a chat of its own, not as a job: it has no manifest, role file,
-or packet. Write the prompt to a file outside the worktree, then run one foreground
-command:
+Interactive `develop-task` runs use `agent-dev review-cycle` (and standalone reviews use
+`agent-review`). When invoking a blind Final Review chat manually, it runs as a chat of
+its own, not as a job: it has no manifest, role file, or packet. Write the prompt to a file
+outside the worktree, then run one foreground command:
 
 ```bash
-agent-run-manifest chat --workspace /absolute/repository --model <postflight model or tier> \
-  --effort <postflight effort> --vendor <home|cross> --access no_writes \
+agent-run-manifest chat --workspace /absolute/repository --model <review model or tier> \
+  --effort <review effort> --vendor <home|cross> --access no_writes \
   --prompt-file /absolute/review-prompt.md --run-dir /absolute/final-review-<n> \
   --worktree <ticket>-final-review-<n> --ephemeral-worktree \
   --name "<ticket> final review <n>" --timeout-minutes 90
@@ -293,6 +300,6 @@ Once the terminal state is clear and no job is `pending` or `running`, close the
 `reconcile` nor `usage` before it: `dispatch`, `usage`, and `finish` each reconcile by
 themselves, and `dispatch` prints the route, so `route` is only for a job you do not
 start. Every extra runner call carries the whole conversation; in one week 141 calls were
-such bookkeeping. Use `completed` only after postflight approval and the required lifecycle
-actions. To continue a terminal run after a user reply, call `agent-run-manifest resume`
+such bookkeeping. Use `completed` only after Final Review (when required) and all required lifecycle
+actions finish. To continue a terminal run after a user reply, call `agent-run-manifest resume`
 first. The helper does not decide whether a failed job was resolved; main and the gates do.

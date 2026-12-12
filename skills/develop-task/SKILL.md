@@ -8,9 +8,9 @@ description: Engineering workflow for repository implementation with adaptive mo
 ## Entry Checklist (Read First — Do Not Skip)
 
 1. **Runtime adapter:** in Claude Code read [`references/claude-code.md`](references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`) read [`references/antigravity.md`](references/antigravity.md) first.
-2. **UI Bakery repo check (MANDATORY BEFORE ANY `git`/`gh`/Linear ACTION):** if the repo contains `front/projects/bakery`, **immediately** read [`references/ui-bakery.md`](references/ui-bakery.md), load `$develop-please` (`~/.local/share/uibakery-develop-please-override/SKILL.md` + `references/linear.md`), and read [`../visual-evidence/references/ui-bakery.md`](../visual-evidence/references/ui-bakery.md) before touching git, GitHub, or Linear. In UI Bakery:
+2. **UI Bakery repo check (MANDATORY BEFORE ANY `git`/`gh`/Linear ACTION):** if the repo contains `front/projects/bakery`, **immediately** read [`references/ui-bakery.md`](references/ui-bakery.md), load `$develop-please` (`~/.local/share/uibakery-develop-please-override/SKILL.md` + `references/linear.md`, else `.agents/skills/develop-please/`), and read [`../visual-evidence/references/ui-bakery.md`](../visual-evidence/references/ui-bakery.md) before touching git, GitHub, or Linear. In UI Bakery:
    - **Never** post Visual Evidence or ad-hoc Russian status updates as a Linear comment (embed media & preview Storybook links in the Linear **issue description under `Solution`**; keep all Linear text in English).
-   - **Never** replace `$develop-please`'s scripts (`pr-watch.js --mode full` including `/suggest-e2e run`, `linear-sync.js closeout`) with raw `gh pr checks --watch` or raw MCP `save_comment`.
+   - **Never** replace `$develop-please`'s scripts (`pr-watch.js --mode ci-preview` in parallel with Final Review, then `/suggest-e2e run` + `pr-watch.js --mode full --suggest-comment-id <id>`, and `linear-sync.js closeout`) with raw `gh pr checks --watch` or raw MCP `save_comment`.
 3. **Chat title & model check:** update chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` only after Final Review, CI, Visual Evidence, and outer-workflow closeout are complete). In interactive chat (non-`M`, non-inner), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` once at entry.
 4. **Always use `agent-dev` Blueprint CLI** (`bootstrap` → `exec-cycle` → `review-cycle` → `closeout`) in interactive runner mode instead of manual `agent-run-manifest init`/`chat` (skip manual `ticket take`: `agent-dev bootstrap` takes the ticket automatically after evaluating prior-run triggers).
 
@@ -25,13 +25,13 @@ In an interactive host chat (when `agent-dev` is installed next to `agent-runner
 
 **Recursion guard:**
 - When `AGENT_WORKFLOW_INNER=1` is set (inside `agent-dev run --headless`): do **not** call `agent-dev run` or `agent-dev bootstrap` again — reuse the provided `run_dir`, `discovery-bundle.md`, and `run.yaml`, calling `exec-cycle`, `review-cycle`, and `closeout` directly.
-- When `AGENT_RUNNER_HEADLESS_CHAT=1` is set without `AGENT_WORKFLOW_INNER=1` (direct `agent-run-manifest chat` run): do **not** wrap the run inside `agent-dev run`; follow the direct `agent-run-manifest` workflow below.
+- When `AGENT_RUNNER_HEADLESS_CHAT=1` is set without `AGENT_WORKFLOW_INNER=1` (direct `agent-run-manifest chat` run): do **not** wrap the run inside `agent-dev run`; follow the manual `agent-run-manifest` workflow in [`references/agent-runner.md`](references/agent-runner.md).
 
 ## Core Contract
 
 Implement one coherent repository task at a time. Main owns task framing, model/vendor routing, integration, deterministic verification, Final Review coordination, and lifecycle actions. Do not invent business requirements.
 
-Before the first delegated job, resolve the delegation backend, vendor, and model policy. In runner mode (the default), create the run via `agent-run-manifest init`; never hand-write `run.yaml` or silently relax an explicit `M`/`E` ceiling.
+Before the first delegated job, resolve the delegation backend, vendor, and model policy. In runner mode (the default), initialize the run via `agent-dev bootstrap` (or `agent-run-manifest init` in manual/non-blueprint fallback); never hand-write `run.yaml` or silently relax an explicit `M`/`E` ceiling.
 
 If the request is analysis-only, do not edit files, run mutating commands, or start this workflow: answer with analysis and ask for explicit implementation approval.
 
@@ -75,7 +75,7 @@ Keep going without waiting for routine plan approval. Ask the developer only abo
 When the requirements come with a `Technical approach` (from `brainstorm-task`, a scope file, or a ticket `Scope` document) and the profile is `Standard` or higher:
 
 - **Fresh Scope shortcut:** if the Scope header has `Base-SHA`, `Owning-modules`, and `Fresh-plan-checked: yes`, and `git diff --name-only <Base-SHA>..origin/<base> -- <Owning-modules>` is empty, skip Two Plans and pass the Scope's `Technical approach` directly to `implementation-worker`.
-- **Otherwise (stale Scope or unchecked `Deep`/`Critical`):** dispatch two read-only `approach-planner` jobs in parallel (under `cross-agent`, `Mode: fresh` runs on `--vendor cross`):
+- **Otherwise (stale Scope or unchecked `Deep`/`Critical`):** run read-only `approach-planner` in parallel (`Mode: fresh` and `Mode: check`) — if `agent-dev bootstrap` already produced a blind `Mode: fresh` report, dispatch only the missing `Mode: check` leg against current code. Under `cross-agent`, send `Mode: fresh` to the other vendor with `--vendor <other> --respect-reserve`:
   - `Mode: fresh`: Goal, requirements, validation, and developer decisions without the Technical approach.
   - `Mode: check`: the same plus the Technical approach, verifying every point against current code.
 - Compare point by point: if they agree (or differ only in local code details), keep the plan with the better detail and note `"plan: before -> after, why"` in `Details`. If `fresh` is materially better on architecture/migrations/contracts/rollout or `check` shows a point no longer holds, ask the developer under `Needs from you` before coding.
@@ -118,7 +118,7 @@ A focused cleanup pass after implementation that only removes unjustified code o
 - **Backend:** `runner` by default (`references/agent-runner.md`); `subagents` only on explicit user request ("без раннера", "используй сабагентов"). Runner mode fails closed if `agent-runner` is unavailable.
 - **Matrix:** single matrix (`D` is an alias; reject removed `A`). `agent-run-manifest dispatch` and `route` derive model, effort, vendor peer, and ceiling automatically.
 - **Model Ceiling:** `adaptive` by default. For `M`, `E <model>`, or plain-language limits, read [`references/model-ceiling.md`](references/model-ceiling.md) before the first job. Never bypass or ask to raise a ceiling.
-- **Vendor:** home vendor by default (`claude`, `gemini`, or `codex`), except cross-vendor Final Review. Honor explicit vendor selection (`--vendor gemini|codex|claude`) or cross-vendor review (`--vendor cross`, which routes `code-simplicity-review --for review`, `diagnosis-review`, `finding-verifier`, and `approach-planner` fresh challenger to the other vendor, with automatic 15% usage-reserve fallback to home vendor). On quota/rate-limit failure off the home vendor, fall back to the home vendor and note `home-vendor fallback: usage limit` under the usage table.
+- **Vendor:** home vendor by default (`claude`, `gemini`, or `codex`), except cross-vendor Final Review. Honor explicit vendor selection (`--vendor gemini|codex|claude`, which also applies to Final Review unless `cross-agent` is active) or cross-vendor review (`--vendor cross`, which routes `code-simplicity-review --for review`, `diagnosis-review`, and `finding-verifier` to the other vendor with automatic 15% usage-reserve fallback; for `approach-planner Mode: fresh` under `cross-agent`, pass `--vendor <other> --respect-reserve`). On quota/rate-limit failure off the home vendor, fall back to the home vendor and note `home-vendor fallback: usage limit` under the usage table.
 - **Bounded factual lookups:** use `--lookup` (T1 / Haiku / Hydrogen / Luna) only for bounded exploration/log classification. Never spawn an agent just to run a deterministic command — main runs it directly.
 
 ## Ownership Invariants
@@ -130,9 +130,7 @@ A focused cleanup pass after implementation that only removes unjustified code o
 
 ## Repository Context
 
-Read applicable `AGENTS.md` files and inspect `git status --short --untracked-files=all` before starting. Stop if unrelated dirty changes cannot be safely isolated.
-
-If the repo root contains `front/projects/bakery` plus `front/projects/chat` or `back/projects/bakery`, read [`references/ui-bakery.md`](references/ui-bakery.md) first (which loads `.codex/skills/develop-please` in the host chat and defines UI Bakery Dev Stands and overrides).
+Read applicable `AGENTS.md` files and inspect `git status --short --untracked-files=all` before starting. Stop if unrelated dirty changes cannot be safely isolated. UI Bakery monorepo loading and lifecycle integration are defined in Entry Checklist item 2 and [`references/ui-bakery.md`](references/ui-bakery.md).
 
 ## Execution Profiles
 
@@ -150,19 +148,18 @@ When reporting models to the developer, always format them as `<tier> <effort> (
 
 ## Workflow
 
-1. Complete the **Entry Checklist** above (runtime adapter, UI Bakery `references/ui-bakery.md` + `$develop-please` + `visual-evidence/references/ui-bakery.md`, `AGENTS.md`, `git status`).
-2. Run **`agent-dev bootstrap <ticket_or_target> --workspace <repo>`** (zero-LLM prefetch, `run.yaml` init, ticket take, Fresh Scope check, and automatic blind `approach-planner` when needed; pass `--no-plan` only for `Fast`). Assign stable IDs (`R1`, `R2`, ...) to requirements.
-3. Pick the Execution Profile. Complete explicitly composed `$brainstorm-task` discovery if requested.
-4. **Plan & UI alignment before coding:**
-   - If a Scope has a `Technical approach` (`Standard`+), check the Fresh Scope shortcut; run Two Plans (`approach-planner` fresh + check) only if the owning modules changed or `Fresh-plan-checked` is not `yes`.
-   - Review the blind `approach-planner` (and pre-code cost check if produced) from `agent-dev bootstrap` before authoring the contract.
+1. Complete the **Entry Checklist** above (runtime adapter, UI Bakery `references/ui-bakery.md` + `$develop-please` + `visual-evidence/references/ui-bakery.md`, `AGENTS.md`, `git status`). In UI Bakery, run `$develop-please`'s planning/branch entry steps (`linear-sync.js phase planning`, `link-chat`, `git-branch-sync.js ensure`) before coding.
+2. Pick the preliminary Execution Profile (and complete explicitly composed `$brainstorm-task` discovery first if requested). Assign stable IDs (`R1`, `R2`, ...) to requirements, then run **`agent-dev bootstrap <ticket_or_target> --workspace <repo> --profile <preliminary_profile>`** (zero-LLM prefetch, `run.yaml` init, ticket take, Fresh Scope check, and automatic blind `approach-planner` when needed; pass `--no-plan` only for `Fast`).
+3. **Plan & UI alignment before coding:**
+   - Review the blind `approach-planner` (and pre-code cost check if produced) from `agent-dev bootstrap` before authoring the contract, and refine the Execution Profile if new evidence warrants it.
+   - If a Scope has a `Technical approach` (`Standard`+) and the Fresh Scope shortcut did not pass, run Two Plans (or only the missing `Mode: check` leg when `bootstrap` already produced blind `Mode: fresh`).
    - For visible UI changes, apply the **Pre-code UI Alignment Gate** (offer/run `/ui-mockup` for new controls/animations without a mockup; quote exact sibling CSS/tokens in `contract.md` for styling parity edits).
-5. Write the compact **Implementation Contract** (or ordered slice contracts for multi-area `Deep`+ tasks) and run **`agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>`** (handles `implementation-worker`, `verify-diff`, up to 2 `--resume-job` autofix rounds, `bloat_warning`, and conditional Reduction Pass).
-6. Inspect `git status`, diff, `Requirements coverage`, and run any Main-only checks the worker sandbox could not run (Docker stands via `agent-projects stand take`, network/DB integration, commit-hook checks).
-7. Commit on a clean tree (via `$develop-please` in UI Bakery), record clean-HEAD validation receipts (`agent-projects validation record`), sync base branch (`origin/<base>`), and open/update the PR.
-8. Run **`agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>`** (blind Final Review) in parallel with CI (`pr-watch.js --mode full` in UI Bakery, including `/suggest-e2e run`). Fix actionable findings in one fix round (`agent-dev exec-cycle ... --continue-worker`), push, and run the second review only if production logic changed.
-9. Capture **Visual Evidence** when the change has visible/runtime behavior (in UI Bakery: per `visual-evidence/references/ui-bakery.md`, embed directly in Linear **issue description under `Solution`**, never as a comment).
-10. Close out outer workflow (in UI Bakery: English `linear-sync.js closeout`, keeping PR body untouched), run **`agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`**, write the full report file, and send the short chat report.
+4. Write the compact **Implementation Contract** (or ordered slice contracts for multi-area `Deep`+ tasks) and run **`agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>`** (handles `implementation-worker`, `verify-diff`, up to 2 `--resume-job` autofix rounds, `bloat_warning`, and conditional Reduction Pass).
+5. Inspect `git status`, diff, `Requirements coverage`, and run any Main-only checks the worker sandbox could not run (Docker stands via `agent-projects stand take`, network/DB integration, commit-hook checks).
+6. Commit on a clean tree (via `$develop-please` in UI Bakery), record clean-HEAD validation receipts (`agent-projects validation record`), sync base branch (`origin/<base>`), and open/update the PR.
+7. Run **`agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>`** (blind Final Review) in parallel with initial CI/preview (`pr-watch.js --mode ci-preview` in UI Bakery). Fix actionable findings in one fix round (`agent-dev exec-cycle ... --continue-worker`, passing `--skip-reduction` unless `bloat_warning` is true), push, and run the second review only if production logic changed. In UI Bakery, once the final head's CI and preview are ready, run `/suggest-e2e run` + `pr-watch.js --mode full --suggest-comment-id <id>`.
+8. Capture **Visual Evidence** when the change has visible/runtime behavior (in UI Bakery: capture per `visual-evidence/references/ui-bakery.md`, then embed directly in Linear **issue description under `Solution`** per `$develop-please`, never as a comment).
+9. Close out outer workflow (in UI Bakery: English `linear-sync.js closeout`, keeping PR body untouched), release any active `agent-projects stand done`, run **`agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`**, update `chat-title` (`D`/`B`/`Q`), write the full report file, and send the short chat report.
 
 ## Implementation Contract
 
@@ -194,35 +191,38 @@ A check the worker cannot run in its sandbox (network, Docker, local Postgres) i
 
 ## Bounded Review Loop
 
-Keep one task-wide count of unsuccessful review/fix cycles (max **3**). Reduction cuts, wording-only fixes, transport retries, and declined observations do not count. On the 3rd unresolved cycle, stop with `needs_user_input`, keeping the diff and naming the remaining findings and decision needed.
+Keep one task-wide count of unsuccessful review/fix cycles across replans, Final Review rounds, and rework (max **3**). Within any single Final Review pass, run at most **1** fix round (plus the conditional second review only when production logic changed; nothing is fixed after that second review). Reduction cuts, wording-only fixes, transport retries, and declined observations do not count. On the 3rd unresolved task-wide cycle, stop with `needs_user_input`, keeping the diff and naming the remaining findings and decision needed.
 
 ## Silent Long-Poll Discipline
 
-Wait quietly on running jobs, tests, CI (`gh run watch <id> --exit-status`), and previews with the longest wait the host allows (up to 5 minutes per poll). Report only stage transitions, terminal results, needed decisions, or transport errors.
+Wait quietly on running jobs, tests, CI (using the outer workflow's watch script such as `pr-watch.js` when present, else `gh run watch <id> --exit-status`), and previews with the longest wait the host allows (up to 5 minutes per poll). Report only stage transitions, terminal results, needed decisions, or transport errors.
 
 ## Final Review
 
 Every non-Fast run with a committed change ends with a blind **Final Review** (`review-task` in `standalone` mode) in a fresh session that knows nothing of this run's plan or contract:
 
-- **How to start:** `agent-run-manifest chat --workspace <repo> --model <review model or tier> --effort <review effort> --vendor <home|cross> --access no_writes --worktree <name> --ephemeral-worktree` (see `references/agent-runner.md`). Prompt contains only `/review-task <PR or branch>` (or `$review-task` on Codex), `For: develop-task`, `Paired review: primary|secondary` when paired, and any settled `Decisions`.
+- **How to start:** run `agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>` (in manual/non-blueprint fallback, use `agent-run-manifest chat` per [`references/agent-runner.md`](references/agent-runner.md)). The prompt carries only `/review-task <PR or branch>` (or `$review-task` on Codex), `For: develop-task`, `Reduction Pass ran: yes|no`, `Paired review: primary|secondary` when paired, and any settled `Decisions`.
 - **One or two reviewers (with 15% usage reserve protection):**
-  - Bounded non-critical `Standard` (`<= 300` changed lines, zero critical flags): **one** cross-vendor review (`--vendor cross`; falls back to `--vendor home` if `status: skipped_reserve`).
+  - If the user explicitly requested a single vendor (`--vendor claude|gemini|codex`), honor that vendor.
+  - Otherwise, for bounded non-critical `Standard` (`<= 300` changed lines, zero critical flags): **one** cross-vendor review (`--vendor cross`; falls back to `--vendor home` if `status: skipped_reserve`).
   - Larger `Standard` (`> 300` lines), `Deep`, `Critical`, `Exceptional`: **two** blind reviews in parallel (`Paired review: primary` on `--vendor home`, `Paired review: secondary` on `--vendor cross`). If `--vendor cross` returns `skipped_reserve`, proceed cleanly with the single completed review (never repeat the same model twice).
 - **Base sync before review:** fetch `origin/<base>` and merge if behind before starting Final Review so the review reads the exact target head. If base is merged again later, repeat review only if conflicts were resolved or the merge touched files changed by the PR.
-- **One fix round:** triage all `Findings` and `Simpler code and tests` items (fix in-scope defects and safe simplifications; leave product choices under `Needs from you`; put pre-existing unrelated defects under `Follow-ups`). Dispatch **one** `implementation-worker` fix round (`--resume-job` when inside the same revision and `< 200k` context; skip planning gates!), run `verify-diff` + affected tests, commit and push.
+- **One fix round:** triage all `Findings` and `Simpler code and tests` items (fix in-scope defects and safe simplifications; leave product choices under `Needs from you`; put pre-existing unrelated defects under `Follow-ups`). Dispatch **one** `implementation-worker` fix round (`agent-dev exec-cycle ... --continue-worker`, passing `--skip-reduction` unless `bloat_warning` is true; skip planning gates!), run `verify-diff` + affected tests, commit and push.
 - **Second review:** run **only** if the fix round changed production logic (passing the merged first report, the fix diff `git diff <reviewed head>..HEAD`, and asking it to verify every caller of changed functions). If only tests, docs, wording, or small behavior-preserving simplifications changed, skip the second review (`verify-diff` + tests suffice). Nothing is fixed after the second review: remaining items go to `Needs from you` or `Accepted risks`.
 
 ## Visual Evidence
 
-When the change has visible or runtime behavior, follow [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the PR preview or a local stand (`agent-projects stand take`). Encode visual/state/loader/API checks directly as Playwright assertions inside the walkthrough script and upload video + screenshots for the developer. Any failed assertion goes through the fix round before Ready closeout.
+When the change has visible or runtime behavior, follow [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the PR preview or a local stand (`agent-projects stand take`). Encode visual/state/loader/API checks directly as Playwright assertions inside the walkthrough script and pass captured video + screenshots to the outer workflow (`$develop-please` in UI Bakery) or link them in the report. Any failed assertion goes through the fix round before Ready closeout.
 
 ## Terminal-State Gate
 
 Before ending the turn, verify:
 - no job, command, CI watch, or required wait remains active — **never** push a commit to a PR and stop saying "CI is running, let me know if you want me to wait" unless the developer explicitly opted out ("не жди CI", "stay local", "без develop-please");
+- no local Docker/Storybook/JVM stand started by this chat remains held (`agent-projects stand done`);
 - `agent-projects verify-diff` and affected validation passed on the latest head (or failures/gaps are reported honestly);
 - Final Review finished (or skipped with reason);
-- `run.yaml` is closed via `agent-run-manifest finish /absolute/run.yaml <completed|blocked|needs_user_input|stopped>`;
+- `run.yaml` is closed via `agent-dev closeout <run_dir> --status <status>` (or `agent-run-manifest finish /absolute/run.yaml <completed|blocked|needs_user_input|stopped>` in manual fallback);
+- chat title is updated to the terminal state (`D`, `B`, or `Q`) per `chat-title`;
 - the response states one honest terminal status.
 
 ## Report Format
@@ -259,7 +259,7 @@ Write the full report to `.agent-reports/<date>-<ticket or two-word name>-develo
 <completed | blocked | needs_user_input | stopped_by_user; clickable ticket link (`- **Ticket:** [<ID>](<url>)`) when tracked; PR URL and state; branch and git state; UI Bakery handoff lines when applicable>
 
 ### Details
-<Execution Profile summary with `<tier> <effort> (<exact model id>)`; model policy/caps; approach-planner / worker `--resume-job` / verify-diff / Reduction Pass summary; contract revisions; backend and vendor; then the `agent-run-manifest finish` Agent Usage table verbatim>
+<Execution Profile summary with `<tier> <effort> (<exact model id>)`; model policy/caps; approach-planner / worker `--resume-job` / verify-diff / Reduction Pass summary; contract revisions; backend and vendor; then the `agent-dev closeout` / `agent-run-manifest finish` Agent Usage table verbatim>
 
 ### Suggestions
 <workflow/tooling friction from this run per `references/suggestions.md`, or none>

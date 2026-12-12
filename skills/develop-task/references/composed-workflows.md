@@ -34,8 +34,7 @@ factual-lookup or decision-determining rules using a preliminary profile. New
 evidence may revise that profile before implementation. Embedded skills must not
 use their standalone model defaults, bypass a ceiling, switch backend, or
 finalize the run after their phase. In runner mode, use supported roles,
-not a new `brainstorm-task` runner role. Before implementation,
-discovery jobs use contract revision 1 and no approving-preflight link.
+not a new `brainstorm-task` runner role. Before implementation, discovery jobs use contract revision 1 and no `--approved-by-preflight` link.
 
 An explicitly selected outer workflow, such as develop-please, retains its
 authorized ticket, branch, PR, CI, preview, and reporting responsibilities.
@@ -47,8 +46,8 @@ engineering jobs and passes results or persistence requests to that controller.
 Run brainstorm with its behavior-based coverage plan, in autopilot unless the user
 asked for `interactive` or to be asked. The developer who starts both wants a
 ready PR without stops. Interactive discovery keeps its one-question interview and
-required approvals. Autopilot does not wait for routine scope approval: the decisions
-the answering agents took go under Needs from you in the final report. Its recommendation
+required approvals. Autopilot does not wait for routine scope approval: the autopilot decisions taken go under
+Needs from you in the final report. Its recommendation
 is an agent conclusion, not a fabricated developer decision. Continue only
 within the user's implementation request and evidence-supported behavior;
 material unresolved product choices or conflicting requirements stop affected
@@ -59,9 +58,11 @@ Before implementation, persist the complete canonical scope, not merely its
 change summary. The combined implementation request authorizes this narrow
 scope persistence, subject to explicit user limits and outer lifecycle rules:
 
-- Use the exact existing task ticket when known and writable. Update a clearly
-  identified scope section or linked task document; preserve original source
-  requirements, comments, unrelated content, and existing confirmed decisions.
+- Use the exact existing task ticket when known and writable, following
+  [`../../post-scope/SKILL.md`](../../post-scope/SKILL.md) (keep the `Base-SHA:`,
+  `Owning-modules:`, and `Fresh-plan-checked:` single-line headers at the top of the Scope
+  document; preserve original source requirements, comments, chat links, unrelated content,
+  and existing confirmed decisions).
 - If no suitable ticket is available, choose the repository's established
   specification location, or a small task-specific file when no convention
   exists. Never overwrite an unrelated or user-modified file.

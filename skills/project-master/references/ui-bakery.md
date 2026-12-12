@@ -19,13 +19,15 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   continuation, and starts what the trigger names for that.
 - The ready trigger `my review` covers the first of these statuses: it starts
   `$review-task` when someone else moved the ticket to `In Review` and the ticket is
-  assigned to the developer. A cheap check picks the review by the pull request: one
-  review on Opus for a small change; two at once, on Opus and on Gemini 4 Neon, with a
-  run that compares the two, for an ordinary one; Fable and Gemini 4 Neon for a hard
-  one.
+  assigned to the developer. Using `vendors: [gemini, claude]`, a cheap check picks the
+  review by the pull request: one `T3 medium` review on the primary vendor (Gemini 4 Neon
+  while above reserve, else Claude Opus) for a small change; a pair on `T3 high` (Gemini 4
+  Neon + Claude Opus) with a comparison run for an ordinary one; and a pair on `T4 high`
+  (Gemini 4 Neon `xhigh` + Claude Fable) for a hard one.
 - Development runs as `$develop-task <ticket>`. In UI Bakery, the host chat of
-  `$develop-task` loads the full `$develop-please` skill from the repository
-  (`.codex/skills/develop-please`) as
+  `$develop-task` loads the full `$develop-please` skill per `SKILL_DIR` priority
+  (`~/.local/share/uibakery-develop-please-override`, else `.agents/skills/develop-please`,
+  else `.codex/skills/develop-please`) as
   [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)
   says; `$develop-please` owns the ticket's status, the pull request, and the
   `$develop-please:` thread reports in Linear (with the overrides in `ui-bakery.md`).
@@ -41,7 +43,8 @@ Load this reference only after repository evidence identifies the UI Bakery mono
 - A change that the developer accepts with `$approve-merge-return` ends with its ticket
   assigned to the author in `Done`.
 - Everything an agent writes to Linear here, a comment or a ticket, is in English and
-  follows the repository's `.codex/skills/linear-issue-writing/SKILL.md`; read it
+  follows the repository's `.agents/skills/linear-issue-writing/SKILL.md` (fallback
+  `.codex/skills/linear-issue-writing/SKILL.md`); read it
   before writing, with `git show origin/dev:<that path>` after `git fetch origin dev`
   when this checkout is older than the file. The chat, the reports, and the journal stay in the developer's
   language. Tickets keep their titles: the `ticket-title` skill does not apply here.

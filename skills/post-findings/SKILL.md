@@ -36,7 +36,9 @@ your own and add no finding the report does not have.
   finding left out with no word on it came back in the next review as a new question.
 
 Nothing else goes in: not what the change does, the verdict, `Needs from you`, the
-checks, `Details`, or `Suggestions`. Those are for the developer, not for the author.
+checks, `Details`, `Architecture & Scope Sanity` (unless the developer explicitly asks to
+include it, in which case fold a brief summary inside `Simpler code and tests`), or
+`Suggestions`. Those are for the developer, not for the author.
 
 When the report has no finding and no item, say so and post nothing, unless the
 developer asks for a comment that says the review found nothing.
@@ -67,10 +69,12 @@ stay as they are.
 
 For a change in the UI Bakery repository, write it in English, on the ticket and on
 the pull request, whatever language the developer writes in: the team reads it there.
-Read the repository's `.codex/skills/linear-issue-writing/SKILL.md` first and follow
+Read the repository's `.agents/skills/linear-issue-writing/SKILL.md` (fallback
+`.codex/skills/linear-issue-writing/SKILL.md`) first and follow
 its rules for comments; the format below already leads with the result. When this
 checkout is older than that file, read it with `git fetch origin dev` and
-`git show origin/dev:.codex/skills/linear-issue-writing/SKILL.md`.
+`git show origin/dev:.agents/skills/linear-issue-writing/SKILL.md` (or
+`origin/dev:.codex/skills/linear-issue-writing/SKILL.md`).
 
 What is visible without opening anything: the first line, and for each finding its
 title and why it matters. Everything else of a finding is folded under it. Simpler

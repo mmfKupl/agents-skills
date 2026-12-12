@@ -71,9 +71,11 @@ Make it right, only for code the diff adds or changes:
 - before returning `implemented`, scan your diff once and strip debug logs, unused
   imports/helpers, and speculative fallback branches that no requirement or contract
   needs, then rerun affected checks;
-- after any partial revert or scope trim, inspect the full `git diff --stat <base>..HEAD`
-  and restore every file whose only remaining hunks are formatting, renames, or
-  leftover hook/lint edits no current requirement needs (`git checkout <base> -- <file>`).
+- after any partial revert or scope trim, inspect the full `git diff --stat <base>`
+  (which includes uncommitted edits) and restore every file whose only remaining hunks are
+  formatting, renames, or leftover hook/lint edits no current requirement needs
+  (`git checkout HEAD -- <file>` for uncommitted edits; restore from `<base>` only when
+  verified that `<base>..HEAD` has no prior required commits or user edits on that file).
 
 When the repository's commit hook lints whole files, run that exact lint on every
 file you changed before returning, and fix the errors it reports, including old

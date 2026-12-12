@@ -1117,6 +1117,74 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             self.assertEqual(calls, [])
             self.assertIsNone(state2["planner_report_path"])
 
+    def test_cross_analysis_uses_ephemeral_worktree_and_reduction_pass_prompt_flag(self) -> None:
+        p_yes = bw._review_prompt(
+            vendor="gemini", target_label="UIB-88", bundle_path="/tmp/b.md",
+            depth="standard", for_develop_task=True, pair_role=None,
+            decisions_text=None, reduction_pass_ran=True,
+        )
+        p_no = bw._review_prompt(
+            vendor="gemini", target_label="UIB-88", bundle_path="/tmp/b.md",
+            depth="standard", for_develop_task=True, pair_role=None,
+            decisions_text=None, reduction_pass_ran=False,
+        )
+        self.assertIn("Reduction Pass ran: yes", p_yes)
+        self.assertIn("Reduction Pass ran: no", p_no)
+
+        start_calls: list[dict] = []
+
+        def fake_start(**kwargs):
+            start_calls.append(kwargs)
+            rdir = Path(kwargs["run_dir"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            rep = rdir / "result.md"
+            wt = kwargs.get("worktree") or ""
+            rep.write_text(f"### Verdict\nready\n\nSee .claude/worktrees/{wt}/src/a.ts\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "status": "completed", "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "result": str(rep),
+            })
+
+        def fake_select(tier, preferred="auto", order=None, **kwargs):
+            v = preferred if preferred in ("claude", "gemini", "codex") else "claude"
+            return {"vendor": v, "model": "claude-sonnet-5-5" if v == "claude" else "gemini-4-hydrogen", "status": "selected", "reason": "ok"}
+
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", side_effect=fake_select),
+            patch("vendor_routing.select_cross_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.check_main_model_for_skill", return_value=None),
+            patch("run_chat.start", side_effect=fake_start),
+        ):
+            code, _, state = bw.run_review(
+                target="HEAD", workspace=str(self.repo), depth="standard",
+                cross=True, vendors=["claude", "gemini"], no_analysis=False, no_sanity_check=True,
+            )
+            self.assertEqual(code, 0)
+            analysis_calls = [c for c in start_calls if str(c.get("name", "")).startswith("cross-analysis:")]
+            self.assertEqual(len(analysis_calls), 1)
+            self.assertTrue(analysis_calls[0]["ephemeral_worktree"])
+            self.assertTrue(analysis_calls[0]["worktree"])
+            self.assertTrue(analysis_calls[0]["ref"])
+
+    def test_interactive_brainstorm_preserves_ticket_lease_while_headless_releases(self) -> None:
+        released: list[tuple] = []
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.check_main_model_for_skill", return_value=None),
+            patch.object(bw, "_safe_ticket_release", side_effect=lambda *a, **kw: released.append(a)),
+        ):
+            code, _, state = bw.run_brainstorm(
+                target="UIB-712", workspace=str(self.repo), base="dev",
+                headless=False, with_planner=False, force=True,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(state["status"], "ready_for_synthesis")
+            self.assertEqual(released, [])
+
 
 if __name__ == "__main__":
     unittest.main()

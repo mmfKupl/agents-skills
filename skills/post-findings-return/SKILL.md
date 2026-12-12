@@ -43,6 +43,11 @@ out. Read that file first.
    the one where the team keeps work in progress: the status the repository's notes
    name for it, else `In Progress`, else the team's started status with that meaning.
    Change nothing else: not the labels, the priority, the title, or the pull request.
+   Exception for UI Bakery `In AI Review` returns: if the Linear description still starts
+   with a stale `🤖 Agent status: ✅ ...` line from `$develop-please`, update that status
+   line to `🤖 Agent status: ⚠️ returned from review (findings posted)` (keeping the rest
+   of the description untouched) so the issue does not advertise a green ready state while
+   back in `In Progress`.
    For UI Bakery, the project-master notes say what "return the ticket to its author"
    means there: assign it to the author (or keep the same assignee when returning from
    `In AI Review`) and move it to `In Progress`

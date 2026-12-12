@@ -181,7 +181,15 @@ Choose the narrowest check that proves the changed behavior:
   `agent-projects stand take storybook --why "<ticket>: storybook" --minutes 20` and run
   `agent-projects stand done` right after stopping it.
 - Chat backend or Custom Apps agent changes: run focused Jest tests in
-  `front/projects/chat`; use relevant evals for generated-app, tool, planning,
+  `front/projects/chat` under `npx env-cmd --file ../../tools/.env.runtime.js` (after
+  `npm run build:test` with `TEST_DIST_DIR=dist-test`, or via `npm run test:except-test-database -- <specs>`
+  and `npm run test:only-test-database -- <specs>`). Do **not** run only newly added specs:
+  always include (1) existing sibling unit specs for every modified file (e.g.
+  `app/agent/sandbox/bakery-sandbox.spec.ts`, or `--findRelatedTests <changed files>`),
+  (2) `config.spec.ts` whenever `config.ts`, env vars, or `allow-env*.txt` change, and
+  (3) affected `only-test-database` specs under `app/test-database/` (e.g.
+  `chat-artifact.spec.ts` when artifact/sandbox/DB logic changes — run via main when the
+  worker sandbox lacks Postgres). Use relevant evals for generated-app, tool, planning,
   datasource sync, screenshot, file-operation, or sandbox behavior changes. Also run
   `npx tsc -p tsconfig.json --noEmit` there before every push: the tests compile with
   `tsconfig.spec.json`, which turns off `strictNullChecks`, and the commit hook runs no

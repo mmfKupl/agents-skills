@@ -2361,8 +2361,17 @@ def dev_bootstrap(
         directives.append(f"read blind approach-planner report at {state['planner_report_path']} before authoring the Implementation Contract")
     if state.get("cost_check_path"):
         directives.append(f"read pre-code cost check at {state['cost_check_path']} and drop unjustified complexity before coding")
-    if ctx["uibakery"]["scripts"]:
-        directives.append(f"UI Bakery scripts available under {ctx['uibakery']['skill_dir']}/scripts/")
+    if ctx["uibakery"]["is_uibakery"]:
+        skill_dir = ctx["uibakery"].get("skill_dir") or "~/.local/share/uibakery-develop-please-override"
+        directives.append(
+            f"UI Bakery repo detected: read develop-task/references/ui-bakery.md, {skill_dir}/SKILL.md, "
+            f"{skill_dir}/references/linear.md, and visual-evidence/references/ui-bakery.md BEFORE any git/PR/Linear action"
+        )
+        directives.append(
+            f"UI Bakery lifecycle rules: use {skill_dir}/scripts/ (`pr-watch.js --mode full` incl. /suggest-e2e run, "
+            "`linear-sync.js closeout` in English), embed Visual Evidence + preview Storybook links inside the Linear "
+            "issue DESCRIPTION under `Solution` (NEVER as a separate Linear comment or in Russian), and keep PR body empty"
+        )
     return (1 if planner_failed else 0), wctx.format_for_chat("\n".join(lines), directives), state
 
 
@@ -2849,7 +2858,15 @@ def dev_closeout(
         visible.append(f"- **Report:** `{state['report_path']}`")
     if usage_table_text:
         visible.extend(["", usage_table_text])
-    return 0, wctx.format_for_chat("\n".join(visible), [f"state: {folder / 'state.yaml'}"]), state
+    closeout_dirs = [f"state: {folder / 'state.yaml'}"]
+    if (state.get("uibakery") or {}).get("is_uibakery") and status == "completed":
+        skill_dir = (state.get("uibakery") or {}).get("skill_dir") or "~/.local/share/uibakery-develop-please-override"
+        closeout_dirs.append(
+            f"UI Bakery closeout verification: confirm `pr-watch.js --mode full` (CI + /suggest-e2e run), "
+            f"Visual Evidence embedded in Linear issue DESCRIPTION under `Solution` (NOT a comment), "
+            f"and English `{skill_dir}/scripts/linear-sync.js closeout` are complete before replying"
+        )
+    return 0, wctx.format_for_chat("\n".join(visible), closeout_dirs), state
 
 
 def dev_run_headless(

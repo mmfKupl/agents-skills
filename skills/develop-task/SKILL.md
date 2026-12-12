@@ -5,13 +5,14 @@ description: Engineering workflow for repository implementation with adaptive mo
 
 # Develop Task
 
-## Runtime adapter
+## Entry Checklist (Read First — Do Not Skip)
 
-- In Claude Code, read [`references/claude-code.md`](references/claude-code.md) first.
-- In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`references/antigravity.md`](references/antigravity.md) first (it points back to `claude-code.md` for shared rules).
-- At entry, update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` means implementation, validation, Final Review, and outer-workflow closeout are complete).
-- When the task has a known ticket, record it via [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md) with workflow `develop` (skip manual `ticket take` when using `agent-dev bootstrap`, which takes the ticket automatically after evaluating prior-run triggers).
-- **Main-chat model check (interactive chat only):** at entry, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` (skip when `M` ceiling is requested or in headless/inner runs). If `fit != ok`, show the returned one-line `message` once in your first reply without stopping work.
+1. **Runtime adapter:** in Claude Code read [`references/claude-code.md`](references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`) read [`references/antigravity.md`](references/antigravity.md) first.
+2. **UI Bakery repo check (MANDATORY BEFORE ANY `git`/`gh`/Linear ACTION):** if the repo contains `front/projects/bakery`, **immediately** read [`references/ui-bakery.md`](references/ui-bakery.md), load `$develop-please` (`~/.local/share/uibakery-develop-please-override/SKILL.md` + `references/linear.md`), and read [`../visual-evidence/references/ui-bakery.md`](../visual-evidence/references/ui-bakery.md) before touching git, GitHub, or Linear. In UI Bakery:
+   - **Never** post Visual Evidence or ad-hoc Russian status updates as a Linear comment (embed media & preview Storybook links in the Linear **issue description under `Solution`**; keep all Linear text in English).
+   - **Never** replace `$develop-please`'s scripts (`pr-watch.js --mode full` including `/suggest-e2e run`, `linear-sync.js closeout`) with raw `gh pr checks --watch` or raw MCP `save_comment`.
+3. **Chat title & model check:** update chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` only after Final Review, CI, Visual Evidence, and outer-workflow closeout are complete). In interactive chat (non-`M`, non-inner), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` once at entry.
+4. **Always use `agent-dev` Blueprint CLI** (`bootstrap` → `exec-cycle` → `review-cycle` → `closeout`) in interactive runner mode instead of manual `agent-run-manifest init`/`chat` (skip manual `ticket take`: `agent-dev bootstrap` takes the ticket automatically after evaluating prior-run triggers).
 
 ### Blueprint CLI Accelerator (`agent-dev`)
 
@@ -149,21 +150,19 @@ When reporting models to the developer, always format them as `<tier> <effort> (
 
 ## Workflow
 
-1. Confirm one coherent task, read `AGENTS.md`, check `git status`, and load `references/ui-bakery.md` (and `$develop-please`) if in UI Bakery.
-2. Establish requirements with stable IDs (Requirements Fidelity) and initialize `run.yaml` via `agent-run-manifest init --workspace <path>`.
+1. Complete the **Entry Checklist** above (runtime adapter, UI Bakery `references/ui-bakery.md` + `$develop-please` + `visual-evidence/references/ui-bakery.md`, `AGENTS.md`, `git status`).
+2. Run **`agent-dev bootstrap <ticket_or_target> --workspace <repo>`** (zero-LLM prefetch, `run.yaml` init, ticket take, Fresh Scope check, and automatic blind `approach-planner` when needed; pass `--no-plan` only for `Fast`). Assign stable IDs (`R1`, `R2`, ...) to requirements.
 3. Pick the Execution Profile. Complete explicitly composed `$brainstorm-task` discovery if requested.
 4. **Plan & UI alignment before coding:**
    - If a Scope has a `Technical approach` (`Standard`+), check the Fresh Scope shortcut; run Two Plans (`approach-planner` fresh + check) only if the owning modules changed or `Fresh-plan-checked` is not `yes`.
-   - On `Standard`+ tracked tickets without a fresh checked Scope (or rework round `>= 2` / existing diff `> 300` lines), `agent-dev bootstrap` automatically runs blind `approach-planner` (`Mode: fresh` on stripped goal-only context; plus pre-code cost check on heavy triggers / `Deep`+) to lock the closest repo analog, minimal approach, and size budget before coding. Pass `--no-plan` only for `Fast` tasks.
+   - Review the blind `approach-planner` (and pre-code cost check if produced) from `agent-dev bootstrap` before authoring the contract.
    - For visible UI changes, apply the **Pre-code UI Alignment Gate** (offer/run `/ui-mockup` for new controls/animations without a mockup; quote exact sibling CSS/tokens in `contract.md` for styling parity edits).
-5. Build the compact **Implementation Contract** (or ordered slice contracts for multi-area `Deep`+ tasks) and dispatch `implementation-worker` (`--contract-revision 1`; `--approved-by-preflight` is optional).
-6. After each slice, inspect `git status`, diff, and returned `Requirements coverage` / `Validation`. Handle `replan_required` (run `approach-planner` and bump `contract_revision`) or `blocked`.
-7. Run **`agent-projects verify-diff --base <base>`** plus any Main-only checks the worker's sandbox could not run (Docker stands via `agent-projects stand take`, network/DB integration, commit-hook checks). If checks fail, send the exact errors back to the worker with `--resume-job <worker_job_id>` and re-verify.
-8. **Conditional Reduction Pass:** if `verify-diff` reports `reduction_pass_recommended: true`, run `code-simplicity-review` and apply cuts via `implementation-worker --resume-job`, then rerun `verify-diff` and affected checks. If still `> 1.5×` budget, ask the developer whether to accept size or cut scope.
-9. Commit on a clean tree (or hand off to `$develop-please` in UI Bakery), record clean-HEAD validation receipts (`agent-projects validation record`), sync base branch (`origin/<base>`), and open/update the PR.
-10. **Run Blind Final Review** while CI/previews build in parallel, fix actionable findings in one fix round (`implementation-worker --resume-job`, rerun `verify-diff` + affected tests, push), and run the second review only if production logic changed.
-11. Capture **Visual Evidence** when the change has visible/runtime behavior.
-12. Close out outer workflow (e.g. Linear closeout in UI Bakery), call `agent-run-manifest finish /absolute/run.yaml <status>`, write the full report file, and send the short chat report.
+5. Write the compact **Implementation Contract** (or ordered slice contracts for multi-area `Deep`+ tasks) and run **`agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>`** (handles `implementation-worker`, `verify-diff`, up to 2 `--resume-job` autofix rounds, `bloat_warning`, and conditional Reduction Pass).
+6. Inspect `git status`, diff, `Requirements coverage`, and run any Main-only checks the worker sandbox could not run (Docker stands via `agent-projects stand take`, network/DB integration, commit-hook checks).
+7. Commit on a clean tree (via `$develop-please` in UI Bakery), record clean-HEAD validation receipts (`agent-projects validation record`), sync base branch (`origin/<base>`), and open/update the PR.
+8. Run **`agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>`** (blind Final Review) in parallel with CI (`pr-watch.js --mode full` in UI Bakery, including `/suggest-e2e run`). Fix actionable findings in one fix round (`agent-dev exec-cycle ... --continue-worker`), push, and run the second review only if production logic changed.
+9. Capture **Visual Evidence** when the change has visible/runtime behavior (in UI Bakery: per `visual-evidence/references/ui-bakery.md`, embed directly in Linear **issue description under `Solution`**, never as a comment).
+10. Close out outer workflow (in UI Bakery: English `linear-sync.js closeout`, keeping PR body untouched), run **`agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`**, write the full report file, and send the short chat report.
 
 ## Implementation Contract
 

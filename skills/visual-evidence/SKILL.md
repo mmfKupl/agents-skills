@@ -5,6 +5,8 @@ description: "Show how a change looks and behaves: walk its main scenarios by ha
 
 # Visual Evidence
 
+> **UI Bakery monorepo (`front/projects/bakery` exists):** read [`references/ui-bakery.md`](references/ui-bakery.md) FIRST — it overrides `## Storybook` and `## Where to post` below. In UI Bakery, embed screenshots, videos, and preview Storybook links directly inside the Linear **issue description under `Solution`** (before screenshot under `Problem`), **NEVER** as a separate Linear comment!
+
 The developer should see the result without building it locally. Evidence shows the
 change working, scenario by scenario, as a user or a caller of the API would see it.
 Recording a scenario does not check it: verify expected DOM states, transitions,
@@ -116,6 +118,8 @@ badge". Take the story IDs from Storybook's `index.json`. Post it before the fin
 never inside the report or one of its collapsible blocks, and link it from the report.
 
 ## Where to post
+
+*(In UI Bakery, [`references/ui-bakery.md`](references/ui-bakery.md) overrides this section: embed all media and preview Storybook links directly in the Linear **issue description under `Solution`** / `Problem`, never as a separate comment, and write Linear text in English.)*
 
 Post only after the inspection, and add one line with it: what was inspected, and what it
 found and how that was resolved, or that it found nothing.

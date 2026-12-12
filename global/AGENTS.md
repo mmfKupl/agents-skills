@@ -117,16 +117,23 @@ decides the sections; these rules decide the text inside them.
 - Workflow reports share section names: `Needs from you`, `Checked and not checked`,
   `State`, and `Details` mean the same thing in every skill that has them.
 
-## Freeform chats before multi-file edits or PRs
+## Any code change or push to a ticket/PR runs through `/develop-task`
 
-When a chat started as a freeform question, log analysis, or investigation (without a
-workflow skill) and is about to edit multiple repository files or open a PR, stop before
-writing code:
+Whenever I ask to implement a feature or chosen `/ui-mockup` variant («реализуй»,
+«делаем вариант А»), fix a bug or review comment («фикси», «поправь»), or add tests/E2E
+on a ticket branch or PR — **even when I did not repeat `/develop-task` in that
+message** — load and execute `/develop-task` (which in UI Bakery automatically includes
+`$develop-please`) all the way to its terminal state:
 
-- If the architecture, scope, or trade-offs are not settled yet, switch into
-  `/brainstorm-task` first (or ask the developer whether to brainstorm vs implement).
-- Once ready to implement, switch into `/develop-task` (and if this chat is running on
-  `T4` / `neon-xhigh`, tell the developer in one line that switching to `T2` before
-  orchestrating implementation saves substantial quota).
-- Never slide silently from an ad-hoc investigation into a multi-file PR without a scope
-  or workflow gates.
+- **Never abandon a PR right after `git push`:** NEVER end your turn saying «пуш сделал,
+  CI сейчас крутится — если нужно, могу дождаться или прогнать `/e2e-preview`». Every
+  push to a PR must complete the full closeout loop (`verify-diff`, blind Final Review
+  when non-Fast, waiting for green CI via `pr-watch.js`, `/suggest-e2e run` and Visual
+  Evidence when behavior/UI changed, and Linear closeout) unless I explicitly wrote
+  «не жди CI», «оставь локально», or «без develop-please».
+- **Freeform investigations before coding:** if a chat started as a freeform question,
+  log analysis, or investigation and the architecture/scope is not settled yet, switch
+  into `/brainstorm-task` first (never slide silently into a multi-file PR without scope
+  or workflow gates).
+- **Model check on transition:** if the chat is on `T4` / `neon-xhigh` when switching to
+  implementation, remind me in one line that `T2` saves substantial quota.

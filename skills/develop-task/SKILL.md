@@ -1,6 +1,6 @@
 ---
 name: develop-task
-description: Engineering workflow for repository implementation with adaptive model routing, live worker session reuse, deterministic diff verification, and blind Final Review. Use only when the user explicitly writes `$develop-task` (or `/develop-task` in Claude Code and Antigravity) or asks to run this workflow.
+description: Engineering workflow for repository implementation with adaptive model routing, live worker session reuse, deterministic diff verification, and blind Final Review. Use whenever the user writes `$develop-task` / `/develop-task`, or asks to implement, fix, apply a chosen mockup variant, add tests/E2E, or push code changes on a ticket branch or PR (even without repeating the slash command). Not for read-only analysis or pure questions.
 ---
 
 # Develop Task
@@ -220,7 +220,7 @@ When the change has visible or runtime behavior, follow [`../visual-evidence/SKI
 ## Terminal-State Gate
 
 Before ending the turn, verify:
-- no job, command, CI watch, or required wait remains active;
+- no job, command, CI watch, or required wait remains active — **never** push a commit to a PR and stop saying "CI is running, let me know if you want me to wait" unless the developer explicitly opted out ("не жди CI", "stay local", "без develop-please");
 - `agent-projects verify-diff` and affected validation passed on the latest head (or failures/gaps are reported honestly);
 - Final Review finished (or skipped with reason);
 - `run.yaml` is closed via `agent-run-manifest finish /absolute/run.yaml <completed|blocked|needs_user_input|stopped>`;

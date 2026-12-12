@@ -167,7 +167,9 @@ a unique platform-temporary directory with mode `0700` and prints its absolute
 manifest path. No App Server is started by the helper.
 
 `init` reads the latest unquoted develop-task invocation from the user messages
-in every rollout matching `CODEX_THREAD_ID` under the configured Codex home.
+in every rollout matching `CODEX_THREAD_ID` under the configured Codex home
+(falling back cleanly to the latest human user message as `adaptive` when the
+chat did not type `develop-task` literally).
 Codex may create another matching rollout after compaction; this is normal and
 does not require deleting or moving session files. The helper orders candidates
 by their event timestamps, ignores injected skills/context, fenced code, inline

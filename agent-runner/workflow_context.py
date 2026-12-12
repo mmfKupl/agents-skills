@@ -170,6 +170,43 @@ def _git(repo: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProce
     )
 
 
+def resolve_base_ref(repo_root: Path, base: str | None = None) -> str:
+    """Resolve a git base ref, auto-preferring `origin/<base>` over a stale/synced local branch."""
+    if base:
+        validate_safe_token(base, "base")
+        bare_branch = (
+            "/" not in base
+            and base != "HEAD"
+            and "~" not in base
+            and "^" not in base
+            and not SHA_RE.fullmatch(base)
+        )
+        if bare_branch:
+            remote_ref = f"origin/{base}"
+            rem_chk = _git(repo_root, "rev-parse", "--verify", f"{remote_ref}^{{commit}}")
+            if rem_chk.returncode == 0:
+                loc_chk = _git(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")
+                if loc_chk.returncode != 0:
+                    return remote_ref
+                rem_sha = rem_chk.stdout.strip()
+                loc_sha = loc_chk.stdout.strip()
+                if rem_sha == loc_sha:
+                    return remote_ref
+                # Only keep local `<base>` when it is strictly ahead of `origin/<base>` (unpushed local stack).
+                loc_ahead = _git(repo_root, "merge-base", "--is-ancestor", remote_ref, base)
+                if loc_ahead.returncode != 0:
+                    return remote_ref
+        chk = _git(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")
+        if chk.returncode != 0:
+            raise ValueError(f"cannot resolve base ref {base!r}")
+        return base
+    for candidate in ("origin/dev", "origin/main", "dev", "main", "HEAD"):
+        chk = _git(repo_root, "rev-parse", "--verify", f"{candidate}^{{commit}}")
+        if chk.returncode == 0:
+            return candidate
+    return "HEAD"
+
+
 def git_snapshot(workspace: str | Path, base: str | None = None) -> dict[str, Any]:
     """Inspect repository root, linked-worktree common checkout, current HEAD, dirty state, and base sync."""
     work = Path(workspace).expanduser().resolve()
@@ -191,19 +228,7 @@ def git_snapshot(workspace: str | Path, base: str | None = None) -> dict[str, An
     status_p = _git(repo_root, "status", "--porcelain")
     dirty_lines = [line for line in status_p.stdout.splitlines() if line.strip()] if status_p.returncode == 0 else []
 
-    resolved_base = None
-    if base:
-        validate_safe_token(base, "base")
-        chk = _git(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")
-        if chk.returncode != 0:
-            raise ValueError(f"cannot resolve base ref {base!r}")
-        resolved_base = base
-    else:
-        for candidate in ("origin/dev", "origin/main", "dev", "main", "HEAD"):
-            chk = _git(repo_root, "rev-parse", "--verify", f"{candidate}^{{commit}}")
-            if chk.returncode == 0:
-                resolved_base = candidate
-                break
+    resolved_base = resolve_base_ref(repo_root, base)
 
     base_sha = ""
     base_behind = False
@@ -612,6 +637,12 @@ def ticket_record_context(ticket: str | None) -> dict[str, Any]:
     if not root.is_dir():
         return {"available": False}
     try:
-        return {"available": True, **projects.ticket_show(ticket)}
+        shown = projects.ticket_show(ticket)
+        if isinstance(shown, dict):
+            return {"available": True, **shown}
+        text = str(shown or "")
+        if not text.strip():
+            return {"available": False}
+        return {"available": True, "content": text}
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "error": str(exc)}

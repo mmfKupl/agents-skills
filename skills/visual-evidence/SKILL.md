@@ -33,6 +33,17 @@ screenshot alone cannot tell a rounding rule from a stale value. When what you s
 differs from what you expected and the requirements do not settle it, report it as a
 question, not as a bug.
 
+- **All affected UI surfaces (no partial capture):** before capturing, list every UI entry
+  point / host component that renders or is affected by the change (for example, low-code
+  dialogs, Custom Apps settings, org/account menus, or both builder and published app) and
+  capture each distinct surface. Never present a single surface as complete visual evidence
+  while leaving sibling surfaces uninspected.
+- **Feature-flagged / env-gated UI must be captured ENABLED:** if the changed UI is gated
+  by an env var or feature flag that defaults to empty/off on the PR preview, recording the
+  preview with the feature turned off is **invalid evidence** (it shows only the old/disabled
+  fallback). Capture on a local stand or preview with test keys/flags enabled, and record
+  **enabled + interactive + failure/error states** — never happy-path-disabled only.
+
 ## Write down what to expect first
 
 Before the walkthrough, list what the developer should see at each key state of each
@@ -78,10 +89,17 @@ and timing bugs. Instead, verify the walkthrough deterministically and visually:
 - **Assertions inside the scratch Playwright spec:** assert every key visible state from
   your expected list (text, enabled/disabled, loading/empty/error states, expected API
   status and payload values, and zero unexpected `console.error` / `pageerror` / 5xx
-  responses).
-- **Self-check the screenshots:** open the captured `before` and `after` screenshots
-  yourself (when your tool supports reading images) to confirm readability, layout
-  alignment, and visual parity with nearby controls before posting.
+  responses). For any control that changes state in place (idle -> hover / active /
+  recording / loading / disabled), also assert `boundingBox()` geometry stability
+  (`width`, `height`, baseline `y` within `<= 2px` unless a resize is explicitly requested)
+  so directive-driven regressions (e.g., an icon button losing `.icon-only` and stretching
+  from square to wide rectangle) fail automatically.
+- **Self-check the screenshots (parity, not just presence):** open the captured `before`
+  and `after` screenshots yourself (`read_file`) and inspect them side-by-side against
+  neighboring controls and any approved `/ui-mockup` / `before` state: verify shape and
+  aspect ratio (square vs rectangle), width/height, padding, border-radius, background,
+  contrast (dark vs light theme), and alignment. Treat any unintended geometry/style drift
+  as a defect before posting.
 - **Defect handling:** any failed assertion or visible regression goes back through the
   calling workflow's fix path (in `develop-task`), becomes a finding (in `review-task`),
   or is reported directly to the developer with the video and screenshots.

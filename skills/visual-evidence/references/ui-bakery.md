@@ -15,6 +15,19 @@ What to show:
 - walk each main scenario from the ticket by hand and record a video, with screenshots
   of its key states; for API, MCP, or agent changes, add the request and response or the
   agent conversation;
+- cover **every affected UI surface** in UI Bakery (for example, low-code `Share` popup,
+  Custom Apps `Settings -> App settings`, Org Menu, Account Menu, or builder + published
+  app) — never capture only one surface when the change affects multiple hosts;
+- **env-gated / feature-flagged UI (e.g. `UI_BAKERY_TURNSTILE_SITE_KEY`):** Hetzner PR
+  previews leave optional integration keys empty by default. Capturing the preview with the
+  feature disabled is **invalid evidence**. Spin up a minimal local stand via
+  `agent-projects stand take` passing the test env vars to **both `prepare` and `back`**
+  (restarting `back` reruns `env-setup.js`), and capture enabled + interactive + failure/error
+  states (e.g., widget rendered in the real dark/light theme AND failed verification banner);
+- assert `boundingBox()` width/height stability on in-place button/control state changes
+  (for example, Nebular `nbButton` removes `.icon-only` when `<nb-icon>` is replaced with a
+  `<span>` waveform/loader unless `.icon-only` / fixed square dimensions are preserved) and
+  inspect screenshots side-by-side against neighboring controls before uploading;
 - capture a before screenshot from `dev`, `next`, or the closest available baseline
   preview when the change alters something that existed;
 - prefer same viewport, data, account, route, and UI state for before/after;

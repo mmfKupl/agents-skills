@@ -40,16 +40,26 @@ vendor-agnostic `agent-review` CLI:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
-  --workspace /absolute/repo --depth <standard|deep|audit> [--cross] [--vendor <auto|home|gemini|claude|codex>]
+  --workspace /absolute/repo --depth <standard|deep|audit> [--cross] [--vendor <auto|home|gemini|claude|codex>] [--no-sanity-check]
 ```
 
 It prefetches Linear/PR/CI/validation-receipt context with zero LLM tokens (wrapped in
 nonce fences), checks out PR heads into unique ephemeral worktrees (or reviews dirty local
 diffs read-only in place), routes primary and optional `--cross` reviewers across
-available vendors with 15% usage-reserve protection, saves the report under
-`.agent-reports/`, and prints `=== for the chat, not for the developer ===` pointers. Read the saved report file
-and present it directly to the developer in their language; stay available in chat for
-follow-up questions.
+available vendors with 15% usage-reserve protection, and — whenever a standalone PR/diff
+trips bloat thresholds (`> 400` total lines, `> 12` files, or `test_changed >= 150` and
+`> 2× prod_changed`) — automatically runs ONE parallel blind `approach-planner (Mode: fresh)`
+on a stripped goal-only bundle (`blind-goal-bundle.md`, zero PR diff / zero Scope) and
+appends `### Architecture & Scope Sanity (Blind Goal-First Baseline)` to the saved report.
+It saves the report under `.agent-reports/` and prints `=== for the chat, not for the developer ===`
+pointers (including any host-model warning). Read the saved report file and present it
+directly to the developer in their language (explicitly highlighting `Architecture & Scope Sanity`
+when present); stay available in chat for follow-up questions.
+
+**Ticket-Mismatch Sanity Check:** if a single user message combines `/review-task <X>` and
+`/brainstorm-task <Y>` with two **different** ticket IDs (`X != Y`) and gives no explicit
+reason why they differ, pause and ask one brief confirmation line before launching
+`/brainstorm-task <Y>` so an accidental copy-paste never burns a duplicate brainstorm run.
 
 **Inner / Direct Mode:** when `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`
 is set (or in manual/subagent mode), do **not** call `agent-review` again — read any
@@ -501,6 +511,8 @@ text under them is in. Before sending, check that no heading or field is missing
 ### Suggestions
 <each thing this review showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>
 ```
+
+*(When `agent-review` appended `### Architecture & Scope Sanity (Blind Goal-First Baseline)` for a large or test-heavy PR, keep and highlight that comparison right after `### Simpler code and tests` so the developer immediately sees how the PR's total footprint, repo analog, and test layer compare to a clean-room baseline.)*
 
 Suggestions are only for friction this review showed in the workflow and the tooling: a
 command or context that was hard to find, an instruction that was wrong or stale, a

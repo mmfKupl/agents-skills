@@ -10,15 +10,15 @@ description: Engineering workflow for repository implementation with adaptive mo
 - In Claude Code, read [`references/claude-code.md`](references/claude-code.md) first.
 - In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`references/antigravity.md`](references/antigravity.md) first (it points back to `claude-code.md` for shared rules).
 - At entry, update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `develop` (`D` means implementation, validation, Final Review, and outer-workflow closeout are complete).
-- When the task has a known ticket, record it via [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md) with workflow `develop`.
+- When the task has a known ticket, record it via [`../project-master/references/ticket-record.md`](../project-master/references/ticket-record.md) with workflow `develop` (skip manual `ticket take` when using `agent-dev bootstrap`, which takes the ticket automatically after evaluating prior-run triggers).
 - **Main-chat model check (interactive chat only):** at entry, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` (skip when `M` ceiling is requested or in headless/inner runs). If `fit != ok`, show the returned one-line `message` once in your first reply without stopping work.
 
 ### Blueprint CLI Accelerator (`agent-dev`)
 
 In an interactive host chat (when `agent-dev` is installed next to `agent-runner`, backend is `runner`, and the user did not ask for manual/subagent execution), use the deterministic `agent-dev` Blueprint phases to eliminate mechanical orchestration loops across Claude, Antigravity, and Codex:
 
-1. **Bootstrap:** `agent-dev bootstrap <ticket_or_target> --workspace <repo> [--base <base>] [--vendor <v>] [--plan]` — runs zero-LLM Linear/Scope/PR prefetch, evaluates the Fresh Scope shortcut, detects UI Bakery `develop-please` scripts, initializes `run.yaml` (strictly honoring live-chat `M`/`E` ceilings), and takes the ticket record.
-2. **Implement + Verify + Reduce:** after framing the `Implementation Contract` and choosing the Execution Profile, run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p> [--contract-revision N] [--continue-worker]` — executes `implementation-worker`, runs merge-base `verify-diff`, automatically retries up to 2 `--resume-job` autofix rounds on check failures, and runs the conditional Reduction Pass when recommended.
+1. **Bootstrap:** `agent-dev bootstrap <ticket_or_target> --workspace <repo> [--base <base>] [--profile <standard|deep|...>] [--vendor <v>] [--plan|--no-plan]` — runs zero-LLM Linear/Scope/PR prefetch, evaluates the Fresh Scope shortcut, auto-runs blind `approach-planner` (stripped `blind-goal-bundle.md`, no prior Scope/PR diff) whenever a non-Fast tracked ticket lacks a fresh checked Scope, already has `> 300` changed lines / `> 10` files, or is rework round `>= 2` (plus pre-code cost check on heavy triggers), detects UI Bakery `develop-please` scripts, initializes `run.yaml`, emits any host-model warning automatically, and takes the ticket record.
+2. **Implement + Verify + Reduce:** after framing the `Implementation Contract` and choosing the Execution Profile, run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p> [--contract-revision N] [--continue-worker]` — executes `implementation-worker`, runs merge-base `verify-diff` (including `bloat_warning` for `> 400` total lines, `> 12` files, `test_changed >= 150` and `> 2× prod_changed`, or files outside Scope `Owning-modules`), automatically retries up to 2 `--resume-job` autofix rounds on check failures, and runs the conditional Reduction Pass when recommended.
 3. **Blind Final Review:** after running focused tests/stands, committing, recording clean-HEAD receipts, syncing base, and opening/updating the PR, run `agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>` — runs 1 or 2 parallel blind reviews with 15% usage-reserve protection.
 4. **Closeout:** `agent-dev closeout <run_dir> --status <completed|blocked|needs_user_input|stopped> [--pr <url>] [--report-file <path>]` — finishes `run.yaml`, prints verbatim `Agent Usage`, releases the ticket, and files the report.
 
@@ -40,18 +40,21 @@ When the user asks for a quick prototype (`draft`, "быстрый протот�
 
 ### Lean Engineering Flow
 
-1. **Planning (`approach-planner`, only when justified):**
-   - **Skip** for `Fast`, for `Standard` with clear requirements or a fresh `Scope`, and for all `delta-fix` rounds after Final Review. Go straight to `implementation-worker`.
-   - **Run `approach-planner`** for `Deep`, `Critical`, or `Exceptional` tasks on Revision 1 without a fresh `Scope`, for stale Scopes (Two Plans), and for true `replan` triggers.
-2. **Implementation (`implementation-worker` with live `--resume-job`):**
+1. **Planning (`approach-planner`, blind goal-first before coding):**
+   - **Skip** only for `Fast`, for a fresh `Scope` (`Fresh-plan-checked: yes` and untouched `Owning-modules`), or for small single-pass delta-fixes without `bloat_warning`.
+   - **Run blind `approach-planner` (`Mode: fresh` on stripped goal-only context without prior Scope/PR diff):** automatically in `agent-dev bootstrap` for non-Fast tracked tickets without a fresh checked Scope (`T2 high` on `Standard`; `T3 high` + pre-code cost check on `Deep`/`Critical`/`Exceptional`, existing branch/PR `> 300` lines / `> 10` files, or rework round `>= 2`), for stale Scopes (Two Plans), and for true `replan` triggers.
+2. **Pre-code UI Alignment Gate (for visible UI changes):**
+   - **New controls / cards / banners / animations / layout redesigns without Figma, screenshot, or approved mockup:** pause once before writing production code and offer `/ui-mockup` (1 line naming the 1–3 variants to show) — or run `/ui-mockup` immediately when the user asked to see options. Never guess layout or animations blind when a 5-minute mockup eliminates 3 rounds of UI rewrites.
+   - **Micro-styling or parity edits referencing existing UI** (e.g., «как у других кнопок», hover/focus/spacing parity): main MUST read the actual HTML/SCSS/tokens of the named sibling components and quote their exact classes, directive attributes (such as `nbButton` `.icon-only`), padding, and CSS variables in `contract.md` (`Relevant repository evidence & contracts to preserve`) BEFORE dispatching `implementation-worker`.
+3. **Implementation (`implementation-worker` with live `--resume-job`):**
    - One sole worktree writer per slice (`--contract-revision N`).
    - Within the same `contract_revision`, follow-up micro-fixes (Reduction Pass cuts, `verify-diff` lint/tsc/test fixes, and Final Review delta-fixes) pass `--resume-job <prior_worker_job_id>` to reuse the worker's live session on Claude, Antigravity, or Codex while prior context `< 200k` tokens (automatic fresh fallback when `>= 200k`, revision bumps, or model promotes).
-3. **Deterministic Diff Verification (`agent-projects verify-diff`):**
-   - Right after the worker returns, run `agent-projects verify-diff --base <base>` (zero LLM tokens) to check base sync, prod vs test diff sizing, commitlint, repo lint (`lint:ts` with 6 GB heap, `lint:styles`), strict `tsc` (`chat`, Storybook), and syntax checks.
-4. **Conditional Reduction Pass (`code-simplicity-review`):**
-   - Run **only** when `verify-diff` reports `reduction_pass_recommended: true` (`> 80` changed production lines or `> 3` production files) or after a true `replan`. Skip on smaller diffs and on Final Review fix rounds.
+4. **Deterministic Diff Verification (`agent-projects verify-diff`):**
+   - Right after the worker returns, run `agent-projects verify-diff --base <base>` (zero LLM tokens) to check base sync, prod vs test diff sizing, `bloat_warning` (`total > 400`, `files > 12`, `test >= 150` and `> 2× prod`), commitlint, repo lint (`lint:ts` with 6 GB heap, `lint:styles`), strict `tsc` (`chat`, Storybook), and syntax checks.
+5. **Conditional Reduction Pass (`code-simplicity-review`):**
+   - Run when `verify-diff` reports `reduction_pass_recommended: true` (`prod_changed > 80`, `prod_files_count > 3`, `test_changed > 200`, or `bloat_warning: true`) or after a true `replan`. Skip on small diffs and on Final Review fix rounds **only when `bloat_warning` is false** — never skip Reduction Pass while `bloat_warning` is active.
    - Apply cuts via the same worker with `--resume-job` and rerun affected checks.
-5. **Commit / PR + Blind Final Review:**
+6. **Commit / PR + Blind Final Review:**
    - Commit on a clean tree, record clean-HEAD validation receipts via `agent-projects validation record`, open/update PR (via outer workflow when present, such as `$develop-please` in UI Bakery), and run blind **Final Review** (`review-task` in `standalone` mode) in parallel with CI/previews.
    - Fix actionable findings in one fix round (`implementation-worker --resume-job`, rerun `verify-diff` and affected tests, push), then run the second review only if production logic changed.
 
@@ -103,7 +106,7 @@ Implement the smallest change that satisfies acceptance criteria and proven repo
 
 A focused cleanup pass after implementation that only removes unjustified code or duplicate tests and never adds behavior or tests.
 
-- **When to run:** run when `agent-projects verify-diff` reports `reduction_pass_recommended: true` (`prod_changed > 80` lines or `prod_files_count > 3`), or after a true `replan`. Skip on smaller diffs and on Final Review fix rounds.
+- **When to run:** run when `agent-projects verify-diff` reports `reduction_pass_recommended: true` (`prod_changed > 80`, `prod_files_count > 3`, `test_changed > 200`, or `bloat_warning: true`), or after a true `replan`. Skip on smaller diffs and on Final Review fix rounds **only when `bloat_warning` is false**.
 - **How to run:**
   1. Dispatch a fresh `code-simplicity-review` job (`--for review`; on `Standard` and `Deep` pass `--model t2 --effort high --reason "reduction pass"`, keeping the review route on `Critical`/`Exceptional`), with `--include-diff <base>`, `--requirements-file`, and `--attach-report <worker_job_id>`.
   2. If the cut list is non-empty, send it to the same worker via `--resume-job <worker_job_id>` (same `contract_revision`) as a `reduction` pass, then rerun `verify-diff` and affected tests. Decline a cut only with concrete evidence that it breaks required behavior or a check.
@@ -136,8 +139,8 @@ Pick the smallest profile supported by repository evidence. Treat `Deep` as `Cri
 
 | Profile | Use when | Planning (`approach-planner`) | Implementation (`implementation-worker`) | Final Review / Verifier |
 | --- | --- | --- | --- | --- |
-| Fast | 1–2 local non-UI/non-E2E files, established pattern, low blast radius (`agent-dev` auto-upgrades UI/Storybook/E2E or `>2`-file diffs to `Standard`) | Skip | `T2 medium` (`sonnet` / `hydrogen` / `terra`) | Skip Final Review (rely on `verify-diff` + focused tests) |
-| Standard | Bounded non-trivial change with clear requirements | Skip (unless stale Scope needs Two Plans) | `T2 high` (`sonnet` / `hydrogen` / `terra`) | `T3 medium` (`opus` / `neon` / `sol`) |
+| Fast | 1–2 local non-UI/non-E2E files, established pattern, low blast radius (`agent-dev` auto-upgrades UI/Storybook/E2E or `>2`-file diffs to `Standard`) | Skip (`--no-plan`) | `T2 medium` (`sonnet` / `hydrogen` / `terra`) | Skip Final Review (rely on `verify-diff` + focused tests) |
+| Standard | Bounded non-trivial change with clear requirements | `T2 high` blind on Rev 1 if no fresh Scope (`T3 high` + cost check if rework `>= 2` or diff `> 300`) | `T2 high` (`sonnet` / `hydrogen` / `terra`) | `T3 medium` (`opus` / `neon` / `sol`) |
 | Deep | Cross-layer, novel, ambiguous, high-risk, or hard to validate | `T3 high` on Rev 1 if no fresh Scope | `T3 high`; `T2 high` for visual/prose slice | `T3 high` |
 | Critical | Combined critical risks, low reversibility, or failed lower tier | `T3 xhigh` (Claude: `T4 high` Fable) on Rev 1 if no fresh Scope | `T3 high` bounded; `T3 xhigh` (Claude `T4 high`) for `critical-combined` slice | `T3 xhigh` (Claude `T4 high`) |
 | Exceptional | Evidenced novel coupled reasoning beyond Critical | `T4 high` | `T3 high` ordinary; `T4 high` for `exceptional` slice | `T4 high` |
@@ -149,10 +152,10 @@ When reporting models to the developer, always format them as `<tier> <effort> (
 1. Confirm one coherent task, read `AGENTS.md`, check `git status`, and load `references/ui-bakery.md` (and `$develop-please`) if in UI Bakery.
 2. Establish requirements with stable IDs (Requirements Fidelity) and initialize `run.yaml` via `agent-run-manifest init --workspace <path>`.
 3. Pick the Execution Profile. Complete explicitly composed `$brainstorm-task` discovery if requested.
-4. **Plan only when needed:**
+4. **Plan & UI alignment before coding:**
    - If a Scope has a `Technical approach` (`Standard`+), check the Fresh Scope shortcut; run Two Plans (`approach-planner` fresh + check) only if the owning modules changed or `Fresh-plan-checked` is not `yes`.
-   - If `Deep`/`Critical`/`Exceptional` on Revision 1 without a fresh Scope, run one `approach-planner` (`Mode: fresh`) to lock the minimal approach, slice boundaries, and size budget before coding.
-   - Otherwise (`Fast`, `Standard` with clear requirements/fresh Scope), go straight to step 5.
+   - On `Standard`+ tracked tickets without a fresh checked Scope (or rework round `>= 2` / existing diff `> 300` lines), `agent-dev bootstrap` automatically runs blind `approach-planner` (`Mode: fresh` on stripped goal-only context; plus pre-code cost check on heavy triggers / `Deep`+) to lock the closest repo analog, minimal approach, and size budget before coding. Pass `--no-plan` only for `Fast` tasks.
+   - For visible UI changes, apply the **Pre-code UI Alignment Gate** (offer/run `/ui-mockup` for new controls/animations without a mockup; quote exact sibling CSS/tokens in `contract.md` for styling parity edits).
 5. Build the compact **Implementation Contract** (or ordered slice contracts for multi-area `Deep`+ tasks) and dispatch `implementation-worker` (`--contract-revision 1`; `--approved-by-preflight` is optional).
 6. After each slice, inspect `git status`, diff, and returned `Requirements coverage` / `Validation`. Handle `replan_required` (run `approach-planner` and bump `contract_revision`) or `blocked`.
 7. Run **`agent-projects verify-diff --base <base>`** plus any Main-only checks the worker's sandbox could not run (Docker stands via `agent-projects stand take`, network/DB integration, commit-hook checks). If checks fail, send the exact errors back to the worker with `--resume-job <worker_job_id>` and re-verify.

@@ -213,8 +213,8 @@ def route(
 def home_vendor() -> str:
     if os.environ.get("CODEX_THREAD_ID"):
         return "codex"
-    # The Antigravity CLI sets this for every command its agent runs (seen on 1.5.26).
-    if os.environ.get("ANTIGRAVITY_AGENT") == "1":
+    # Antigravity sets ANTIGRAVITY_AGENT=1 in shell tools and ANTIGRAVITY_CONVERSATION_ID in child workflows.
+    if os.environ.get("ANTIGRAVITY_AGENT") == "1" or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "gemini"
     return "claude" if os.environ.get("CLAUDECODE") == "1" else "codex"
 
@@ -578,7 +578,7 @@ def _build_diff_attachment(workspace_dir: Path, spec: str, store_dir: Path) -> t
 
 
 def dependency_donors(repo_root: Path) -> list[Path]:
-    """Return candidate checkouts (closest first) that may hold installed dependencies."""
+    """Return candidate checkouts (closest first, then persistent sibling worktrees) that may hold dependencies."""
     resolved = repo_root.resolve()
     candidates: list[Path] = [resolved]
     text = str(resolved)
@@ -592,6 +592,23 @@ def dependency_donors(repo_root: Path) -> list[Path]:
         git_common = Path(common.stdout.strip()).resolve()
         if git_common.name == ".git":
             candidates.append(git_common.parent)
+    wt_list = subprocess.run(
+        ["git", "-C", str(resolved), "worktree", "list", "--porcelain"],
+        capture_output=True, text=True,
+    )
+    if wt_list.returncode == 0:
+        for line in wt_list.stdout.splitlines():
+            if not line.startswith("worktree "):
+                continue
+            wt_path = Path(line.split(" ", 1)[1].strip()).resolve()
+            wt_str = str(wt_path)
+            # Never symlink into another active ephemeral worktree that may be deleted mid-run.
+            if wt_path != resolved and (
+                "/.claude/worktrees/" in wt_str
+                or "/agent-ephemeral-copy-" in wt_str
+            ):
+                continue
+            candidates.append(wt_path)
     donors: list[Path] = []
     seen: set[Path] = set()
     for candidate in candidates:
@@ -599,6 +616,35 @@ def dependency_donors(repo_root: Path) -> list[Path]:
             seen.add(candidate)
             donors.append(candidate)
     return donors
+
+
+def _node_modules_matches_lockfile(donor_nm: Path, target_lock: Path) -> bool | None:
+    """Return True if `donor_nm/.package-lock.json` matches all non-optional package versions in
+    `target_lock`, False if provably stale/mismatched, or None when lockfile metadata is absent/unreadable."""
+    if not target_lock.is_file():
+        return None
+    nm_lock = donor_nm / ".package-lock.json"
+    if not nm_lock.is_file():
+        return None
+    try:
+        target_doc = json.loads(target_lock.read_text(encoding="utf-8"))
+        installed_doc = json.loads(nm_lock.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    target_pkgs = target_doc.get("packages")
+    installed_pkgs = installed_doc.get("packages")
+    if not isinstance(target_pkgs, dict) or not isinstance(installed_pkgs, dict):
+        return None
+    for pkg_path, meta in target_pkgs.items():
+        if not pkg_path.startswith("node_modules/") or not isinstance(meta, dict) or meta.get("inBundle"):
+            continue
+        inst_meta = installed_pkgs.get(pkg_path)
+        if inst_meta is None:
+            if not meta.get("optional") and not meta.get("extraneous") and not meta.get("devOptional"):
+                return False
+        elif isinstance(inst_meta, dict) and meta.get("version") != inst_meta.get("version"):
+            return False
+    return True
 
 
 def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hardlink: bool = False) -> None:
@@ -618,14 +664,28 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
         dst_nm = target_root / nm_rel
         if dst_nm.exists() or dst_nm.is_symlink() or not dst_nm.parent.is_dir():
             continue
+        target_lock = dst_nm.parent / "package-lock.json" if nm_rel.endswith("node_modules") else None
         donor_src: Path | None = None
         donor_root: Path | None = None
+        unverified_fallback: tuple[Path, Path] | None = None
         for donor in donors:
             candidate = donor / nm_rel
-            if candidate.is_dir():
-                donor_src = candidate.resolve()
-                donor_root = donor
-                break
+            if not candidate.is_dir():
+                continue
+            resolved_cand = candidate.resolve()
+            if target_lock is not None and target_lock.is_file():
+                lock_ok = _node_modules_matches_lockfile(resolved_cand, target_lock)
+                if lock_ok is True:
+                    donor_src, donor_root = resolved_cand, donor
+                    break
+                if lock_ok is None and unverified_fallback is None:
+                    unverified_fallback = (resolved_cand, donor)
+                # lock_ok is False -> provably stale node_modules; skip so Karma/tsc don't fail on wrong versions.
+                continue
+            donor_src, donor_root = resolved_cand, donor
+            break
+        if donor_src is None and unverified_fallback is not None:
+            donor_src, donor_root = unverified_fallback
         if donor_src is None or donor_root is None:
             continue
         # Host-built datasource native addons (e.g. oracledb GLIBC mismatch) break Docker stands
@@ -1031,12 +1091,16 @@ def dispatch(
         last_attempt = (result.get("attempts") or [{}])[-1]
         session_id = last_attempt.get("thread_id") if isinstance(last_attempt, dict) else None
         context_peak = last_attempt.get("context_peak_tokens") if isinstance(last_attempt, dict) else None
+        usage_data = result.get("usage")
+        cost_usd = result.get("cost_usd")
         summary.update(
             model=(result.get("effective_configuration") or {}).get("agent", {}).get("model"),
             execution_status=result["execution"]["status"],
             outcome_status=outcome.get("status"),
             summary=outcome.get("summary"),
             result=str(result_path),
+            **({"usage": usage_data} if isinstance(usage_data, dict) else {}),
+            **({"cost_usd": cost_usd} if isinstance(cost_usd, (int, float)) else {}),
             **({"session_id": session_id} if session_id else {}),
             **({"context_peak_tokens": context_peak} if isinstance(context_peak, int) and context_peak > 0 else {}),
             **({"report_path": str(report_path)} if report_path else {}),

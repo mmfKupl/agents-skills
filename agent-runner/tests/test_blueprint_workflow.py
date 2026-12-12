@@ -762,10 +762,23 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
                 "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 10}, "cost_usd": 0.0, "error": None,
             })
 
+        planner_calls: list[dict] = []
+
+        def fake_dispatch(**kwargs):
+            planner_calls.append(kwargs)
+            rep = self.root / "blind-plan.md"
+            rep.write_text("Closest existing analog in repo:\n- app.py:1\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "job": "001-plan", "execution_status": "completed",
+                "model": "gemini-4-hydrogen", "effort": "high",
+                "report_path": str(rep), "usage": {"input_tokens": 30, "output_tokens": 10},
+            })
+
         env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
         with (
             patch.dict(os.environ, env, clear=True),
             patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
             patch("run_chat.start", side_effect=fake_chat_start),
         ):
             code, out, state = bw.dev_run_headless(target="UIB-42", workspace=str(self.repo), base="dev")
@@ -773,6 +786,11 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(state["status"], "completed")
         self.assertEqual(seen["extra_env"]["AGENT_WORKFLOW_INNER"], "1")
         self.assertIn("UIB-42", out)
+        # Auto-triggered blind approach-planner on tracked ticket with no fresh Scope
+        self.assertEqual(len(planner_calls), 1)
+        self.assertEqual(planner_calls[0]["role"], "approach-planner")
+        self.assertIn("blind-goal-bundle.md", Path(planner_calls[0]["prompt_file"]).read_text(encoding="utf-8"))
+        self.assertIn("blind-plan.md", Path(seen["prompt_file"]).read_text(encoding="utf-8"))
 
     def test_select_pr_for_workspace_prefers_matching_origin_repo_and_open_pr(self) -> None:
         # 1. Mixed repos: docs-next#2 listed before uibakery#7761 -> picks uibakery#7761.
@@ -886,6 +904,218 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         saved = Path(state["report_path"]).read_text(encoding="utf-8")
         self.assertNotIn(".claude/worktrees/", saved)
         self.assertIn(f"https://github.com/uibakery/uibakery/blob/{head_sha}/src/foo.ts#L4", saved)
+
+    def test_blind_goal_bundle_isolates_scope_and_pr_and_deduplicates_discovery_scope(self) -> None:
+        fake_linear = {
+            "available": True,
+            "issue": {
+                "identifier": "UIB-555",
+                "title": "Add rate limit",
+                "url": "https://linear.app/uibakery/issue/UIB-555",
+                "description": "Prevent spam signups.",
+                "state": {"name": "In Progress"},
+                "assignee": {"name": "Ivan"},
+                "project": {"name": "Auth"},
+                "labels": {"nodes": []},
+                "comments": {"nodes": [
+                    {"createdAt": "2026-12-11", "user": {"name": "Ivan"}, "body": "Keep UX simple."},
+                    {"createdAt": "2026-12-11", "user": {"name": "Bot"}, "body": "$develop-please: PR #999 Ready"},
+                ]},
+            },
+            "pr_urls": ["https://github.com/uibakery/uibakery/pull/999"],
+            "documents": [
+                {"id": "doc-scope-1", "title": "Scope", "content": "SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"},
+                {"id": "doc-other-2", "title": "Notes", "content": "Customer complaint details"},
+            ],
+            "scope_document": {"id": "doc-scope-1", "title": "Scope", "content": "SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"},
+            "siblings": [],
+        }
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(wctx, "fetch_linear_context", return_value=fake_linear),
+            patch.object(bw, "_select_pr_for_workspace", return_value=(999, "uibakery/uibakery", {"available": False})),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+        ):
+            b_code, _, b_state = bw.dev_bootstrap(target="UIB-555", workspace=str(self.repo), base="dev", no_plan=True)
+        self.assertEqual(b_code, 0)
+        discovery_text = Path(b_state["bundle_path"]).read_text(encoding="utf-8")
+        blind_text = Path(b_state["blind_bundle_path"]).read_text(encoding="utf-8")
+        # Discovery bundle includes Scope ONCE (not duplicated!)
+        self.assertEqual(discovery_text.count("SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"), 1)
+        self.assertIn("Customer complaint details", discovery_text)
+        # Blind goal bundle excludes Scope, PR URLs, and automated $develop-please: comments!
+        self.assertNotIn("SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK", blind_text)
+        self.assertNotIn("pull/999", blind_text)
+        self.assertNotIn("$develop-please:", blind_text)
+        self.assertIn("Prevent spam signups.", blind_text)
+        self.assertIn("Keep UX simple.", blind_text)
+
+    def test_run_review_bloat_triggers_parallel_blind_sanity_rewrites_verdict_and_parses_bracket_findings(self) -> None:
+        # Make a >400-line commit on a feature branch so bloat_warning fires
+        self.git("checkout", "-q", "-b", "feat/big-pr")
+        (self.repo / "big.py").write_text("".join(f"x{i} = {i}\n" for i in range(450)), encoding="utf-8")
+        self.git("add", "big.py")
+        self.git("commit", "-q", "-m", "feat: huge change")
+
+        def fake_chat_start(**kwargs):
+            wt_name = kwargs["worktree"]
+            rdir = Path(kwargs["run_dir"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            res = rdir / "result-1.md"
+            res.write_text(
+                f"### Verdict\nready after fixes — see [big.py](file://{self.repo.resolve()}/.claude/worktrees/{wt_name}/big.py#L10)\n\n"
+                "### Findings\n#### [P2] Unbounded buffer\n- detail\n",
+                encoding="utf-8",
+            )
+            return 0, yaml.safe_dump({
+                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
+                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
+                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 20}, "cost_usd": 0.0, "error": None,
+            })
+
+        sanity_calls: list[dict] = []
+
+        def fake_dispatch(**kwargs):
+            sanity_calls.append(kwargs)
+            rep = self.root / "sanity.md"
+            rep.write_text("Closest existing analog in repo:\n- app.py:1\nMinimal alternative:\n- 20 lines instead of 450.\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "job": "001-sanity", "execution_status": "completed",
+                "model": "gemini-4-hydrogen", "effort": "high",
+                "report_path": str(rep), "usage": {"input_tokens": 40, "output_tokens": 15},
+            })
+
+        head_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")),
+            patch.object(wctx, "fetch_pr_head_ref", return_value=head_sha),
+            patch.object(wctx, "fetch_github_pr_context", return_value={"available": True, "pr": {"number": 777, "state": "OPEN", "headRefOid": head_sha, "additions": 450, "deletions": 0, "changedFiles": 1}}),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("run_chat.start", side_effect=fake_chat_start),
+            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
+        ):
+            code, out, state = bw.run_review(target="777", workspace=str(self.repo), cross=False)
+        self.assertEqual(code, 0)
+        # 1. Bracket finding `[P2]` parsed!
+        self.assertEqual(len(state["reviews"][0]["findings"]), 1)
+        self.assertIn("[P2]", state["reviews"][0]["findings"][0])
+        # 2. Ephemeral worktree link rewritten INSIDE state verdict too!
+        self.assertNotIn(".claude/worktrees/", state["reviews"][0]["verdict"])
+        self.assertIn(f"https://github.com/uibakery/uibakery/blob/{head_sha}/big.py#L10", state["reviews"][0]["verdict"])
+        # 3. Parallel blind Architecture & Scope Sanity ran isolated in blind/ dir & base_sha copy!
+        self.assertEqual(len(sanity_calls), 1)
+        self.assertEqual(sanity_calls[0]["role"], "approach-planner")
+        self.assertTrue(sanity_calls[0]["read_dirs"][0].endswith("/blind"))
+        self.assertTrue(sanity_calls[0]["ephemeral_copy"])
+        self.assertIn("blind-goal-bundle.md", Path(sanity_calls[0]["prompt_file"]).read_text(encoding="utf-8"))
+        saved = Path(state["report_path"]).read_text(encoding="utf-8")
+        self.assertIn("### Architecture & Scope Sanity (Blind Goal-First Baseline)", saved)
+        self.assertIn("20 lines instead of 450", saved)
+        self.assertIn("Architecture & Scope Sanity", out)
+
+    def test_brainstorm_duplicate_guard_and_force_and_host_model_warning(self) -> None:
+        def fake_synth(**kwargs):
+            rdir = Path(kwargs["run_dir"])
+            res = rdir / "result-1.md"
+            res.write_text("### Verdict\nready to develop\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"status": "completed", "result": str(res), "session": "s-bs"})
+
+        warn_payload = {
+            "fit": "too_high",
+            "message": "Совет по модели: этот чат на `T4 (gemini-4-neon-xhigh)`, достаточно `T2`.",
+        }
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.check_main_model_for_skill", return_value=warn_payload),
+            patch("run_chat.start", side_effect=fake_synth),
+        ):
+            c1, _, s1 = bw.run_brainstorm(target="UIB-888", workspace=str(self.repo), depth="bounded", headless=True)
+            self.assertEqual(c1, 0)
+            self.assertEqual(s1["status"], "completed")
+
+            # Second run at same Base-SHA within 12h returns duplicate_skipped + model warning!
+            c2, out2, s2 = bw.run_brainstorm(target="UIB-888", workspace=str(self.repo), depth="bounded", headless=False)
+            self.assertEqual(c2, 0)
+            self.assertEqual(s2["status"], "duplicate_skipped")
+            self.assertIn("Совет по модели:", out2)
+
+            # With force=True, bypasses duplicate guard!
+            c3, out3, s3 = bw.run_brainstorm(target="UIB-888", workspace=str(self.repo), depth="bounded", headless=False, force=True)
+            self.assertEqual(c3, 0)
+            self.assertEqual(s3["status"], "ready_for_synthesis")
+            self.assertIn("Совет по модели:", out3)
+
+            # Interactive run (ready_for_synthesis) whose scope file was written on disk ALSO triggers duplicate guard!
+            c4, _, s4 = bw.run_brainstorm(target="UIB-889", workspace=str(self.repo), depth="bounded", headless=False)
+            self.assertEqual(c4, 0)
+            self.assertEqual(s4["status"], "ready_for_synthesis")
+            Path(s4["scope_path"]).write_text("# Scope UIB-889\n", encoding="utf-8")
+            c5, _, s5 = bw.run_brainstorm(target="UIB-889", workspace=str(self.repo), depth="bounded", headless=False)
+            self.assertEqual(c5, 0)
+            self.assertEqual(s5["status"], "duplicate_skipped")
+
+    def test_dev_bootstrap_rework_triggers_blind_planner_plus_cost_check_and_respects_no_plan(self) -> None:
+        # Seed a real-format ticket record showing 1 prior develop run (rework round >= 2)
+        (self.projects_home / "tickets" / "UIB-700.md").write_text(
+            "---\nticket: UIB-700\n---\n\n# UIB-700\n\n## History\n\n"
+            "- 2026-12-10T00:03:04Z taken for develop by \"W develop: UIB-700\" (gemini)\n",
+            encoding="utf-8",
+        )
+        calls: list[dict] = []
+
+        def fake_dispatch(**kwargs):
+            role = kwargs["role"]
+            calls.append(kwargs)
+            rep = self.root / f"{role}.md"
+            rep.write_text(f"# {role}\n", encoding="utf-8")
+            return 0, yaml.safe_dump({
+                "job": f"00{len(calls)}-{role}", "execution_status": "completed",
+                "model": "gemini-4-neon" if role == "approach-planner" else "gemini-4-hydrogen",
+                "effort": "high", "report_path": str(rep),
+                "usage": {"input_tokens": 25, "output_tokens": 10},
+            })
+
+        warn_payload = {"fit": "too_high", "message": "Совет по модели: T4 избыточен."}
+        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
+            patch("vendor_routing.check_main_model_for_skill", return_value=warn_payload),
+            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
+        ):
+            code, out, state = bw.dev_bootstrap(target="UIB-700", workspace=str(self.repo), base="dev")
+            self.assertEqual(code, 0)
+            self.assertEqual([c["role"] for c in calls], ["approach-planner", "code-simplicity-review"])
+            # cost-check receives attach_reports pointing to planner job so sandbox can read it
+            self.assertEqual(calls[1]["attach_reports"], ["001-approach-planner"])
+            self.assertTrue(calls[0]["read_dirs"][0].endswith("/blind"))
+            self.assertTrue(state["planner_report_path"])
+            self.assertTrue(state["cost_check_path"])
+            self.assertIn("Совет по модели: T4 избыточен.", out)
+
+            # Round-1 self-take in ticket record does NOT false-trigger rework cost-check!
+            (self.projects_home / "tickets" / "UIB-701.md").write_text(
+                "---\nticket: UIB-701\ntaken:\n- workflow: develop\n  chat: self-chat-1\n---\n\n# UIB-701\n\n## History\n\n"
+                "- 2026-12-11T10:00:00Z taken for develop by \"W develop: UIB-701\" (gemini)\n",
+                encoding="utf-8",
+            )
+            calls.clear()
+            with patch.object(agent_projects, "_chat", return_value={"id": "self-chat-1"}):
+                code_r1, _, _ = bw.dev_bootstrap(target="UIB-701", workspace=str(self.repo), base="dev")
+            self.assertEqual(code_r1, 0)
+            self.assertEqual([c["role"] for c in calls], ["approach-planner"])
+
+            # --no-plan skips both cleanly
+            calls.clear()
+            code2, _, state2 = bw.dev_bootstrap(target="UIB-700", workspace=str(self.repo), base="dev", no_plan=True)
+            self.assertEqual(code2, 0)
+            self.assertEqual(calls, [])
+            self.assertIsNone(state2["planner_report_path"])
 
 
 if __name__ == "__main__":

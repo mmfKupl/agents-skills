@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+from datetime import datetime, timezone
 import os
 import re
 import secrets
@@ -172,8 +173,78 @@ def _extract_findings_summary(report_text: str) -> list[str]:
     return [
         line.strip().lstrip("#").strip()
         for line in (report_text or "").splitlines()
-        if re.match(r"^#{2,6}\s*[*_`]*(P[0-3])\b", line.strip())
+        if re.match(r"^#{2,6}\s*[*_`\[\(]*(P[0-3])\b", line.strip())
     ]
+
+
+def _host_model_warning(
+    skill: str,
+    *,
+    depth: str | None = None,
+    policy_mode: str | None = None,
+) -> str | None:
+    """Return a one-line recommendation when the calling interactive chat runs on an unsuitable model."""
+    with contextlib.suppress(Exception):
+        chk = vendor_routing.check_main_model_for_skill(skill, depth=depth, policy_mode=policy_mode)
+        if chk.get("fit") not in ("ok", "unknown") and chk.get("message"):
+            return str(chk["message"])
+    return None
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    with contextlib.suppress(ValueError):
+        return datetime.strptime(value.strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return None
+
+
+def _find_recent_brainstorm(
+    ticket: str | None,
+    base_sha: str | None,
+    *,
+    max_age_hours: float = 12.0,
+) -> dict[str, Any] | None:
+    """Return metadata for a recently completed brainstorm of the same ticket at the same Base-SHA."""
+    if not ticket or not base_sha:
+        return None
+    runs_root = projects.home() / "blueprint-runs"
+    if not runs_root.is_dir():
+        return None
+    now = datetime.now(timezone.utc)
+    slug = wctx.safe_slug(ticket, "brainstorm", 28)
+    best: tuple[datetime, dict[str, Any]] | None = None
+    for state_file in runs_root.glob(f"*-brainstorm-{slug}-*/state.yaml"):
+        with contextlib.suppress(Exception):
+            data = wctx.load_yaml_mapping(state_file)
+            status_val = data.get("status")
+            if data.get("workflow") != "brainstorm":
+                continue
+            if status_val == "ready_for_synthesis":
+                sp = data.get("scope_path")
+                if not (sp and Path(str(sp)).is_file()):
+                    continue
+            elif status_val != "completed":
+                continue
+            if str(data.get("ticket") or "").upper() != ticket.upper():
+                continue
+            if str(data.get("base_sha") or "") != base_sha:
+                continue
+            ts = _parse_utc(data.get("finished") or data.get("created"))
+            if ts is None:
+                continue
+            age_h = (now - ts).total_seconds() / 3600.0
+            if age_h < 0 or age_h > max_age_hours:
+                continue
+            if best is None or ts > best[0]:
+                best = (ts, {
+                    "run_id": data.get("run_id"),
+                    "run_dir": str(state_file.parent),
+                    "report_path": data.get("report_path"),
+                    "scope_path": data.get("scope_path"),
+                    "age_minutes": round(age_h * 60.0, 1),
+                })
+    return best[1] if best else None
 
 
 NON_TICKET_PREFIXES = frozenset({
@@ -250,7 +321,14 @@ def _has_actionable_cuts(simplicity_report: str) -> bool:
     return True
 
 
-def _build_linear_sections(linear_ctx: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], dict[str, Any]]:
+def _build_linear_sections(
+    linear_ctx: dict[str, Any],
+    *,
+    exclude_doc_ids: set[str] | None = None,
+    exclude_scope_docs: bool = False,
+    include_pr_urls: bool = True,
+    exclude_bot_reports: bool = False,
+) -> tuple[list[tuple[str, str, bool]], dict[str, Any]]:
     sections: list[tuple[str, str, bool]] = []
     raw: dict[str, Any] = {}
     if not linear_ctx.get("available"):
@@ -269,7 +347,7 @@ def _build_linear_sections(linear_ctx: dict[str, Any]) -> tuple[list[tuple[str, 
     labels = [node.get("name") for node in ((issue.get("labels") or {}).get("nodes") or []) if node.get("name")]
     if labels:
         meta_lines.append(f"- **Labels:** {', '.join(labels)}")
-    if linear_ctx.get("pr_urls"):
+    if include_pr_urls and linear_ctx.get("pr_urls"):
         meta_lines.append(f"- **Linked PRs:** {', '.join(linear_ctx['pr_urls'])}")
     sections.append(("Ticket Metadata", "\n".join(meta_lines), False))
     if issue.get("description"):
@@ -279,14 +357,30 @@ def _build_linear_sections(linear_ctx: dict[str, Any]) -> tuple[list[tuple[str, 
         raw["linear-comments.json"] = comments
         comment_lines = []
         for item in comments:
+            body = str(item.get("body") or "")
+            if exclude_bot_reports and (
+                body.lstrip().startswith("$develop-please:")
+                or body.lstrip().startswith("/develop-please:")
+            ):
+                continue
             author = ((item.get("user") or {}).get("name") or (item.get("botActor") or {}).get("name") or "unknown")
-            comment_lines.append(f"[{item.get('createdAt', '')}] {author}:\n{item.get('body') or ''}")
-        sections.append(("Ticket Comments", "\n\n---\n\n".join(comment_lines), True))
+            comment_lines.append(f"[{item.get('createdAt', '')}] {author}:\n{body}")
+        if comment_lines:
+            sections.append(("Ticket Comments", "\n\n---\n\n".join(comment_lines), True))
+    scope_doc_id = str((linear_ctx.get("scope_document") or {}).get("id") or "")
     docs = linear_ctx.get("documents") or []
     if docs:
         raw["linear-documents.json"] = docs
         for doc in docs:
+            doc_id = str(doc.get("id") or "")
             title = str(doc.get("title") or "Attached Document")
+            if exclude_doc_ids and doc_id and doc_id in exclude_doc_ids:
+                continue
+            if exclude_scope_docs and (
+                (scope_doc_id and doc_id == scope_doc_id)
+                or "scope" in title.lower()
+            ):
+                continue
             content = str(doc.get("content") or "")
             if content:
                 sections.append((f"Attached Document: {title}", content, True))
@@ -298,6 +392,204 @@ def _build_linear_sections(linear_ctx: dict[str, Any]) -> tuple[list[tuple[str, 
         ]
         sections.append(("Sibling Tickets in Same Linear Project", "\n".join(sib_lines), True))
     return sections, raw
+
+
+def _write_blind_goal_bundle(
+    folder: Path,
+    slug: str,
+    ctx: dict[str, Any],
+    *,
+    raw_input: str = "",
+    original_request_text: str = "",
+) -> str:
+    """Write a stripped goal-only bundle for blind `approach-planner (Mode: fresh)`:
+    contains repo snapshot, ticket goal/comments/siblings, and developer notes — NEVER prior Scope or PR diffs."""
+    snap = ctx["git"]
+    sections: list[tuple[str, str, bool]] = [
+        (
+            "Repository & Base Snapshot (Blind Goal-Only Packet)",
+            "\n".join([
+                f"- **Repo:** `{snap['repo_root']}`",
+                f"- **Base:** `{snap['base_ref']}` (`{snap['base_sha'][:12]}`)",
+                "- **Isolation:** Existing Scope, Technical approach, and PR diffs are intentionally excluded so you derive the cleanest solution from the Goal and repository code alone.",
+            ]),
+            False,
+        )
+    ]
+    if original_request_text.strip():
+        sections.append(("Original User Request (Verbatim)", original_request_text.strip(), True))
+    if raw_input.strip() and raw_input.strip() != original_request_text.strip():
+        sections.append(("Developer Notes / Spec Input", raw_input.strip(), True))
+    lin_secs, _ = _build_linear_sections(
+        ctx["linear"],
+        exclude_scope_docs=True,
+        include_pr_urls=False,
+        exclude_bot_reports=True,
+    )
+    sections.extend(lin_secs)
+    blind_dir = folder / "blind"
+    blind_dir.mkdir(parents=True, exist_ok=True)
+    info = wctx.write_context_bundle(
+        blind_dir,
+        "blind-goal-bundle.md",
+        f"Blind Goal Context: {slug}",
+        sections,
+        {},
+    )
+    return info["bundle_path"]
+
+
+def _compute_ref_diff_footprint(
+    repo_root: str,
+    base_ref: str,
+    head_ref: str | None = None,
+    pr_ctx: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute prod vs test line counts, file counts, and bloat_warning for a branch/PR diff."""
+    repo = Path(repo_root)
+    prod_changed = test_changed = files_total = 0
+    prod_files: list[str] = []
+    test_files: list[str] = []
+    skip_suffixes = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".snap", ".min.js")
+
+    pr_obj = (pr_ctx.get("pr") or {}) if (pr_ctx and pr_ctx.get("available")) else {}
+    pr_files_list = pr_obj.get("files") if isinstance(pr_obj.get("files"), list) else []
+
+    if pr_files_list:
+        for item in pr_files_list:
+            if not isinstance(item, dict):
+                continue
+            raw_path = str(item.get("path") or "").strip()
+            if not raw_path or raw_path.endswith(skip_suffixes):
+                continue
+            changed = int(item.get("additions") or 0) + int(item.get("deletions") or 0)
+            files_total += 1
+            if run_dispatch._is_test_path(raw_path):
+                test_files.append(raw_path)
+                test_changed += changed
+            else:
+                prod_files.append(raw_path)
+                prod_changed += changed
+    else:
+        effective_base = base_ref
+        pr_base = str(pr_obj.get("baseRefName") or "").strip()
+        if head_ref and pr_base:
+            with contextlib.suppress(ValueError):
+                effective_base = wctx.resolve_base_ref(repo, pr_base)
+        if head_ref:
+            numstat = wctx._git(repo, "diff", "--numstat", f"{effective_base}...{head_ref}")
+            if numstat.returncode != 0:
+                numstat = wctx._git(repo, "diff", "--numstat", f"{effective_base}..{head_ref}")
+        else:
+            diff_base = effective_base
+            if effective_base != "HEAD":
+                mb = wctx._git(repo, "merge-base", effective_base, "HEAD")
+                if mb.returncode == 0 and mb.stdout.strip():
+                    diff_base = mb.stdout.strip()
+            numstat = wctx._git(repo, "diff", "--numstat", diff_base)
+
+        if numstat.returncode == 0 and numstat.stdout.strip():
+            for line in numstat.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 3:
+                    continue
+                added_s, removed_s, raw_path = parts[0], parts[1], parts[-1].strip()
+                if not raw_path or raw_path.endswith(skip_suffixes):
+                    continue
+                changed = (int(added_s) if added_s.isdigit() else 0) + (int(removed_s) if removed_s.isdigit() else 0)
+                files_total += 1
+                if run_dispatch._is_test_path(raw_path):
+                    test_files.append(raw_path)
+                    test_changed += changed
+                else:
+                    prod_files.append(raw_path)
+                    prod_changed += changed
+        elif pr_obj:
+            prod_changed = int(pr_obj.get("additions") or 0) + int(pr_obj.get("deletions") or 0)
+            files_total = int(pr_obj.get("changedFiles") or 0)
+
+    total_changed = prod_changed + test_changed
+    bloat_reasons: list[str] = []
+    if total_changed > verify_diff.BLOAT_TOTAL_LINES_THRESHOLD:
+        bloat_reasons.append(f"total diff {total_changed} lines (>{verify_diff.BLOAT_TOTAL_LINES_THRESHOLD})")
+    if files_total > verify_diff.BLOAT_FILES_THRESHOLD:
+        bloat_reasons.append(f"{files_total} files changed (>{verify_diff.BLOAT_FILES_THRESHOLD})")
+    if test_changed >= verify_diff.BLOAT_TEST_MIN_LINES and test_changed > verify_diff.BLOAT_TEST_RATIO * max(prod_changed, 1):
+        bloat_reasons.append(
+            f"test diff {test_changed} lines is >{verify_diff.BLOAT_TEST_RATIO:.0f}x prod diff ({prod_changed} lines)"
+        )
+    return {
+        "files_total": files_total,
+        "prod_files_count": len(prod_files),
+        "test_files_count": len(test_files),
+        "prod_changed": prod_changed,
+        "test_changed": test_changed,
+        "total_changed": total_changed,
+        "bloat_warning": bool(bloat_reasons),
+        "bloat_reasons": bloat_reasons,
+    }
+
+
+def _detect_dev_plan_triggers(
+    ctx: dict[str, Any],
+    *,
+    explicit_plan: bool,
+    no_plan: bool,
+    profile: str,
+) -> tuple[bool, list[str], bool]:
+    """Decide whether `dev_bootstrap` should run blind `approach-planner` (and cost check).
+    Returns `(run_planner, reasons, run_cost_check)`."""
+    if no_plan or profile == "fast":
+        return False, [], False
+    if ctx["fresh_scope"].get("fresh"):
+        return False, [], False
+
+    reasons: list[str] = []
+    heavy_trigger = False
+    if explicit_plan:
+        reasons.append("explicit --plan")
+        heavy_trigger = profile in ("deep", "critical", "exceptional")
+
+    snap = ctx["git"]
+    footprint = _compute_ref_diff_footprint(
+        snap["repo_root"], snap["base_ref"], head_ref=None, pr_ctx=ctx.get("pr")
+    )
+    if footprint["total_changed"] > 300 or footprint["files_total"] > 10:
+        reasons.append(
+            f"existing diff/PR footprint ({footprint['total_changed']} lines across {footprint['files_total']} files)"
+        )
+        heavy_trigger = True
+
+    rec = ctx.get("ticket_record") or {}
+    if rec.get("available"):
+        rec_text = str(rec.get("content") or "")
+        prior_dev_runs = len(re.findall(r"(?im)^-\s+\S+\s+taken\s+for\s+develop\b", rec_text))
+        # Exclude the calling chat's own active take if the host chat ran `ticket take` before bootstrap.
+        if prior_dev_runs > 0:
+            fm_match = re.search(r"(?ms)^---\s*\n(.*?)\n---", rec_text)
+            if fm_match:
+                with contextlib.suppress(Exception):
+                    fm = yaml.safe_load(fm_match.group(1)) or {}
+                    current_chat_id = str((projects._chat() or {}).get("id") or "")
+                    if current_chat_id and current_chat_id != "unknown":
+                        active_self = sum(
+                            1
+                            for item in (fm.get("taken") or [])
+                            if isinstance(item, dict)
+                            and item.get("workflow") == "develop"
+                            and str(item.get("chat") or "") == current_chat_id
+                        )
+                        prior_dev_runs = max(0, prior_dev_runs - active_self)
+        if prior_dev_runs >= 1:
+            reasons.append(f"rework round >= 2 ({prior_dev_runs} prior develop run(s) in ticket record)")
+            heavy_trigger = True
+
+    if ctx.get("ticket") and not reasons:
+        reasons.append(f"tracked ticket {ctx['ticket']} has no fresh checked Scope")
+        if profile in ("deep", "critical", "exceptional"):
+            heavy_trigger = True
+
+    return bool(reasons), reasons, heavy_trigger
 
 
 def _build_pr_sections(pr_ctx: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], dict[str, Any]]:
@@ -671,6 +963,7 @@ def run_review(
     project: str | None = None,
     timeout_minutes: float = DEFAULT_REVIEW_TIMEOUT_MINUTES,
     no_analysis: bool = False,
+    no_sanity_check: bool = False,
     strict_reserve: bool = False,
 ) -> tuple[int, str, dict[str, Any]]:
     target_info = wctx.parse_target(target)
@@ -800,6 +1093,28 @@ def run_review(
     if notes_file and Path(notes_file).expanduser().is_file():
         notes_text = Path(notes_file).expanduser().read_text(encoding="utf-8")
 
+    footprint = _compute_ref_diff_footprint(
+        snap["repo_root"],
+        snap["base_ref"],
+        head_ref=checkout_ref,
+        pr_ctx=ctx["pr"],
+    )
+    run_arch_sanity = (
+        not for_develop_task
+        and not no_sanity_check
+        and footprint["bloat_warning"]
+        and bool(ticket or pr_num is not None)
+    )
+    blind_bundle_path: str | None = None
+    if run_arch_sanity:
+        blind_bundle_path = _write_blind_goal_bundle(
+            folder,
+            slug,
+            ctx,
+            raw_input=notes_text or "",
+            original_request_text=original_request_text,
+        )
+
     state: dict[str, Any] = {
         "kind": "agent-blueprint",
         "schema_version": 1,
@@ -825,6 +1140,9 @@ def run_review(
         ),
         "bundle_path": bundle_info["bundle_path"],
         "original_request_path": original_request_resolved,
+        "diff_footprint": footprint,
+        "architecture_sanity_path": None,
+        "architecture_sanity_model": None,
         "report_path": None,
         "analysis_path": None,
         "created": wctx.utc_now(),
@@ -872,9 +1190,65 @@ def run_review(
             "worktree_name": f"{wctx.safe_slug(slug, 'rev', 18)}-s-{secrets.token_hex(3)}" if use_ephemeral else None,
         })
 
+    def _run_arch_sanity_job() -> dict[str, Any]:
+        blind_dir = Path(str(blind_bundle_path)).parent
+        sanity_prompt = blind_dir / "architecture-sanity-prompt.md"
+        sanity_prompt.write_text(
+            "\n".join([
+                "Mode: fresh",
+                f"Read the blind goal-only context at: {blind_bundle_path}",
+                "You are running a clean-room Architecture & Scope Sanity baseline for a large PR (you intentionally do NOT see the PR diff or Scope).",
+                "From the Goal and repository code alone, identify the closest existing repo analog, the cleanest minimal technical approach, every UI/API surface affected, the right test layer (unit vs E2E), and a lean prod/test line budget.",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        sanity_model = "t2" if depth == "standard" else "t3"
+        isolate_base = bool(
+            snap.get("base_sha") and (snap.get("head_sha") != snap.get("base_sha") or snap.get("dirty"))
+        )
+        s_code, s_yaml = run_dispatch.dispatch(
+            role="approach-planner",
+            profile="deep",
+            prompt_file=str(sanity_prompt),
+            workspace=snap["repo_root"],
+            vendor=primary_vendor,
+            model=sanity_model,
+            effort="high",
+            reason="blind architecture sanity baseline for large PR",
+            read_dirs=[str(blind_dir)],
+            ephemeral_copy=isolate_base,
+            ref=snap["base_sha"] if isolate_base else None,
+        )
+        s_parsed = yaml.safe_load(s_yaml) or {}
+        s_status = s_parsed.get("execution_status") or ("completed" if s_code == 0 else "failed")
+        ok_sanity = s_code == 0 and s_status == "completed"
+        s_rep = s_parsed.get("report_path")
+        s_text = ""
+        saved_path = folder / "architecture-sanity.md"
+        if ok_sanity:
+            s_text = (
+                Path(str(s_rep)).read_text(encoding="utf-8", errors="replace")
+                if (s_rep and Path(str(s_rep)).is_file())
+                else str(s_parsed.get("report") or "")
+            ).strip()
+            if s_text:
+                saved_path.write_text(s_text + "\n", encoding="utf-8")
+        return {
+            "status": s_status,
+            "model": s_parsed.get("model") or s_parsed.get("requested_model"),
+            "effort": s_parsed.get("effort") or "high",
+            "model_label": _dispatch_model_label(s_parsed, "approach-planner"),
+            "result_path": str(saved_path) if (ok_sanity and saved_path.is_file()) else None,
+            "usage": s_parsed.get("usage"),
+            "cost_usd": s_parsed.get("cost_usd"),
+            "report_text": s_text if ok_sanity else "",
+            "error": (s_parsed.get("error") or {}).get("message") if isinstance(s_parsed.get("error"), dict) else None,
+        }
+
     results: list[dict[str, Any]] = []
+    sanity_result: dict[str, Any] | None = None
     try:
-        if len(jobs) == 1:
+        if len(jobs) == 1 and not run_arch_sanity:
             j = jobs[0]
             try:
                 results.append(
@@ -899,7 +1273,7 @@ def run_review(
                     "verdict": None, "findings": [], "report_text": "",
                 })
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs) + (1 if run_arch_sanity else 0)) as pool:
                 future_map = {
                     pool.submit(
                         _run_one_review_chat,
@@ -916,6 +1290,7 @@ def run_review(
                     ): j
                     for j in jobs
                 }
+                sanity_future = pool.submit(_run_arch_sanity_job) if run_arch_sanity else None
                 for fut, j in future_map.items():
                     try:
                         results.append(fut.result())
@@ -926,6 +1301,11 @@ def run_review(
                             "result_path": None, "usage": None, "cost_usd": None, "error": str(exc),
                             "verdict": None, "findings": [], "report_text": "",
                         })
+                if sanity_future is not None:
+                    try:
+                        sanity_result = sanity_future.result()
+                    except Exception as exc:  # noqa: BLE001
+                        sanity_result = {"status": "failed", "error": str(exc), "report_text": ""}
 
         # Rewrite dead ephemeral worktree paths in saved reports before cross-analysis and persistence.
         ephemeral_names = [str(j["worktree_name"]) for j in jobs if use_ephemeral and j.get("worktree_name")]
@@ -941,6 +1321,8 @@ def run_review(
                     )
                     if cleaned != rev["report_text"]:
                         rev["report_text"] = cleaned
+                        rev["verdict"] = _extract_verdict(cleaned)
+                        rev["findings"] = _extract_findings_summary(cleaned)
                         if rev.get("result_path") and Path(str(rev["result_path"])).is_file():
                             with contextlib.suppress(OSError):
                                 Path(str(rev["result_path"])).write_text(cleaned, encoding="utf-8")
@@ -1009,6 +1391,22 @@ def run_review(
                         + rev["report_text"].strip()
                     )
                 body = "\n\n---\n\n".join(parts)
+            if sanity_result and sanity_result.get("status") == "completed" and sanity_result.get("report_text"):
+                sanity_meta = (
+                    f"- **Actual PR/diff footprint:** prod `{footprint['prod_changed']}` lines "
+                    f"({footprint['prod_files_count']} files), test `{footprint['test_changed']}` lines "
+                    f"({footprint['test_files_count']} files), total `{footprint['total_changed']}` lines "
+                    f"across `{footprint['files_total']}` files\n"
+                    f"- **Triggered by:** {'; '.join(footprint['bloat_reasons'])}\n"
+                    + (f"- **Challenger model:** `{sanity_result['model_label']}`\n" if sanity_result.get("model_label") else "")
+                )
+                body = (
+                    body.rstrip()
+                    + "\n\n---\n\n### Architecture & Scope Sanity (Blind Goal-First Baseline)\n\n"
+                    + sanity_meta
+                    + "\n"
+                    + sanity_result["report_text"]
+                )
             rendered_body = _rewrite_ephemeral_worktree_links(
                 body.rstrip() + "\n",
                 workspace_root=snap["repo_root"],
@@ -1028,6 +1426,9 @@ def run_review(
         state["report_path"] = str(report_dest) if report_dest else (str(run_report_path) if run_report_path else None)
         state["run_report_path"] = str(run_report_path) if run_report_path else None
         state["analysis_path"] = analysis_result.get("result_path") if analysis_result else None
+        if sanity_result and sanity_result.get("status") == "completed" and sanity_result.get("result_path"):
+            state["architecture_sanity_path"] = sanity_result.get("result_path")
+            state["architecture_sanity_model"] = sanity_result.get("model_label")
         state["reviews"] = [
             {k: v for k, v in r.items() if k != "report_text"} for r in results
         ]
@@ -1043,6 +1444,19 @@ def run_review(
             }
             for idx, r in enumerate(results, start=1)
         ]
+        if sanity_result:
+            state["turns"].append({
+                "number": len(state["turns"]) + 1,
+                "phase": "architecture-sanity",
+                "status": sanity_result.get("status"),
+                "model": sanity_result.get("model"),
+                "effort": sanity_result.get("effort"),
+                "model_label": sanity_result.get("model_label"),
+                "result": sanity_result.get("result_path"),
+                "usage": sanity_result.get("usage"),
+                "cost_usd": sanity_result.get("cost_usd"),
+                "error": sanity_result.get("error"),
+            })
         if analysis_result:
             state["turns"].append({
                 "number": len(state["turns"]) + 1,
@@ -1076,6 +1490,9 @@ def run_review(
         )
 
     visible_lines = [f"### Review completed ({slug})" if state["status"] == "completed" else f"### Review failed ({slug})"]
+    model_warn = None if for_develop_task else _host_model_warning("review-task")
+    if model_warn:
+        visible_lines.insert(0, f"> ⚠️ {model_warn}")
     for r in state["reviews"]:
         verdict = r.get("verdict") or r["status"]
         visible_lines.append(
@@ -1084,6 +1501,12 @@ def run_review(
         )
     if state["secondary_skipped_reason"]:
         visible_lines.append(f"- **secondary skipped:** {state['secondary_skipped_reason']}")
+    if state.get("architecture_sanity_path"):
+        m_tag = f" (`{state['architecture_sanity_model']}`)" if state.get("architecture_sanity_model") else ""
+        visible_lines.append(
+            f"- **Architecture & Scope Sanity (blind baseline):** `{state['architecture_sanity_path']}`{m_tag} "
+            f"[{'; '.join(footprint['bloat_reasons'])}]"
+        )
     if state["report_path"]:
         visible_lines.append(f"- **Report:** `{state['report_path']}`")
     if state.get("error"):
@@ -1094,6 +1517,12 @@ def run_review(
         f"state: {folder / 'state.yaml'}",
         f"bundle: {bundle_info['bundle_path']}",
     ]
+    if model_warn:
+        directives.append(f"show the one-line model recommendation above to the developer once: {model_warn}")
+    if state.get("architecture_sanity_path"):
+        directives.append(
+            "highlight the appended `Architecture & Scope Sanity` comparison against the PR's actual footprint in your reply to the developer"
+        )
     if state["report_path"]:
         directives.append(f"read full report from {state['report_path']} and present it to the developer per review-task format")
     return (0 if state["status"] == "completed" else 1), wctx.format_for_chat("\n".join(visible_lines), directives), state
@@ -1126,6 +1555,7 @@ def run_brainstorm(
     project: str | None = None,
     timeout_minutes: float = DEFAULT_BRAINSTORM_TIMEOUT_MINUTES,
     strict_reserve: bool = False,
+    force: bool = False,
 ) -> tuple[int, str, dict[str, Any]]:
     raw_input = ""
     if input_file:
@@ -1142,6 +1572,45 @@ def run_brainstorm(
     snap = ctx["git"]
     ticket = ctx["ticket"]
     slug = ticket or wctx.safe_slug(target_info["raw"], "brainstorm")
+
+    # Duplicate-brainstorm guard: prevent accidental re-runs on the same ticket + Base-SHA within 12h.
+    if ticket and not force:
+        recent = _find_recent_brainstorm(ticket, snap.get("base_sha"))
+        if recent:
+            model_warn = _host_model_warning("brainstorm-task", depth=depth)
+            dup_lines = [
+                f"### Brainstorm skipped: recent run already completed for `{ticket}` ({recent['age_minutes']} min ago at same Base-SHA `{snap['base_sha'][:12]}`)",
+                f"- **Existing run:** `{recent['run_dir']}`",
+            ]
+            if model_warn:
+                dup_lines.insert(0, f"> ⚠️ {model_warn}")
+            if recent.get("scope_path"):
+                dup_lines.append(f"- **Existing scope:** `{recent['scope_path']}`")
+            if recent.get("report_path"):
+                dup_lines.append(f"- **Existing report:** `{recent['report_path']}`")
+            dup_lines.append("- Pass `--force` to run a fresh brainstorm anyway.")
+            dup_state = {
+                "kind": "agent-blueprint",
+                "schema_version": 1,
+                "workflow": "brainstorm",
+                "run_id": recent.get("run_id"),
+                "status": "duplicate_skipped",
+                "phase": "done",
+                "target": target_info["raw"],
+                "ticket": ticket,
+                "base_sha": snap["base_sha"],
+                "scope_path": recent.get("scope_path"),
+                "report_path": recent.get("report_path"),
+                "existing_run_dir": recent.get("run_dir"),
+            }
+            dup_dirs = [
+                f"existing_run_dir: {recent['run_dir']}",
+                "reuse the existing brainstorm report/scope above, or re-run with `--force` if requirements changed or this ticket was intentional",
+            ]
+            if model_warn:
+                dup_dirs.append(f"show the one-line model recommendation above to the developer once: {model_warn}")
+            return 0, wctx.format_for_chat("\n".join(dup_lines), dup_dirs), dup_state
+
     run_id, folder = _make_run_dir("brainstorm", slug, explicit=run_dir)
     chat_id = f"blueprint-{run_id}"
 
@@ -1193,9 +1662,27 @@ def run_brainstorm(
     if raw_input.strip():
         sections.append(("Developer Notes / Spec Input", raw_input, True))
         raw_artifacts["developer-input.md"] = raw_input
-    lin_secs, lin_raw = _build_linear_sections(ctx["linear"])
+    scope_doc_id = (
+        str((ctx["linear"].get("scope_document") or {}).get("id") or "")
+        if (ctx["scope_source"] or "").startswith("linear:")
+        else ""
+    )
+    lin_secs, lin_raw = _build_linear_sections(
+        ctx["linear"],
+        exclude_doc_ids={scope_doc_id} if scope_doc_id else None,
+    )
     sections.extend(lin_secs)
     raw_artifacts.update(lin_raw)
+    if ctx["pr"].get("available"):
+        pr_secs, pr_raw = _build_pr_sections(ctx["pr"])
+        sections.extend(pr_secs)
+        raw_artifacts.update(pr_raw)
+        pr_obj = ctx["pr"].get("pr") or {}
+        pr_head_sha = str(pr_obj.get("headRefOid") or "")
+        if pr_head_sha:
+            stat_proc = wctx._git(Path(snap["repo_root"]), "diff", "--stat", f"{snap['base_ref']}...{pr_head_sha}")
+            if stat_proc.returncode == 0 and stat_proc.stdout.strip():
+                sections.append((f"Linked PR Diff Stat (`{snap['base_ref']}...{pr_head_sha[:12]}`)", stat_proc.stdout.strip(), False))
     if ctx["scope_source"] and ctx["scope_text"]:
         sections.append((f"Existing Baseline Scope ({ctx['scope_source']})", ctx["scope_text"], True))
     if ctx["ticket_record"].get("available"):
@@ -1208,6 +1695,7 @@ def run_brainstorm(
         sections,
         raw_artifacts,
     )
+    blind_bundle_path = _write_blind_goal_bundle(folder, slug, ctx, raw_input=raw_input)
 
     state: dict[str, Any] = {
         "kind": "agent-blueprint",
@@ -1219,6 +1707,7 @@ def run_brainstorm(
         "phase": "discovery",
         "target": target_info["raw"],
         "ticket": ticket,
+        "base_sha": snap["base_sha"],
         "workspace": snap["repo_root"],
         "worktree": None,
         "depth": depth,
@@ -1228,6 +1717,7 @@ def run_brainstorm(
         "model": primary_model,
         "effort": req_effort,
         "bundle_path": bundle_info["bundle_path"],
+        "blind_bundle_path": blind_bundle_path,
         "scope_path": str(target_scope_path),
         "report_path": None,
         "planner_report_path": None,
@@ -1255,13 +1745,14 @@ def run_brainstorm(
                 c_sel = vendor_routing.select_cross_vendor(primary_vendor, "t3", order=vendors)
                 if c_sel["vendor"]:
                     planner_vendor = c_sel["vendor"]
-            planner_prompt = folder / "approach-planner-prompt.md"
+            blind_dir = Path(blind_bundle_path).parent
+            planner_prompt = blind_dir / "approach-planner-prompt.md"
             planner_prompt.write_text(
                 "\n".join([
                     "Mode: fresh",
-                    f"Read the pre-fetched discovery bundle at: {bundle_info['bundle_path']}",
-                    "Inspect the relevant repository modules and propose the minimal, cleanest technical approach.",
-                    "Check adjacent local precedent vs general engineering tradeoffs, name owning modules, key places, rough prod/test size, and conflicts.",
+                    f"Read the blind goal-only context at: {blind_bundle_path}",
+                    "Inspect the relevant repository modules and propose the minimal, cleanest technical approach from the Goal alone (no prior Scope or PR diff).",
+                    "Find the closest existing repo analog first (code, UI, and test layer), name every affected UI/API surface, propose a minimal alternative if any requirement prescribes a heavy mechanism, and cite repo-root-relative paths.",
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -1271,7 +1762,7 @@ def run_brainstorm(
                 prompt_file=str(planner_prompt),
                 workspace=snap["repo_root"],
                 vendor=planner_vendor,
-                read_dirs=[str(folder)],
+                read_dirs=[str(blind_dir)],
             )
             p_parsed = yaml.safe_load(p_yaml) or {}
             p_status = p_parsed.get("execution_status") or ("completed" if p_code == 0 else "failed")
@@ -1309,6 +1800,7 @@ def run_brainstorm(
                 prompt_file=str(cost_prompt),
                 workspace=snap["repo_root"],
                 vendor=primary_vendor,
+                attach_reports=[str(state["planner_report_path"])] if state.get("planner_report_path") else None,
                 read_dirs=[str(folder)],
             )
             c_parsed = yaml.safe_load(c_yaml) or {}
@@ -1369,6 +1861,9 @@ def run_brainstorm(
                 f"- **Discovery bundle:** `{bundle_info['bundle_path']}`",
                 f"- **Target scope file:** `{target_scope_path}`",
             ]
+            model_warn = _host_model_warning("brainstorm-task", depth=depth)
+            if model_warn:
+                lines.insert(0, f"> ⚠️ {model_warn}")
             if state["planner_report_path"]:
                 m_suffix = f" — `{state['planner_model']}`" if state.get("planner_model") else ""
                 lines.append(f"- **approach-planner report:** `{state['planner_report_path']}`{m_suffix}")
@@ -1384,6 +1879,8 @@ def run_brainstorm(
                 f"write canonical scope to {target_scope_path} (include Base-SHA: {snap['base_sha']}, Owning-modules, Fresh-plan-checked)",
                 "present the 6-section brainstorm-task report in chat (or ask interactive questions if mode=interactive)",
             ]
+            if model_warn:
+                directives.append(f"show the one-line model recommendation above to the developer once: {model_warn}")
             return 0, wctx.format_for_chat("\n".join(lines), directives), state
 
         # Headless synthesis chat (for shell / project_watch triggers)
@@ -1547,7 +2044,8 @@ def dev_bootstrap(
     notes_file: str | None = None,
     original_request_file: str | None = None,
     plan: bool = False,
-    profile: str = "deep",
+    no_plan: bool = False,
+    profile: str = "standard",
     run_dir: str | None = None,
     project: str | None = None,
     strict_reserve: bool = False,
@@ -1640,7 +2138,15 @@ def dev_bootstrap(
     if original_request_text:
         sections.append(("Original User Request (Verbatim)", original_request_text, True))
         raw_artifacts["original-request.md"] = original_request_text
-    lin_secs, lin_raw = _build_linear_sections(ctx["linear"])
+    scope_doc_id = (
+        str((ctx["linear"].get("scope_document") or {}).get("id") or "")
+        if (ctx["scope_source"] or "").startswith("linear:")
+        else ""
+    )
+    lin_secs, lin_raw = _build_linear_sections(
+        ctx["linear"],
+        exclude_doc_ids={scope_doc_id} if scope_doc_id else None,
+    )
     sections.extend(lin_secs)
     raw_artifacts.update(lin_raw)
     pr_secs, pr_raw = _build_pr_sections(ctx["pr"])
@@ -1656,6 +2162,9 @@ def dev_bootstrap(
         f"Develop Discovery Bundle: {slug}",
         sections,
         raw_artifacts,
+    )
+    blind_bundle_path = _write_blind_goal_bundle(
+        folder, slug, ctx, original_request_text=original_request_text
     )
 
     title_hint = (ctx["linear"].get("issue") or {}).get("title") if ctx["linear"].get("available") else None
@@ -1679,6 +2188,7 @@ def dev_bootstrap(
         "effort": effort or "high",
         "run_manifest": str(manifest_path),
         "bundle_path": bundle_info["bundle_path"],
+        "blind_bundle_path": blind_bundle_path,
         "original_request_path": original_request_path,
         "scope_source": ctx["scope_source"],
         "fresh_scope": ctx["fresh_scope"],
@@ -1687,6 +2197,9 @@ def dev_bootstrap(
         "contract_revision": 1,
         "planner_job_id": None,
         "planner_report_path": None,
+        "planner_triggers": [],
+        "cost_check_path": None,
+        "cost_check_model": None,
         "report_path": None,
         "pr_url": (ctx["pr"].get("pr") or {}).get("url") if ctx["pr"].get("available") else None,
         "created": wctx.utc_now(),
@@ -1696,22 +2209,37 @@ def dev_bootstrap(
     }
     _save_state(folder, state)
 
+    should_plan, plan_reasons, run_cost_check = _detect_dev_plan_triggers(
+        ctx, explicit_plan=plan, no_plan=no_plan, profile=profile
+    )
+    state["planner_triggers"] = plan_reasons
     planner_failed = False
-    if plan and not ctx["fresh_scope"]["fresh"]:
-        plan_prompt = folder / "bootstrap-planner-prompt.md"
+    if should_plan:
+        blind_dir = Path(blind_bundle_path).parent
+        plan_prompt = blind_dir / "bootstrap-planner-prompt.md"
         plan_prompt.write_text(
-            f"Mode: fresh\nRead {bundle_info['bundle_path']} and produce the minimal technical approach, slice boundaries, and rough prod/test size budget.\n",
+            "\n".join([
+                "Mode: fresh",
+                f"Read the blind goal-only context at: {blind_bundle_path}",
+                "Produce the minimal technical approach from the Goal and repository code alone (no prior Scope or PR diff).",
+                "Find the closest existing repo analog first (code, UI, and test layer), name every affected UI/API surface, propose a minimal alternative if any requirement prescribes a heavy mechanism, and give slice boundaries + rough prod/test size budget.",
+            ]) + "\n",
             encoding="utf-8",
         )
+        planner_profile = "deep" if (run_cost_check and profile == "standard") else profile
+        planner_kwargs: dict[str, Any] = {}
+        if planner_profile == "standard":
+            planner_kwargs = {"model": "t2", "effort": "high", "reason": "standard pre-code blind challenge"}
         try:
             pcode, pyaml = run_dispatch.dispatch(
                 role="approach-planner",
-                profile=profile,
+                profile=planner_profile,
                 prompt_file=str(plan_prompt),
                 run_manifest=str(manifest_path),
                 contract_revision=1,
                 vendor=sel["vendor"],
-                read_dirs=[str(folder)],
+                read_dirs=[str(blind_dir)],
+                **planner_kwargs,
             )
             pparsed = yaml.safe_load(pyaml) or {}
             p_status = pparsed.get("execution_status") or ("completed" if pcode == 0 else "failed")
@@ -1740,7 +2268,61 @@ def dev_bootstrap(
             _safe_ticket_release(ticket, "develop bootstrap planner failed", None, chat_id)
             raise
 
+        if not planner_failed and run_cost_check and state.get("planner_report_path"):
+            cost_prompt = blind_dir / "bootstrap-cost-check-prompt.md"
+            cost_prompt.write_text(
+                "\n".join([
+                    f"Audit the attached draft plan against the blind goal context {blind_bundle_path}.",
+                    "Flag requirements or steps that prescribe a heavy mechanism instead of an outcome, duplicate existing repo helpers/tests, or inflate test/prod size unnecessarily, and propose a smaller alternative.",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            attach_ref = str(state.get("planner_job_id") or state["planner_report_path"])
+            try:
+                ccode, cyaml = run_dispatch.dispatch(
+                    role="code-simplicity-review",
+                    profile="standard",
+                    gate="review",
+                    model="t2",
+                    effort="high",
+                    reason="pre-code cost check",
+                    prompt_file=str(cost_prompt),
+                    run_manifest=str(manifest_path),
+                    contract_revision=1,
+                    vendor=sel["vendor"],
+                    attach_reports=[attach_ref],
+                    read_dirs=[str(blind_dir)],
+                )
+                cparsed = yaml.safe_load(cyaml) or {}
+                c_status = cparsed.get("execution_status") or ("completed" if ccode == 0 else "failed")
+                c_label = _dispatch_model_label(cparsed, "code-simplicity-review")
+                if ccode == 0 and c_status == "completed":
+                    state["cost_check_path"] = cparsed.get("report_path")
+                    state["cost_check_model"] = c_label or None
+                state["turns"].append({
+                    "number": len(state["turns"]) + 1,
+                    "phase": "cost-check",
+                    "status": c_status,
+                    "model": cparsed.get("model") or cparsed.get("requested_model"),
+                    "effort": cparsed.get("effort"),
+                    "model_label": c_label or None,
+                    "result": cparsed.get("report_path"),
+                    "usage": cparsed.get("usage"),
+                })
+            except Exception as exc:  # noqa: BLE001
+                state["turns"].append({
+                    "number": len(state["turns"]) + 1,
+                    "phase": "cost-check",
+                    "status": "failed",
+                    "error": str(exc),
+                })
+
     _save_state(folder, state)
+
+    run_doc_policy_mode = None
+    with contextlib.suppress(Exception):
+        run_doc_policy_mode = ((manifest._load_yaml(manifest_path, "run manifest").get("run") or {}).get("model_policy") or {}).get("mode")
+    model_warn = _host_model_warning("develop-task", policy_mode=run_doc_policy_mode)
 
     lines = [
         f"### Develop bootstrap {'ready' if not planner_failed else 'completed with planner error'} ({slug})",
@@ -1751,13 +2333,19 @@ def dev_bootstrap(
         f"- **Fresh Scope:** {ctx['fresh_scope']['fresh']} ({ctx['fresh_scope']['reason']})",
         f"- **Discovery bundle:** `{bundle_info['bundle_path']}`",
     ]
+    if model_warn:
+        lines.insert(0, f"> ⚠️ {model_warn}")
     if original_request_path:
         lines.append(f"- **Original request (verbatim):** `{original_request_path}`")
     if ctx["uibakery"]["is_uibakery"]:
         lines.append(f"- **UI Bakery develop-please:** `{ctx['uibakery']['skill_dir']}` ({len(ctx['uibakery']['scripts'])} scripts)")
     if state["planner_report_path"]:
         m_suffix = f", `{state['planner_model']}`" if state.get("planner_model") else ""
-        lines.append(f"- **Planner report:** `{state['planner_report_path']}` (job `{state['planner_job_id']}`{m_suffix})")
+        trig = f" [triggers: {'; '.join(plan_reasons)}]" if plan_reasons else ""
+        lines.append(f"- **Planner report (blind):** `{state['planner_report_path']}` (job `{state['planner_job_id']}`{m_suffix}){trig}")
+    if state.get("cost_check_path"):
+        cm_suffix = f", `{state['cost_check_model']}`" if state.get("cost_check_model") else ""
+        lines.append(f"- **Pre-code cost check:** `{state['cost_check_path']}`{cm_suffix}")
     if planner_failed and state.get("error"):
         lines.append(f"- **Planner error:** {state['error']}")
 
@@ -1767,6 +2355,12 @@ def dev_bootstrap(
         f"read {bundle_info['bundle_path']} to confirm requirements, Execution Profile, and Implementation Contract",
         f"next: write contract file and run `agent-dev exec-cycle {folder} --contract-file <path> --profile <profile>`",
     ]
+    if model_warn:
+        directives.append(f"show the one-line model recommendation above to the developer once: {model_warn}")
+    if state["planner_report_path"]:
+        directives.append(f"read blind approach-planner report at {state['planner_report_path']} before authoring the Implementation Contract")
+    if state.get("cost_check_path"):
+        directives.append(f"read pre-code cost check at {state['cost_check_path']} and drop unjustified complexity before coding")
     if ctx["uibakery"]["scripts"]:
         directives.append(f"UI Bakery scripts available under {ctx['uibakery']['skill_dir']}/scripts/")
     return (1 if planner_failed else 0), wctx.format_for_chat("\n".join(lines), directives), state
@@ -1947,12 +2541,39 @@ def dev_exec_cycle(
             skip_commitlint=skip_commitlint,
         )
 
-    # 3. Conditional Reduction Pass (only when verify-diff passed & recommended & non-Fast)
+    owning_modules = [
+        str(m).strip().rstrip("/")
+        for m in ((state.get("fresh_scope") or {}).get("owning_modules") or [])
+        if str(m).strip()
+    ]
+
+    def _compute_bloat(report_doc: dict[str, Any]) -> tuple[bool, list[str]]:
+        d_info = report_doc.get("diff") or {}
+        reasons = list(d_info.get("bloat_reasons") or [])
+        if owning_modules:
+            changed_paths = list(d_info.get("all_files") or [])
+            if not changed_paths:
+                diff_base_ref = str(report_doc.get("diff_base") or effective_base)
+                names_p = wctx._git(Path(workspace), "diff", "--name-only", diff_base_ref)
+                if names_p.returncode == 0:
+                    changed_paths = [p.strip() for p in names_p.stdout.splitlines() if p.strip()]
+            outside = [
+                p for p in changed_paths
+                if not any(p == m or p.startswith(m + "/") for m in owning_modules)
+            ]
+            if outside:
+                reasons.append(
+                    f"{len(outside)} file(s) outside Scope Owning-modules ({', '.join(outside[:4])})"
+                )
+        return bool(d_info.get("bloat_warning") or reasons), reasons
+
+    # 3. Conditional Reduction Pass (only when verify-diff passed & recommended/bloated & non-Fast)
     reduction_summary: dict[str, Any] = {"ran": False, "applied": False}
     diff_info = v_report.get("diff") or {}
+    pre_bloat_warning, _ = _compute_bloat(v_report)
     if (
         v_code == 0
-        and diff_info.get("reduction_pass_recommended")
+        and (diff_info.get("reduction_pass_recommended") or pre_bloat_warning)
         and profile != "fast"
         and not skip_reduction
         and worker_job_id
@@ -2066,6 +2687,7 @@ def dev_exec_cycle(
     state["last_reduction"] = reduction_summary
 
     diff_stats = v_report.get("diff") or {}
+    bloat_warning, bloat_reasons = _compute_bloat(v_report)
     effective_profile = profile
     fast_upgraded_reason: str | None = None
     if profile == "fast" and diff_stats.get("fast_profile_disallowed"):
@@ -2073,6 +2695,8 @@ def dev_exec_cycle(
         fast_upgraded_reason = str(diff_stats.get("fast_profile_reason") or "diff exceeds fast scope")
     state["effective_profile"] = effective_profile
     state["fast_profile_upgraded_reason"] = fast_upgraded_reason
+    state["bloat_warning"] = bloat_warning
+    state["bloat_reasons"] = bloat_reasons
     _save_state(folder, state)
 
     lines = [
@@ -2082,6 +2706,8 @@ def dev_exec_cycle(
         f"- **verify-diff:** `{v_report.get('status')}` ({v_report.get('checks_passed', 0)} passed, {v_report.get('checks_failed', 0)} failed, {v_report.get('checks_skipped', 0)} skipped)",
         f"- **Reduction Pass:** ran={reduction_summary['ran']}, applied={reduction_summary['applied']}",
     ]
+    if bloat_warning:
+        lines.append(f"- **Bloat warning:** {'; '.join(bloat_reasons)}")
     if fast_upgraded_reason:
         lines.append(
             f"- **Profile auto-upgraded:** `fast` -> `standard` ({fast_upgraded_reason}); blind Final Review is required"
@@ -2097,6 +2723,10 @@ def dev_exec_cycle(
         f"last_worker_job_id: {worker_job_id}",
         f"effective_profile: {effective_profile}",
     ]
+    if bloat_warning:
+        directives.append(
+            f"bloat_warning triggered ({'; '.join(bloat_reasons)}): inspect whether prod/test diff or out-of-module files can be trimmed before committing; do NOT skip Reduction Pass on follow-up fix rounds while bloat_warning remains true"
+        )
     if v_code == 0:
         directives.append(
             f"run focused unit/integration tests (and local stand if needed), commit, record clean-HEAD validation receipt, sync base, open/update PR, then run `agent-dev review-cycle {folder} --target <pr_or_branch> --profile {effective_profile}`"
@@ -2284,6 +2914,10 @@ def dev_run_headless(
         f"`agent-dev review-cycle {folder} --target <pr_or_branch> --profile <profile>` for Final Review,",
         f"and `agent-dev closeout {folder} --status <completed|blocked|needs_user_input> --report-file <path>` at the end.",
     ]
+    if state.get("planner_report_path"):
+        prompt_lines.append(f"Pre-run blind approach-planner report (read before contract): {state['planner_report_path']}")
+    if state.get("cost_check_path"):
+        prompt_lines.append(f"Pre-run cost check report: {state['cost_check_path']}")
     if notes_text:
         prompt_lines.extend(["", "Developer notes:", notes_text])
     prompt_file.write_text("\n".join(prompt_lines) + "\n", encoding="utf-8")
@@ -2455,6 +3089,7 @@ def _review_parser() -> argparse.ArgumentParser:
         p.add_argument("--project", help="project name for report filing")
         p.add_argument("--timeout-minutes", type=float, default=DEFAULT_REVIEW_TIMEOUT_MINUTES)
         p.add_argument("--no-analysis", action="store_true", help="skip cross-review comparison turn")
+        p.add_argument("--no-sanity-check", action="store_true", help="skip parallel blind architecture sanity baseline on large PRs")
         p.add_argument("--strict-reserve", action="store_true", help="fail if no vendor has reserve left")
 
     run_p = sub.add_parser("run", help="run a review (default)")
@@ -2528,7 +3163,7 @@ def main_review(argv: list[str] | None = None) -> int:
             original_request_file=args.original_request_file,
             run_dir=args.run_dir, project=args.project,
             timeout_minutes=args.timeout_minutes, no_analysis=args.no_analysis,
-            strict_reserve=args.strict_reserve,
+            no_sanity_check=args.no_sanity_check, strict_reserve=args.strict_reserve,
         )
         print(output, end="")
         return code
@@ -2565,6 +3200,7 @@ def _brainstorm_parser() -> argparse.ArgumentParser:
         p.add_argument("--project", help="project name for report filing")
         p.add_argument("--timeout-minutes", type=float, default=DEFAULT_BRAINSTORM_TIMEOUT_MINUTES)
         p.add_argument("--strict-reserve", action="store_true")
+        p.add_argument("--force", action="store_true", help="bypass 12h same-ticket same-Base-SHA duplicate guard")
 
     res_p = sub.add_parser("resume", help="resume a headless brainstorm chat with developer answers")
     res_p.add_argument("run_dir")
@@ -2607,6 +3243,7 @@ def main_brainstorm(argv: list[str] | None = None) -> int:
             model=args.model, effort=args.effort, notes_file=args.notes_file,
             cross=args.cross, base=args.base, run_dir=args.run_dir, project=args.project,
             timeout_minutes=args.timeout_minutes, strict_reserve=args.strict_reserve,
+            force=args.force,
         )
         print(output, end="")
         return code
@@ -2633,8 +3270,9 @@ def _dev_parser() -> argparse.ArgumentParser:
     boot.add_argument("--main-model", help="Antigravity fallback: model id of main chat")
     boot.add_argument("--notes-file", help="optional verbatim developer notes file")
     boot.add_argument("--original-request-file", help="explicit verbatim user request file")
-    boot.add_argument("--plan", action="store_true", help="also run approach-planner if Scope is not fresh")
-    boot.add_argument("--profile", default="deep", choices=run_dispatch.PROFILES)
+    boot.add_argument("--plan", action="store_true", help="force blind approach-planner if Scope is not fresh")
+    boot.add_argument("--no-plan", action="store_true", help="skip automatic pre-code blind approach-planner")
+    boot.add_argument("--profile", default="standard", choices=run_dispatch.PROFILES)
     boot.add_argument("--run-dir")
     boot.add_argument("--project")
     boot.add_argument("--strict-reserve", action="store_true")
@@ -2716,7 +3354,7 @@ def main_dev(argv: list[str] | None = None) -> int:
                 vendor=args.vendor, vendors=args.vendors, mode=args.mode,
                 maximum_model=args.maximum_model, invocation_file=args.invocation_file,
                 main_model=args.main_model, notes_file=args.notes_file,
-                original_request_file=args.original_request_file, plan=args.plan, profile=args.profile,
+                original_request_file=args.original_request_file, plan=args.plan, no_plan=args.no_plan, profile=args.profile,
                 run_dir=args.run_dir, project=args.project, strict_reserve=args.strict_reserve,
             )
             print(output, end="")

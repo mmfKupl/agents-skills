@@ -44,8 +44,16 @@ stateful call:
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-brainstorm <ticket_or_topic> \
   --workspace /absolute/repo --depth <auto|spike|bounded|architectural> \
-  [--with-planner] [--with-cost-check] [--with-test-review] [--cross]
+  [--with-planner] [--with-cost-check] [--with-test-review] [--cross] [--force]
 ```
+
+`agent-brainstorm` automatically guards against accidental duplicate runs on the same
+ticket and `Base-SHA` within 12 hours (returning the existing report/scope unless `--force`
+is passed), includes linked PR metadata + `diff --stat` in `discovery-bundle.md` while
+feeding `approach-planner (Mode: fresh)` a stripped goal-only `blind-goal-bundle.md` (zero
+prior Scope or PR diff), and surfaces any host-model warning. If a single user prompt pairs
+`/review-task <X>` with `/brainstorm-task <Y>` where `X != Y` and gives no reason for the
+mismatch, ask one brief confirmation line before launching `/brainstorm-task <Y>`.
 
 Read the generated `discovery-bundle.md` (and any `approach-planner` report path printed
 by the CLI), write the canonical scope to the returned main-checkout `.agent-reports/...-scope.md` path (never
@@ -417,7 +425,9 @@ mode whenever a visual choice materially affects layout or UX, or in any mode
 approaches using [`../ui-mockup/SKILL.md`](../ui-mockup/SKILL.md) (Storybook by
 default, or a local stand only if full app routing is required). Do **not** start
 Storybook or a local stand automatically in default `autopilot` unless the developer
-asked for mockups. Show the captured `[Mockup]` screenshots and video right next to
+asked for mockups; instead, for any visual UI change without Figma/screenshots/mockups,
+add one explicit offer in `Needs from you` (e.g. «Ответь „мокап“ — соберу 2–3 варианта в
+Storybook до написания кода»). Show the captured `[Mockup]` screenshots and video right next to
 the comparison and include them in the final report/plan (`### Problem and how it
 will work` and `### Why this way`). Mockups stay outside the repository's history.
 

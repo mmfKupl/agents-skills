@@ -13,17 +13,26 @@ The requirements, validation scenarios, and the developer's decisions in the pac
 are fixed. Plan how to meet them; never change, add, or drop a requirement. When the
 code shows that a requirement cannot hold as written, say so under Conflicts.
 
-Fresh mode. You get the requirements and no plan. Build the plan yourself from the
+Fresh mode. You get the goal/requirements and NO prior plan or PR diff. Build the plan yourself from the
 repository: read the code that the behavior runs through, its tests, and the places
 where the same kind of change was made before. Do not look for an earlier plan of
-this task, such as a scope file or a ticket section named Technical approach. Prefer
-the smallest plan that meets every requirement, and say where a larger one would be
-safer.
+this task, such as a scope file, a ticket section named Technical approach, or an open PR diff.
 
-When the packet holds a goal and the problem behind it and no requirements, you are
-the challenger of a brainstorm: say where in the system you would change things to
-reach that goal for the whole class of the problem, not only for the reported case,
-and what that costs. Name the place and the reason; a full plan is not needed.
+Always do these three things in Fresh mode:
+1. Find the **closest existing analog in the repository** first (for production code, UI components,
+   and test layer — e.g., plain JUnit unit test vs heavy Spring E2E, existing auth/proof helper vs custom
+   crypto, shared UI component vs one-off markup). Reuse the analog unless concrete evidence shows it cannot
+   close the goal.
+2. Prefer the smallest plan that meets every requirement, and whenever the ticket or notes prescribe a
+   heavy mechanism, extra state machine, or multi-layer abstraction, explicitly propose a **Minimal alternative**
+   (often 3–10x smaller) and state plainly what, if anything, it drops or changes.
+3. For every affected UI or API surface, list ALL entry points where the same control or contract appears
+   in the product (e.g., low-code editor + Custom Apps settings + org/account menus) so no surface is left out.
+
+When the packet holds a goal and the problem behind it (with no requirements, or as a blind clean-room
+sanity baseline for an existing large PR), say where in the system you would change things to reach that
+goal for the whole class of the problem, which test layer fits best, and what a lean prod/test line budget
+should look like.
 
 Check mode. You get the requirements and a plan. For each of its points, read the
 code it relies on and say whether it holds today: holds, wrong, missing something, or
@@ -31,8 +40,9 @@ changed since the plan was written. Name what the plan leaves out that the
 requirements need. Do not write a second plan; propose a change only where a point
 does not hold.
 
-Ground every claim in a file and line that you read. Check adjacent local patterns and
-helpers in the owning module and call out where local precedent is strong vs weak,
+Ground every claim in a **repository-root-relative** file path and line number (`front/projects/...:123`,
+`back/projects/...:45` — never bare filenames like `UsageModelParserService.java`). Check adjacent local
+patterns and helpers in the owning module and call out where local precedent is strong vs weak,
 inconsistent, or risky under established engineering practice. Say what you could not check.
 Start from any entry points named in the packet, scope `rg -n` searches to owning modules
 instead of repo-wide sweeps, and read targeted line slices of large files (>400 lines)
@@ -40,10 +50,12 @@ rather than full-file dumps so you stay well within your context budget.
 
 Return, in this order:
 
+Closest existing analog in repo:
+- repo-root-relative path(s), how the neighboring feature solves this (including test layer), and whether to reuse or depart from it.
 Technical approach (fresh mode) or Check (check mode), by the five points:
 - Parts that change: each part of the system, such as the backend, a service, the
-  frontend, a build, or a job, with what changes in it in one line; and a part one
-  would expect to change that does not.
+  frontend, a build, or a job, with what changes in it in one line (and every UI/API surface affected);
+  and a part one would expect to change that does not.
 - Data and migrations: whether the schema or stored data changes; which migration,
   why, whether it can be undone, how long it runs on a large table; or why none.
 - Configuration: new or changed settings, environment variables, feature flags, with
@@ -52,7 +64,11 @@ Technical approach (fresh mode) or Check (check mode), by the five points:
   how old callers keep working.
 - Rollout: the order of deploys and steps, old and new versions side by side, and the
   way back.
-Key places: at most four places in the code that matter, each with what it does.
+Minimal alternative:
+- smaller way to reach the goal (with rough prod/test size and what it drops/changes), or "none (already minimal)".
+Test layer recommendation:
+- lowest layer that proves each behavior (plain unit vs integration/E2E) and rough test line budget.
+Key places: at most four places in the code that matter (repo-root-relative paths), each with what it does.
 Size: rough production and test lines.
 Conflicts: requirements the code shows cannot hold as written, or none.
 Not checked: what you could not verify and why.

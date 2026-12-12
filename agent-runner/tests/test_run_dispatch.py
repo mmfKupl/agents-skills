@@ -766,6 +766,82 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(run_dispatch.format_model_tier("gpt-6.2-astra", "high"), "T4 high (gpt-6.2-astra)")
         self.assertEqual(run_dispatch.format_model_tier("custom-model", "medium"), "custom-model medium")
 
+    def test_home_vendor_recognizes_antigravity_conversation_id_and_dispatch_returns_usage(self) -> None:
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-child-1", "ANTIGRAVITY_AGENT": "", "CODEX_THREAD_ID": "", "CLAUDECODE": ""}):
+            self.assertEqual(run_dispatch.home_vendor(), "gemini")
+
+        prompt_file = self.root / "p-usage.md"
+        prompt_file.write_text("hello\n", encoding="utf-8")
+        code, out_yaml = run_dispatch.dispatch(
+            role="approach-planner",
+            profile="standard",
+            prompt_file=str(prompt_file),
+            run_manifest=str(self.run_path),
+            contract_revision=1,
+            runner=str(self.runner),
+        )
+        self.assertEqual(code, 0)
+        parsed = yaml.safe_load(out_yaml)
+        self.assertEqual(parsed["usage"]["input_tokens"], 100)
+        self.assertEqual(parsed["usage"]["output_tokens"], 7)
+
+    def test_populate_worktree_dependencies_prefers_lockfile_matching_donor_and_skips_stale(self) -> None:
+        import subprocess
+        repo = self.root / "lock-repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "dev"], check=True)
+        front = repo / "front"
+        front.mkdir()
+        target_lock = {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "front"},
+                "projects/chat": {"version": "1.0.0"},
+                "node_modules/bowser": {"version": "2.11.0"},
+                "node_modules/bundled-dep": {"version": "1.0.0", "inBundle": True},
+                "node_modules/darwin-only": {"version": "1.0.0", "optional": True},
+            },
+        }
+        (front / "package-lock.json").write_text(json.dumps(target_lock), encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "front/package-lock.json"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-q", "-m", "init"],
+            check=True,
+        )
+        # Main checkout has STALE front/node_modules (old bowser 1.0.0)
+        stale_nm = front / "node_modules"
+        stale_nm.mkdir()
+        (stale_nm / ".package-lock.json").write_text(
+            json.dumps({"packages": {"node_modules/bowser": {"version": "1.0.0"}}}),
+            encoding="utf-8",
+        )
+        (stale_nm / "marker.txt").write_text("stale", encoding="utf-8")
+
+        # Target ephemeral checkout when ONLY stale donor exists -> MUST NOT link stale node_modules
+        target_only_stale = self.root / "ephem-1"
+        (target_only_stale / "front").mkdir(parents=True)
+        (target_only_stale / "front" / "package-lock.json").write_text(json.dumps(target_lock), encoding="utf-8")
+        run_dispatch.populate_worktree_dependencies(repo, target_only_stale)
+        self.assertFalse((target_only_stale / "front" / "node_modules").exists())
+
+        # Add a FRESH sibling worktree whose .package-lock.json matches required packages (omitting optional darwin-only)
+        fresh_wt = self.root / "fresh-wt"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(fresh_wt)], check=True)
+        fresh_nm = fresh_wt / "front" / "node_modules"
+        fresh_nm.mkdir()
+        (fresh_nm / ".package-lock.json").write_text(
+            json.dumps({"packages": {"node_modules/bowser": {"version": "2.11.0"}}}),
+            encoding="utf-8",
+        )
+        (fresh_nm / "marker.txt").write_text("fresh", encoding="utf-8")
+
+        target_with_fresh = self.root / "ephem-2"
+        (target_with_fresh / "front").mkdir(parents=True)
+        (target_with_fresh / "front" / "package-lock.json").write_text(json.dumps(target_lock), encoding="utf-8")
+        run_dispatch.populate_worktree_dependencies(repo, target_with_fresh)
+        self.assertTrue((target_with_fresh / "front" / "node_modules").is_symlink())
+        self.assertEqual((target_with_fresh / "front" / "node_modules" / "marker.txt").read_text(encoding="utf-8"), "fresh")
+
 
 if __name__ == "__main__":
     unittest.main()

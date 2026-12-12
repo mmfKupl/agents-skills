@@ -510,8 +510,13 @@ class RunManifestTests(unittest.TestCase):
             self.claude_user("what does `/develop-task` do?", "u2"),
             self.claude_user("see skills/develop-task/SKILL.md", "u3"),
         ])
-        with self.assertRaisesRegex(run_manifest.ManifestError, "Claude transcript"):
-            run_manifest.init_manifest(str(self.root))
+        # Plain human messages without unquoted `develop-task` succeed as adaptive and NEVER pick up
+        # a ceiling from tool_result or quoted mentions.
+        path = run_manifest.init_manifest(str(self.root))
+        self.addCleanup(shutil.rmtree, path.parent)
+        doc = self.read_run(path)
+        self.assertEqual(doc["run"]["model_policy"], {"mode": "adaptive", "maximum_model": None})
+        self.assertEqual(doc["run"]["model_policy_source"]["turn_id"], "u3")
 
     def test_init_infers_m_from_actual_desktop_invocation(self) -> None:
         message = (
@@ -862,8 +867,12 @@ class RunManifestTests(unittest.TestCase):
         self.assertEqual(run_manifest.resolve_invocation(source).model, "gpt-6.2-sol")
 
     def test_init_requires_recoverable_source_and_supported_main_model(self) -> None:
+        # Plain human message without `develop-task` now resolves cleanly as adaptive.
+        self.write_invocation("No skill invocation", model="gpt-6.2-sol")
+        plain_doc = self.read_run(self.init_run())
+        self.assertEqual(plain_doc["run"]["model_policy"], {"mode": "adaptive", "maximum_model": None})
+
         for message, model in (
-            ("No skill invocation", "gpt-6.2-sol"),
             ("$develop-task M UIB-test", "unknown"),
             ("$develop-task M UIB-test", None),
         ):
@@ -1064,7 +1073,11 @@ class RunManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(run_manifest.ManifestError, "--main-model must be one of"):
             run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gpt-6.2-sol")
         file.write_text("fix the bug", encoding="utf-8")
-        with self.assertRaisesRegex(run_manifest.ManifestError, "does not contain"):
+        plain_path = run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gemini-4-neon")
+        self.addCleanup(shutil.rmtree, plain_path.parent)
+        self.assertEqual(self.read_run(plain_path)["run"]["model_policy"], {"mode": "adaptive", "maximum_model": None})
+        file.write_text("   \n", encoding="utf-8")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "must not be empty"):
             run_manifest.init_manifest(str(self.root), invocation_file=str(file), main_model="gemini-4-neon")
 
     def test_init_refuses_antigravity_flags_outside_antigravity(self) -> None:
@@ -1283,6 +1296,48 @@ class RunManifestTests(unittest.TestCase):
             inv = run_manifest.stated_invocation(str(inv_file), "gemini-4-neon-high")
         self.assertEqual(inv.message, "$develop-task UIB-6126\n")
         self.assertEqual(inv.model, "gemini-4-neon")
+
+    def test_resolve_verbatim_request_includes_prior_turns_for_short_trigger(self) -> None:
+        agy_dir = self.root / "agy-verbatim"
+        conv_id = "conv-multi-1"
+        tp = agy_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        tp.parent.mkdir(parents=True)
+        tp.write_text(
+            "\n".join([
+                json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "<USER_REQUEST>\nсделай кнопку квадратной и синей\n</USER_REQUEST>"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "step_index": 1, "model": "gemini-4-hydrogen-medium"}),
+                json.dumps({"type": "USER_INPUT", "step_index": 2, "content": "<USER_REQUEST>\nотлично. делай через /develop-task\n</USER_REQUEST>"}),
+                json.dumps({"type": "USER_INPUT", "step_index": 3, "content": "<USER_REQUEST>\nВариант A, и кнопку 32x32 с синим бордером\n</USER_REQUEST>"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        env = {"ANTIGRAVITY_APP_DATA_DIR": str(agy_dir), "ANTIGRAVITY_CONVERSATION_ID": conv_id, "ANTIGRAVITY_AGENT": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            verbatim = run_manifest.resolve_verbatim_request()
+        assert verbatim is not None
+        self.assertIn("Earlier developer messages in this chat", verbatim)
+        self.assertIn("сделай кнопку квадратной и синей", verbatim)
+        self.assertIn("Triggering message:", verbatim)
+        self.assertIn("отлично. делай через $develop-task", verbatim)
+        self.assertIn("Subsequent developer messages in this chat", verbatim)
+        self.assertIn("Вариант A, и кнопку 32x32 с синим бордером", verbatim)
+
+    def test_conflicting_dual_explicit_ceilings_and_forged_pre_invocation_source_rejected(self) -> None:
+        # 1. Two conflicting E ceilings in one message MUST raise
+        self.write_invocation("$develop-task E Terra\n$develop-task E Astra")
+        with self.assertRaisesRegex(run_manifest.ManifestError, "at most one"):
+            self.init_run()
+
+        # 2. Tampered run.yaml pointing source at Turn 1 plain message when Turn 2 has `$develop-task M` MUST raise
+        self.write_invocation("look at UIB-123", turn_id="turn-1")
+        self.write_invocation("$develop-task M UIB-123", turn_id="turn-2", append=True)
+        forged_source = {
+            "thread_id": os.environ["CODEX_THREAD_ID"],
+            "turn_id": "turn-1",
+            "message_sha256": hashlib.sha256(b"look at UIB-123").hexdigest(),
+        }
+        with self.assertRaisesRegex(run_manifest.ManifestError, "develop-task invocation"):
+            run_manifest.resolve_invocation(forged_source)
 
 
 if __name__ == "__main__":

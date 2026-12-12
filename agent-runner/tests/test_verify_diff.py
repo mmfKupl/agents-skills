@@ -177,6 +177,49 @@ class VerifyDiffTests(unittest.TestCase):
         self.assertIn("UI templates/styles", report["diff"]["fast_profile_reason"])
         self.assertIn("Storybook stories", report["diff"]["fast_profile_reason"])
 
+    def test_resolve_base_prefers_origin_over_stale_local_and_keeps_unpushed_local_ahead(self) -> None:
+        # Simulate origin/dev ahead of stale local dev
+        self.git("checkout", "-q", "dev")
+        (self.repo / "src.py").write_text("x = 2\n", encoding="utf-8")
+        self.git("add", "src.py")
+        self.git("commit", "-q", "-m", "feat: upstream commit on dev")
+        upstream_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("update-ref", "refs/remotes/origin/dev", upstream_sha)
+        # Rewind local dev back to stale base_sha
+        self.git("reset", "--hard", "-q", self.base_sha)
+        self.git("checkout", "-q", "feat/test")
+
+        resolved = verify_diff._resolve_base(self.repo, "dev")
+        self.assertEqual(resolved, "origin/dev")
+
+        # When local branch is strictly ahead of origin/<branch>, keep local branch
+        self.git("checkout", "-q", "dev")
+        self.git("reset", "--hard", "-q", upstream_sha)
+        (self.repo / "local_only.py").write_text("k = 9\n", encoding="utf-8")
+        self.git("add", "local_only.py")
+        self.git("commit", "-q", "-m", "feat: unpushed local stack")
+        self.git("checkout", "-q", "feat/test")
+        self.assertEqual(verify_diff._resolve_base(self.repo, "dev"), "dev")
+
+    def test_bloat_warning_triggers_on_total_lines_file_count_and_test_ratio(self) -> None:
+        # Heavy test bloat (>=150 lines and >2x prod) triggers bloat_warning + reduction_pass_recommended
+        (self.repo / "src.py").write_text("x = 2\ny = 3\n", encoding="utf-8")
+        (self.repo / "test_src.py").write_text("def test_case():\n    assert True\n" * 90, encoding="utf-8")
+        code, report = verify_diff.verify_diff(cwd=str(self.repo), base="dev")
+        self.assertEqual(code, 0)
+        self.assertTrue(report["diff"]["bloat_warning"])
+        self.assertTrue(report["diff"]["reduction_pass_recommended"])
+        self.assertTrue(any(">2x prod diff" in r for r in report["diff"]["bloat_reasons"]))
+
+        # >12 files triggers bloat_warning too
+        (self.repo / "test_src.py").unlink()
+        for idx in range(13):
+            (self.repo / f"m{idx}.py").write_text(f"a = {idx}\n", encoding="utf-8")
+        code2, report2 = verify_diff.verify_diff(cwd=str(self.repo), base="dev")
+        self.assertEqual(code2, 0)
+        self.assertTrue(report2["diff"]["bloat_warning"])
+        self.assertTrue(any(">12" in r for r in report2["diff"]["bloat_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

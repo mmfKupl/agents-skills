@@ -20,6 +20,11 @@ import run_manifest
 
 REDUCTION_PROD_LINES_THRESHOLD = 80
 REDUCTION_PROD_FILES_THRESHOLD = 3
+REDUCTION_TEST_LINES_THRESHOLD = 200
+BLOAT_TOTAL_LINES_THRESHOLD = 400
+BLOAT_FILES_THRESHOLD = 12
+BLOAT_TEST_MIN_LINES = 150
+BLOAT_TEST_RATIO = 2.0
 LINT_CHUNK_SIZE = 50
 ESLINT_HEAP_MB = 6144
 ERROR_TAIL_CHARS = 1500
@@ -55,8 +60,30 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
 def _resolve_base(repo: Path, explicit_base: str | None) -> str:
     if explicit_base:
+        bare_branch = (
+            "/" not in explicit_base
+            and explicit_base != "HEAD"
+            and "~" not in explicit_base
+            and "^" not in explicit_base
+            and not _SHA_RE.fullmatch(explicit_base)
+        )
+        if bare_branch:
+            remote_ref = f"origin/{explicit_base}"
+            rem_chk = _git(repo, "rev-parse", "--verify", f"{remote_ref}^{{commit}}")
+            if rem_chk.returncode == 0:
+                loc_chk = _git(repo, "rev-parse", "--verify", f"{explicit_base}^{{commit}}")
+                if loc_chk.returncode != 0:
+                    return remote_ref
+                if rem_chk.stdout.strip() == loc_chk.stdout.strip():
+                    return remote_ref
+                loc_ahead = _git(repo, "merge-base", "--is-ancestor", remote_ref, explicit_base)
+                if loc_ahead.returncode != 0:
+                    return remote_ref
         check = _git(repo, "rev-parse", "--verify", f"{explicit_base}^{{commit}}")
         if check.returncode != 0:
             raise ValueError(f"cannot resolve --base {explicit_base!r}: {(check.stderr or check.stdout).strip()}")
@@ -124,9 +151,22 @@ def _collect_diff_stats(repo: Path, base: str) -> dict[str, Any]:
 
     prod_changed = prod_added + prod_removed
     test_changed = test_added + test_removed
+    total_changed = prod_changed + test_changed
+    bloat_reasons: list[str] = []
+    if total_changed > BLOAT_TOTAL_LINES_THRESHOLD:
+        bloat_reasons.append(f"total diff {total_changed} lines (>{BLOAT_TOTAL_LINES_THRESHOLD})")
+    if len(all_files) > BLOAT_FILES_THRESHOLD:
+        bloat_reasons.append(f"{len(all_files)} files changed (>{BLOAT_FILES_THRESHOLD})")
+    if test_changed >= BLOAT_TEST_MIN_LINES and test_changed > BLOAT_TEST_RATIO * max(prod_changed, 1):
+        bloat_reasons.append(
+            f"test diff {test_changed} lines is >{BLOAT_TEST_RATIO:.0f}x prod diff ({prod_changed} lines)"
+        )
+    bloat_warning = bool(bloat_reasons)
     reduction_recommended = (
         prod_changed > REDUCTION_PROD_LINES_THRESHOLD
         or len(prod_files) > REDUCTION_PROD_FILES_THRESHOLD
+        or test_changed > REDUCTION_TEST_LINES_THRESHOLD
+        or bloat_warning
     )
     ui_files = [
         f for f in all_files
@@ -157,7 +197,10 @@ def _collect_diff_stats(repo: Path, base: str) -> dict[str, Any]:
         "test_added": test_added,
         "test_removed": test_removed,
         "test_changed": test_changed,
+        "total_changed": total_changed,
         "reduction_pass_recommended": reduction_recommended,
+        "bloat_warning": bloat_warning,
+        "bloat_reasons": bloat_reasons,
         "ui_or_story_changed": bool(ui_files or story_files),
         "fast_profile_disallowed": bool(fast_reasons),
         "fast_profile_reason": "; ".join(fast_reasons) if fast_reasons else None,
@@ -495,6 +538,7 @@ def verify_diff(
         "base_behind_count": base_behind_count,
         "diff": {
             "files_total": stats["files_total"],
+            "all_files": stats["all_files"],
             "prod_files_count": len(stats["prod_files"]),
             "prod_added": stats["prod_added"],
             "prod_removed": stats["prod_removed"],
@@ -503,7 +547,10 @@ def verify_diff(
             "test_added": stats["test_added"],
             "test_removed": stats["test_removed"],
             "test_changed": stats["test_changed"],
+            "total_changed": stats["total_changed"],
             "reduction_pass_recommended": stats["reduction_pass_recommended"],
+            "bloat_warning": stats["bloat_warning"],
+            "bloat_reasons": stats["bloat_reasons"],
             "ui_or_story_changed": stats["ui_or_story_changed"],
             "fast_profile_disallowed": stats["fast_profile_disallowed"],
             "fast_profile_reason": stats["fast_profile_reason"],

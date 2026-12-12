@@ -403,25 +403,43 @@ def _antigravity_invocation(
 ) -> Invocation:
     selected: Invocation | None = None
     selected_model: str | None = None
-    last_seen_model: str | None = None
     awaiting_model = False
+    fallback: Invocation | None = None
+    fallback_model: str | None = None
+    fallback_awaiting = False
+    last_seen_model: str | None = None
+    has_explicit_dev_call = False
     for index, entry in enumerate(_antigravity_entries(path)):
         model = _antigravity_model(entry)
         if model:
             last_seen_model = model
             if awaiting_model and selected_model is None:
                 selected_model = model
+            if fallback_awaiting and fallback_model is None:
+                fallback_model = model
         message = _antigravity_user_text(entry)
-        if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
+        if not message.strip():
             continue
+        is_dev_call = bool(DEVELOP_TASK_INVOCATION.search(_invocation_text(message)))
+        if is_dev_call:
+            has_explicit_dev_call = True
         turn_id = str(entry.get("step_index") if entry.get("step_index") is not None else index)
         candidate = Invocation(conversation_id, turn_id, message, None)
-        if source is not None and candidate.source != source:
+        if source is not None:
+            if candidate.source == source:
+                selected, selected_model, awaiting_model = candidate, None, True
             continue
-        selected, selected_model, awaiting_model = candidate, None, True
-    if selected is None:
-        raise ManifestError("cannot find the source develop-task invocation in the Antigravity transcript")
-    return Invocation(conversation_id, selected.turn_id, selected.message, selected_model or last_seen_model)
+        if is_dev_call:
+            selected, selected_model, awaiting_model = candidate, None, True
+        else:
+            fallback, fallback_model, fallback_awaiting = candidate, None, True
+    if selected is not None:
+        if source is not None and has_explicit_dev_call and not DEVELOP_TASK_INVOCATION.search(_invocation_text(selected.message)):
+            raise ManifestError("source does not reference a develop-task invocation even though the transcript contains one")
+        return Invocation(conversation_id, selected.turn_id, selected.message, selected_model or last_seen_model)
+    if source is None and fallback is not None:
+        return Invocation(conversation_id, fallback.turn_id, fallback.message, fallback_model or last_seen_model)
+    raise ManifestError("cannot find a user invocation in the Antigravity transcript")
 
 
 def _not_claude_session() -> bool:
@@ -507,19 +525,39 @@ def _claude_invocation(session_id: str, path: Path, source: dict[str, Any] | Non
     selected: Invocation | None = None
     selected_model: str | None = None
     awaiting_model = False
+    fallback: Invocation | None = None
+    fallback_model: str | None = None
+    fallback_awaiting = False
+    has_explicit_dev_call = False
     for entry in _claude_entries(path):
-        if awaiting_model and selected_model is None:
-            selected_model = _claude_model(entry)
+        model = _claude_model(entry)
+        if model:
+            if awaiting_model and selected_model is None:
+                selected_model = model
+            if fallback_awaiting and fallback_model is None:
+                fallback_model = model
         message = _claude_user_text(entry)
-        if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
+        if not message.strip():
             continue
+        is_dev_call = bool(DEVELOP_TASK_INVOCATION.search(_invocation_text(message)))
+        if is_dev_call:
+            has_explicit_dev_call = True
         candidate = Invocation(session_id, _nonempty(entry.get("uuid"), "message uuid"), message, None)
-        if source is not None and candidate.source != source:
+        if source is not None:
+            if candidate.source == source:
+                selected, selected_model, awaiting_model = candidate, None, True
             continue
-        selected, selected_model, awaiting_model = candidate, None, True
-    if selected is None:
-        raise ManifestError("cannot find the source develop-task invocation in the Claude transcript")
-    return Invocation(session_id, selected.turn_id, selected.message, selected_model)
+        if is_dev_call:
+            selected, selected_model, awaiting_model = candidate, None, True
+        else:
+            fallback, fallback_model, fallback_awaiting = candidate, None, True
+    if selected is not None:
+        if source is not None and has_explicit_dev_call and not DEVELOP_TASK_INVOCATION.search(_invocation_text(selected.message)):
+            raise ManifestError("source does not reference a develop-task invocation even though the transcript contains one")
+        return Invocation(session_id, selected.turn_id, selected.message, selected_model)
+    if source is None and fallback is not None:
+        return Invocation(session_id, fallback.turn_id, fallback.message, fallback_model)
+    raise ManifestError("cannot find a user invocation in the Claude transcript")
 
 
 def _rollout_items(path: Path) -> Iterator[dict[str, Any]]:
@@ -665,8 +703,8 @@ def stated_invocation(invocation_file: str | None, main_model: str | None) -> In
     except OSError as exc:
         raise ManifestError(f"cannot read --invocation-file {invocation_file}: {exc}") from exc
     message = re.sub(r"(?<![\w/.-])/develop-task(?![\w/-])", "$develop-task", raw_message)
-    if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
-        raise ManifestError("--invocation-file does not contain an unquoted develop-task invocation")
+    if not message.strip():
+        raise ManifestError("--invocation-file must not be empty")
     model = _model_id(main_model)
     if model not in GEMINI_MODELS:
         raise ManifestError(f"--main-model must be one of: {', '.join(GEMINI_MODELS)}")
@@ -720,6 +758,9 @@ def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
     turn_models: dict[str, str] = {}
     selected: Invocation | None = None
     selected_order: tuple[str, int, int] | None = None
+    fallback: Invocation | None = None
+    fallback_order: tuple[str, int, int] | None = None
+    has_explicit_dev_call = False
     for path_index, path in enumerate(paths):
         turn_id = None
         for item_index, item in enumerate(_rollout_items(path)):
@@ -745,37 +786,127 @@ def resolve_invocation(source: dict[str, Any] | None = None) -> Invocation:
                 for part in payload.get("content", [])
                 if isinstance(part, dict) and isinstance(part.get("text"), str)
             )
-            if not DEVELOP_TASK_INVOCATION.search(_invocation_text(message)):
+            if not message.strip() or not _invocation_text(message).strip():
                 continue
+            is_dev_call = bool(DEVELOP_TASK_INVOCATION.search(_invocation_text(message)))
+            if is_dev_call:
+                has_explicit_dev_call = True
             metadata = payload.get("internal_chat_message_metadata_passthrough") or {}
             message_turn_id = metadata.get("turn_id") or turn_id
             candidate = Invocation(thread_id, message_turn_id, message, None)
-            if source is not None and candidate.source != source:
-                continue
             timestamp = item.get("timestamp")
             order = (
                 timestamp if isinstance(timestamp, str) else "",
                 path_index,
                 item_index,
             )
-            if selected_order is None or order > selected_order:
-                selected = candidate
-                selected_order = order
-    if selected is None:
+            if source is not None:
+                if candidate.source == source and (selected_order is None or order > selected_order):
+                    selected = candidate
+                    selected_order = order
+                continue
+            if is_dev_call:
+                if selected_order is None or order > selected_order:
+                    selected = candidate
+                    selected_order = order
+            elif fallback_order is None or order > fallback_order:
+                fallback = candidate
+                fallback_order = order
+    chosen = selected if selected is not None else (fallback if source is None else None)
+    if chosen is None:
         raise ManifestError(
-            "cannot find the source develop-task invocation in matching rollouts"
+            "cannot find a user invocation in matching rollouts"
         )
+    if source is not None and has_explicit_dev_call and not DEVELOP_TASK_INVOCATION.search(_invocation_text(chosen.message)):
+        raise ManifestError("source does not reference a develop-task invocation even though the rollout contains one")
     return Invocation(
         thread_id,
-        _nonempty(selected.turn_id, "invocation turn_id"),
-        selected.message,
-        turn_models.get(selected.turn_id),
+        _nonempty(chosen.turn_id, "invocation turn_id"),
+        chosen.message,
+        turn_models.get(chosen.turn_id),
     )
 
 
-def resolve_verbatim_request(source: dict[str, Any] | None = None) -> str | None:
-    """Return the developer's verbatim develop-task message when backed by a real chat or
-    stated invocation, or None for synthetic Blueprint CLI invocations."""
+_SHORT_TRIGGER_STRIP_RE = re.compile(
+    r"(?:[$!/]?develop-task|[$!/]?post-scope|[$!/]?brainstorm-task|[$!/]?ui-mockup|\b[A-Z]{2,10}-\d+\b|\b[ME]\b)",
+    re.IGNORECASE,
+)
+
+
+def _surrounding_human_messages(
+    invocation: Invocation, max_chars: int = 4000
+) -> tuple[list[str], list[str]]:
+    """Return `(before, after)` human user messages around `invocation.turn_id` in the same session."""
+    if invocation.stated or invocation.thread_id.startswith("blueprint:"):
+        return [], []
+    ordered: list[tuple[str, str]] = []
+    agy_transcript = _antigravity_transcript(invocation.thread_id) if not os.environ.get("CODEX_THREAD_ID") else None
+    if agy_transcript is not None:
+        for index, entry in enumerate(_antigravity_entries(agy_transcript)):
+            msg = _antigravity_user_text(entry).strip()
+            if not msg:
+                continue
+            tid = str(entry.get("step_index") if entry.get("step_index") is not None else index)
+            ordered.append((tid, msg))
+    else:
+        transcript = None if _not_claude_session() else _claude_transcript(invocation.thread_id)
+        if transcript is not None:
+            for entry in _claude_entries(transcript):
+                msg = _claude_user_text(entry).strip()
+                if not msg:
+                    continue
+                ordered.append((str(entry.get("uuid") or ""), msg))
+        else:
+            with contextlib.suppress(ManifestError):
+                for path in _rollout_paths(invocation.thread_id):
+                    turn_id = None
+                    for item in _rollout_items(path):
+                        payload = item["payload"]
+                        if item.get("type") == "turn_context" or (
+                            item.get("type") == "event_msg" and payload.get("type") == "task_started"
+                        ):
+                            turn_id = payload.get("turn_id") or turn_id
+                        if not (
+                            item.get("type") == "response_item"
+                            and payload.get("type") == "message"
+                            and payload.get("role") == "user"
+                        ):
+                            continue
+                        msg = "\n".join(
+                            part["text"]
+                            for part in payload.get("content", [])
+                            if isinstance(part, dict) and isinstance(part.get("text"), str)
+                        ).strip()
+                        if not msg or not _invocation_text(msg).strip():
+                            continue
+                        meta = payload.get("internal_chat_message_metadata_passthrough") or {}
+                        ordered.append((str(meta.get("turn_id") or turn_id or ""), msg))
+
+    pivot = next((i for i, (tid, _) in enumerate(ordered) if tid == invocation.turn_id), None)
+    if pivot is None:
+        return [], []
+
+    def _clip_tail(msgs: list[str], budget: int) -> list[str]:
+        kept: list[str] = []
+        used = 0
+        for m in reversed(msgs):
+            clipped = m if len(m) <= 1500 else m[:1500].rstrip() + " [...]"
+            if used + len(clipped) > budget and kept:
+                break
+            kept.append(clipped)
+            used += len(clipped) + 8
+        kept.reverse()
+        return kept
+
+    before = _clip_tail([m for _, m in ordered[:pivot]], max_chars)
+    after = _clip_tail([m for _, m in ordered[pivot + 1:]], max_chars)
+    return before, after
+
+
+def resolve_verbatim_request(source: dict[str, Any] | None = None, *, max_prior_chars: int = 4000) -> str | None:
+    """Return the developer's verbatim request when backed by a real chat or stated invocation,
+    including preceding chat turns when the triggering turn is brief (<15 non-command words)
+    and any subsequent human follow-up messages after the triggering turn."""
     if source is not None:
         thread_id = str(source.get("thread_id") or "")
         turn_id = str(source.get("turn_id") or "")
@@ -788,7 +919,21 @@ def resolve_verbatim_request(source: dict[str, Any] | None = None) -> str | None
     if invocation.thread_id.startswith("blueprint:") and invocation.turn_id == "cli":
         return None
     text = invocation.message.strip()
-    return text or None
+    if not text:
+        return None
+    non_cmd = _SHORT_TRIGGER_STRIP_RE.sub(" ", text)
+    words = [w for w in re.findall(r"\w+", non_cmd) if len(w) > 1]
+    before, after = _surrounding_human_messages(invocation, max_chars=max_prior_chars)
+    include_before = bool(before) and len(words) < 15
+    if not include_before and not after:
+        return text
+    blocks: list[str] = []
+    if include_before:
+        blocks.append("Earlier developer messages in this chat (verbatim):\n" + "\n\n---\n\n".join(before))
+    blocks.append(f"Triggering message:\n{text}")
+    if after:
+        blocks.append("Subsequent developer messages in this chat (verbatim):\n" + "\n\n---\n\n".join(after))
+    return "\n\n".join(blocks)
 
 
 def _model_id(value: str | None) -> str | None:
@@ -1099,9 +1244,34 @@ def _invocation_routing(invocation: Invocation) -> tuple[str, str]:
     """Read the optional matrix prefix before the independent ceiling policy."""
     text = _invocation_text(invocation.message)
     matches = list(DEVELOP_TASK_INVOCATION.finditer(text))
-    if len(matches) != 1:
-        raise ManifestError("source message must contain one unquoted develop-task invocation")
-    suffix = text[matches[0].end():]
+    if not matches:
+        return "D", ""
+    policy_hint = re.compile(
+        r"\s+(?:(?:D|A)\s+)?(M|E|main_ceiling|explicit_ceiling|adaptive)(?=\s|:|,|$)"
+    )
+    matrix_hint = re.compile(r"\s+(D|A)(?=\s|$)")
+    chosen = matches[-1]
+    if len(matches) > 1:
+        policy_matches = []
+        for m in matches:
+            tail = text[m.end():]
+            pm = policy_hint.match(tail)
+            mm = matrix_hint.match(tail)
+            if pm or mm:
+                norm_mode = {"M": "main_ceiling", "E": "explicit_ceiling"}.get(pm.group(1), pm.group(1)) if pm else None
+                norm_target = None
+                if pm and norm_mode == "explicit_ceiling":
+                    tok = re.match(r"\s*:?\s*([^\s,;]+)", tail[pm.end():])
+                    norm_target = _model_id(tok.group(1)) if tok else None
+                policy_matches.append((m, norm_mode, norm_target, mm.group(1) if mm else None))
+        distinct_policies = {(p, tgt, m_val) for _, p, tgt, m_val in policy_matches}
+        if len(distinct_policies) > 1:
+            raise ManifestError(
+                "source message must contain at most one unquoted develop-task ceiling/matrix policy"
+            )
+        if policy_matches:
+            chosen = policy_matches[-1][0]
+    suffix = text[chosen.end():]
     matrix = re.match(r"\s+(D|A)(?=\s|$)", suffix)
     if matrix:
         suffix = suffix[matrix.end():]
@@ -1530,7 +1700,7 @@ def init_manifest(
             try:
                 invocation = resolve_invocation()
             except ManifestError as exc:
-                if blueprint_run_id and "cannot find the source develop-task invocation" in str(exc):
+                if blueprint_run_id and "cannot find a user invocation" in str(exc):
                     invocation = blueprint_invocation(blueprint_run_id, mode, maximum_model, blueprint_main_model)
                 else:
                     raise
@@ -1544,7 +1714,7 @@ def init_manifest(
         try:
             invocation = resolve_invocation()
         except ManifestError as exc:
-            if blueprint_run_id and "cannot find the source develop-task invocation" in str(exc):
+            if blueprint_run_id and "cannot find a user invocation" in str(exc):
                 invocation = blueprint_invocation(blueprint_run_id, mode, maximum_model, blueprint_main_model)
             else:
                 raise

@@ -116,3 +116,17 @@ decides the sections; these rules decide the text inside them.
   answer without knowing how the workflow or the code works inside.
 - Workflow reports share section names: `Needs from you`, `Checked and not checked`,
   `State`, and `Details` mean the same thing in every skill that has them.
+
+## Freeform chats before multi-file edits or PRs
+
+When a chat started as a freeform question, log analysis, or investigation (without a
+workflow skill) and is about to edit multiple repository files or open a PR, stop before
+writing code:
+
+- If the architecture, scope, or trade-offs are not settled yet, switch into
+  `/brainstorm-task` first (or ask the developer whether to brainstorm vs implement).
+- Once ready to implement, switch into `/develop-task` (and if this chat is running on
+  `T4` / `neon-xhigh`, tell the developer in one line that switching to `T2` before
+  orchestrating implementation saves substantial quota).
+- Never slide silently from an ad-hoc investigation into a multi-file PR without a scope
+  or workflow gates.

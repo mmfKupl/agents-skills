@@ -5,8 +5,10 @@ home vendor (the Vendor section of the skill). Without the runner backend, read 
 Dispatch A Job (its `--no-manifest` form), Claude And Codex Engines, and Wait And Interpret,
 and skip every other `agent-run-manifest` step.
 
-The run manifest belongs to a `develop-task` run: `init` needs the develop-task call in
-the user's messages and refuses without it. Any other skill that runs alone, such as
+The run manifest belongs to a `develop-task` run: `init` reads the latest unquoted
+`develop-task` invocation (honoring any `M` / `E <model>` ceiling), and falls back cleanly
+to the latest human user message as `adaptive` when the chat did not type `develop-task`
+literally. Any other skill that runs alone, such as
 `brainstorm-task`, `review-task`, or `trim-diff`,
 dispatches each job with `--no-manifest`, also with the runner backend: it reads only
 the sections named above for a run without one, and skips every other
@@ -157,8 +159,10 @@ After every implementation or fix job, run deterministic verification at zero LL
 agent-projects verify-diff --base origin/dev --cwd /absolute/worktree [--title "<PR title>"] [--record-ticket UIB-123]
 ```
 
-It reports `status: pass|fail`, `base_behind`, prod vs test diff sizing, `reduction_pass_recommended`
-(`prod_changed > 80` or `prod_files_count > 3`), commitlint, UI Bakery `lint:ts` (chunked per project
+It reports `status: pass|fail`, `base_behind`, prod vs test diff sizing, `bloat_warning`
+(`total_changed > 400`, `files_total > 12`, or `test_changed >= 150` and `> 2× prod_changed`),
+`reduction_pass_recommended` (`prod_changed > 80`, `prod_files_count > 3`, `test_changed > 200`,
+or `bloat_warning`), commitlint, UI Bakery `lint:ts` (chunked per project
 with 6 GB heap), `lint:styles`, `chat:tsc`, Storybook `tsc`, and Python syntax checks.
 
 The packet holds what the role needs: requirements revision, IDs, exact excerpts, sources,

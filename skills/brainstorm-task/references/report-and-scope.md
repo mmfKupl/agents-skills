@@ -15,7 +15,7 @@ the requirements, the validation, and the full technical approach.
 summary when a baseline exists, to
 `.agent-reports/<date>-<ticket or two-word name>-scope.md` in the chat's working
 directory, with the file tool. Each section of the scope is a heading there.
-Add `.agent-reports/` to `.git/info/exclude` when it is not there, so that the
+Add `.agent-reports/` to `$(git rev-parse --git-path info/exclude)` (never hardcode `.git/info/exclude`, which fails in linked worktrees) when it is not there, so that the
 file is never committed.
 
 When the working directory is a linked git worktree of the chat's own — where

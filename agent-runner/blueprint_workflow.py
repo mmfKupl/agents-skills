@@ -2397,8 +2397,9 @@ def dev_bootstrap(
             f"{skill_dir}/references/linear.md, and visual-evidence/references/ui-bakery.md BEFORE any git/PR/Linear action"
         )
         directives.append(
-            f"UI Bakery lifecycle rules: use {skill_dir}/scripts/ (`pr-watch.js --mode ci-preview` in parallel with Final Review, "
-            "then `/suggest-e2e run` + `pr-watch.js --mode full --suggest-comment-id <id>`, and `linear-sync.js closeout` in English), "
+            f"UI Bakery lifecycle rules: use {skill_dir}/scripts/pr-facts.cjs --pr <N> --wait <min> (when present) "
+            f"for PR/CI/preview/threads/e2e snapshots, follow {skill_dir}/references/e2e-preview.md for `/suggest-e2e run`, "
+            "close out Linear in English via Linear MCP per references/linear.md (with `Docs` sub-issue in `Todo` / `Good for demo` when applicable), "
             "embed Visual Evidence + preview Storybook links inside the Linear issue DESCRIPTION under `Solution` "
             "(NEVER as a separate Linear comment or in Russian), and keep PR body empty"
         )
@@ -2893,9 +2894,10 @@ def dev_closeout(
     if (state.get("uibakery") or {}).get("is_uibakery") and status == "completed":
         skill_dir = (state.get("uibakery") or {}).get("skill_dir") or "~/.local/share/uibakery-develop-please-override"
         closeout_dirs.append(
-            f"UI Bakery closeout verification: confirm `pr-watch.js --mode full --suggest-comment-id <id>` "
-            f"(CI + /suggest-e2e run green), Visual Evidence embedded in Linear issue DESCRIPTION under `Solution` "
-            f"(NOT a comment), and English `{skill_dir}/scripts/linear-sync.js closeout` are complete before replying"
+            f"UI Bakery closeout verification: confirm a fresh `{skill_dir}/scripts/pr-facts.cjs --pr <N>` snapshot "
+            f"(CI + `/suggest-e2e run` green, threads resolved, current with `<base>`), Visual Evidence embedded in Linear "
+            f"issue DESCRIPTION under `Solution` (NOT a comment), and English Linear closeout per `{skill_dir}/references/linear.md` "
+            f"are complete before replying"
         )
     return 0, wctx.format_for_chat("\n".join(visible), closeout_dirs), state
 

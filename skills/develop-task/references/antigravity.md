@@ -29,7 +29,7 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
   (decoding `/develop-task` to `$develop-task`, detecting main's model, and reporting
   `main` token usage). Pass `--invocation-file <file> --main-model <model id>` only as a
   fallback if no transcript file exists on disk.
-- Run long-running commands (`agent-dev`, `agent-review`, `pr-watch.js`) with
+- Run long-running commands (`agent-dev`, `agent-review`, `pr-facts.cjs --wait`) with
   `run_command` and a suitable `NotificationTimeoutSeconds` (or let them background and
   wait for the system wakeup notification — never poll in a loop).
 - Antigravity's own `invoke_subagent` takes only `Model` (`inherit`, `flash_lite`,

@@ -3,8 +3,8 @@
 Load this reference only after repository evidence identifies the UI Bakery monorepo.
 This reference covers **how to capture** Playwright videos, screenshots, Storybook story
 URLs, and Preview MCP evidence in UI Bakery. **`$develop-please` owns all Linear and PR
-publishing** (Linear description updates, English closeout comments via
-`linear-sync.js closeout`, and keeping the PR body untouched). When invoked from a
+publishing** (Linear description updates, English threaded `$develop-please:` closeout
+comments via Linear MCP per `references/linear.md`, and keeping the PR body untouched). When invoked from a
 read-only `$review-task`, stay strictly read-only: capture and inspect locally, keep
 media in `files/<ticket>/` (project run) or `.agent-reports/` / chat artifact, and
 **never** upload to Linear or mutate tickets/PRs.
@@ -89,8 +89,8 @@ Handing captured media to `$develop-please` (development runs only — skip in r
 - Preserve the existing author text, `🤖 Agent status:` line, `Regression origin`, and any
   chat links untouched (on a later run, replace only the previous media/Storybook block
   instead of appending a duplicate copy).
-- Summarize what the media confirms in `$develop-please`'s English `linear-sync.js closeout`
-  report (`details` collapsible block for API logs); never paste local paths into Linear.
+- Summarize what the media confirms in `$develop-please`'s English Linear closeout
+  comment (`+++ Details` collapsible block for API logs); never paste local paths into Linear.
 - If no preview/browser/upload path exists, record the blocker for `$develop-please`.
 
 ## Preview MCP

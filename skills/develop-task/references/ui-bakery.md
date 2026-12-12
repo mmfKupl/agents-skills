@@ -24,43 +24,44 @@ edit, commit, push, PR, or Linear action — load the full `$develop-please` ski
 host chat if it is not already loaded. Resolve `SKILL_DIR` in this exact priority order:
 
 1. `~/.local/share/uibakery-develop-please-override` (when present on this machine — local
-   override carrying the scripted workflow before PR #7788 merges);
+   override carrying the unified skill before PR #7788 merges);
 2. `.agents/skills/develop-please` (the unified canonical in-repo path across Codex,
    Claude Code, and Antigravity);
-3. `.codex/skills/develop-please` (legacy fallback on older checkouts, or
+3. `.codex/skills/develop-please` (symlink / legacy fallback on older checkouts, or
    `git show origin/dev:.agents/skills/develop-please/<file>` /
    `git show origin/dev:.codex/skills/develop-please/<file>`).
 
-Read `$SKILL_DIR/SKILL.md`, `$SKILL_DIR/references/linear.md`, and
-`$SKILL_DIR/references/runtimes.md` (when present), plus `$SKILL_DIR/references/validation.md`
+Read `$SKILL_DIR/SKILL.md` and `$SKILL_DIR/references/linear.md` at entry, plus
+`$SKILL_DIR/references/e2e-preview.md` (once a PR exists), `$SKILL_DIR/references/validation.md`,
 and `$SKILL_DIR/references/e2e-auto.md` whenever their conditions apply. When
-`$SKILL_DIR/scripts/` exists, **always** use its deterministic scripts instead of manual
-polling loops or raw Linear edits:
-- `node "$SKILL_DIR/scripts/git-branch-sync.js"` (`ensure`, `sync-base`, `cleanup`);
-- `node "$SKILL_DIR/scripts/pr-open.js"` (`create`);
-- `node "$SKILL_DIR/scripts/pr-watch.js"` (`watch`, `resolve-thread`);
-- `node "$SKILL_DIR/scripts/linear-sync.js"` (`auth-check`, `phase`, `link-chat`, `closeout`).
+`$SKILL_DIR/scripts/pr-facts.cjs` exists, use it for read-only PR snapshots and waiting
+instead of manual GraphQL/check polling loops:
+- `node "$SKILL_DIR/scripts/pr-facts.cjs" --pr <N> [--wait <minutes>]` (strictly read-only
+  JSON facts: checks, GraphQL `reviewThreads.isResolved`, preview readiness, pending
+  `/suggest-e2e` slot, dynamic `<base>` / `behindBy`, and recent comments; exit `0` means
+  read succeeded, not a `Ready` verdict).
 
 Never improvise the Linear, PR, or e2e lifecycle from memory: without the full outer
 skill loaded, required Linear/PR/e2e gates get skipped.
 
-For `$develop-task draft` (explicit quick prototype) in UI Bakery: pass `--draft` to
-`pr-open.js`, skip `/suggest-e2e run` and the `In AI Review` transition, and keep the
-ticket in `In Progress` unless the developer asks to promote it to Ready.
+For `$develop-task draft` (explicit quick prototype) in UI Bakery: open the PR as a draft
+(`gh pr create --draft --base <base> --title "<title>" --body ""`), skip `/suggest-e2e run`
+and the `In AI Review` transition, and keep the ticket in `In Progress` unless the developer
+asks to promote it to Ready.
 
 ### Combined Sequence (`$develop-task` + `$develop-please`)
 
 Follow this exact order in UI Bakery so the two workflows never duplicate or fight over steps:
 
-1. **Entry & planning:** `linear-sync.js auth-check`, `linear-sync.js phase planning`, `linear-sync.js link-chat`, `git-branch-sync.js ensure`, then `agent-dev bootstrap <UIB-ID> --workspace <repo> --profile <preliminary_profile>`.
-2. **Contract & UI alignment:** read bootstrap outputs (`discovery-bundle.md`, blind `approach-planner`, pre-code cost check), apply the Pre-code UI Alignment Gate (`/ui-mockup` or exact sibling token quotes), and mark `linear-sync.js phase implementation`.
+1. **Entry & planning:** resolve the Linear issue via Linear MCP (`references/linear.md`), move to `In Progress` (`[Working]` prefix, `🧭 planning`, self-assign, attach Agent Chat Link), create/continue the task branch from `<base>` (`dev` by default), then run `agent-dev bootstrap <UIB-ID> --workspace <repo> --profile <preliminary_profile>`.
+2. **Contract & UI alignment:** read bootstrap outputs (`discovery-bundle.md`, blind `approach-planner`, pre-code cost check), apply the Pre-code UI Alignment Gate (`/ui-mockup` or exact sibling token quotes), and set Linear status line to `🛠️ implementation`.
 3. **Implement + verify + reduce:** run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>` plus any Main-only checks (Docker stands via `agent-projects stand take`, `only-test-database`, etc.).
-4. **Commit + PR:** commit cleanly (title `<= 100` chars), record clean-HEAD receipts (`agent-projects validation record`), run `git-branch-sync.js sync-base`, and open/update the PR with `pr-open.js create` (empty PR body — never edit it).
-5. **Parallel Final Review + initial CI/preview:** run `agent-dev review-cycle <run_dir> --target <pr> --profile <p>` in parallel with `pr-watch.js watch --pr <pr> --mode ci-preview`.
-6. **Fix round (if needed):** apply actionable Final Review or CI fixes via `agent-dev exec-cycle ... --continue-worker` (`--skip-reduction` unless `bloat_warning` is true), commit, push, and run the second Final Review only if production logic changed.
-7. **E2E & full PR watch:** on the final head, post `/suggest-e2e run` (when required by `$develop-please`) and wait with `pr-watch.js watch --pr <pr> --mode full --suggest-comment-id <id>` until CI, preview, and E2E are green and review threads are resolved.
+4. **Commit + PR:** commit cleanly (title `<= 100` chars, Husky enabled), record clean-HEAD receipts (`agent-projects validation record`), sync with `origin/<base>` (`git fetch origin <base>` + `git merge origin/<base>`), push, and open/update the PR (`gh pr create --base <base> --title "<title>" --body ""` — empty PR body, never edit it).
+5. **Parallel Final Review + initial CI/preview:** run `agent-dev review-cycle <run_dir> --target <pr> --profile <p>` in parallel with `node "$SKILL_DIR/scripts/pr-facts.cjs" --pr <pr> --wait <minutes>` (status line `⏳ waiting for checks`).
+6. **Fix round (if needed):** apply actionable Final Review, CI, or review-thread fixes via `agent-dev exec-cycle ... --continue-worker` (`--skip-reduction` unless `bloat_warning` is true), commit, push, and run the second Final Review only if production logic changed.
+7. **E2E & full PR verification:** on the final head, follow `$SKILL_DIR/references/e2e-preview.md` (Stage 1 required-target `/suggest-e2e run` when mandatory targets exist, then Stage 2 broad `/suggest-e2e run`, or explicit non-runtime rationale for docs/skills-only diffs), waiting via `pr-facts.cjs --wait` until all Hard Gates hold and all review threads are resolved.
 8. **Visual Evidence:** capture after screenshots/video per `visual-evidence/references/ui-bakery.md`; embed media and preview Storybook links inside the Linear **issue description under `Solution`** (preserving `🤖 Agent status:` and all chat links — never as a separate comment).
-9. **Closeout:** run English `linear-sync.js closeout`, release any active `agent-projects stand done`, run `agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`, update `chat-title`, and return the short chat report.
+9. **Closeout:** take a final `pr-facts.cjs --pr <pr>` snapshot, close out Linear in English via Linear MCP per `$SKILL_DIR/references/linear.md` (including `Docs` sub-issue in `Todo` and `Good for demo` label on `Ready` when applicable), release any active `agent-projects stand done`, run `agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`, update `chat-title`, and return the short chat report.
 
 ### Ownership Split
 
@@ -88,9 +89,8 @@ environments, or resolve review threads outside `$develop-please`'s steps unless
 outer workflow delegates that exact action. The Linear issue keeps its title: the
 `ticket-title` skill does not apply in this repository, and `$develop-please` changes only
 its state prefix. Write every Linear text in English per
-`.agents/skills/linear-issue-writing/SKILL.md` (fallback
-`.codex/skills/linear-issue-writing/SKILL.md`, or
-`git show origin/dev:.agents/skills/linear-issue-writing/SKILL.md` if absent locally; read
+`.codex/skills/linear-issue-writing/SKILL.md` (using
+`git show origin/dev:.codex/skills/linear-issue-writing/SKILL.md` if absent locally; read
 once before the first Linear write).
 
 ### Overrides On Top Of `$develop-please`
@@ -123,9 +123,8 @@ output. Only the engineering/VM rules below add to or adjust `$develop-please`:
 - **Final chat response:** use `$develop-task`'s Report Format (full report in
   `.agent-reports/...`, short report in chat) and place `$develop-please`'s
   `Final Chat Response` bullet block verbatim inside `### State` (that block already
-  starts with `- **Linear:** [UIB-123](<issue url>)`, so do not duplicate `- **Linear:**`
-  or `- **Ticket:**`; omit `$develop-please`'s `Suggestions` bullet so `Suggestions`
-  appears once at the end of `$develop-task`'s report).
+  includes `- **Linear:** [UIB-123](<issue url>)`, so do not duplicate `- **Linear:**`
+  or `- **Ticket:**`).
   Keep `### Needs from you` in chat only, never in Linear.
 - **Timebox:** `$develop-please`'s 3-hour invocation timebox does not stop a
   `$develop-task` run. Stop only on `$develop-task`'s Bounded Review Loop, a real blocker,

@@ -127,7 +127,7 @@ class WorkflowContextTests(unittest.TestCase):
         skill_dir = self.repo / ".agents/skills/develop-please"
         (skill_dir / "scripts").mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("# develop-please\n", encoding="utf-8")
-        (skill_dir / "scripts/pr-open.js").write_text("// js\n", encoding="utf-8")
+        (skill_dir / "scripts/pr-facts.cjs").write_text("// cjs\n", encoding="utf-8")
 
         from unittest.mock import patch
 
@@ -135,7 +135,7 @@ class WorkflowContextTests(unittest.TestCase):
             info = wctx.detect_uibakery(self.repo)
         self.assertTrue(info["is_uibakery"])
         self.assertEqual(info["skill_dir"], str(skill_dir))
-        self.assertIn("pr-open.js", info["scripts"])
+        self.assertIn("pr-facts.cjs", info["scripts"])
 
     def test_scope_header_markdown_safety_and_ticket_boundary_and_unique_spills(self) -> None:
         # Markdown backticks & comma-separated modules must still detect staleness when mod_a changed!

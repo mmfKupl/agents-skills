@@ -192,7 +192,7 @@ a phone and hours later. Apply these rules on top of the mappings above.
   repository root) so the Git hooks run. Never bypass hooks instead.
 - Long waits (CI, previews, e2e): do not sleep or poll inside a turn. Start
   the wait as a background command (Bash `run_in_background`, using the outer workflow's
-  watch script such as `pr-watch.js` when present, else `gh pr checks <number> --watch`),
+  read-only wait helper such as `pr-facts.cjs --wait` when present, else `gh pr checks <number> --watch`),
   update the checklist with what is pending, and end the turn. The command's exit wakes you
   to continue the same wait loop, and user messages can be handled in between. Timeboxes
   still count wall-clock time.

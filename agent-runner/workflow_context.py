@@ -404,7 +404,7 @@ def detect_uibakery(repo_root: str | Path) -> dict[str, Any]:
             break
     scripts: dict[str, str] = {}
     if skill_dir is not None and (skill_dir / "scripts").is_dir():
-        for name in ("git-branch-sync.js", "pr-open.js", "pr-watch.js", "linear-sync.js"):
+        for name in ("pr-facts.cjs", "git-branch-sync.js", "pr-open.js", "pr-watch.js", "linear-sync.js"):
             script_path = skill_dir / "scripts" / name
             if script_path.is_file():
                 scripts[name] = str(script_path)

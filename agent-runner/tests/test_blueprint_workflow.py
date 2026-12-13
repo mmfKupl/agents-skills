@@ -1185,6 +1185,29 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             self.assertEqual(state["status"], "ready_for_synthesis")
             self.assertEqual(released, [])
 
+    def test_build_pr_sections_handles_string_and_dict_validation_receipt_checks(self) -> None:
+        pr_ctx = {
+            "available": True,
+            "pr": {"number": 7790, "title": "fix: test", "state": "OPEN", "baseRefName": "dev", "headRefName": "feat"},
+            "validation_receipt": {
+                "found": True,
+                "head_sha": "0a29f7fbe6ae753bd1a603a036286827efe0b8cc",
+                "checks": [
+                    "mvn -f back/projects/pom.xml test (PASS)",
+                    {"command": "npm run lint", "summary": "0 errors", "recorded_at": "2026-12-13T10:00:00Z"},
+                    {"name": "karma", "status": "pass"},
+                    "",
+                ],
+            },
+        }
+        sections, raw = bw._build_pr_sections(pr_ctx)
+        self.assertIn("validation-receipt.json", raw)
+        receipt_sec = [body for title, body, _ in sections if title.startswith("Clean-HEAD Validation Receipt")]
+        self.assertEqual(len(receipt_sec), 1)
+        self.assertIn("- mvn -f back/projects/pom.xml test (PASS)", receipt_sec[0])
+        self.assertIn("- `npm run lint` — 0 errors (2026-12-13T10:00:00Z)", receipt_sec[0])
+        self.assertIn("- `karma` — pass", receipt_sec[0])
+
 
 if __name__ == "__main__":
     unittest.main()

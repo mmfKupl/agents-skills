@@ -153,6 +153,13 @@ status and explanation in `report`.
 
 
 SPECIALISTS = ("test-review", "code-simplicity-review")
+SPECIALIST = {
+    "fast": (SONNET, "medium"),
+    "standard": (SONNET, "high"),
+    "deep": (SONNET, "high"),
+    "critical": (OPUS, "xhigh"),
+    "exceptional": (FABLE, "high"),
+}
 DIAGNOSIS = {
     "fast": (OPUS, "high"),
     "standard": (OPUS, "high"),
@@ -206,7 +213,7 @@ def route(
         return (*WRITER[profile], f"{profile} writer")
     if role == "diagnosis-review":
         return (*DIAGNOSIS[profile], f"diagnosis of a {profile} cause")
-    table = {"review": REVIEW, "postflight": REVIEW, "diagnosis": DIAGNOSIS}.get(gate, PLANNING)
+    table = DIAGNOSIS if gate == "diagnosis" else SPECIALIST
     return (*table[profile], f"specialist for the {profile} {gate} phase")
 
 
@@ -647,12 +654,19 @@ def _node_modules_matches_lockfile(donor_nm: Path, target_lock: Path) -> bool | 
     return True
 
 
+FRONT_DIST_EXCLUDED_CHILDREN = frozenset({"test-out", "out-tsc"})
+
+
 def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hardlink: bool = False) -> None:
-    """Link or hardlink untracked node_modules, front/dist, and front/version.json from donor checkouts.
+    """Populate untracked node_modules, front/dist, and front/version.json from donor checkouts.
 
     `hardlink=True` uses `cp -al` (falling back to symlinks if unsupported or cross-device) so that
     `chat --ephemeral-worktree` works both on the host (Karma/Jest/tsc) and inside Docker bind mounts
     (`/workspace`) where symlinks pointing outside the worktree would dangle.
+
+    `front/dist` is always created as a real writable directory inside `target_root` (with donor
+    children populated inside, excluding ephemeral test/build scratch dirs `test-out` and `out-tsc`)
+    so Karma and tsc write inside the worktree rather than into a read-only donor symlink.
     """
     donors = dependency_donors(source_root)
     subproject_nms: set[str] = set()
@@ -695,6 +709,25 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
             and nm_rel == "front/projects/datasource/node_modules"
             and not (donor_root / "front/node_modules/.uibakery-dev-docker-dependencies").is_file()
         ):
+            continue
+        if nm_rel == "front/dist":
+            with contextlib.suppress(OSError):
+                dst_nm.mkdir(parents=True, exist_ok=True)
+                for child in donor_src.iterdir():
+                    if child.name in FRONT_DIST_EXCLUDED_CHILDREN:
+                        continue
+                    child_dst = dst_nm / child.name
+                    if child_dst.exists() or child_dst.is_symlink():
+                        continue
+                    if hardlink:
+                        copied = subprocess.run(
+                            ["cp", "-al", str(child), str(child_dst)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        )
+                        if copied.returncode == 0 and child_dst.exists():
+                            continue
+                    with contextlib.suppress(OSError):
+                        child_dst.symlink_to(child)
             continue
         if hardlink:
             copied = subprocess.run(

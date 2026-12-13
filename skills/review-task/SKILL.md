@@ -386,9 +386,12 @@ to another verifier, or your opinion: a verifier that sees a verdict tends to
 repeat it.
 
 A verifier never writes in the repository checkout. In runner mode, dispatch each
-verifier directly with `--no-manifest --workspace /absolute/worktree --ephemeral-copy`:
+verifier directly with `--role finding-verifier --profile <p> --no-manifest --workspace /absolute/worktree --ephemeral-copy`
+(omit `--for`; `--for` applies only to `code-simplicity-review`/`test-review`, while
+`finding-verifier` already takes the review tier and `--vendor cross` automatically):
 `dispatch` automatically creates an isolated detached git worktree copy (with any local
-changes overlaid and `node_modules` linked), runs `finding-verifier` there, preserves any
+changes overlaid, `node_modules` linked, and `front/dist` created as a real writable
+directory excluding `test-out`/`out-tsc` so Karma runs inside the copy), runs `finding-verifier` there, preserves any
 `probes/` scripts under `probes_dir` in the result YAML, and deletes the disposable copy
 on exit. Parallel verifiers each get their own `--ephemeral-copy` automatically (do not
 waste turns running `git archive` by hand unless `--ephemeral-copy` is unavailable). A

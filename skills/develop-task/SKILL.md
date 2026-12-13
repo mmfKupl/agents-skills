@@ -109,7 +109,7 @@ A focused cleanup pass after implementation that only removes unjustified code o
 
 - **When to run:** run when `agent-projects verify-diff` reports `reduction_pass_recommended: true` (`prod_changed > 80`, `prod_files_count > 3`, `test_changed > 200`, or `bloat_warning: true`), or after a true `replan`. Skip on smaller diffs and on Final Review fix rounds **only when `bloat_warning` is false**.
 - **How to run:**
-  1. Dispatch a fresh `code-simplicity-review` job (`--for review`; on `Standard` and `Deep` pass `--model t2 --effort high --reason "reduction pass"`, keeping the review route on `Critical`/`Exceptional`), with `--include-diff <base>`, `--requirements-file`, and `--attach-report <worker_job_id>`.
+  1. Dispatch a fresh `code-simplicity-review` job (`--for review`, which routes automatically to `T2 high` on `Standard` and `Deep` and keeps the review tier on `Critical`/`Exceptional`), with `--include-diff <base>`, `--requirements-file`, and `--attach-report <worker_job_id>`.
   2. If the cut list is non-empty, send it to the same worker via `--resume-job <worker_job_id>` (same `contract_revision`) as a `reduction` pass, then rerun `verify-diff` and affected tests. Decline a cut only with concrete evidence that it breaks required behavior or a check.
   3. Never apply a requirement-changing cut silently; surface it under `Needs from you` only if it would materially shrink the change.
 

@@ -80,8 +80,12 @@ class RouteTests(unittest.TestCase):
             ("approach-planner", "exceptional"): ("claude-fable-5-2", "high"),
             ("project-check", "fast"): ("claude-haiku-5-5", "low"),
             ("project-check", "critical"): ("claude-haiku-5-5", "low"),
-            ("test-review", "standard"): ("claude-opus-5-5", "medium"),
-            ("code-simplicity-review", "deep"): ("claude-opus-5-5", "high"),
+            ("test-review", "fast"): ("claude-sonnet-5-5", "medium"),
+            ("test-review", "standard"): ("claude-sonnet-5-5", "high"),
+            ("code-simplicity-review", "standard"): ("claude-sonnet-5-5", "high"),
+            ("code-simplicity-review", "deep"): ("claude-sonnet-5-5", "high"),
+            ("code-simplicity-review", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("test-review", "exceptional"): ("claude-fable-5-2", "high"),
         }
         for (role, profile), expected in cases.items():
             self.assertEqual(run_dispatch.route(role, profile)[:2], expected, (role, profile))
@@ -105,10 +109,18 @@ class RouteTests(unittest.TestCase):
         for bad in ({"lookup": "medium"}, {"gate": "review"}):
             with self.assertRaises(run_manifest.ManifestError):
                 route("implementation-worker", "fast", **bad)
+        with self.assertRaises(run_manifest.ManifestError):
+            route("finding-verifier", "standard", gate="review")
         self.assertEqual(route("code-simplicity-review", "fast", gate="review")[:2],
-                         ("claude-opus-5-5", "low"))
+                         ("claude-sonnet-5-5", "medium"))
         self.assertEqual(route("code-simplicity-review", "fast", gate="postflight")[:2],
-                         ("claude-opus-5-5", "low"))
+                         ("claude-sonnet-5-5", "medium"))
+        self.assertEqual(route("code-simplicity-review", "standard", gate="review")[:2],
+                         ("claude-sonnet-5-5", "high"))
+        self.assertEqual(route("test-review", "deep", gate="review")[:2],
+                         ("claude-sonnet-5-5", "high"))
+        self.assertEqual(route("code-simplicity-review", "critical", gate="review")[:2],
+                         ("claude-opus-5-5", "xhigh"))
         for bad in ({"slice_kind": "visual"}, {"slice_kind": "critical-combined"}):
             with self.assertRaises(run_manifest.ManifestError):
                 route("implementation-worker", "standard", **bad)
@@ -459,7 +471,7 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-hydrogen"))
             code, summary = self.dispatch(
-                role="code-simplicity-review", profile="deep", gate="review", workspace=str(self.workspace),
+                role="code-simplicity-review", profile="critical", gate="review", workspace=str(self.workspace),
                 ceiling="Terra", vendor="codex",
             )
         self.assertEqual(code, 0)
@@ -680,13 +692,28 @@ class DispatchTests(unittest.TestCase):
         (self.workspace / "front" / "code.ts").write_text("export const rev = 2;\n", encoding="utf-8")
         subprocess.run([*git, "add", "front/code.ts"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "r2"], check=True)
-        (self.workspace / "front" / "dist").mkdir()
+        (self.workspace / "front" / "dist" / "bakery").mkdir(parents=True)
+        (self.workspace / "front" / "dist" / "bakery" / "index.js").write_text("module.exports = 'ok';\n", encoding="utf-8")
         (self.workspace / "front" / "dist" / "types.js").write_text("module.exports = {};\n", encoding="utf-8")
+        (self.workspace / "front" / "dist" / "test-out").mkdir()
+        (self.workspace / "front" / "dist" / "test-out" / "donor.txt").write_text("donor\n", encoding="utf-8")
+        (self.workspace / "front" / "dist" / "out-tsc").mkdir()
+        (self.workspace / "front" / "dist" / "out-tsc" / "donor.js").write_text("donor\n", encoding="utf-8")
         (self.workspace / "front" / "version.json").write_text('{"version":"3.210.0"}\n', encoding="utf-8")
 
         with run_dispatch._ephemeral_worktree_copy(self.workspace, self.root / "p", ref=r1) as copy_dir:
             self.assertEqual((copy_dir / "front" / "code.ts").read_text(encoding="utf-8"), "export const rev = 1;\n")
-            self.assertTrue((copy_dir / "front" / "dist").is_symlink())
+            copy_dist = copy_dir / "front" / "dist"
+            self.assertTrue(copy_dist.is_dir())
+            self.assertFalse(copy_dist.is_symlink())
+            self.assertEqual((copy_dist / "bakery" / "index.js").read_text(encoding="utf-8"), "module.exports = 'ok';\n")
+            self.assertEqual((copy_dist / "types.js").read_text(encoding="utf-8"), "module.exports = {};\n")
+            self.assertFalse((copy_dist / "test-out").exists())
+            self.assertFalse((copy_dist / "out-tsc").exists())
+            # Karma writing into front/dist/test-out stays strictly inside the ephemeral copy.
+            (copy_dist / "test-out").mkdir()
+            (copy_dist / "test-out" / "karma.spec.js").write_text("local\n", encoding="utf-8")
+            self.assertFalse((self.workspace / "front" / "dist" / "test-out" / "karma.spec.js").exists())
             self.assertTrue((copy_dir / "front" / "version.json").is_file())
 
     def test_ephemeral_copy_falls_back_to_parent_checkout_dependencies_from_bare_subworktree(self) -> None:

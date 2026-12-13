@@ -565,6 +565,10 @@ class RunChatTests(unittest.TestCase):
         # Host-only datasource node_modules (no docker marker) must NOT be hardlinked into stand-capable worktrees
         (self.workspace / "front" / "projects" / "datasource" / "node_modules" / "oracledb").mkdir(parents=True)
         (self.workspace / "front" / "projects" / "datasource" / "node_modules" / "oracledb" / "index.js").write_text("1\n", encoding="utf-8")
+        (self.workspace / "front" / "dist" / "bakery").mkdir(parents=True)
+        (self.workspace / "front" / "dist" / "bakery" / "app.js").write_text("ok\n", encoding="utf-8")
+        (self.workspace / "front" / "dist" / "test-out").mkdir(parents=True)
+        (self.workspace / "front" / "dist" / "test-out" / "old.js").write_text("old\n", encoding="utf-8")
         (self.workspace / "front" / "version.json").write_text('{"version":"3.210.0"}\n', encoding="utf-8")
 
         copy = run_chat._make_worktree(str(self.workspace), "ephem-deps", link_deps=True)
@@ -573,6 +577,10 @@ class RunChatTests(unittest.TestCase):
             self.assertTrue((copy_path / "front" / "node_modules" / "karma" / "index.js").is_file())
             self.assertTrue((copy_path / "front" / "projects" / "chat" / "node_modules" / "kysely" / "index.js").is_file())
             self.assertFalse((copy_path / "front" / "projects" / "datasource" / "node_modules").exists())
+            self.assertTrue((copy_path / "front" / "dist").is_dir())
+            self.assertFalse((copy_path / "front" / "dist").is_symlink())
+            self.assertTrue((copy_path / "front" / "dist" / "bakery" / "app.js").is_file())
+            self.assertFalse((copy_path / "front" / "dist" / "test-out").exists())
             self.assertTrue((copy_path / "front" / "version.json").is_file())
             status = subprocess.run(["git", "-C", copy, "status", "--porcelain"], capture_output=True, text=True, check=True)
             self.assertEqual(status.stdout.strip(), "")

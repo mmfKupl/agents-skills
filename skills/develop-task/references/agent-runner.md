@@ -118,13 +118,17 @@ flags (and `--ceiling`) and prints the route without running anything.
   model, and its prior `context_peak_tokens < 200,000`. Otherwise `dispatch` cleanly falls
   back to a fresh session and reports `resume_fallback_reason` in stdout YAML.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
-  and probes to check a review finding. Pass `--no-manifest --workspace /absolute/repo
-  --ephemeral-copy` (optionally with `--ref <sha|branch>` to check out a specific commit
-  or `origin/dev` instead of overlaying uncommitted `HEAD` edits) so `dispatch` creates an
-  isolated detached git worktree copy (with `node_modules` and `front/dist` linked),
-  preserves any `probes/` scripts under `probes_dir`, and removes the copy automatically
-  on exit (or pass a separate manual disposable copy as `--workspace`). It has no network
-  and takes the review tier of the profile.
+  and probes to check a review finding. Pass `--role finding-verifier --profile <p>
+  --no-manifest --workspace /absolute/repo --ephemeral-copy` (optionally with
+  `--ref <sha|branch>` to check out a specific commit or `origin/dev` instead of overlaying
+  uncommitted `HEAD` edits) — **never pass `--for`** to `finding-verifier` (`--for` applies
+  only to specialists, and `finding-verifier` already routes to the review tier and onto
+  the other vendor under `--vendor cross` automatically). `dispatch` creates an isolated
+  detached git worktree copy (with `node_modules` linked and `front/dist` created as a real
+  writable directory with donor outputs linked inside, excluding `test-out`/`out-tsc` so
+  Karma writes stay inside the copy), preserves any `probes/` scripts under `probes_dir`,
+  and removes the copy automatically on exit (or pass a separate manual disposable copy as
+  `--workspace`). It has no network and takes the review tier of the profile.
 - `--include-diff <base | base..head>`: attaches `git diff --stat` and splits the filtered
   patch into `### Production Diff` and `### Test Diff` (working tree + untracked new files
   against `<base>`, or committed `<base>..<head>`, excluding lockfiles/snapshots). When a
@@ -146,8 +150,13 @@ flags (and `--ceiling`) and prints the route without running anything.
 - `--profile`: the confirmed Execution Profile. For `diagnosis-review`, it is the profile
   of the unresolved cause, not of the task.
 - `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
-- `--for review` (legacy alias `--for postflight`) or `--for diagnosis`: routes specialists at
-  the review or diagnosis tier (and onto the other vendor under `--vendor cross`).
+- `--for review` (legacy alias `--for postflight`) or `--for diagnosis`: applies **only** to
+  the two specialists (`code-simplicity-review` and `test-review`). Never pass `--for` to
+  `finding-verifier`, `diagnosis-review`, `approach-planner`, or `implementation-worker` —
+  `finding-verifier` and `diagnosis-review` already take the review/diagnosis tier (and move
+  to the other vendor under `--vendor cross`) automatically. Specialists route to `T2 high`
+  (`sonnet` / `hydrogen` / `terra`) on `standard` and `deep` (`T2 medium` on `fast`, review
+  tier on `critical`/`exceptional`, and diagnosis tier under `--for diagnosis`).
 - `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen` / `luna`).
 - `--vendor auto|home|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI). `auto`
   (default) keeps every job on the home vendor, `cross` sends `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` specialists to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.

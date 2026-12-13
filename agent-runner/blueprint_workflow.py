@@ -632,10 +632,16 @@ def _build_pr_sections(pr_ctx: dict[str, Any]) -> tuple[list[tuple[str, str, boo
     receipt = pr_ctx.get("validation_receipt") or {}
     if receipt.get("found"):
         raw["validation-receipt.json"] = receipt
-        lines = [
-            f"- `{c.get('command')}` — {c.get('summary')} ({c.get('recorded_at')})"
-            for c in (receipt.get("checks") or [])
-        ]
+        lines = []
+        for c in (receipt.get("checks") or []):
+            if isinstance(c, dict):
+                cmd = c.get("command") or c.get("name") or ""
+                summary = c.get("summary") or c.get("status") or ""
+                recorded = c.get("recorded_at")
+                suffix = f" ({recorded})" if recorded else ""
+                lines.append(f"- `{cmd}` — {summary}{suffix}" if cmd else f"- {summary}{suffix}")
+            elif c is not None and str(c).strip():
+                lines.append(f"- {c}")
         sections.append((f"Clean-HEAD Validation Receipt ({str(receipt.get('head_sha') or '')[:12]})", "\n".join(lines), False))
     return sections, raw
 
@@ -2312,9 +2318,6 @@ def dev_bootstrap(
                     role="code-simplicity-review",
                     profile="standard",
                     gate="review",
-                    model="t2",
-                    effort="high",
-                    reason="pre-code cost check",
                     prompt_file=str(cost_prompt),
                     run_manifest=str(manifest_path),
                     contract_revision=1,
@@ -2625,9 +2628,6 @@ def dev_exec_cycle(
             "If nothing should be cut, respond with `Cut list: none`.\n",
             encoding="utf-8",
         )
-        red_kwargs: dict[str, Any] = {}
-        if profile in ("standard", "deep"):
-            red_kwargs = {"model": "t2", "effort": "high", "reason": "reduction pass"}
         red_diff_base = str(v_report.get("diff_base") or effective_base)
         effective_red_req = requirements_file
         if orig_req_text:
@@ -2656,7 +2656,6 @@ def dev_exec_cycle(
             requirements_file=effective_red_req,
             attach_reports=[worker_job_id],
             read_dirs=[str(folder)],
-            **red_kwargs,
         )
         r_parsed = yaml.safe_load(r_yaml) or {}
         r_report_path = r_parsed.get("report_path")

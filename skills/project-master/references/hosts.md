@@ -135,32 +135,36 @@ and Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs.
   `ConversationService/CreateConversation` pointing to the report (it does not replay the
   headless CLI session history).
 
-## Non-Claude project chats (Antigravity and Codex)
+## Wait for the project's news
 
-When a project's recorded chat host is `gemini` (Antigravity) or `codex`, the watching
-service never starts Claude `--bg --remote-control` takeovers and does not accumulate
-undelivered Claude messages. All trigger runs, reports, and news are kept identically in
-`~/agent-projects` and read via `agent-projects news <project>` and
-`agent-projects board <project>`. Systemd units installed via `agent-projects watch install`
-forward allowlisted non-secret config vars for all three vendors (`AGENT_RUNNER_*_BIN`,
-`AGENT_RUNNER_CROSS_VENDOR`, `AGENT_RUNNER_RESERVE_PERCENT`, `AGENT_RUNNER_VENDOR_ORDER`,
-`GEMINI_CONFIG_DIR`, `ANTIGRAVITY_APP_DATA_DIR`, etc.) and read triggers/messages from
-`~/.gemini/config/skills` as well as `~/.claude/skills` and `~/.codex/skills`.
+The project chat runs `agent-projects news <project> --wait` in the background, as
+"Hearing the news" in the skill says. Nothing else brings news into a chat: the
+watching script starts no chat and messages none.
 
-## A project chat that Claude Code stopped
+- **Claude Code.** Call Bash with `run_in_background: true`, a `timeout` of 3600000,
+  and a `description` such as `News of billing`. The chat starts a turn when the
+  command ends by itself (checked on 2026-11-24 for `watch wait`, the same kind of
+  command). A background command may last two hours at most, and the chat's prompt
+  cache lives an hour, so the command ends by itself after 50 minutes with no news:
+  the turn that starts it again reads the chat from the cache.
+- **Antigravity.** Run it with `run_command` asynchronously. Its documentation says
+  that a finished asynchronous command wakes the conversation; not checked live yet.
+  When it does not, the developer asks what is new, and the chat runs
+  `agent-projects news <project>`.
+- **Codex.** Not implemented.
 
-Claude Code retires a chat that was started from the shell (`claude --bg`) after it
-sat idle for eight hours, and also when a new version of Claude Code replaces the one
-the chat runs on. The application then shows the chat as "Remote Control
-disconnected", and the developer cannot write to it. Seen on 2026-11-25 on the VM, in
-`~/.claude/daemon.log`: `bg retire <id>: idle-prompt, idle 8h`.
+A chat that the host stopped loses its command with it. Claude Code retires a chat
+that was started from the shell (`claude --bg`) after eight idle hours, and when a new
+version replaces the one the chat runs on (seen on 2026-11-25 on the VM, in
+`~/.claude/daemon.log`: `bg retire <id>: idle-prompt, idle 8h`). The lines wait in the
+project folder meanwhile. On the developer's next message there, the chat starts the
+command again, and it ends at once with what waited.
 
-The watching script wakes the chat on record of each project when it finds it listed
-with no process, at each reading of the tracker and before it sends a line:
-`claude --bg --resume <session>` in the chat's folder. The chat keeps its title and
-its row in the sidebar, and calls no model until a message arrives. A chat that the
-developer created in the application is not retired this way: it comes back on the
-next message.
+The systemd units that `agent-projects watch install` writes forward the allowlisted
+non-secret settings of every vendor (`AGENT_RUNNER_*_BIN`, `AGENT_RUNNER_CROSS_VENDOR`,
+`AGENT_RUNNER_RESERVE_PERCENT`, `AGENT_RUNNER_VENDOR_ORDER`, `GEMINI_CONFIG_DIR`,
+`ANTIGRAVITY_APP_DATA_DIR`, and the like) and read triggers and messages from
+`~/.gemini/config/skills` as well as `~/.claude/skills`.
 
 ## What a project chat keeps when it is compacted
 

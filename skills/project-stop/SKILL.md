@@ -32,7 +32,8 @@ Run `agent-projects project stop <project>`. In one call it:
 - ends each run and check that goes, with every process it started, and releases the
   ticket the run held;
 - stops the project's chat after 90 seconds, when Claude Code keeps it as a background
-  chat: the answer's `chat` line says so. Its conversation stays, and `start` wakes it.
+  chat: the answer's `chat` line says so. Its conversation stays: after `start`, the developer's
+  next message there brings it back, and it starts the wait for the news again.
   Claude Code's own service brought such a chat back online at every restart, so a
   stopped project kept a live chat in the sidebar.
 

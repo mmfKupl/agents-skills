@@ -433,9 +433,9 @@ stop, and the notification to send.
   which `chat-resume` takes when the developer answers a question. The run files its
   report; it does not message the project chat. When the run ends, the loop builds
   one line (the report is ready, the run failed, or it ended without a report) and
-  starts a small chat on the cheapest model whose only job is to send that line to
-  the project chat. A script cannot message a chat itself, and a run on a cheap model
-  may skip the step.
+  keeps it for the project chat. That chat runs `agent-projects news <project> --wait`
+  in the background: the command ends on the line, and a background command that ends
+  starts a turn in the chat that runs it. A script cannot message a chat itself.
 - A run's worktree stays while its ticket is open, because the run may be
   continued with an answer. Once the ticket is Done, Canceled, Won't do, or Duplicate
   in Linear, the next reading removes the copy and its branch. A copy with changes
@@ -458,13 +458,10 @@ stop, and the notification to send.
   have a queue of their own with the same limit. A reading that adds more events
   than the limit also sends the project chat one line, so that the developer can
   drop part of a burst.
-- Before a line goes to a project chat, the loop lists the chats that run on the
-  machine (`claude agents --json`). When the project's chat is not among them, the
-  line is kept (`undelivered` in `agent-projects status`), and the loop starts a
-  visible chat with Remote Control and the fixed text `/project-master <project>`,
-  at most once in six hours per project. That chat records itself as the project's
-  chat; five minutes later the loop sends it the lines that waited, and it notifies
-  the developer. News is never put into the text that starts a chat.
+- A line that the project chat has not read yet is listed under `undelivered` in
+  `agent-projects status`. The loop starts no chat and wakes none: a project whose
+  chat is closed keeps its lines until that chat runs the wait command again, and a
+  stopped project keeps none.
 - `watch digest --at <HH:MM> [--timezone <name>]` turns on a daily summary: after
   that time of day, each project whose runs did something gets one message with
   what finished, what failed, what waits for the developer, and what the runs cost.

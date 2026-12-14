@@ -1,0 +1,230 @@
+"""The findings of one review run: claims in, one verdict per claim, the report's blocks out.
+
+Nobody but the verifier drops a claim. This module enforces it: every claim gets an id
+and a verifier packet without its severity, a report is refused while any id has no
+verdict, and a report that leaves out a verified claim fails validation.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+SEVERITIES = ("P0", "P1", "P2", "P3")
+VERDICTS = ("confirmed", "did_not_hold_up", "needs_a_decision", "could_not_check")
+CLAIM_FIELDS = (
+    "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
+)
+HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
+READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
+
+_TEXT = {"type": "string"}
+CLAIMS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["claims"],
+    "properties": {
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": list(CLAIM_FIELDS),
+                "properties": {
+                    **{name: _TEXT for name in CLAIM_FIELDS},
+                    "severity": {"type": "string", "enum": list(SEVERITIES)},
+                },
+            },
+        },
+    },
+}
+VERDICT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["verdict", "evidence", "on_base", "check"],
+    "properties": {
+        "verdict": {"type": "string", "enum": list(VERDICTS)},
+        "evidence": _TEXT,
+        "on_base": {"type": "boolean"},
+        "check": _TEXT,
+    },
+}
+
+
+class FindingsError(ValueError):
+    """Raised when claims or verdicts are malformed, or a report would drop a claim."""
+
+
+def load(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"claims": []}
+    value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(value, dict) or not isinstance(value.get("claims"), list):
+        raise FindingsError(f"{path} has no claims list")
+    return value
+
+
+def save(path: Path, findings: dict[str, Any]) -> None:
+    path.write_text(yaml.safe_dump(findings, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def validate_claims(value: Any) -> list[dict[str, str]]:
+    claims = value.get("claims") if isinstance(value, dict) else None
+    if not isinstance(claims, list):
+        raise FindingsError("the output has no claims list")
+    checked: list[dict[str, str]] = []
+    for number, claim in enumerate(claims, 1):
+        if not isinstance(claim, dict):
+            raise FindingsError(f"claim {number} is not a mapping")
+        missing = [name for name in CLAIM_FIELDS if not isinstance(claim.get(name), str)]
+        if missing:
+            raise FindingsError(f"claim {number} lacks {', '.join(missing)}")
+        if claim["severity"] not in SEVERITIES:
+            raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
+        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS})
+    return checked
+
+
+def add_claims(findings: dict[str, Any], claims: list[dict[str, str]], source: str) -> list[dict[str, Any]]:
+    """Give each claim the next free id and add it; return the added claims."""
+    taken = [int(claim["id"][1:]) for claim in findings["claims"]]
+    start = max(taken, default=0) + 1
+    added = [{"id": f"F{start + offset}", "source": source, **claim} for offset, claim in enumerate(claims)]
+    findings["claims"].extend(added)
+    return added
+
+
+def verifier_packet(claim: dict[str, Any]) -> str:
+    """The claim as the verifier sees it: no severity and no fix, only what to check."""
+    shown = {key: value for key, value in claim.items()
+             if key in CLAIM_FIELDS and key not in HIDDEN_FROM_VERIFIER}
+    return "\n".join([
+        f"## Claim {claim['id']}: {shown['title']}",
+        f"- Where: {shown['where']}",
+        f"- What happens: {shown['what_happens']}",
+        f"- What it would break: {shown['why_it_matters']}",
+        f"- How to check: {shown['how_to_check']}",
+    ]) + "\n"
+
+
+def record_verdict(findings: dict[str, Any], claim_id: str, value: Any) -> None:
+    claim = next((item for item in findings["claims"] if item["id"] == claim_id), None)
+    if claim is None:
+        raise FindingsError(f"no claim {claim_id}")
+    if not isinstance(value, dict) or value.get("verdict") not in VERDICTS:
+        raise FindingsError(f"{claim_id}: verdict must be one of {', '.join(VERDICTS)}")
+    if not isinstance(value.get("evidence"), str) or not value["evidence"].strip():
+        raise FindingsError(f"{claim_id}: a verdict needs its evidence")
+    claim["result"] = {
+        "verdict": value["verdict"], "evidence": value["evidence"].strip(),
+        "on_base": bool(value.get("on_base")), "check": str(value.get("check") or "").strip(),
+    }
+
+
+def unverified(findings: dict[str, Any]) -> list[str]:
+    return [claim["id"] for claim in findings["claims"] if "result" not in claim]
+
+
+def require_complete(findings: dict[str, Any]) -> None:
+    missing = unverified(findings)
+    if missing:
+        raise FindingsError(f"no verdict yet for {', '.join(missing)}; the report waits for every claim")
+
+
+def _verdict(claim: dict[str, Any]) -> str:
+    return claim["result"]["verdict"]
+
+
+def _new_defects(findings: dict[str, Any]) -> list[dict[str, Any]]:
+    return [claim for claim in findings["claims"]
+            if _verdict(claim) == "confirmed" and not claim["result"]["on_base"]]
+
+
+def heading(claim: dict[str, Any]) -> str:
+    return f"#### {claim['severity']} — {claim['title']}"
+
+
+def _card(claim: dict[str, Any]) -> str:
+    result = claim["result"]
+    return "\n".join([
+        heading(claim),
+        "",
+        f"- **What happens** — {claim['what_happens']}",
+        f"- **Why it matters** — {claim['why_it_matters']}",
+        f"- **Where and since when** — {claim['where']}; new in this change",
+        f"- **How it was confirmed** — {result['evidence']}" + (f" (`{result['check']}`)" if result["check"] else ""),
+        f"- **Fix direction** — {claim['fix_direction']}",
+    ])
+
+
+def _line(claim: dict[str, Any]) -> str:
+    return f"- {claim['id']} {claim['severity']} {claim['title']}: {claim['result']['evidence']}"
+
+
+def ready_word(findings: dict[str, Any]) -> str:
+    severities = {claim["severity"] for claim in _new_defects(findings)}
+    if severities & {"P0", "P1"}:
+        return "not ready"
+    if "P2" in severities:
+        return "ready after fixes"
+    return "ready"
+
+
+def render(findings: dict[str, Any]) -> str:
+    """The blocks of the report that Python owns, for the chat to place as they are."""
+    require_complete(findings)
+    claims = findings["claims"]
+
+    def where(verdict: str, *, on_base: bool | None = None) -> list[dict[str, Any]]:
+        return [claim for claim in claims if _verdict(claim) == verdict
+                and (on_base is None or claim["result"]["on_base"] == on_base)]
+
+    blocks = [
+        f"Verdict from the verified claims: {ready_word(findings)}",
+        "### Findings",
+        "\n\n".join(_card(claim) for claim in _new_defects(findings)) or "none",
+        "### For Needs from you (needs_a_decision)",
+        "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
+        "### For Details, Older problems (confirmed, already on the base)",
+        "\n".join(_line(claim) for claim in where("confirmed", on_base=True)) or "none",
+        "### For Details, Dropped claims (did_not_hold_up)",
+        "\n".join(_line(claim) for claim in where("did_not_hold_up")) or "none",
+        "### For Checked and not checked, Not checked (could_not_check)",
+        "\n".join(_line(claim) for claim in where("could_not_check")) or "none",
+    ]
+    return "\n\n".join(blocks) + "\n"
+
+
+def _section(report: str, name: str) -> str:
+    match = re.search(rf"^###\s+{re.escape(name)}\s*$(.*?)(?=^###\s|\Z)", report, re.M | re.S)
+    return match.group(1) if match else ""
+
+
+def _written_verdict(report: str) -> str | None:
+    text = re.sub(r"[*_`]", "", _section(report, "Verdict")).strip().lower()
+    return next((word for word in sorted(READY_WORDS, key=len, reverse=True) if text.startswith(word)), None)
+
+
+def check_report(findings: dict[str, Any], report: str) -> None:
+    """Refuse a report that drops a verified claim or changes what the verdicts decided."""
+    require_complete(findings)
+    problems: list[str] = []
+    findings_block = _section(report, "Findings")
+    for claim in _new_defects(findings):
+        if heading(claim) not in findings_block:
+            problems.append(f"{claim['id']} is a confirmed new defect; its card `{heading(claim)}` is missing under ### Findings")
+    for claim in findings["claims"]:
+        if _verdict(claim) != "confirmed" or claim["result"]["on_base"]:
+            if claim["title"] not in report:
+                problems.append(f"{claim['id']} ({_verdict(claim)}) is missing from the report: `{claim['title']}`")
+    written = _written_verdict(report)
+    expected = ready_word(findings)
+    if written is None:
+        problems.append(f"### Verdict must start with one of: {', '.join(READY_WORDS)}")
+    elif written != "cannot tell" and READY_WORDS.index(written) < READY_WORDS.index(expected):
+        problems.append(f"### Verdict says `{written}`, milder than `{expected}` that the verified claims give")
+    if problems:
+        raise FindingsError("; ".join(problems))

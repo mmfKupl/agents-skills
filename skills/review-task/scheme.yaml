@@ -1,0 +1,32 @@
+skill: review-task
+sizes: [small, standard, hard]
+steps:
+  - name: context
+  - name: checkout
+    unless: reused
+  - name: tests
+    unless: reused
+  - name: review
+    agent: reader
+    unless: reused
+    parallel_with: approach
+    sizes:
+      small: {tier: T2, effort: high}
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: xhigh}
+  - name: approach
+    agent: reader
+    unless: reused
+    sizes:
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: high}
+  - name: verify-findings
+    agent: finding-verifier
+    unless: reused
+    sizes:
+      small: {tier: T2, effort: high}
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: high}
+  - name: report
+    chat: true
+    artifact: report.md

@@ -1,0 +1,30 @@
+# Write the review report
+
+The jobs are done: a reviewer read the change, an independent approach was compared
+with it, and a verifier checked every claim. Turn that into the report the developer
+reads, and add what only this chat can check.
+
+You get the request, the diff, the test output, the approach, the rendered blocks of
+the verified claims, and the review-task skill, whose Output section is the format.
+
+What this step adds:
+
+- checks the jobs could not run: a run on a local stand or a preview, a look at the
+  rendered UI with screenshots, a test that needs credentials or a network the jobs did
+  not have. A defect that a failed Playwright assertion reproduces here is a finding
+  without a verifier; any other new claim of wrong behaviour goes to Needs from you as
+  unverified, never to Findings;
+- the three sections a reader uses to remember the task, unless the launch says the
+  report is for develop-task;
+- Simpler code and tests, from the verified simplification claims;
+- a search of the tracker for a ticket that already covers each confirmed finding and
+  each older problem, when you have the tracker's tools.
+
+The verified blocks are placed as they are: every card goes under `### Findings`
+unchanged, each `needs_a_decision` line becomes a question under `### Needs from you`,
+each older problem and each dropped claim goes under `### Details`, and each
+`could_not_check` line under Not checked. You do not drop, merge away or soften a
+verified claim, and the verdict is never milder than the one the blocks give. The run
+refuses a report that does.
+
+Write the report to `report.md` in the run folder.

@@ -26,6 +26,7 @@ import agent_vendors
 import cli_supervisor
 import run_dispatch
 import run_manifest as manifest
+import safe_files
 import usage_limits
 
 DEFAULT_TIMEOUT_MINUTES = 180.0
@@ -196,9 +197,7 @@ REPORT_STDOUT_LIMIT = 2000
 
 
 def _save(path: Path, record: dict[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(yaml.safe_dump(record, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    os.replace(temporary, path)
+    safe_files.atomic_write(path, yaml.safe_dump(record, sort_keys=False, allow_unicode=True))
 
 
 def _turn(

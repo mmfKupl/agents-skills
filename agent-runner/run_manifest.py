@@ -20,6 +20,7 @@ import yaml
 import agent_models
 import agent_vendors
 import main_chat
+import safe_files
 from agent_models import RunnerError
 
 
@@ -39,29 +40,7 @@ RESULT_STATUSES = {
 ACTIVE_JOB_STATUSES = {"pending", "running"}
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
-    """Safe YAML loader that rejects duplicate mapping keys."""
-
-
-def _construct_unique_mapping(
-    loader: UniqueKeyLoader, node: yaml.nodes.MappingNode, deep: bool = False
-) -> dict[Any, Any]:
-    mapping: dict[Any, Any] = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        try:
-            duplicate = key in mapping
-        except TypeError as exc:
-            raise RunnerError("mapping keys must be scalar values") from exc
-        if duplicate:
-            raise RunnerError(f"duplicate YAML key: {key!r}")
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
-)
+UniqueKeyLoader = safe_files.unique_key_loader(RunnerError)
 
 
 def _utc_now() -> str:
@@ -417,31 +396,7 @@ def _create_immutable_task(job_dir: Path, task_bytes: bytes) -> Path:
 
 
 def _atomic_write(path: Path, document: dict[str, Any]) -> None:
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            yaml.safe_dump(document, handle, allow_unicode=True, sort_keys=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        temporary = None
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        if temporary is not None:
-            with contextlib.suppress(FileNotFoundError):
-                temporary.unlink()
+    safe_files.atomic_write(path, yaml.safe_dump(document, allow_unicode=True, sort_keys=False))
 
 
 @contextmanager

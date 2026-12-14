@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import run_dispatch
-import run_manifest
 
 REDUCTION_PROD_LINES_THRESHOLD = 80
 REDUCTION_PROD_FILES_THRESHOLD = 3

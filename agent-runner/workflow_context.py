@@ -8,7 +8,6 @@ import os
 import re
 import secrets
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -126,21 +125,7 @@ def fence_untrusted(text: str, label: str = "untrusted external evidence") -> st
 
 def save_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
-        ) as handle:
-            tmp = Path(handle.name)
-            yaml.safe_dump(data, handle, allow_unicode=True, sort_keys=False, width=1000)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        tmp = None
-    finally:
-        if tmp is not None:
-            with contextlib.suppress(FileNotFoundError):
-                tmp.unlink()
+    projects._atomic_write(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000))
 
 
 def load_yaml_mapping(path: Path) -> dict[str, Any]:

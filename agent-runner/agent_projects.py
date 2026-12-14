@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -24,6 +23,7 @@ from typing import Any, Iterator
 import yaml
 
 import agent_vendors
+import safe_files
 
 HOME_VARIABLE = "AGENT_PROJECTS_HOME"
 # The event whose run a chat is: the watching script sets it, and a report filed there names it.
@@ -140,22 +140,7 @@ def _project_dir(root: Path, name: str) -> Path:
     return root / f"project-{_project_name(name)}"
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            with contextlib.suppress(FileNotFoundError):
-                temporary.unlink()
+_atomic_write = safe_files.atomic_write
 
 
 @contextmanager

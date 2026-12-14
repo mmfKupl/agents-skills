@@ -27,6 +27,7 @@ import yaml
 import agent_models
 import agent_vendors
 import cli_supervisor
+import safe_files
 
 
 RUNNER_VERSION = "1.9.0"
@@ -108,29 +109,7 @@ class TaskValidationError(ValueError):
     """Raised when a task is not a strict agent-task v2 document."""
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
-    """Safe YAML loader that rejects duplicate mapping keys."""
-
-
-def _construct_unique_mapping(
-    loader: UniqueKeyLoader, node: yaml.nodes.MappingNode, deep: bool = False
-) -> dict[Any, Any]:
-    mapping: dict[Any, Any] = {}
-    for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
-        try:
-            duplicate = key in mapping
-        except TypeError as exc:
-            raise TaskValidationError("mapping keys must be scalar values") from exc
-        if duplicate:
-            raise TaskValidationError(f"duplicate YAML key: {key!r}")
-        mapping[key] = loader.construct_object(value_node, deep=deep)
-    return mapping
-
-
-UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
-)
+UniqueKeyLoader = safe_files.unique_key_loader(TaskValidationError)
 
 
 def _utc_now() -> str:
@@ -362,37 +341,8 @@ class AtomicResultWriter:
 
     def write(self, result: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.path.parent,
-                prefix=f".{self.path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                temp_path = Path(handle.name)
-                yaml.safe_dump(
-                    result,
-                    handle,
-                    allow_unicode=True,
-                    default_flow_style=False,
-                    sort_keys=False,
-                )
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_path, self.path)
-            temp_path = None
-            directory_fd = os.open(self.path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        finally:
-            if temp_path is not None:
-                with contextlib.suppress(FileNotFoundError):
-                    temp_path.unlink()
+        safe_files.atomic_write(self.path, yaml.safe_dump(
+            result, allow_unicode=True, default_flow_style=False, sort_keys=False))
 
 
 def _log_event(writer: AtomicResultWriter, record: Any) -> None:

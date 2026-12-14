@@ -14,7 +14,6 @@ import agent_models
 import agent_vendors
 import main_chat
 import usage_limits
-import vendor_gemini
 from agent_models import RunnerError
 
 DEFAULT_VENDOR_ORDER: tuple[str, ...] = ("gemini", "claude")
@@ -377,7 +376,7 @@ def _classify_main_model(
     """Classify a detected main-chat model into vendor, effective tier range (1..4), and display label."""
     cleaned = raw_model.strip()
     lower = cleaned.lower()
-    suffix_match = vendor_gemini.EFFORT_SUFFIX.search(lower)
+    suffix_match = agent_vendors.get("gemini").EFFORT_SUFFIX.search(lower)
     eff = (effort or (suffix_match.group(1) if suffix_match else None) or "").strip().lower() or None
     normalized = agent_models.model_id(cleaned) or lower
 

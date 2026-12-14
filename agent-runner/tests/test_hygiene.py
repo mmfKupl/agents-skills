@@ -1,0 +1,65 @@
+"""Guards against the package growing back into a snowball: size caps and import layering."""
+from __future__ import annotations
+
+import ast
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Raise a cap only on purpose, in the same commit as the code that needs it.
+SIZE_CAPS = {
+    "project_watch.py": 4300,
+    "blueprint_workflow.py": 3500,
+}
+DEFAULT_SIZE_CAP = 1200
+
+# A module may import only the modules of this package that are listed for it.
+LAYERS = {
+    "safe_files": set(),
+    "cli_supervisor": set(),
+    "agent_models": set(),
+    "vendor_claude": {"agent_models", "cli_supervisor", "safe_files"},
+    "vendor_gemini": {"agent_models", "cli_supervisor", "safe_files"},
+    "agent_vendors": {"agent_models", "vendor_claude", "vendor_gemini"},
+}
+
+
+def _modules() -> dict[str, Path]:
+    return {path.stem: path for path in sorted(ROOT.glob("*.py"))}
+
+
+def _package_imports(path: Path, names: set[str]) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module.split(".")[0])
+    return found & names
+
+
+class HygieneTest(unittest.TestCase):
+    def test_modules_stay_under_their_size_cap(self) -> None:
+        for name, path in _modules().items():
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            cap = SIZE_CAPS.get(path.name, DEFAULT_SIZE_CAP)
+            self.assertLessEqual(lines, cap, f"{path.name} has {lines} lines, the cap is {cap}")
+
+    def test_lower_layers_do_not_import_upper_ones(self) -> None:
+        modules = _modules()
+        for name, allowed in LAYERS.items():
+            imported = _package_imports(modules[name], set(modules) - {name})
+            self.assertFalse(imported - allowed, f"{name} imports {sorted(imported - allowed)}")
+
+    def test_vendor_modules_are_reached_only_through_the_registry(self) -> None:
+        modules = _modules()
+        for name, path in modules.items():
+            if name in ("agent_vendors", "vendor_claude", "vendor_gemini"):
+                continue
+            direct = _package_imports(path, {"vendor_claude", "vendor_gemini"})
+            self.assertFalse(direct, f"{name} imports {sorted(direct)} directly, use agent_vendors")
+
+
+if __name__ == "__main__":
+    unittest.main()

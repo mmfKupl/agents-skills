@@ -30,7 +30,7 @@ import safe_files
 import usage_limits
 
 DEFAULT_TIMEOUT_MINUTES = 180.0
-# A chat's turns get the context budget of a job of this profile, from run_dispatch.BUDGETS.
+# A chat's turns get the context budget of a job of this profile, from the vendor's CHAT_BUDGETS.
 DEFAULT_PROFILE = "deep"
 # A chat has no structured output, so its checkpoint is a reply that starts with this line.
 CHECKPOINT = "CHECKPOINT"
@@ -102,10 +102,8 @@ def _supervised(
     checkpoint, or from what the stopped one wrote, and becomes the chat's session.
     Return the last session's exit code, output, and session, the sessions that were
     rotated, `timed_out` or `context_exhausted` when the turn ended so, and fallback step usage."""
-    soft, hard, grace, attempts = run_dispatch.chat_budget_for(
-        record.get("profile") or DEFAULT_PROFILE, record["vendor"]
-    )
     vendor = agent_vendors.get(record["vendor"])
+    soft, hard, grace, attempts = vendor.CHAT_BUDGETS[record.get("profile") or DEFAULT_PROFILE]
     environment = {**_child_env(extra_env), **vendor.run_environment(hard)}
     steer = CHECKPOINT_STEER if vendor.STEERS else None
     deadline = time.monotonic() + timeout
@@ -323,8 +321,8 @@ def start(
     if effort not in agent_models.EFFORTS:
         raise agent_models.RunnerError(
             f"unsupported effort: {effort!r}; use one of {', '.join(agent_models.EFFORTS)}")
-    if profile not in run_dispatch.BUDGETS:
-        raise agent_models.RunnerError(f"unsupported profile: {profile!r}; use one of {', '.join(run_dispatch.BUDGETS)}")
+    if profile not in run_dispatch.PROFILES:
+        raise agent_models.RunnerError(f"unsupported profile: {profile!r}; use one of {', '.join(run_dispatch.PROFILES)}")
     folder = Path(workspace).expanduser().resolve()
     if not folder.is_dir():
         raise agent_models.RunnerError(f"workspace is not a folder: {folder}")

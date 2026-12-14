@@ -19,7 +19,6 @@ import yaml
 import agent_models
 import agent_vendors
 import run_manifest as manifest
-import vendor_claude
 
 try:
     import tomllib
@@ -78,57 +77,10 @@ SLICES = {
     "critical-combined": (OPUS, "xhigh", ("critical",)),
     "exceptional": (FABLE, "high", ("exceptional",)),
 }
-BUDGETS = {
-    "fast": (155000, 180000, 20, 2),
-    "standard": (155000, 180000, 30, 3),
-    "deep": (210000, 240000, 45, 4),
-    "critical": (350000, 400000, 60, 5),
-    "exceptional": (220000, 250000, 60, 5),
-}
-# Headless Antigravity (`agy`) starts with ~35k-50k higher base prompt/tool context,
-# receives no mid-turn CHECKPOINT_STEER warning before hard kill, and runs on 1M-window
-# Gemini 4 models; 180k/240k guillotined legitimate UI Bakery Bounded/Deep jobs at 181k-252k.
-GEMINI_BUDGETS = {
-    "fast": (225000, 260000, 20, 2),
-    "standard": (225000, 260000, 30, 3),
-    "deep": (295000, 340000, 45, 4),
-    "critical": (390000, 450000, 60, 5),
-    "exceptional": (390000, 450000, 60, 5),
-}
-# Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. `review-task` Final Review)
-# coordinate Linear + PR diffs + 3-4 specialist reports in one 1M-window session; 450k caused
-# premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).
-GEMINI_CHAT_BUDGETS = {
-    "fast": (350000, 400000, 20, 2),
-    "standard": (350000, 400000, 30, 3),
-    "deep": (480000, 550000, 45, 4),
-    "critical": (560000, 650000, 60, 5),
-    "exceptional": (560000, 650000, 60, 5),
-}
+def budget_for(profile: str, model: str) -> tuple[int, int, int, int]:
+    return agent_vendors.get(agent_models.vendor_of(model)).BUDGETS[profile]
 
 
-def budget_for(profile: str, model_or_vendor: str = "") -> tuple[int, int, int, int]:
-    key = model_or_vendor.strip().lower()
-    if key == "gemini" or key.startswith("gemini-"):
-        return GEMINI_BUDGETS[profile]
-    return BUDGETS[profile]
-
-
-def chat_budget_for(profile: str, vendor: str = "") -> tuple[int, int, int, int]:
-    if vendor.strip().lower() == "gemini":
-        return GEMINI_CHAT_BUDGETS[profile]
-    return BUDGETS[profile]
-# On Claude, Fable high replaces Opus xhigh: it scores higher at about the same cost per
-# task. Its safeguards refuse much security work, so a routed Fable job that a safety
-# refusal stops reruns on the strongest Opus route.
-CLAUDE_UPGRADES = {(OPUS, "xhigh"): (FABLE, "high")}
-REFUSAL_ROUTE = (OPUS, "xhigh")
-RETRY = """\
-A previous job for this packet ran on Claude Fable and stopped on {why}.
-This is the rerun on Claude Opus. The worktree may hold that job's partial edits:
-check `git status` before you start.
-
-"""
 ADAPTER = """\
 The runner requires one universal structured output object. Perform the role
 contract exactly, but place its complete required role response inside the
@@ -231,7 +183,7 @@ def target_vendor(role: str, gate: str, vendor: str) -> str:
 
 def claude_upgrade(model: str, effort: str, vendor: str, policy: dict[str, Any]) -> tuple[str, str] | None:
     """Return the Claude route that replaces a matrix route, unless the ceiling is below it."""
-    upgrade = CLAUDE_UPGRADES.get((model, effort)) if vendor == "claude" else None
+    upgrade = agent_vendors.get(vendor).UPGRADES.get((model, effort))
     if upgrade is None or agent_models.cap(upgrade[0], policy)[1] is not None:
         return None
     return upgrade
@@ -1081,18 +1033,21 @@ def dispatch(
             # The watching script branches on this, so it does not parse the report.
             summary["check_outcome"] = check_outcome(raw_report if isinstance(raw_report, str) else None)
     error = summary.get("error") or {}
-    limited = bool(vendor_claude.FABLE_LIMIT.search(str(error.get("message") or "")))
-    if (error.get("type") == "refusal" or limited) and not model and str(summary.get("model")).startswith("claude-fable-"):
-        why, key = ("Fable's usage limit", "fable_limit") if limited else ("a safety refusal", "refused")
+    ran_on = str(summary.get("model") or "")
+    rerun = None
+    if not model and agent_models.known(ran_on):
+        rerun = agent_vendors.get(agent_models.vendor_of(ran_on)).job_rerun(ran_on, error)
+    if rerun:
+        (rerun_model, rerun_effort), why, key, note = rerun
         with tempfile.TemporaryDirectory() as retry_dir:
             retry_prompt = Path(retry_dir) / "packet.md"
-            retry_prompt.write_text(RETRY.format(why=why) + base_prompt, encoding="utf-8")
+            retry_prompt.write_text(note + base_prompt, encoding="utf-8")
             code, output = dispatch(
                 role=role, profile=profile, prompt_file=str(retry_prompt),
                 run_manifest=run_manifest, workspace=workspace, ceiling=ceiling,
                 contract_revision=contract_revision, approved_by_preflight=approved_by_preflight,
                 slice_kind=slice_kind, gate=gate, lookup=lookup, vendor=vendor,
-                model=REFUSAL_ROUTE[0], effort=REFUSAL_ROUTE[1],
+                model=rerun_model, effort=rerun_effort,
                 reason=f"{job_id} on {requested} stopped on {why}", unrestricted=unrestricted,
                 runner=runner, read_dirs=read_dirs, include_diff=include_diff,
                 requirements_file=requirements_file, attach_reports=attach_reports,

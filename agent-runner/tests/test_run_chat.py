@@ -421,9 +421,8 @@ class RunChatTests(unittest.TestCase):
         self.assertFalse(Path(checked_copy).exists())
 
     def test_gemini_main_answer_strips_intermediate_wakeup_blurbs_and_chat_budgets_pass_ratio(self) -> None:
-        import run_dispatch
 
-        for prof, (soft, hard, _, _) in run_dispatch.GEMINI_CHAT_BUDGETS.items():
+        for prof, (soft, hard, _, _) in agent_vendors.get("gemini").CHAT_BUDGETS.items():
             self.assertTrue(10 * hard <= 100 * (hard - soft) <= 15 * hard, prof)
 
         agy_dir = self.root / "agy-app"

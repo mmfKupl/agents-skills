@@ -30,7 +30,7 @@ import cli_supervisor
 import safe_files
 
 
-RUNNER_VERSION = "1.9.0"
+RUNNER_VERSION = "2.0.0"
 HEARTBEAT_INTERVAL_SECONDS = 5.0
 
 FIXED_DEVELOPER_INSTRUCTIONS = """\

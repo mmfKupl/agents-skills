@@ -421,6 +421,35 @@ def chat_answer(session: str, started: str, last: str) -> str:
     return final_reply
 
 
+# Headless Antigravity (`agy`) starts with ~35k-50k higher base prompt/tool context,
+# receives no mid-turn CHECKPOINT_STEER warning before hard kill, and runs on 1M-window
+# Gemini 4 models; 180k/240k guillotined legitimate UI Bakery Bounded/Deep jobs at 181k-252k.
+BUDGETS = {
+    "fast": (225000, 260000, 20, 2),
+    "standard": (225000, 260000, 30, 3),
+    "deep": (295000, 340000, 45, 4),
+    "critical": (390000, 450000, 60, 5),
+    "exceptional": (390000, 450000, 60, 5),
+}
+# Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. `review-task` Final Review)
+# coordinate Linear + PR diffs + 3-4 specialist reports in one 1M-window session; 450k caused
+# premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).
+CHAT_BUDGETS = {
+    "fast": (350000, 400000, 20, 2),
+    "standard": (350000, 400000, 30, 3),
+    "deep": (480000, 550000, 45, 4),
+    "critical": (560000, 650000, 60, 5),
+    "exceptional": (560000, 650000, 60, 5),
+}
+
+UPGRADES: dict[tuple[str, str], tuple[str, str]] = {}
+
+
+def job_rerun(model: str, error: dict[str, Any]) -> None:
+    """No Antigravity job reruns on another route."""
+    return None
+
+
 def limit_fallback(model: str, effort: str, error: str) -> tuple[str, str] | None:
     """The model and effort a chat goes on with when `error` is the usage limit of its own model: none here."""
     return None

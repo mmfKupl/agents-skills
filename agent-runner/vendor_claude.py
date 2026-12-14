@@ -530,6 +530,39 @@ OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhi
 # Fable has a usage limit of its own, while Opus still runs: "You've hit your Fable
 # limit · resets Nov 29, 6am (UTC)". A job stopped by it reruns on the same Opus route.
 FABLE_LIMIT = re.compile(r"hit your Fable limit", re.IGNORECASE)
+_OPUS, _FABLE = agent_models.TIER_MODELS["t3"], agent_models.TIER_MODELS["t4"]
+# Context budget of one job by profile: soft limit, hard limit, grace minutes, attempts.
+BUDGETS = {
+    "fast": (155000, 180000, 20, 2),
+    "standard": (155000, 180000, 30, 3),
+    "deep": (210000, 240000, 45, 4),
+    "critical": (350000, 400000, 60, 5),
+    "exceptional": (220000, 250000, 60, 5),
+}
+CHAT_BUDGETS = BUDGETS
+# Fable high replaces Opus xhigh: it scores higher at about the same cost per task. Its
+# safeguards refuse much security work, so a routed Fable job that a safety refusal or
+# Fable's own limit stops reruns on the strongest Opus route.
+UPGRADES = {(_OPUS, "xhigh"): (_FABLE, "high")}
+RERUN_ROUTE = (_OPUS, "xhigh")
+RERUN_NOTE = """\
+A previous job for this packet ran on Claude Fable and stopped on {why}.
+This is the rerun on Claude Opus. The worktree may hold that job's partial edits:
+check `git status` before you start.
+
+"""
+
+
+def job_rerun(model: str, error: dict[str, Any]) -> tuple[tuple[str, str], str, str, str] | None:
+    """The route a stopped job reruns on: the route, why, the key the result records it under,
+    and the note that opens the rerun's packet. None when the job does not rerun."""
+    if not _fable(model):
+        return None
+    limited = bool(FABLE_LIMIT.search(str(error.get("message") or "")))
+    if not limited and error.get("type") != "refusal":
+        return None
+    why, key = ("Fable's usage limit", "fable_limit") if limited else ("a safety refusal", "refused")
+    return RERUN_ROUTE, why, key, RERUN_NOTE.format(why=why)
 
 
 def _notes_settings() -> str:

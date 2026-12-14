@@ -21,8 +21,9 @@ INTERFACE = {
     "transcript": ("transcript", "entries", "user_text", "main_model", "human_messages", "main_usage"),
     "limits": ("limits", "parse_limits"),
     "stream": ("TEXT_JOIN", "STEERS", "stream_message", "stream_step", "step_usage", "usage", "result"),
-    "jobs": ("MISSING_BINARY", "RUNNER_KEY", "job_configuration", "run_environment", "job_launch", "job_result"),
-    "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
+    "jobs": ("MISSING_BINARY", "RUNNER_KEY", "BUDGETS", "UPGRADES", "job_configuration", "run_environment",
+             "job_launch", "job_result", "job_rerun"),
+    "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "CHAT_BUDGETS", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
 }
 
 VENDORS: dict[str, ModuleType] = {vendor.NAME: vendor for vendor in (vendor_claude, vendor_gemini)}

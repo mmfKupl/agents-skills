@@ -205,6 +205,20 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
 
 
+class BigDiffTest(ReviewRunCase):
+    def patch(self, files: int, lines: int) -> str:
+        return "".join(f"diff --git a/f{i} b/f{i}\n--- a/f{i}\n+++ b/f{i}\n" for i in range(files)) + "+x\n" * lines
+
+    def test_a_big_diff_gives_review_jobs_the_context_of_a_hard_run(self) -> None:
+        for files, lines, profile in ((3, 200, "standard"), (3, 1000, "deep"), (30, 10, "deep")):
+            with self.subTest(files=files, lines=lines):
+                run = scheme.open_run(self.create(f"r{files}-{lines}"))
+                (run.dir / "diff.patch").write_text(self.patch(files, lines), encoding="utf-8")
+                job = run.job(steps_review._review_step(run))
+                self.assertEqual(job.profile, profile)
+                self.assertEqual(job.effort, "high")
+
+
 class ReserveTest(ReviewRunCase):
     def low(self, vendor: str, model: str) -> dict[str, Any]:
         return {"vendor": vendor, "left": 9.0, "reserve": 15}

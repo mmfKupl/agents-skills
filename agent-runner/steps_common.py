@@ -23,6 +23,8 @@ import workflow_context as wctx
 
 TIERS = {"T2": 2, "T3": 3, "T4": 4}
 SIZE_PROFILES = {"small": "fast", "standard": "standard", "hard": "deep", "draft": "fast"}
+BIG_DIFF_LINES = 1000
+BIG_DIFF_FILES = 30
 STOP_STATUSES = ("blocked", "needs_approval", "interrupted", "context_exhausted")
 RUNS_FOLDER = "scheme-runs"
 
@@ -215,3 +217,17 @@ def job_record(summary: dict[str, Any]) -> dict[str, Any]:
 
 def warnings_of(summaries: list[dict[str, Any]]) -> list[str]:
     return [f"{summary.get('job')}: {text}" for summary in summaries for text in summary.get("warnings") or []]
+
+
+def big_diff(patch: Path) -> bool:
+    """Whether a diff is large enough that reading it needs the context of a hard run whatever the run's size."""
+    if not patch.is_file():
+        return False
+    lines = files = 0
+    with patch.open(encoding="utf-8", errors="replace") as text:
+        for line in text:
+            if line.startswith("diff --git "):
+                files += 1
+            elif line[:1] in "+-" and not line.startswith(("+++ ", "--- ")):
+                lines += 1
+    return lines >= BIG_DIFF_LINES or files >= BIG_DIFF_FILES

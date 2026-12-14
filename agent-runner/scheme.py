@@ -129,6 +129,8 @@ class Run:
         if self.data.get("lower_models"):
             model = common.lower_model(model) or model
         profile = common.SIZE_PROFILES.get(self.size, "standard")
+        if profile != "deep" and common.big_diff(self.dir / "diff.patch"):
+            profile = "deep"
         return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step))
 
 

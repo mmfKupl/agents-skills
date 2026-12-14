@@ -15,9 +15,9 @@ is Claude. Codex is not implemented: a job sent to it fails with that message. M
 
 | Tier | Claude | Antigravity (`gemini`) | Typical role |
 |---|---|---|---|
-| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Fast/Standard writer, visual/prose slices, standard `review-task`, conditional `Reduction Pass`, `Standard` `approach-planner` |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | `Deep` `approach-planner`, Deep/Critical writer, `deep` `review-task`, `finding-verifier`, `diagnosis-review` |
+| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Trigger sorting (`project-check`) |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Fast/Standard writer, visual/prose slices, standard `review-task` |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Plans and challenges (`reader`), Deep/Critical writer, `deep` `review-task`, `finding-verifier` |
 | `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`.)*
@@ -33,15 +33,16 @@ writer there: the code is written by this chat or its own workers.
 
 ## With a skill that has a model matrix
 
-When the request also names a workflow skill, that skill keeps its gates and its
-matrix, and its reviews run on the other agent. The writer stays here.
+When the request also names a workflow skill, that skill keeps its scheme
+(`skills/<skill>/scheme.yaml`) and its matrix, and its reviews run on the other agent.
+The writer stays here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | conditional Reduction Pass (`code-simplicity-review --for review`), `diagnosis-review`, `finding-verifier` (via `--vendor cross`), and `approach-planner` fresh challenger (`--vendor <other> --respect-reserve`); the second reviewer of a paired Final Review is the other vendor with or without this skill |
-| `brainstorm-task` alone, in autopilot | `approach-planner` fresh challenger (`--vendor <other> --respect-reserve`) |
-| `review-task` | `code-simplicity-review`, `test-review`, and `finding-verifier` |
-| `trim-diff` | the `code-simplicity-review` job |
+| `develop-task`, and `brainstorm-task` through it | the `plan` reader and the nested `review` runs; they already go to the second vendor, which is the other agent |
+| `brainstorm-task` alone | the `approaches` and `challenge` readers (second vendor) |
+| `review-task` | the whole run, reviewer and its `finding-verifier`: `agent-review start --vendor <other>` |
+| `trim-diff` | the simplicity `reader` review and its `finding-verifier` jobs |
 
 Each of these jobs keeps the model and effort its skill's matrix gives, mapped to the
 other agent's peer.
@@ -67,15 +68,15 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
   --no-manifest --workspace /absolute/repository --vendor <gemini|claude> --respect-reserve
 ```
 
-- Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
-  that skill says (`--vendor cross` enforces the 15% usage reserve automatically).
+- A scheme picks the vendor of its own jobs. For a job you start yourself inside a run,
+  pass `--vendor cross`: it moves `reader` and `finding-verifier` jobs to the other
+  agent and enforces the 15% usage reserve automatically.
 - Anywhere else, name the other agent with `--vendor gemini` or
   `--vendor claude` together with `--respect-reserve` (so if that vendor has less than
   15% of its usage limit left, `dispatch` automatically stays on the home vendor instead
   of draining its last quota).
-  `cross` moves `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` jobs.
-- A full skill run on the other agent (such as a paired `review-task`) or an open question
-  that fits no role goes to `agent-run-manifest chat --workspace /absolute/folder --model
+- A paired `review-task` is `agent-review start … --cross`, as `cross-review` says. An
+  open question that fits no role goes to `agent-run-manifest chat --workspace /absolute/folder --model
   <model> --effort <effort> --access no_writes --respect-reserve --prompt-file
   /absolute/prompt.md` (add `--worktree <name> --ephemeral-worktree` when running in
   parallel with another chat on the same repository). When `--vendor cross` or
@@ -95,7 +96,7 @@ folder:
 check fails on the token or the login, stop and ask the developer to sign in again
 (`agy` in a terminal, which prints the address to open, or `/login` in
 Claude); never move a job back here silently. A usage limit is the one exception: run
-that job here, as `develop-task`'s Vendor section says, and say so.
+that job here, as `agent-runner/SCHEMES.md` (Tiers, vendors, limits) says, and say so.
 
 ## Starting it
 

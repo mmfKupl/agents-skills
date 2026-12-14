@@ -403,7 +403,7 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"review {status}", run.data.get("chat_id") or "")
     folder = run.dir / CHECKOUT_DIR
-    if status != "needs_user_input" and (folder / ".git").exists():
+    if status == "completed" and (folder / ".git").exists():
         _git(run.data["review"]["repo"], "worktree", "remove", "--force", str(folder), check=False)
 
 

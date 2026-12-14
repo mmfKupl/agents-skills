@@ -20,7 +20,7 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
 
 ## Delegation backend
 
-- `runner` is the default and the only way to get an exact role, model, and effort: use
+- Every job goes through `agent-runner`, the only way to get an exact role, model, and effort: use
   the scheme commands (`agent-dev`, `agent-review`, `agent-brainstorm`) or
   `agent-run-manifest` as in [`references/agent-runner.md`](agent-runner.md). Both
   `agent-run-manifest init --workspace <path>` and `agent-run-manifest usage` / `finish`
@@ -31,11 +31,8 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
 - Run long-running commands (`agent-dev`, `agent-review`, a repository wait command) with
   `run_command` and a suitable `NotificationTimeoutSeconds` (or let them background and
   wait for the system wakeup notification — never poll in a loop).
-- Antigravity's own `invoke_subagent` takes only `Model` (`inherit`, `flash_lite`,
-  `flash`, `pro`) and no effort, and cannot pick a role. Use it only as the `subagents`
-  backend fallback: `define_subagent` from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`
-  with Model `pro`. The exact model and effort of the route are then not enforced; say so
-  in the report.
+- Antigravity's own `invoke_subagent` and `define_subagent` are not used: they take no
+  effort and cannot pick a role.
 - When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,
   use `jq` or a single-quoted heredoc (`python3 - <<'PY'`) — never double-quoted
   `python3 -c "..."` with escaped quotes, which frequently fails with `SyntaxError`.
@@ -44,7 +41,7 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
 
 | Skill text | Antigravity tool |
 | --- | --- |
-| `spawn_agent`, `Agent` | `agent-dev` / `agent-run-manifest dispatch` (default); `invoke_subagent` or `define_subagent` only as the `subagents` fallback above |
+| `spawn_agent`, `Agent` | `agent-dev` / `agent-review` / `agent-brainstorm`, or `agent-run-manifest dispatch` |
 | `SendMessage` | `send_message` |
 | `AskUserQuestion`, `request_user_input` | `ask_question` |
 | Bash `run_in_background`, `TaskStop` | `run_command` (async / background) + `manage_task` |

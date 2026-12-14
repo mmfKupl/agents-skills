@@ -24,12 +24,11 @@ lifecycle rules stay exactly as the skill describes them.
 
 ## Delegation backend
 
-- The backend rule is the same as in Codex: `runner` by default, `subagents`
-  only when the user explicitly asks for them ("используй сабагентов", "не
-  используй runner", "use subagents"). Follow `references/agent-runner.md`,
-  including `agent-run-manifest`. It reads this session's transcript through
-  `CLAUDE_CODE_SESSION_ID`.
-- In `runner` mode, home-vendor jobs, by default all of them, use the Claude model the
+- Every job goes through `agent-runner`: the scheme commands (`agent-dev`,
+  `agent-review`, `agent-brainstorm`) or `agent-run-manifest`, as
+  `references/agent-runner.md` says. There are no native subagents. The runner reads
+  this session's transcript through `CLAUDE_CODE_SESSION_ID`.
+- Home-vendor jobs, by default all of them, use the Claude model the
   skill names (`agent.model: claude-opus-5-5`) and start `claude -p`; jobs the user sent
   to Antigravity take the peer of that model and start `agy`. The Agent tool is not used for roles. Role contracts come
   from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`, and the runner lives
@@ -49,36 +48,9 @@ lifecycle rules stay exactly as the skill describes them.
   before rerunning it outside the sandbox.
 - Runner jobs have no MCP tools, no web tools, and no network. Put ticket text,
   PR comments, and other external evidence in the job prompt. Checks that need
-  MCP go to Main validation.
-- In `subagents` mode, home-vendor jobs are Claude subagents and jobs the user
-  sent to Antigravity still go through `agent-runner` without a manifest, as
-  `references/agent-runner.md` describes under Dispatch A Job (`--no-manifest`).
-- In runner mode, `agent-run-manifest usage` prints the usage table, with main's row read
-  from this session's transcript. In `subagents` mode the Agent tool reports only a total:
-  get per-column numbers for subagents from
-  `python3 ${CODEX_HOME:-$HOME/.codex}/skills/develop-task/scripts/claude_usage.py`
-  (or `~/.claude/skills/develop-task/scripts/claude_usage.py`; it reads `$CLAUDE_CODE_SESSION_ID`;
-  `--session <id>`, `--json`), matched by the agent ID the Agent tool returns. Its output
-  is `n/a` or a lower bound when a Claude Code version did not record final usage.
-
-## Spawning roles
-
-This table applies only to the `subagents` backend.
-
-| Codex mechanic | Claude Code equivalent |
-| --- | --- |
-| `spawn_agent` with a custom role | Agent tool with `subagent_type: "<role name>"` (for example `reader`, `implementation-worker`) |
-| `fork_turns: "none"` or bounded history | A fresh Agent call with a compact, self-contained packet. Never use `subagent_type: "fork"` for a reader, verifier, or worker: it inherits the whole conversation and breaks review independence. |
-| Explicit model ID | Agent `model` parameter (see the model map below) |
-| Explicit reasoning effort | Agent `effort` parameter. This skill explicitly requires it on every delegated job, so always pass it. |
-| Follow-up turn to the same live writer | `SendMessage` to that Claude subagent's ID (in runner mode, `implementation-worker` supports live `--resume-job` across Claude and Antigravity when inside the same `contract_revision` and `< 200k` context). Always start a fresh call for read-only reviewers. |
-| Read-only sandbox | Read-only roles are installed with read-only tools only (no Edit or Write). Still state the read-only contract in the packet, because Bash is available to them. |
-| Workspace-write sandbox | `implementation-worker` has the full tool set. Keep the single-writer rule: never run two writers at once. |
-
-The custom roles are installed into `~/.claude/agents/` by
-`scripts/install-claude.sh` from the shared `agents/*.toml` definitions. If a
-role is missing, fail closed exactly as the skill says for an unavailable
-role.
+  MCP stay with the chat.
+- `agent-run-manifest usage` prints the usage table, with main's row read from this
+  session's transcript.
 
 ## Model map
 
@@ -86,12 +58,12 @@ The skills name Claude models. A job that runs on Antigravity, under
 `cross-agent` or a vendor the user named, takes the peer of its model there at the same
 effort (`low`, `medium`, `high`, `xhigh`); `dispatch` maps it by itself.
 
-| Tier | Name in the skill | Claude Agent `model` | Runner `agent.model` | Peer on Antigravity (`gemini`) |
-| --- | --- | --- | --- | --- |
-| `T1` | `claude-haiku-5-5`, Haiku | `haiku` | `claude-haiku-5-5` | `gemini-4-hydrogen` |
-| `T2` | `claude-sonnet-5-5`, Sonnet | `sonnet` | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
-| `T3` | `claude-opus-5-5`, Opus | `opus` | `claude-opus-5-5` | `gemini-4-neon` |
-| `T4` | `claude-fable-5-2`, Fable | `fable` | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) |
+| Tier | Name in the skill | Runner `agent.model` | Peer on Antigravity (`gemini`) |
+| --- | --- | --- | --- |
+| `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-4-hydrogen` |
+| `T2` | `claude-sonnet-5-5`, Sonnet | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `T3` | `claude-opus-5-5`, Opus | `claude-opus-5-5` | `gemini-4-neon` |
+| `T4` | `claude-fable-5-2`, Fable | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) |
 
 `T1`–`T4` and the Antigravity names Hydrogen, Carbon,
 and Neon work wherever a model is named in `--model` or `--ceiling`. In user-facing updates and
@@ -104,16 +76,10 @@ One exception: an Opus xhigh route runs on Claude as `fable` high when the ceili
 allows it, and a Fable job that a refusal or Fable's own usage limit stops reruns on
 `opus` xhigh.
 
-In `subagents` mode, get every home-vendor route from `agent-run-manifest route --role
-<role> --profile <profile> [--ceiling <model>]` and pass its Claude model as the
-matching Agent alias.
-
 Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `fable`.
 For `M`, the ceiling is the model this chat runs on. A capped job keeps its vendor:
 under `E Sonnet`, an Antigravity review runs on `gemini-4-hydrogen`. You pass the
-ceiling to the runner; it does not read the chat for it. In `subagents` mode nothing enforces the
-ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
---no-manifest` for every job off the home vendor.
+ceiling to the runner; it does not read the chat for it.
 
 When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`).
 

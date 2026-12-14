@@ -1,18 +1,11 @@
-# Agent Runner Backend
+# Agent Runner
 
-Read this completely when the backend is `runner`, and before the first job off the
-home vendor (`agent-runner/SCHEMES.md`, Tiers, vendors, limits). Without the runner backend, read Resolve The Command,
-Dispatch A Job (its `--no-manifest` form), Claude And Antigravity Engines, and Wait And Interpret,
-and skip every other `agent-run-manifest` step.
-
-The run manifest belongs to a `develop-task` run. `init` does not read the chat for the
-model policy: the main agent passes the ceiling it read in the user's words, and without
-one the policy is `adaptive`. Any other skill that runs alone, such as
-`brainstorm-task`, `review-task`, or `trim-diff`,
-dispatches each job with `--no-manifest`, also with the runner backend: it reads only
-the sections named above for a run without one, and skips every other
-`agent-run-manifest` step, such as `init`, `usage`, `reconcile`, and `finish`. Inside a
-develop-task run it uses that run's manifest.
+The scheme commands (`agent-dev`, `agent-review`, `agent-brainstorm`) start their own
+jobs. Read this file when you start a job yourself: a skill without a scheme, such as
+`trim-diff` or `cross-agent`, or a manual fallback inside a run. Such a job outside a
+develop-task run goes through `dispatch --no-manifest`; read Resolve The Command,
+Dispatch A Job, Claude And Antigravity Engines, and Wait And Interpret, and skip the
+manifest steps (`init`, `usage`, `reconcile`, `finish`).
 
 ## Resolve The Command
 
@@ -23,7 +16,7 @@ supplied, the nonempty `CODEX_AGENT_RUNNER` variable,
 `agent-brainstorm` from the same directory, then from `PATH`. Require `--help` on the
 required binaries to succeed before starting. Do not install, upgrade, or repair them from
 inside the workflow. If `agent-runner` or `agent-run-manifest` is missing, fail closed
-and report it; only an explicit user instruction selects direct subagents.
+and report it.
 
 ### Scheme Commands
 
@@ -123,7 +116,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   scratchpad. Without it the job answers "permission denied" and reviews without the
   file. Name the files by absolute path in the packet, or put them inside the worktree
   instead.
-- `--profile`: the confirmed Execution Profile. For a diagnosis `reader`, it is the
+- `--profile`: the routing profile of the job. For a diagnosis `reader`, it is the
   profile of the unresolved cause, not of the task.
 - `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
 - `--vendor auto|home|cross|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI); `codex` is not implemented and fails with that message. `auto`
@@ -141,7 +134,7 @@ Implementation Contract. Every job gets its own immutable job directory; read-on
 always start fresh, while `implementation-worker` reuses its live session via `--resume-job`
 when inside the same revision and `< 200k` context.
 
-Without the runner backend, use `dispatch --no-manifest --workspace /absolute/worktree
+Outside a run, use `dispatch --no-manifest --workspace /absolute/worktree
 [--ceiling <model>]` with the same role and routing flags. It writes a private task, runs it,
 and prints the same summary, with no manifest.
 

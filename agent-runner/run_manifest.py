@@ -662,11 +662,6 @@ def _argument_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--approved-by-preflight")
     dispatch.add_argument("--slice", dest="slice_kind",
                           help="visual | prose | critical-combined | exceptional")
-    dispatch.add_argument("--for", dest="gate", default="preflight",
-                          choices=("preflight", "postflight", "review", "diagnosis"),
-                          help="the phase a specialist serves")
-    dispatch.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"),
-                          help="bounded factual lookup on Haiku (default medium)")
     dispatch.add_argument("--runner", help="exact agent-runner path the user supplied")
     dispatch.add_argument("--vendor", default="auto", type=_vendor_argument, choices=VENDOR_CHOICES,
                           help="gemini is Antigravity")
@@ -698,9 +693,6 @@ def _argument_parser() -> argparse.ArgumentParser:
     routing.add_argument("--role", required=True)
     routing.add_argument("--profile", required=True)
     routing.add_argument("--slice", dest="slice_kind")
-    routing.add_argument("--for", dest="gate", default="preflight",
-                         choices=("preflight", "postflight", "review", "diagnosis"))
-    routing.add_argument("--lookup", nargs="?", const="medium", choices=("low", "medium", "high"))
     routing.add_argument("--ceiling", help="cap the model")
     routing.add_argument("--vendor", default="auto", type=_vendor_argument, choices=VENDOR_CHOICES,
                          help="gemini is Antigravity")
@@ -783,7 +775,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_manifest=args.run_manifest, workspace=args.workspace,
                 ceiling=args.ceiling, contract_revision=args.contract_revision,
                 approved_by_preflight=args.approved_by_preflight,
-                slice_kind=args.slice_kind, gate=args.gate, lookup=args.lookup,
+                slice_kind=args.slice_kind,
                 vendor=args.vendor, model=args.model, effort=args.effort,
                 reason=args.reason, job_id=args.job_id, unrestricted=args.unrestricted,
                 runner=args.runner, read_dirs=args.read_dirs,
@@ -799,17 +791,14 @@ def main(argv: list[str] | None = None) -> int:
 
             if (args.model or args.effort) and not (args.model and args.effort and args.reason):
                 raise RunnerError("--model and --effort need each other and a --reason")
-            vendor = run_dispatch.target_vendor(args.role, args.gate, args.vendor)
+            vendor = run_dispatch.target_vendor(args.role, args.vendor)
             if args.model:
                 override_model = agent_models.model_id(args.model)
                 selected = run_dispatch.capped(agent_models.peer(override_model, vendor), args.ceiling)
                 effort = args.effort
                 rule = f"override: {args.reason}"
             else:
-                model, effort, rule = run_dispatch.route(
-                    args.role, args.profile, slice_kind=args.slice_kind, gate=args.gate,
-                    lookup=args.lookup,
-                )
+                model, effort, rule = run_dispatch.route(args.role, args.profile, slice_kind=args.slice_kind)
                 model, effort, rule = run_dispatch.resolve(
                     model, effort, rule, vendor, agent_models.ceiling_policy(args.ceiling)
                 )

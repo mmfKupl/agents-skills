@@ -26,35 +26,15 @@ except ImportError:  # Python 3.10
     tomllib = None
 
 PROFILES = ("fast", "standard", "deep", "critical", "exceptional")
-ROLES = (
-    "implementation-worker",
-    "code-simplicity-review",
-    "finding-verifier",
-    "approach-planner",
-    "test-review",
-    "diagnosis-review",
-    "project-check",
-    "reader",
-)
+ROLES = ("implementation-worker", "finding-verifier", "reader", "project-check")
 SLUGS = {
     "implementation-worker": "implementation",
-    "code-simplicity-review": "simplicity",
     "finding-verifier": "verifier",
-    "approach-planner": "approach",
-    "test-review": "test-review",
-    "diagnosis-review": "diagnosis",
-    "project-check": "check",
     "reader": "reader",
+    "project-check": "check",
 }
 # The default matrix in Claude names; a job on another vendor takes that vendor's peer.
 HAIKU, SONNET, OPUS, FABLE = agent_models.TIER_MODELS.values()
-PLANNING = {
-    "fast": (OPUS, "medium"),
-    "standard": (OPUS, "medium"),
-    "deep": (OPUS, "high"),
-    "critical": (OPUS, "xhigh"),
-    "exceptional": (FABLE, "high"),
-}
 REVIEW = {
     "fast": (OPUS, "low"),
     "standard": (OPUS, "medium"),
@@ -62,9 +42,6 @@ REVIEW = {
     "critical": (OPUS, "xhigh"),
     "exceptional": (FABLE, "high"),
 }
-# Keep legacy aliases for tests/callers inspecting module constants.
-PREFLIGHT = PLANNING
-POSTFLIGHT = REVIEW
 WORKER_RESUME_MAX_CONTEXT = 200_000
 WRITER = {
     "fast": (SONNET, "medium"),
@@ -102,43 +79,12 @@ status and explanation in `report`.
 """
 
 
-SPECIALISTS = ("test-review", "code-simplicity-review")
-SPECIALIST = {
-    "fast": (SONNET, "medium"),
-    "standard": (SONNET, "high"),
-    "deep": (SONNET, "high"),
-    "critical": (OPUS, "xhigh"),
-    "exceptional": (FABLE, "high"),
-}
-DIAGNOSIS = {
-    "fast": (OPUS, "high"),
-    "standard": (OPUS, "high"),
-    "deep": (OPUS, "high"),
-    "critical": (OPUS, "xhigh"),
-    "exceptional": (FABLE, "high"),
-}
-
-
-def route(
-    role: str, profile: str, *, slice_kind: str | None = None, gate: str = "preflight",
-    lookup: str | None = None,
-) -> tuple[str, str, str]:
-    """Return the Claude-named model, effort, and the rule that chose them.
-
-    For diagnosis-review, `profile` is the profile of the unresolved cause.
-    """
+def route(role: str, profile: str, *, slice_kind: str | None = None) -> tuple[str, str, str]:
+    """Return the Claude-named model, effort, and the rule that chose them."""
     if role not in ROLES:
         raise agent_models.RunnerError(f"unsupported role: {role!r}")
     if profile not in PROFILES:
         raise agent_models.RunnerError(f"unsupported profile: {profile!r}")
-    if gate != "preflight" and role not in SPECIALISTS:
-        raise agent_models.RunnerError(f"--for applies only to specialists, not {role}")
-    if lookup is not None:
-        if role not in SPECIALISTS:
-            raise agent_models.RunnerError(f"--lookup applies only to specialists, not {role}")
-        if lookup not in ("low", "medium", "high"):
-            raise agent_models.RunnerError(f"unsupported lookup effort: {lookup!r}")
-        return HAIKU, lookup, "bounded factual lookup"
     if slice_kind is not None:
         if slice_kind not in SLICES:
             raise agent_models.RunnerError(f"unsupported slice: {slice_kind!r}")
@@ -150,8 +96,6 @@ def route(
                 f"--slice {slice_kind} applies only to profiles: {', '.join(profiles)}"
             )
         return model, effort, f"{slice_kind} slice in a {profile} task"
-    if role == "approach-planner":
-        return (*PLANNING[profile], f"{profile} technical approach plan")
     if role == "project-check":
         # It only picks one outcome for a trigger, so the profile does not raise its
         # model; a trigger that wants another one passes --model.
@@ -161,15 +105,10 @@ def route(
         return (*REVIEW[profile], f"{profile} finding verification")
     if role == "implementation-worker":
         return (*WRITER[profile], f"{profile} writer")
-    if role == "reader":
-        return (*REVIEW[profile], f"{profile} reader")
-    if role == "diagnosis-review":
-        return (*DIAGNOSIS[profile], f"diagnosis of a {profile} cause")
-    table = DIAGNOSIS if gate == "diagnosis" else SPECIALIST
-    return (*table[profile], f"specialist for the {profile} {gate} phase")
+    return (*REVIEW[profile], f"{profile} reader")
 
 
-def target_vendor(role: str, gate: str, vendor: str) -> str:
+def target_vendor(role: str, vendor: str) -> str:
     """Run every job on the host vendor unless the user named a vendor or cross review."""
     home = agent_vendors.home_vendor()
     vendor = agent_vendors.vendor_name(vendor)
@@ -177,10 +116,7 @@ def target_vendor(role: str, gate: str, vendor: str) -> str:
         return home
     if vendor in agent_vendors.NAMES:
         return vendor
-    cross = role in ("diagnosis-review", "finding-verifier") or gate in (
-        "review", "postflight", "diagnosis"
-    )
-    if vendor == "cross" and cross:
+    if vendor == "cross" and role in ("reader", "finding-verifier"):
         return agent_vendors.cross_vendor(home)
     return home
 
@@ -773,8 +709,7 @@ def dispatch(
     *, role: str, profile: str, prompt_file: str, run_manifest: str | None = None,
     workspace: str | None = None, ceiling: str | None = None,
     contract_revision: int | None = None, approved_by_preflight: str | None = None,
-    slice_kind: str | None = None, gate: str = "preflight", lookup: str | None = None,
-    vendor: str = "auto", model: str | None = None, effort: str | None = None,
+    slice_kind: str | None = None, vendor: str = "auto", model: str | None = None, effort: str | None = None,
     reason: str | None = None, job_id: str | None = None, unrestricted: bool = False,
     runner: str | None = None, read_dirs: list[str] | None = None,
     include_diff: str | None = None, requirements_file: str | None = None,
@@ -791,12 +726,10 @@ def dispatch(
     if model:
         chosen_model, chosen_effort, rule = model, effort, f"override: {reason}"
     else:
-        chosen_model, chosen_effort, rule = route(
-            role, profile, slice_kind=slice_kind, gate=gate, lookup=lookup
-        )
+        chosen_model, chosen_effort, rule = route(role, profile, slice_kind=slice_kind)
     run_path = Path(os.path.abspath(run_manifest)) if run_manifest is not None else None
     home = agent_vendors.home_vendor()
-    target = target_vendor(role, gate, vendor)
+    target = target_vendor(role, vendor)
     reserve_fallback: dict[str, Any] | None = None
     if (agent_vendors.vendor_name(vendor) == "cross" or respect_reserve) and target != home:
         import usage_limits
@@ -1057,7 +990,7 @@ def dispatch(
                 role=role, profile=profile, prompt_file=str(retry_prompt),
                 run_manifest=run_manifest, workspace=workspace, ceiling=ceiling,
                 contract_revision=contract_revision, approved_by_preflight=approved_by_preflight,
-                slice_kind=slice_kind, gate=gate, lookup=lookup, vendor=vendor,
+                slice_kind=slice_kind, vendor=vendor,
                 model=rerun_model, effort=rerun_effort,
                 reason=f"{job_id} on {requested} stopped on {why}", unrestricted=unrestricted,
                 runner=runner, read_dirs=read_dirs, include_diff=include_diff,

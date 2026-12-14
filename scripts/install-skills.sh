@@ -96,14 +96,16 @@ remove_obsolete_skills() {
 
 remove_obsolete_agents() {
   local agents_dir="$1"
+  local extension="$2"
   local obsolete_agent
 
   for obsolete_agent in \
     openspec-steward postflight-review preflight-review diff-review draft-review \
-    repo-practice-review best-practice-review developer-stand-in first-read-check visual-review; do
-    if [[ -f "${agents_dir}/${obsolete_agent}.toml" ]]; then
-      rm -f "${agents_dir}/${obsolete_agent}.toml"
-      echo "Removed obsolete agent ${obsolete_agent}.toml from ${agents_dir}"
+    repo-practice-review best-practice-review developer-stand-in first-read-check visual-review \
+    approach-planner code-simplicity-review test-review diagnosis-review; do
+    if [[ -f "${agents_dir}/${obsolete_agent}.${extension}" ]]; then
+      rm -f "${agents_dir}/${obsolete_agent}.${extension}"
+      echo "Removed obsolete agent ${obsolete_agent}.${extension} from ${agents_dir}"
     fi
   done
 }
@@ -170,7 +172,8 @@ install_global_rules() {
 }
 
 remove_obsolete_skills "${codex_home}/skills"
-remove_obsolete_agents "${codex_home}/agents"
+remove_obsolete_agents "${codex_home}/agents" toml
+remove_obsolete_agents "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/agents" md
 install_global_rules
 install_tree "${repo_root}/skills" "${codex_home}/skills" "skills"
 install_tree "${repo_root}/agents" "${codex_home}/agents" "agents"

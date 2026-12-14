@@ -72,24 +72,16 @@ class RouteTests(unittest.TestCase):
             ("implementation-worker", "fast"): ("claude-sonnet-5-5", "medium"),
             ("implementation-worker", "standard"): ("claude-sonnet-5-5", "high"),
             ("implementation-worker", "deep"): ("claude-opus-5-5", "high"),
-            ("diagnosis-review", "standard"): ("claude-opus-5-5", "high"),
-            ("diagnosis-review", "critical"): ("claude-opus-5-5", "xhigh"),
-            ("diagnosis-review", "fast"): ("claude-opus-5-5", "high"),
             ("finding-verifier", "fast"): ("claude-opus-5-5", "low"),
             ("finding-verifier", "standard"): ("claude-opus-5-5", "medium"),
             ("finding-verifier", "deep"): ("claude-opus-5-5", "high"),
             ("finding-verifier", "critical"): ("claude-opus-5-5", "xhigh"),
-            ("approach-planner", "standard"): ("claude-opus-5-5", "medium"),
-            ("approach-planner", "critical"): ("claude-opus-5-5", "xhigh"),
-            ("approach-planner", "exceptional"): ("claude-fable-5-2", "high"),
+            ("reader", "fast"): ("claude-opus-5-5", "low"),
+            ("reader", "standard"): ("claude-opus-5-5", "medium"),
+            ("reader", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("reader", "exceptional"): ("claude-fable-5-2", "high"),
             ("project-check", "fast"): ("claude-haiku-5-5", "low"),
             ("project-check", "critical"): ("claude-haiku-5-5", "low"),
-            ("test-review", "fast"): ("claude-sonnet-5-5", "medium"),
-            ("test-review", "standard"): ("claude-sonnet-5-5", "high"),
-            ("code-simplicity-review", "standard"): ("claude-sonnet-5-5", "high"),
-            ("code-simplicity-review", "deep"): ("claude-sonnet-5-5", "high"),
-            ("code-simplicity-review", "critical"): ("claude-opus-5-5", "xhigh"),
-            ("test-review", "exceptional"): ("claude-fable-5-2", "high"),
         }
         for (role, profile), expected in cases.items():
             self.assertEqual(run_dispatch.route(role, profile)[:2], expected, (role, profile))
@@ -99,37 +91,17 @@ class RouteTests(unittest.TestCase):
             with self.assertRaises(agent_models.RunnerError):
                 run_dispatch.route(retired, "standard")
 
-    def test_slices_lookup_and_gates(self) -> None:
+    def test_slices(self) -> None:
         route = run_dispatch.route
         self.assertEqual(route("implementation-worker", "deep", slice_kind="visual")[:2],
                          ("claude-sonnet-5-5", "high"))
         self.assertEqual(route("implementation-worker", "exceptional", slice_kind="exceptional")[:2],
                          ("claude-fable-5-2", "high"))
-        self.assertEqual(route("test-review", "standard", lookup="medium")[:2], ("claude-haiku-5-5", "medium"))
-        self.assertEqual(route("test-review", "standard", lookup="high")[:2], ("claude-haiku-5-5", "high"))
-        self.assertEqual(route("test-review", "standard", gate="diagnosis")[:2], ("claude-opus-5-5", "high"))
-        self.assertEqual(route("diagnosis-review", "exceptional")[:2], ("claude-fable-5-2", "high"))
-        self.assertEqual(route("diagnosis-review", "deep")[:2], ("claude-opus-5-5", "high"))
-        for bad in ({"lookup": "medium"}, {"gate": "review"}):
-            with self.assertRaises(agent_models.RunnerError):
-                route("implementation-worker", "fast", **bad)
-        with self.assertRaises(agent_models.RunnerError):
-            route("finding-verifier", "standard", gate="review")
-        self.assertEqual(route("code-simplicity-review", "fast", gate="review")[:2],
-                         ("claude-sonnet-5-5", "medium"))
-        self.assertEqual(route("code-simplicity-review", "fast", gate="postflight")[:2],
-                         ("claude-sonnet-5-5", "medium"))
-        self.assertEqual(route("code-simplicity-review", "standard", gate="review")[:2],
-                         ("claude-sonnet-5-5", "high"))
-        self.assertEqual(route("test-review", "deep", gate="review")[:2],
-                         ("claude-sonnet-5-5", "high"))
-        self.assertEqual(route("code-simplicity-review", "critical", gate="review")[:2],
-                         ("claude-opus-5-5", "xhigh"))
         for bad in ({"slice_kind": "visual"}, {"slice_kind": "critical-combined"}):
             with self.assertRaises(agent_models.RunnerError):
                 route("implementation-worker", "standard", **bad)
         with self.assertRaises(agent_models.RunnerError):
-            route("approach-planner", "deep", slice_kind="visual")
+            route("reader", "deep", slice_kind="visual")
 
     def test_route_command(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}), patch("builtins.print") as printed:
@@ -146,61 +118,61 @@ class RouteTests(unittest.TestCase):
             # The old vendor name still parses and means gemini.
             run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard", "--vendor", "antigravity"])
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
-            run_manifest.main(["route", "--role", "approach-planner", "--profile", "deep", "--ceiling", "carbon"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep technical approach plan; claude vendor)")
-            run_manifest.main(["route", "--role", "approach-planner", "--profile", "deep", "--ceiling", "Sonnet"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep technical approach plan; claude vendor)")
-            run_manifest.main(["route", "--role", "approach-planner", "--profile", "deep", "--ceiling", "Hydrogen"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep technical approach plan; claude vendor)")
+            run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "carbon"])
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
+            run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Sonnet"])
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
+            run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Hydrogen"])
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
             self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-5")
             self.assertEqual(agent_models.model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
 
     def test_claude_takes_fable_for_opus_xhigh_within_the_ceiling(self) -> None:
         adaptive = agent_models.ceiling_policy(None)
-        critical = run_dispatch.route("approach-planner", "critical")
+        critical = run_dispatch.route("reader", "critical")
         self.assertEqual(run_dispatch.resolve(*critical, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
         self.assertEqual(run_dispatch.resolve(*critical, "gemini", adaptive)[:2], ("gemini-4-neon", "xhigh"))
         for ceiling in ("Opus", "Neon", "Sonnet"):
             model, effort, _ = run_dispatch.resolve(*critical, "claude", agent_models.ceiling_policy(ceiling))
             self.assertEqual((run_dispatch.capped(model, ceiling), effort),
                              (run_dispatch.capped("claude-opus-5-5", ceiling), "xhigh"))
-        deep = run_dispatch.route("approach-planner", "deep")
+        deep = run_dispatch.route("reader", "deep")
         self.assertEqual(run_dispatch.resolve(*deep, "claude", adaptive)[:2], ("claude-opus-5-5", "high"))
-        exceptional = run_dispatch.route("approach-planner", "exceptional")
+        exceptional = run_dispatch.route("reader", "exceptional")
         self.assertEqual(run_dispatch.resolve(*exceptional, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
         with patch.dict(os.environ, {"CLAUDECODE": "1"}), patch("builtins.print") as printed:
-            run_manifest.main(["route", "--role", "approach-planner", "--profile", "critical"])
+            run_manifest.main(["route", "--role", "reader", "--profile", "critical"])
             self.assertEqual(printed.call_args[0][0], "claude-fable-5-2 high "
-                             "(critical technical approach plan; Fable in place of Opus xhigh; claude vendor)")
-            run_manifest.main(["route", "--role", "approach-planner", "--profile", "critical", "--ceiling", "Opus"])
-            self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 xhigh (critical technical approach plan; claude vendor)")
+                             "(critical reader; Fable in place of Opus xhigh; claude vendor)")
+            run_manifest.main(["route", "--role", "reader", "--profile", "critical", "--ceiling", "Opus"])
+            self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 xhigh (critical reader; claude vendor)")
 
     def test_vendor(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
-            self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "review", "auto"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
-            self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "review", "cross"), "gemini")
-            self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "postflight", "cross"), "gemini")
-            self.assertEqual(run_dispatch.target_vendor("approach-planner", "preflight", "cross"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "preflight", "gemini"), "gemini")
+            self.assertEqual(run_dispatch.target_vendor("finding-verifier", "auto"), "claude")
+            self.assertEqual(run_dispatch.target_vendor("reader", "auto"), "claude")
+            self.assertEqual(run_dispatch.target_vendor("finding-verifier", "cross"), "gemini")
+            self.assertEqual(run_dispatch.target_vendor("reader", "cross"), "gemini")
+            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "cross"), "claude")
+            self.assertEqual(run_dispatch.target_vendor("project-check", "cross"), "claude")
+            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "gemini"), "gemini")
             with self.assertRaisesRegex(agent_models.RunnerError, "Codex is not implemented"):
-                run_dispatch.target_vendor("implementation-worker", "preflight", "codex")
+                run_dispatch.target_vendor("implementation-worker", "codex")
             # One variable names the vendor of cross review; it cannot be Claude's own.
             with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "antigravity"}):
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "cross"), "gemini")
             with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "claude"}):
                 with self.assertRaisesRegex(agent_models.RunnerError, "must be one of: gemini"):
-                    run_dispatch.target_vendor("finding-verifier", "preflight", "cross")
+                    run_dispatch.target_vendor("finding-verifier", "cross")
             # Outside any chat the runner is at home on Claude.
             with patch.dict(os.environ, {"CLAUDECODE": ""}):
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "claude")
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
-                self.assertEqual(run_dispatch.target_vendor("approach-planner", "preflight", "claude"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "auto"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "cross"), "gemini")
+                self.assertEqual(run_dispatch.target_vendor("reader", "claude"), "claude")
             # A runner that the Antigravity CLI started is at home there, and its cross review is Claude's.
             with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "gemini")
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "auto"), "gemini")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "cross"), "claude")
 
     def test_peer_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
         tiers = (
@@ -272,20 +244,20 @@ class DispatchTests(unittest.TestCase):
 
     def test_dispatch_routes_caps_registers_runs_and_reconciles(self) -> None:
         code, summary = self.dispatch(
-            role="approach-planner", profile="standard", run_manifest=str(self.run_path),
+            role="reader", profile="standard", run_manifest=str(self.run_path),
             contract_revision=1,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(summary["job"], "001-approach")
+        self.assertEqual(summary["job"], "001-reader")
         self.assertEqual(summary["requested_model"], "claude-opus-5-5")
         self.assertEqual(summary["model"], "claude-sonnet-5-5")
         self.assertEqual(summary["report"], "Decision: proceed")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
         self.assertEqual(task["supervision"]["max_attempts"], 3)
-        self.assertIn("You are approach-planner.", task["agent"]["developer_instructions"])
+        self.assertIn("You are reader.", task["agent"]["developer_instructions"])
         self.assertIn("universal structured output", task["agent"]["developer_instructions"])
-        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, approach-planner, claude-sonnet-5-5"))
+        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, reader, claude-sonnet-5-5"))
         job = yaml.safe_load(self.run_path.read_text())["jobs"][0]
         self.assertEqual((job["status"], job["limited_by"]), ("completed", "explicit_ceiling"))
 
@@ -303,7 +275,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("universal `completed`", task["agent"]["developer_instructions"])
 
         table = run_dispatch.usage_table(str(self.run_path))
-        self.assertIn("| 001-approach | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
+        self.assertIn("| 001-reader | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
 
@@ -364,26 +336,26 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("210,000 >= 200,000", fifth["resume_fallback_reason"])
 
         with self.assertRaisesRegex(agent_models.RunnerError, "--resume-job applies only to implementation-worker"):
-            self.dispatch(role="approach-planner", profile="standard", run_manifest=str(self.run_path),
+            self.dispatch(role="reader", profile="standard", run_manifest=str(self.run_path),
                           contract_revision=2, resume_job="001-implementation")
 
     def test_read_dirs_are_forwarded_only_when_requested(self) -> None:
         evidence = self.root / "evidence"
         evidence.mkdir()
         code, summary = self.dispatch(
-            role="code-simplicity-review", profile="standard", run_manifest=str(self.run_path),
-            contract_revision=1, gate="review", read_dirs=[str(evidence)],
+            role="reader", profile="standard", run_manifest=str(self.run_path),
+            contract_revision=1, read_dirs=[str(evidence)],
         )
         self.assertEqual(code, 0)
-        self.assertEqual(summary["job"], "001-simplicity")
+        self.assertEqual(summary["job"], "001-reader")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["workspace"]["read_dirs"], [str(evidence)])
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
-        self.assertIn("You are code-simplicity-review.", task["agent"]["developer_instructions"])
+        self.assertIn("You are reader.", task["agent"]["developer_instructions"])
 
         code, summary = self.dispatch(
-            role="test-review", profile="standard", run_manifest=str(self.run_path),
-            contract_revision=1, gate="review",
+            role="reader", profile="standard", run_manifest=str(self.run_path),
+            contract_revision=1,
         )
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertNotIn("read_dirs", task["workspace"])
@@ -449,29 +421,29 @@ class DispatchTests(unittest.TestCase):
 
     def test_dispatch_rejects_bad_override_and_missing_args(self) -> None:
         with self.assertRaisesRegex(agent_models.RunnerError, "reason"):
-            self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path),
+            self.dispatch(role="reader", profile="fast", run_manifest=str(self.run_path),
                           contract_revision=1, model="claude-fable-5-2", effort="high")
         with self.assertRaisesRegex(agent_models.RunnerError, "contract-revision"):
-            self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path))
+            self.dispatch(role="reader", profile="fast", run_manifest=str(self.run_path))
         with self.assertRaisesRegex(agent_models.RunnerError, "ceiling"):
-            self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path),
+            self.dispatch(role="reader", profile="fast", run_manifest=str(self.run_path),
                           contract_revision=1, ceiling="Haiku")
         with self.assertRaisesRegex(agent_models.RunnerError, "executable agent-runner"):
             run_dispatch.dispatch(prompt_file=str(self.prompt), runner="/nonexistent",
-                                  role="approach-planner", profile="fast",
+                                  role="reader", profile="fast",
                                   run_manifest=str(self.run_path), contract_revision=1)
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
 
     def test_dispatch_without_manifest_applies_ceiling_and_vendor(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
             code, summary = self.dispatch(
-                role="code-simplicity-review", profile="deep", gate="review", workspace=str(self.workspace),
+                role="reader", profile="deep", workspace=str(self.workspace),
                 ceiling="Sonnet", vendor="cross",
             )
             self.assertEqual(code, 0)
             self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-hydrogen"))
             code, summary = self.dispatch(
-                role="code-simplicity-review", profile="critical", gate="review", workspace=str(self.workspace),
+                role="reader", profile="critical", workspace=str(self.workspace),
                 ceiling="Sonnet", vendor="gemini",
             )
         self.assertEqual(code, 0)
@@ -482,7 +454,7 @@ class DispatchTests(unittest.TestCase):
     def test_refused_fable_job_reruns_on_opus_xhigh(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_REFUSE": "1"}):
             code, summary = self.dispatch(
-                role="approach-planner", profile="critical", workspace=str(self.workspace),
+                role="reader", profile="critical", workspace=str(self.workspace),
             )
         self.assertEqual(code, 0)
         self.assertEqual((summary["model"], summary["effort"]), ("claude-opus-5-5", "xhigh"))
@@ -495,7 +467,7 @@ class DispatchTests(unittest.TestCase):
     def test_fable_job_stopped_by_its_usage_limit_reruns_on_opus_xhigh(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_FABLE_LIMIT": "1"}):
             code, summary = self.dispatch(
-                role="approach-planner", profile="critical", workspace=str(self.workspace),
+                role="reader", profile="critical", workspace=str(self.workspace),
             )
         self.assertEqual(code, 0)
         self.assertEqual((summary["model"], summary["outcome_status"]), ("claude-opus-5-5", "completed"))
@@ -509,7 +481,7 @@ class DispatchTests(unittest.TestCase):
         req_file.write_text("- R1: enforce token cleanup\n", encoding="utf-8")
         with patch.dict(os.environ, {"FAKE_REPORT": big}):
             code, first = self.dispatch(
-                role="approach-planner", profile="standard", run_manifest=str(self.run_path),
+                role="reader", profile="standard", run_manifest=str(self.run_path),
                 contract_revision=1, requirements_file=str(req_file),
             )
         self.assertEqual(code, 0)
@@ -521,12 +493,12 @@ class DispatchTests(unittest.TestCase):
 
         code, second = self.dispatch(
             role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
-            contract_revision=1, approved_by_preflight="001-approach",
-            attach_reports=["001-approach"],
+            contract_revision=1, approved_by_preflight="001-reader",
+            attach_reports=["001-reader"],
         )
         self.assertEqual(code, 0)
         second_task = yaml.safe_load(Path(str(second["task"])).read_text(encoding="utf-8"))
-        self.assertIn("## Attached Report (001-approach)", second_task["job"]["prompt"])
+        self.assertIn("## Attached Report (001-reader)", second_task["job"]["prompt"])
         self.assertIn("Detail line.", second_task["job"]["prompt"])
 
     def test_include_diff_and_ephemeral_copy_work_on_uncommitted_repo(self) -> None:
@@ -541,7 +513,7 @@ class DispatchTests(unittest.TestCase):
         (self.workspace / "package-lock.json").write_text('{"lock": 1}\n', encoding="utf-8")
 
         code, summary = self.dispatch(
-            role="code-simplicity-review", profile="standard", gate="review", workspace=str(self.workspace),
+            role="reader", profile="standard", workspace=str(self.workspace),
             include_diff="HEAD",
         )
         self.assertEqual(code, 0)
@@ -566,7 +538,7 @@ class DispatchTests(unittest.TestCase):
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", return_value=low_info):
             code, summary = self.dispatch(
-                role="code-simplicity-review", profile="standard", gate="review", workspace=str(self.workspace),
+                role="reader", profile="standard", workspace=str(self.workspace),
                 vendor="cross",
             )
         self.assertEqual(code, 0)
@@ -615,7 +587,7 @@ class DispatchTests(unittest.TestCase):
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", side_effect=fake_below):
             code, summary = self.dispatch(
-                role="code-simplicity-review", profile="critical", gate="review", workspace=str(self.workspace),
+                role="reader", profile="critical", workspace=str(self.workspace),
                 vendor="cross",
             )
             self.assertEqual((code, summary["vendor"]), (0, "gemini"))
@@ -623,7 +595,7 @@ class DispatchTests(unittest.TestCase):
 
             seen_models.clear()
             code2, summary2 = self.dispatch(
-                role="test-review", profile="critical", gate="review", workspace=str(self.workspace),
+                role="reader", profile="critical", workspace=str(self.workspace),
                 vendor="claude", respect_reserve=True,
             )
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
@@ -638,7 +610,7 @@ class DispatchTests(unittest.TestCase):
         ):
             for prof in run_dispatch.PROFILES:
                 _, res = self.dispatch(
-                    role="approach-planner", profile=prof, workspace=str(self.workspace),
+                    role="reader", profile=prof, workspace=str(self.workspace),
                     vendor=vendor_name,
                 )
                 task_path = Path(str(res["task"]))
@@ -796,7 +768,7 @@ class DispatchTests(unittest.TestCase):
         prompt_file = self.root / "p-usage.md"
         prompt_file.write_text("hello\n", encoding="utf-8")
         code, out_yaml = run_dispatch.dispatch(
-            role="approach-planner",
+            role="reader",
             profile="standard",
             prompt_file=str(prompt_file),
             run_manifest=str(self.run_path),

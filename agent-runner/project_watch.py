@@ -1469,19 +1469,16 @@ def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tupl
     options: dict[str, str] = {}
     note_parts: list[str] = []
 
-    if skill == "review-task":
+    if skill in SCHEME_CLI_NAMES:
         sizes = [tok for tok in rest_tokens if tok in scheme.load(skill).sizes]
         if sizes:
             options["size"] = sizes[-1]
-    elif skill == "brainstorm-task":
+    if skill == "brainstorm-task":
         for tok in rest_tokens:
             if tok in ("spike", "bounded", "architectural"):
                 options["depth"] = tok
             elif tok in ("interactive", "autopilot"):
                 options["mode"] = tok
-    elif skill == "develop-task":
-        if "draft" in rest_tokens:
-            note_parts.append("Mode: draft (quick prototype)")
 
     extra_lines = "\n".join(lines[1:]).strip()
     if extra_lines:
@@ -1515,19 +1512,18 @@ def _spawn_blueprint(
         notes_path = run_dir / "notes.md"
         notes_path.write_text(notes_text + "\n", encoding="utf-8")
 
-    entry = "blueprint_workflow"
-    if skill == "review-task":
-        entry, entry_fn = "scheme", "main_review"
+    if skill in SCHEME_CLI_NAMES:
+        entry, entry_fn = "scheme", SCHEME_ENTRIES[skill]
         cli_args = [
             "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
             "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
         ]
         if agent_models.get(agent_models.peer(resolved_model, "claude")).tier >= 4:
             cli_args += ["--tier-ceiling", "T4"]
-        if pair_id:
+        if pair_id and skill == "review-task":
             cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
-    elif skill == "brainstorm-task":
-        entry_fn = "main_brainstorm"
+    else:
+        entry, entry_fn = "blueprint_workflow", "main_brainstorm"
         cli_args = [
             "run", event["ticket"], "--workspace", repository, "--run-dir", str(run_dir),
             "--project", project_name, "--vendor", vendor, "--model", resolved_model,
@@ -1537,13 +1533,6 @@ def _spawn_blueprint(
             cli_args += ["--depth", options["depth"]]
         if options.get("mode"):
             cli_args += ["--mode", options["mode"]]
-    else:
-        entry_fn = "main_dev"
-        cli_args = [
-            "run", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
-            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
-            "--effort", effort, "--access", _access(event, run),
-        ]
     if notes_path is not None:
         cli_args += ["--notes-file", str(notes_path)]
     if vendors_list and entry == "blueprint_workflow":
@@ -3815,8 +3804,9 @@ def wait(number: int) -> str:
 
 
 LOOPBACK_LS_ADDRESS = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$")
-BLUEPRINT_CLI_NAMES = {"develop": "agent-dev", "brainstorm": "agent-brainstorm"}
-SCHEME_CLI_NAMES = {"review-task": "agent-review"}
+BLUEPRINT_CLI_NAMES = {"brainstorm": "agent-brainstorm"}
+SCHEME_CLI_NAMES = {"review-task": "agent-review", "develop-task": "agent-dev"}
+SCHEME_ENTRIES = {"review-task": "main_review", "develop-task": "main_develop"}
 
 
 def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -> dict[str, Any]:
@@ -3876,7 +3866,7 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
     if record.get("kind") == scheme.RUN_KIND:
         resume_cmd = f"{SCHEME_CLI_NAMES.get(str(record.get('skill')), 'agent-scheme')} next {run_dir}"
     elif record.get("kind") == "agent-blueprint":
-        wf = str(record.get("workflow") or "develop")
+        wf = str(record.get("workflow") or "brainstorm")
         cli_bin = BLUEPRINT_CLI_NAMES.get(wf, f"agent-{wf}")
         resume_cmd = f"{cli_bin} attach {run_dir}"
     elif record.get("session") and not record.get("ephemeral_worktree"):

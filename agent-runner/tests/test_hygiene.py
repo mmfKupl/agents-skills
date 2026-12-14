@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parent.parent
 # Raise a cap only on purpose, in the same commit as the code that needs it.
 SIZE_CAPS = {
     "project_watch.py": 4300,
-    "blueprint_workflow.py": 3500,
 }
 DEFAULT_SIZE_CAP = 1200
 

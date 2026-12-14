@@ -2338,25 +2338,23 @@ run:
         self.assertIn("UIB-5 was sent to the project chat by the developer, who wrote: let us do it.", packet)
         self.assertIn("Description of UIB-5", packet)
 
-        with patch.object(project_watch, "_tell", return_value=None) as tell:
+        launched: list[tuple[str, dict, str]] = []
+
+        def fake_spawn(project_name, repository, run, event, run_dir, pair_id):
+            launched.append(project_watch._parse_scheme_command(run, event))
+            return 2
+
+        with patch.object(project_watch, "_tell", return_value=None) as tell, \
+                patch.object(project_watch, "_spawn_scheme", side_effect=fake_spawn):
             check, _ = self.run_check("new_work_large")
             self.assertEqual(self.states(), {"UIB-5": "waiting"})
             tell.assert_not_called()
             project_watch.cycle(read_tracker=False)                  # what the check picked starts, and that is news
             self.assertIn("the new_work_large run of the trigger", "\n".join(tell.call_args.args[2]))
-            self.wait_for_runs()
         self.assertIn("haiku", " ".join(check.commands[0]))
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines())
-                    if str(item.get("prompt", "")).startswith("/brainstorm-task "))
-        self.assertIn("autopilot", call["prompt"])
-        self.assertIn("UIB-5", call["prompt"])
-        event_dir = Path(self.by_id()[1]["run_dir"])
-        self.assertIn("let us do it", (event_dir / "discovery-bundle.md").read_text(encoding="utf-8"))
-        day = project_watch._stamp()[:10]
-        self.assertEqual(
-            self.news()[:1],
-            [f"[`UIB-5`](https://linear.app/x/UIB-5) — brainstorm running, [brainstorm done](.agent-reports/{day}-UIB-5-brainstorm.md) — _Title of UIB-5_"],
-        )
+        skill, options, notes = launched[0]
+        self.assertEqual((skill, options.get("mode")), ("brainstorm-task", "autopilot"))
+        self.assertIn("let us do it", notes)
 
         add("UIB-6", "my progress")                                  # a check that finds nothing to do says so
         with patch.object(project_watch, "_tell", return_value=None) as tell:
@@ -2389,7 +2387,7 @@ run:
                 "Needs from you:",
                 "1. Publish the review? Recommended: yes.",
                 "",
-                # Which model wrote the report (Blueprint runs attach via `watch attach` rather than Claude sidebar `open`).
+                # Which model wrote the report (scheme runs attach via `watch attach` rather than Claude sidebar `open`).
                 f"Report: [{name}](.agent-reports/{name}) · suggestions: 2 · model: opus, high",
                 "",
                 project_watch.CHAT_PART]
@@ -2543,7 +2541,7 @@ run:
             patch.object(project_watch, "_spawn_chat",
                          side_effect=lambda repository, model, effort, prompt, *rest, **options:
                          prompts.update({model: prompt}) or 1),
-            patch.object(project_watch, "_spawn_blueprint",
+            patch.object(project_watch, "_spawn_scheme",
                          side_effect=lambda proj, repo, run, ev, *rest, **options:
                          bp_calls.append((ev["ticket"], run["model"])) or 2),
         ):

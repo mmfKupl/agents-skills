@@ -1,40 +1,10 @@
 # Report and canonical scope
 
-Read once, before drafting the report. The First-read self-check and Suggestions sections of `SKILL.md` apply to the report below.
-
-## Report
-
-The answer that returns the result, in both modes, has two parts: the report in
-the chat, and the scope in a file. The result is the approved scope, the
-autopilot result, or the Spike findings. The report is where the developer
-understands the task: they read it between other tasks and rarely open the
-file. So the report explains, as Explaining says, and the file holds the lists:
-the requirements, the validation, and the full technical approach.
-
-**The scope file.** Write the canonical scope, and before it the revision
-summary when a baseline exists, to
-`.agent-reports/<date>-<ticket or two-word name>-scope.md` in the chat's working
-directory, with the file tool. Each section of the scope is a heading there.
-Add `.agent-reports/` to `$(git rev-parse --git-path info/exclude)` (never hardcode `.git/info/exclude`, which fails in linked worktrees) when it is not there, so that the
-file is never committed.
-
-When the working directory is a linked git worktree of the chat's own — where
-`git rev-parse --path-format=absolute --git-dir` differs from
-`git rev-parse --path-format=absolute --git-common-dir` (including any path under
-`.claude/worktrees/`, `.gemini/antigravity/worktrees/`, or `.codex/worktrees/`) — write
-the file to `.agent-reports/` of the repository's main checkout instead, and link that
-path. This skill changes no file of the repository, so a chat worktree may be removed or
-left behind when the chat ends, stranding the scope from later `develop-task` or
-`post-scope` chats. The main checkout is the parent of what
-`git rev-parse --path-format=absolute --git-common-dir` prints, and the
-`info/exclude` to add `.agent-reports/` to is in that common git directory. Write one
-file, not a copy in each place.
-
-Under `$project-scope`, also keep the file in the
-project's folder as that skill says for the files of a report. Where the scope
-is saved to the ticket or to the repository as well, the same text goes there:
-the file is a copy for reading, not a second source. A Spike with no scope has
-no file.
+The format of the report and of the Scope. The report is where the developer
+understands the task: they read it between other tasks and rarely open the file. So the
+report explains, and the Scope holds the lists: the requirements, the validation, and the
+full technical approach. The run files the Scope in the repository's `.agent-reports/`,
+where develop-task and post-scope find it; a question with no Scope has no file.
 
 **The report in the chat.** Write it from this condensed 6-section template so the
 developer can read and decide in a single pass without the same mechanism being retold
@@ -42,7 +12,7 @@ across four overlapping blocks. Keep every heading in English as written, in thi
 order (`### Verdict` first, answer-first!), with the body in the developer's language, and
 write `none` where a section has nothing. Use concrete examples with real values wherever
 a concept is non-trivial (give a couple of examples if one does not make a tricky rule
-clear, without padding simple points). Before sending, run the First-read self-check.
+clear, without padding simple points).
 
 ```markdown
 ### Verdict
@@ -64,17 +34,17 @@ Include bullet lines for **Migration**, **Configuration**, **Contracts**, or **R
 - **Does not solve:** <only concrete remaining boundaries or rollout caveats that matter; or `none`>
 
 ### Needs from you
-<If decisions are needed, numbered `1.`, `2.` from the interview template (`Question`, `I suggest`, `Example`, `Why`, `Otherwise`). If no blocking decisions are needed, write `No blocking decisions.` (or `none` when there are no `+N` items either).
+<If decisions are needed, numbered `1.`, `2.` from the question template of `interactive.md` (`Question`, `I suggest`, `Example`, `Why`, `Otherwise`). If no blocking decisions are needed, write `No blocking decisions.` (or `none` when there are no `+N` items either).
 When costly agent-proposed edge cases or safeguards were kept out of the default Scope, list them right below under **Skipped by default (reply `+1`, `+2` to include in Scope):**
 - **+1:** <what it would handle and rough cost — why we skip it by default>>
 
 ### Checked and not checked
 - **Checked:** <2–3 lines on the key code paths, docs, or probes verified>
 - **Not checked:** <what could not be verified and what would check it, or `none`>
-- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; main model/effort + delegated jobs (`approach-planner`, `code-simplicity-review`, `test-review`) formatted as `<tier> <effort> (<exact model id>)`>
+- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; the run's chat and jobs (`approaches`, `challenge`) formatted as `<tier> <effort> (<exact model id>)`>
 
 ### Suggestions
-<as the Suggestions section says, or `none`>
+<what this run showed could be better in this skill, the repository's instructions or its checks, as `../develop-task/references/suggestions.md` says, or `none`; never part of the Scope>
 ```
 
 Rules for it:
@@ -107,7 +77,7 @@ others only when their condition applies:
 ```text
 Base-SHA:                   [git rev-parse origin/<base> at discovery time]
 Owning-modules:             [space-separated owning module paths, e.g. front/projects/chat back/projects/bakery]
-Fresh-plan-checked:         [yes | no — whether approach-planner Mode: fresh ran]
+Fresh-plan-checked:         [yes | no — whether the blind approaches step ran]
 Goal:
 Requirements:
 Validation:
@@ -131,8 +101,7 @@ Protection against a hypothetical race, an optimization, and a fix for an
 existing bug next to the task go in Later work or a separate ticket unless the
 user explicitly asks for them now.
 
-- Goal: one outcome sentence with no mechanism in it, as The goal before the
-  solution says.
+- Goal: one outcome sentence with no mechanism in it, as the goal step says.
 - Requirements: user-visible behavior, permissions, compatibility rules,
   boundaries, and other accepted behavior.
 - Validation: the agreed exact scenarios and artifacts, required test levels,

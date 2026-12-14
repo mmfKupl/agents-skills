@@ -98,7 +98,6 @@ ENTRY_FIELDS = {
 }
 TICKET_RULES = {"reviewed_in_current_env": "was reviewed", "worked_on_in_current_env": "was worked on"}
 RUN_FIELDS = {"command", "prompt", "model", "effort", "quiet", "label", "status", "access", "second"}
-BLUEPRINT_SKILLS = ("review-task", "brainstorm-task", "develop-task")
 # A run that starts nothing: `skip` records one line, `line` also shows one in the news.
 NO_RUN = ("skip", "line")
 # What a run of a trigger may do, as `run_chat.ACCESS` says; `no_writes` when a run says nothing.
@@ -305,11 +304,11 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             raise bad(f"run `{key}`: with `vendors` a model is named as a Claude model, such as opus; its peer on another vendor is chosen by the order")
         if run.get("access", "no_writes") not in RUN_ACCESS:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
-        bp_skill = _blueprint_skill(run)
-        if bp_skill:
+        scheme_skill = _scheme_skill(run)
+        if scheme_skill:
             if run.get("access") == "notes":
-                raise bad(f"run `{key}`: `{bp_skill}` runs via Blueprint and does not support Claude-only `access: notes`")
-            if bp_skill == "develop-task" and run.get("access") != "full":
+                raise bad(f"run `{key}`: `{scheme_skill}` runs on its scheme and does not support Claude-only `access: notes`")
+            if scheme_skill == "develop-task" and run.get("access") != "full":
                 raise bad(f"run `{key}`: `develop-task` trigger runs require explicit `access: full`")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
             raise bad(f"run `{key}`: `access: notes` needs a Claude model; no other agent can be held to it")
@@ -1435,8 +1434,8 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
 
 
 def _load_run_record(run_dir: Path) -> dict[str, Any]:
-    """Load a scheme run's `run.yaml`, a Blueprint `state.yaml`, or a headless chat `chat.yaml`."""
-    for name in (scheme.RUN_FILE, "state.yaml", "chat.yaml"):
+    """Load a scheme run's `run.yaml` or a headless chat `chat.yaml`."""
+    for name in (scheme.RUN_FILE, "chat.yaml"):
         candidate = run_dir / name
         if candidate.is_file():
             try:
@@ -1446,8 +1445,8 @@ def _load_run_record(run_dir: Path) -> dict[str, Any]:
     return {}
 
 
-def _blueprint_skill(run: Any) -> str | None:
-    """Return the Blueprint skill name when `run` calls one of BLUEPRINT_SKILLS."""
+def _scheme_skill(run: Any) -> str | None:
+    """Return the skill name when `run` calls one of the scheme skills."""
     if not isinstance(run, dict):
         return None
     command = str(run.get("command") or "").strip()
@@ -1455,11 +1454,11 @@ def _blueprint_skill(run: Any) -> str | None:
         return None
     first_line = command.splitlines()[0].strip().lstrip("/$")
     head = (first_line.split() or [""])[0]
-    return head if head in BLUEPRINT_SKILLS else None
+    return head if head in SCHEME_CLI_NAMES else None
 
 
-def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tuple[str, dict[str, str], str]:
-    """Extract skill name, CLI option overrides, and combined developer notes from a Blueprint run."""
+def _parse_scheme_command(run: dict[str, Any], event: dict[str, Any]) -> tuple[str, dict[str, str], str]:
+    """Extract skill name, CLI option overrides, and combined developer notes from a scheme run."""
     raw_command = str(run.get("command") or "").strip().replace("{ticket}", str(event.get("ticket") or ""))
     lines = raw_command.splitlines()
     first_tokens = lines[0].strip().lstrip("/$").split() if lines else []
@@ -1469,16 +1468,14 @@ def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tupl
     options: dict[str, str] = {}
     note_parts: list[str] = []
 
-    if skill in SCHEME_CLI_NAMES:
-        sizes = [tok for tok in rest_tokens if tok in scheme.load(skill).sizes]
-        if sizes:
-            options["size"] = sizes[-1]
+    sizes = [BRAINSTORM_DEPTHS.get(tok, tok) if skill == "brainstorm-task" else tok for tok in rest_tokens]
+    sizes = [tok for tok in sizes if tok in scheme.load(skill).sizes]
+    if sizes:
+        options["size"] = sizes[-1]
     if skill == "brainstorm-task":
-        for tok in rest_tokens:
-            if tok in ("spike", "bounded", "architectural"):
-                options["depth"] = tok
-            elif tok in ("interactive", "autopilot"):
-                options["mode"] = tok
+        modes = [tok for tok in rest_tokens if tok in ("interactive", "autopilot")]
+        if modes:
+            options["mode"] = modes[-1]
 
     extra_lines = "\n".join(lines[1:]).strip()
     if extra_lines:
@@ -1489,54 +1486,37 @@ def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tupl
     return skill, options, "\n\n".join(part for part in note_parts if part)
 
 
-def _spawn_blueprint(
+def _spawn_scheme(
     project_name: str,
     repository: str,
     run: dict[str, Any],
     event: dict[str, Any],
     run_dir: Path,
     pair_id: int | None,
-    triggers: dict[str, dict[str, Any]],
 ) -> int:
-    """Spawn a detached Blueprint CLI (`agent-review` / `agent-brainstorm` / `agent-dev`) process."""
+    """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     run_dir.mkdir(parents=True, exist_ok=True)
     _sync_project_repo(Path(repository))
-    skill, options, notes_text = _parse_blueprint_command(run, event)
+    skill, options, notes_text = _parse_scheme_command(run, event)
     vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
-    effort = str(run.get("effort") or "high")
-    trigger = triggers.get(event.get("trigger") or "") or {}
-    vendors_list = trigger.get("vendors")
-
     notes_path: Path | None = None
     if notes_text:
         notes_path = run_dir / "notes.md"
         notes_path.write_text(notes_text + "\n", encoding="utf-8")
 
-    if skill in SCHEME_CLI_NAMES:
-        entry, entry_fn = "scheme", SCHEME_ENTRIES[skill]
-        cli_args = [
-            "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
-            "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
-        ]
-        if agent_models.get(agent_models.peer(resolved_model, "claude")).tier >= 4:
-            cli_args += ["--tier-ceiling", "T4"]
-        if pair_id and skill == "review-task":
-            cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
-    else:
-        entry, entry_fn = "blueprint_workflow", "main_brainstorm"
-        cli_args = [
-            "run", event["ticket"], "--workspace", repository, "--run-dir", str(run_dir),
-            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
-            "--effort", effort, "--headless",
-        ]
-        if options.get("depth"):
-            cli_args += ["--depth", options["depth"]]
-        if options.get("mode"):
-            cli_args += ["--mode", options["mode"]]
+    entry_fn = SCHEME_ENTRIES[skill]
+    cli_args = [
+        "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
+        "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
+    ]
+    if agent_models.get(agent_models.peer(resolved_model, "claude")).tier >= 4:
+        cli_args += ["--tier-ceiling", "T4"]
+    if pair_id and skill == "review-task":
+        cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
+    if options.get("mode"):
+        cli_args += ["--mode", options["mode"]]
     if notes_path is not None:
         cli_args += ["--notes-file", str(notes_path)]
-    if vendors_list and entry == "blueprint_workflow":
-        cli_args += ["--vendors", ",".join(str(v) for v in vendors_list)]
 
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
     base_env = agent_vendors.scrub_env(os.environ)
@@ -1551,10 +1531,10 @@ def _spawn_blueprint(
     }
     command = [
         sys.executable, "-c",
-        f"import {entry}, sys; raise SystemExit({entry}.{entry_fn}(sys.argv[1:]))",
+        f"import scheme, sys; raise SystemExit(scheme.{entry_fn}(sys.argv[1:]))",
         *cli_args,
     ]
-    with (run_dir / "blueprint.log").open("ab") as log:
+    with (run_dir / "scheme.log").open("ab") as log:
         process = subprocess.Popen(
             command, cwd=repository, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True, env=environment,
@@ -1572,8 +1552,8 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         pair_id = event.get("pair") if event.get("pair") and not event.get("analysis") else None
         stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
         run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
-        if _blueprint_skill(run):
-            pid = _spawn_blueprint(event["project"], project["repository"], run, event, run_dir, pair_id, triggers)
+        if _scheme_skill(run):
+            pid = _spawn_scheme(event["project"], project["repository"], run, event, run_dir, pair_id)
         else:
             text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
             if "command" in run:
@@ -2357,7 +2337,7 @@ def _vendors_of(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> l
 def _falls_back_itself(run: Any) -> bool:
     """A run whose scheme moves the second run of a pair below the reserve to the first
     vendor with a lower model, so that the pair never goes alone."""
-    return _blueprint_skill(run) in SCHEME_CLI_NAMES
+    return _scheme_skill(run) is not None
 
 
 def _second_falls_back(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
@@ -3804,9 +3784,9 @@ def wait(number: int) -> str:
 
 
 LOOPBACK_LS_ADDRESS = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$")
-BLUEPRINT_CLI_NAMES = {"brainstorm": "agent-brainstorm"}
-SCHEME_CLI_NAMES = {"review-task": "agent-review", "develop-task": "agent-dev"}
-SCHEME_ENTRIES = {"review-task": "main_review", "develop-task": "main_develop"}
+SCHEME_CLI_NAMES = {"review-task": "agent-review", "develop-task": "agent-dev", "brainstorm-task": "agent-brainstorm"}
+SCHEME_ENTRIES = {"review-task": "main_review", "develop-task": "main_develop", "brainstorm-task": "main_brainstorm"}
+BRAINSTORM_DEPTHS = {"spike": "small", "bounded": "standard", "architectural": "hard"}
 
 
 def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -> dict[str, Any]:
@@ -3848,7 +3828,7 @@ def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -
 
 def attach_run(number: int, *, open_antigravity: bool = False, title: str | None = None) -> dict[str, Any]:
     """Return vendor-agnostic paths, resume command, and report pointers for any finished run
-    (Claude, Antigravity, chat.yaml, or Blueprint state.yaml). Optionally seeds a new
+    (a scheme run or a headless chat). Optionally seeds a new
     Antigravity IDE conversation when `--open-antigravity` is requested."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
@@ -3865,10 +3845,6 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
     resume_cmd: str | None = None
     if record.get("kind") == scheme.RUN_KIND:
         resume_cmd = f"{SCHEME_CLI_NAMES.get(str(record.get('skill')), 'agent-scheme')} next {run_dir}"
-    elif record.get("kind") == "agent-blueprint":
-        wf = str(record.get("workflow") or "brainstorm")
-        cli_bin = BLUEPRINT_CLI_NAMES.get(wf, f"agent-{wf}")
-        resume_cmd = f"{cli_bin} attach {run_dir}"
     elif record.get("session") and not record.get("ephemeral_worktree"):
         resume_cmd = f"agent-run-manifest chat-resume {run_dir} --prompt-file <file>"
     answer: dict[str, Any] = {
@@ -3883,7 +3859,6 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
         "worktree": record.get("worktree"),
         "report_path": report_path,
         "scope_path": record.get("scope_path"),
-        "bundle_path": record.get("bundle_path"),
         "resume_command": resume_cmd,
         "say": say("attached", event=number, vendor=_vendor_name(vendor), model=model, run_dir=str(run_dir)),
     }
@@ -3906,7 +3881,7 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
 def open_run(number: int, title: str | None, *, open_antigravity: bool = False) -> dict[str, Any]:
     """Continue the run of an event as a chat the developer finds in the sidebar on Claude Code,
     or return vendor-agnostic attach context (and optional seeded Antigravity conversation) for
-    Antigravity and Blueprint runs."""
+    Antigravity and scheme runs."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
     if event is None:

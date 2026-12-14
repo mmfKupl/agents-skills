@@ -16,7 +16,6 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import agent_projects
 import project_watch
 import scheme
 import steps_common as common
@@ -384,7 +383,7 @@ class DevelopLaunchTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), \
                 mock.patch.object(project_watch, "_sync_project_repo"), \
                 mock.patch("subprocess.Popen", side_effect=fake_popen):
-            project_watch._spawn_blueprint("demo", str(repo), run, event, temp / "run", pair_id=None, triggers={})
+            project_watch._spawn_scheme("demo", str(repo), run, event, temp / "run", pair_id=None)
         project_watch._children.pop(43211, None)
         command = spawned["command"]
         self.assertIn("scheme.main_develop", command[2])
@@ -394,7 +393,6 @@ class DevelopLaunchTest(unittest.TestCase):
         self.assertNotIn("--access", command)
         self.assertIn("keep it small", (temp / "run" / "notes.md").read_text(encoding="utf-8"))
         self.assertEqual(project_watch.SCHEME_CLI_NAMES["develop-task"], "agent-dev")
-        self.assertNotIn("develop", agent_projects.__dict__.get("BLUEPRINT_CLI_NAMES", {}))
 
 
 if __name__ == "__main__":

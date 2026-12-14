@@ -19,7 +19,7 @@ agent-run-manifest = "run_manifest:main"
 agent-projects = "agent_projects:main"
 agent-dev = "scheme:main_develop"
 agent-review = "scheme:main_review"
-agent-brainstorm = "blueprint_workflow:main_brainstorm"
+agent-brainstorm = "scheme:main_brainstorm"
 
 [tool.setuptools]
-py-modules = ["agent_runner", "agent_models", "agent_vendors", "cli_supervisor", "safe_files", "vendor_claude", "vendor_gemini", "main_chat", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "vendor_routing", "workflow_context", "blueprint_workflow", "scheme", "steps_common", "steps_review", "steps_develop", "contract", "findings"]
+py-modules = ["agent_runner", "agent_models", "agent_vendors", "cli_supervisor", "safe_files", "vendor_claude", "vendor_gemini", "main_chat", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "vendor_routing", "workflow_context", "scheme", "steps_common", "steps_review", "steps_develop", "steps_brainstorm", "contract", "findings"]

@@ -1,0 +1,35 @@
+skill: brainstorm-task
+sizes: [small, standard, hard]
+steps:
+  - name: context
+  - name: goal
+    chat: true
+    artifact: goal.md
+  - name: research
+    chat: true
+    artifact: research.md
+  - name: approaches
+    agent: reader
+    vendor: second
+    sizes:
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: xhigh}
+  - name: mockup
+    chat: true
+    when: visual_choice
+    artifact: mockup.md
+  - name: scope
+    chat: true
+    artifact: scope.md
+  - name: challenge
+    agent: reader
+    vendor: second
+    sizes:
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: high}
+  - name: approve
+    chat: true
+    artifact: approve.yaml
+  - name: report
+    chat: true
+    artifact: report.md

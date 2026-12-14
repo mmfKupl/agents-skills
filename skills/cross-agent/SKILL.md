@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: "Let this chat call the other agent, Antigravity from Claude Code (Codex when the request names it) or Claude from the others: alone, for a second opinion or an independent review; with a skill that has a model matrix, such as develop-task or review-task, its reviews run on the other agent while the code is written here. Use only when the user writes `$cross-agent` or `/cross-agent`, or names it in a request, such as \"с cross-agent\"."
+description: "Let this chat call the other agent, Antigravity from Claude Code or Claude from Antigravity: alone, for a second opinion or an independent review; with a skill that has a model matrix, such as develop-task or review-task, its reviews run on the other agent while the code is written here. Use only when the user writes `$cross-agent` or `/cross-agent`, or names it in a request, such as \"с cross-agent\"."
 ---
 
 # Cross Agent
@@ -10,18 +10,17 @@ that wrote the code. The developer works with one agent and wants the other at h
 without naming it every time.
 
 The other agent for a chat in Claude Code is the `gemini` vendor: Google's Antigravity,
-the `agy` command line, with the Gemini 4 models (the vendor was called `antigravity` before). Codex is the other agent only when the request names it,
-such as "cross-agent с кодексом". For a chat in Antigravity or in Codex the other agent
-is Claude. Models pair at the same effort:
+the `agy` command line, with the Gemini 4 models (the vendor was called `antigravity` before). For a chat in Antigravity the other agent
+is Claude. Codex is not implemented: a job sent to it fails with that message. Models pair at the same effort:
 
-| Tier | Claude | Antigravity (`gemini`) | Codex | Typical role |
-|---|---|---|---|---|
-| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Luna (`gpt-6-luna`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Terra (`gpt-6.1-terra`) | Fast/Standard writer, visual/prose slices, standard `review-task`, conditional `Reduction Pass`, `Standard` `approach-planner` |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Sol (`gpt-6.2-sol`) | `Deep` `approach-planner`, Deep/Critical writer, `deep` `review-task`, `finding-verifier`, `diagnosis-review` |
-| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Astra (`gpt-6.2-astra`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
+| Tier | Claude | Antigravity (`gemini`) | Typical role |
+|---|---|---|---|
+| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Cheap lookups (`--lookup`), trigger sorting (`project-check`) |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Fast/Standard writer, visual/prose slices, standard `review-task`, conditional `Reduction Pass`, `Standard` `approach-planner` |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | `Deep` `approach-planner`, Deep/Critical writer, `deep` `review-task`, `finding-verifier`, `diagnosis-review` |
+| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
 
-*(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)`, `T3 high (gemini-4-neon)`, or `T3 high (gpt-6.2-sol)`.)*
+*(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`.)*
 
 The pairs follow modelmenu.dev (November 2026): Hydrogen is close to Sonnet on code and agent benchmarks and is
 the cheapest Gemini model. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
@@ -65,12 +64,12 @@ A job with a role, read-only and one-shot, through `agent-runner`
 
 ```bash
 agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
-  --no-manifest --workspace /absolute/repository --vendor <gemini|codex|claude> --respect-reserve
+  --no-manifest --workspace /absolute/repository --vendor <gemini|claude> --respect-reserve
 ```
 
 - Inside a `develop-task` run, pass `--vendor cross` and its run manifest instead, as
   that skill says (`--vendor cross` enforces the 15% usage reserve automatically).
-- Anywhere else, name the other agent with `--vendor gemini`, `--vendor codex`, or
+- Anywhere else, name the other agent with `--vendor gemini` or
   `--vendor claude` together with `--respect-reserve` (so if that vendor has less than
   15% of its usage limit left, `dispatch` automatically stays on the home vendor instead
   of draining its last quota).
@@ -90,21 +89,17 @@ folder:
 - Antigravity: `agy -p='Reply with the word ok.' --model gemini-4-hydrogen-low
   --output-format json --print-timeout 60s < /dev/null`, which answers with
   `"status":"SUCCESS"`
-- Codex: `codex exec --skip-git-repo-check --ephemeral -s read-only -m gpt-6-luna -c
-  model_reasoning_effort=low "Reply with the word ok." < /dev/null`
 - Claude: `claude -p --model claude-haiku-5-5 "Reply with the word ok." < /dev/null`
 
-`--version` and `codex login status` are not enough: a run saw `codex login status`
-say "Logged in" while every job failed with "refresh token was already used". When the
+`--version` is not enough: a CLI can report a sign-in while every job fails on its token. When the
 check fails on the token or the login, stop and ask the developer to sign in again
-(`agy` in a terminal, which prints the address to open, `codex login`, or `/login` in
+(`agy` in a terminal, which prints the address to open, or `/login` in
 Claude); never move a job back here silently. A usage limit is the one exception: run
 that job here, as `develop-task`'s Vendor section says, and say so.
 
 ## Starting it
 
-In Codex, name both skills: `$develop-task $cross-agent UIB-123`; in Antigravity,
-`/develop-task /cross-agent UIB-123`. In the Claude app a
+In Antigravity, name both skills: `/develop-task /cross-agent UIB-123`. In the Claude app a
 message that starts with a command holds no second one, but text first works:
 `UIB-123 /develop-task /cross-agent`.
 

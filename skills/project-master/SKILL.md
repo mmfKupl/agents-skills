@@ -54,7 +54,7 @@ agents-skills repository.
 - `watch add`: queue a step the developer asked for; see Starting a step.
 - `watch wait`, `ticket wait`: last while work goes; see Showing work that is going.
 - `watch open`: put the chat of a finished Claude run into the sidebar, or fall back to
-  `watch attach` on Antigravity, Codex, and Blueprint runs; see Opening the chat
+  `watch attach` on Antigravity and Blueprint runs; see Opening the chat
   that did the work.
 - `watch attach`: print vendor-agnostic paths, report/scope pointers, and resume commands
   for any finished run (`--open-antigravity` creates a new seeded Antigravity IDE conversation
@@ -360,7 +360,7 @@ UIB-123", and never on your own.
   ```
 
   On Claude Code this resumes a plain chat run's session in the sidebar via Remote Control. On
-  Antigravity, Codex, or Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs, `watch open` falls back cleanly to
+  Antigravity or Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs, `watch open` falls back cleanly to
   `agent-projects watch attach <id>`, printing the report path, discovery bundle, worktree,
   and continuation command (pass `--open-antigravity` inside Antigravity IDE to seed a new
   conversation pointing to the report). The title follows `chat-title`, with `R` when the
@@ -505,7 +505,7 @@ when; show it as it is. The event stays held when the limit comes back:
 `watch add` or a start of a held event, starts whatever is left. Under a pair, a
 second review on the secondary vendor with little of its limit left does not run, and the primary
 review runs alone. The comparison of a pair is held like any run. The limits are read from
-`claude`, `agy`, and `codex` themselves. When a limit cannot be read, such as with a
+`claude` and `agy` themselves. When a limit cannot be read, such as with a
 sign-in that has expired, runs on that agent start as before and `problems` says so; a
 trigger with `vendors` (the order of agents it prefers, see its reference) skips such an
 agent instead and holds the event when no agent of the order has the reserve left.

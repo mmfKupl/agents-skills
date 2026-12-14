@@ -168,13 +168,14 @@ them as they are, so write them in the developer's language:
     and Bash runs in Claude's sandbox. It needs a Claude model;
   - `full`: everything, for a run that must push or comment.
 
-  Neither Codex nor Antigravity (`agy`) enforces `no_writes` at the CLI tool-rule level:
+  Antigravity (`agy`) does not enforce `no_writes` at the CLI tool-rule level:
   `no_writes` is enforced by prompt instructions and guardrails there (whereas Claude Code
   enforces `no_writes` and `notes` via CLI rules). A run the developer asks for in the
   project chat gets `no_writes` for `review-task` and `brainstorm-task`, and `full`
   otherwise.
 - `vendors: [gemini, claude]` at the top of a trigger is an optional order of vendors,
-  the one to prefer first; they are `claude`, `gemini` (Antigravity), and `codex`. With it
+  the one to prefer first; they are `claude` and `gemini` (Antigravity); `codex` is not implemented, and an order
+  that names it is refused. With it
   a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
   `sonnet`, `haiku`), and each event goes to the first vendor of the order that has at
   least the reserve of its usage limit left, on that vendor's peer of the model at the
@@ -196,7 +197,7 @@ them as they are, so write them in the developer's language:
   once, on `model` and on `second` at the same effort, as one pair. Neither run reads
   the other's report, and once both are in, a third run compares them, as
   `$cross-review` says; the developer hears of the pair when that run is in. It must
-  be another model than `model`, of Claude, of Antigravity, or of Codex. It is for a review: two
+  be another model than `model`, of Claude or of Antigravity. It is for a review: two
   runs that write would write the same thing twice. It costs a second run and the
   comparison on every event. A pair never waits for a second review on another agent
   than the first and never starts it again: when that agent's usage limit stops it, or
@@ -211,12 +212,11 @@ them as they are, so write them in the developer's language:
   execute through the vendor-agnostic Blueprint CLIs (`agent-review`,
   `agent-brainstorm --headless`, or `agent-dev run --headless`): they perform zero-LLM
   context prefetching, record `state.yaml` in the run folder, honor `vendors:` and the 15%
-  usage reserve across Antigravity, Claude Code, and Codex, and file their report into the
+  usage reserve across Antigravity and Claude Code, and file their report into the
   project automatically. Blueprint runs do not support Claude-only `access: notes`, and a
   `develop-task` trigger run requires explicit `access: full`. Plain `prompt:` runs and
   paired `$cross-review analyze` runs execute as headless chats.
-- Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Codex names `luna`,
-  `terra`, `sol`, `astra`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
+- Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
 - Never write bare `Start nothing.` in a prompt whose run checks code: a run read it as
   "run no tests" and closed review points by the diff alone. Instead state explicitly what

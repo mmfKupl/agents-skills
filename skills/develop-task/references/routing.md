@@ -114,8 +114,7 @@ Always apply the selected ceiling to diagnosis and specialists.
 On Claude, every route at `claude-opus-5-5` xhigh runs as `claude-fable-5-2` high instead of
 `claude-opus-5-5` xhigh. That covers Critical planning, review, finding verification, diagnosis,
 the specialists of a Critical review, and the `critical-combined` slice. Fable 5.2 scores higher at about the same cost per task. `dispatch` and `route` apply
-this; jobs on Antigravity run `gemini-4-neon` at `xhigh`, and jobs on Codex keep the GPT
-peer of Opus (`gpt-6.2-sol`) at `xhigh`.
+this; jobs on Antigravity run `gemini-4-neon` at `xhigh`.
 Under a ceiling below Fable (`E Opus`, or `M` on Opus) the job stays on Opus xhigh.
 
 Fable's safeguards refuse much security work. A refusal is not a result: use a simpler

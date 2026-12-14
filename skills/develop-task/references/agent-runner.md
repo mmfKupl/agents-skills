@@ -2,13 +2,12 @@
 
 Read this completely when the backend is `runner`, and before the first job off the
 home vendor (the Vendor section of the skill). Without the runner backend, read Resolve The Command,
-Dispatch A Job (its `--no-manifest` form), Claude, Antigravity, And Codex Engines, and Wait And Interpret,
+Dispatch A Job (its `--no-manifest` form), Claude And Antigravity Engines, and Wait And Interpret,
 and skip every other `agent-run-manifest` step.
 
-The run manifest belongs to a `develop-task` run: `init` reads the latest unquoted
-`develop-task` invocation (honoring any `M` / `E <model>` ceiling), and falls back cleanly
-to the latest human user message as `adaptive` when the chat did not type `develop-task`
-literally. Any other skill that runs alone, such as
+The run manifest belongs to a `develop-task` run. `init` does not read the chat for the
+model policy: the main agent passes the ceiling it read in the user's words, and without
+one the policy is `adaptive`. Any other skill that runs alone, such as
 `brainstorm-task`, `review-task`, or `trim-diff`,
 dispatches each job with `--no-manifest`, also with the runner backend: it reads only
 the sections named above for a run without one, and skips every other
@@ -33,10 +32,7 @@ and report it; only an explicit user instruction selects direct subagents.
 `state.yaml` persistence and zero-LLM Linear/GitHub/git prefetching (`workflow_context.py`).
 Every inner chat spawned by a Blueprint CLI receives `AGENT_WORKFLOW_INNER=1` (in addition
 to `AGENT_RUNNER_HEADLESS_CHAT=1`) via per-call `extra_env` without mutating global
-`os.environ`, preventing recursive re-invocation. Outside a live develop-task chat
-transcript (shell or `project-master` trigger), `agent-run-manifest init --blueprint-run-id <id>`
-records a verifiable stated policy; inside a live chat session with a develop-task
-transcript, `init` always verifies and enforces the real transcript ceiling (`M`/`E`).
+`os.environ`, preventing recursive re-invocation.
 
 ## Initialize The Run And Model Policy (Manual / Headless Fallback)
 
@@ -55,26 +51,14 @@ later `sed` or `cat` on the empty path waits on stdin forever. On success it pri
 absolute `run.yaml` path in a new private temporary directory; keep it for every later
 call.
 
-In Antigravity, `init --workspace <path>` reads the Antigravity session transcript
-automatically when `ANTIGRAVITY_CONVERSATION_ID` is set and the transcript is on disk;
-if no transcript is available, write the user's `$develop-task` message verbatim to a
-file and pass `--invocation-file <file> --main-model <its own model id>`.
-
-`init` reads the latest unquoted develop-task invocation from real user messages, in
-the rollouts for `CODEX_THREAD_ID`, the Claude transcript for `CLAUDE_CODE_SESSION_ID`,
-or the Antigravity transcript for `ANTIGRAVITY_CONVERSATION_ID`; never delete or move those files. It resolves `D` (an alias for
-the single matrix; `A` is rejected), `M` (the model of the invocation turn), and `E
-<model>`; without them the policy is `adaptive`. For a plain-language limit, pass your
-reading as `--mode main_ceiling` or `--mode explicit_ceiling --maximum-model Haiku`; these
-cannot contradict explicit parameters, and never pass an invented or default policy over
-a recognized one. Report the resulting policy before the first job. A missing source,
-ambiguous invocation, unsupported ceiling, or conflict fails before the run exists:
-recover the evidence, not an unconstrained substitute.
-
-The helper owns `run.yaml`; never write it, add job entries, or create job directories by
-hand. Its fields are in [`run-manifest-schema.md`](run-manifest-schema.md), read only when
-you need one. Workers never receive orchestration paths. The matrix, policy, and source
-are fixed for the run; do not copy a manifest to another chat to bypass them.
+The model policy is what you pass: nothing for `adaptive`, `--mode main_ceiling` for `M`
+or a plain-language "not above this chat's model", and `--maximum-model <model>` for
+`E <model>` or a named limit (`references/model-ceiling.md`). `D` names the single
+matrix and needs no flag. `main_ceiling` reads the model of this chat from its
+transcript (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`); when the
+transcript is not on disk, add `--main-model <its own model id>`. Report the resulting
+policy before the first job, and never start a run as `adaptive` when the user set a
+ceiling.
 
 ## Dispatch A Job
 
@@ -113,8 +97,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   `test-review` (`review-task` and validation audits), `finding-verifier`,
   `diagnosis-review`, and `project-check` (`project-master` triggers).
 - `--resume-job <job_id>` (`implementation-worker` with `run.yaml` only): reuses the prior
-  worker's persisted session (`--resume` on Claude, `--conversation` on Antigravity,
-  `thread_resume` on Codex) when it is inside the same `contract_revision`, on the same
+  worker's persisted session (`--resume` on Claude, `--conversation` on Antigravity) when it is inside the same `contract_revision`, on the same
   model, and its prior `context_peak_tokens < 200,000`. Otherwise `dispatch` cleanly falls
   back to a fresh session and reports `resume_fallback_reason` in stdout YAML.
 - A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
@@ -155,10 +138,10 @@ flags (and `--ceiling`) and prints the route without running anything.
   `finding-verifier`, `diagnosis-review`, `approach-planner`, or `implementation-worker` —
   `finding-verifier` and `diagnosis-review` already take the review/diagnosis tier (and move
   to the other vendor under `--vendor cross`) automatically. Specialists route to `T2 high`
-  (`sonnet` / `hydrogen` / `terra`) on `standard` and `deep` (`T2 medium` on `fast`, review
+  (`sonnet` / `hydrogen`) on `standard` and `deep` (`T2 medium` on `fast`, review
   tier on `critical`/`exceptional`, and diagnosis tier under `--for diagnosis`).
-- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen` / `luna`).
-- `--vendor auto|home|cross|codex|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI). `auto`
+- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen`).
+- `--vendor auto|home|cross|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI); `codex` is not implemented and fails with that message. `auto`
   (default) keeps every job on the home vendor, `cross` sends `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` specialists to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
 - `--model` and `--effort` with `--reason`: a promotion or explicit override; the ceiling still applies.
 - `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (pass an `approach-planner` job ID when one ran, or omit when skipped). Increment `--contract-revision` only on a true `replan` or major scope change.
@@ -189,10 +172,10 @@ Without the runner backend, use `dispatch --no-manifest --workspace /absolute/wo
 [--ceiling <model>]` with the same role and routing flags. It writes a private task, runs it,
 and prints the same summary, with no manifest.
 
-## Claude, Antigravity, And Codex Engines
+## Claude And Antigravity Engines
 
 A `claude-*` model runs through the runner's Claude Code engine, a `gemini-*` model runs
-through the Antigravity (`agy`) engine, and a `gpt-*` model runs through Codex, all with
+through the Antigravity (`agy`) engine, both with
 the same schemas, permissions, worktree lock, and results. The Claude engine
 needs a signed-in `claude` on `PATH` or `AGENT_RUNNER_CLAUDE_BIN`. Its Bash runs in Claude's
 sandbox, which blocks writes and network for read-only jobs and fails the job when it cannot
@@ -201,13 +184,12 @@ start (for example on Linux without bubblewrap). A Claude writer may use Unix so
 directory, or the network, including services on the machine's own ports. The sandbox denies
 shell expansions such as `$?` and `VAR=value` prefixes, so the runner tells Claude jobs to run
 plain commands and gives a writer a scratch directory for scripts. Claude and Antigravity jobs
-keep the profile's context budget as Codex jobs do: past the soft limit the runner asks a Claude
+keep the profile's context budget: past the soft limit the runner asks a Claude
 job for a checkpoint (Antigravity cannot take a message mid-run, so it gets none), past the hard
 limit or the grace it stops the session, and a fresh one continues from the checkpoint or the
 last progress, up to the attempt limit, then `context_exhausted`; Claude's own compaction is set
 above the hard limit. A chat (`agent-run-manifest chat`) gets the same per turn with the `deep`
-budget, or `--profile`, and keeps the newest session for `chat-resume`. Run `agent-runner`
-outside the Codex sandbox: both engines need network access.
+budget, or `--profile`, and keeps the newest session for `chat-resume`. Both engines need network access.
 
 ## Wait And Interpret
 
@@ -266,7 +248,7 @@ agent-run-manifest chat --workspace /absolute/repository --model <review model o
   any model ID or tier `t1`–`t4` to the caller's own vendor).
 
 - The prompt is the review command and its target alone (`/review-task <PR or branch>`
-  for Claude Code and Antigravity, `$review-task <PR or branch>` for Codex), then
+  for Claude Code and Antigravity), then
   `For: develop-task`, `Paired review: primary` (or `secondary`), and any settled
   `Decisions`.
 - `--ephemeral-worktree` creates the worktree in Python (so Claude runs in `cwd` without

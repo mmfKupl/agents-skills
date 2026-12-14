@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Antigravity (or Codex when the request names it), as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
+description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Antigravity, as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
 ---
 
 # Cross Review
@@ -20,11 +20,9 @@ peers pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md).
 Never pick a stronger model yourself: the developer asks for one when they want it.
 
-The other agent is Antigravity, Google's `agy` command line (`gemini`). When the developer
-asks for Codex, such as «ревью от кодекса и от клода», pass `--vendors claude,codex` to
-`agent-review --cross` (outside a project) or set the project's `cross_review_vendor` /
-`vendor_order` (inside a project) so both reviews stay linked in one pair and trigger the
-automatic analysis.
+The other agent is Antigravity, Google's `agy` command line (`gemini`). Codex is not
+implemented: when the developer asks for it, such as «ревью от кодекса и от клода», say
+so and run the pair on Claude and Antigravity.
 
 ## In a project chat
 
@@ -46,7 +44,7 @@ going".
 
 Nothing else is yours to do, and do not read the reports. When both reviews are in, the
 watching script starts the analysis as a run of its own, at `T2 medium` (routed via the
-machine's `vendor_order`: Sonnet / Hydrogen / Terra). The
+machine's `vendor_order`: Sonnet / Hydrogen). The
 news shows the ticket and its title, then a line for each review, the worse verdict
 first, each with the model that ran it and its own questions, then a line for the
 analysis. The phone hears of it once, when the analysis is in.
@@ -59,7 +57,7 @@ cross-analysis in one vendor-agnostic command:
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
   --workspace /absolute/repository --depth <standard|deep|audit> --cross \
-  [--vendors claude,gemini|claude,codex]
+  [--vendors claude,gemini]
 ```
 
 `agent-review --cross` prefetches the Linear/PR context once, runs both independent reviews
@@ -102,8 +100,7 @@ approve a command, so without a level every command that the settings do not alr
 allow is refused; with it the review may run anything on the machine but write nothing
 to GitHub or Linear.
 
-Each prompt is the review command and its target alone, `/review-task <target>` for
-Claude and Antigravity and `$review-task <target>` for Codex, with the developer's own words below it.
+Each prompt is the review command and its target alone, `/review-task <target>`, with the developer's own words below it.
 Do not review here meanwhile, and do not pass one review's findings to the other. Each
 answer gives the chat's last message, its report.
 

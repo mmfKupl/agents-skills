@@ -17,9 +17,9 @@ CLAUDE_RUNTIME_NOTE = """## Claude Code runtime
 
 These instructions apply across Codex, Claude Code, and Antigravity. In Claude Code:
 - read `CLAUDE.md` files as well as `AGENTS.md` files;
-- model tiers map across vendors at the same effort: `T1` (`haiku` / `gemini-4-hydrogen` / `gpt-6-luna`),
-  `T2` (`sonnet` / `gemini-4-hydrogen` / `gpt-6.1-terra`), `T3` (`opus` / `gemini-4-neon` / `gpt-6.2-sol`),
-  `T4` (`fable` / `gemini-4-neon` `xhigh` / `gpt-6.2-astra`);
+- model tiers map across vendors at the same effort: `T1` (`haiku` / `gemini-4-hydrogen`),
+  `T2` (`sonnet` / `gemini-4-hydrogen`), `T3` (`opus` / `gemini-4-neon`),
+  `T4` (`fable` / `gemini-4-neon` `xhigh`);
 - there is no runner backend inside this subagent turn: you were started as a Claude Code subagent;
 - do not start further subagents."""
 

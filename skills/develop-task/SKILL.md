@@ -16,7 +16,7 @@ description: Engineering workflow for repository implementation with adaptive mo
 
 ### Blueprint CLI Accelerator (`agent-dev`)
 
-In an interactive host chat (when `agent-dev` is installed next to `agent-runner`, backend is `runner`, and the user did not ask for manual/subagent execution), use the deterministic `agent-dev` Blueprint phases to eliminate mechanical orchestration loops across Claude, Antigravity, and Codex:
+In an interactive host chat (when `agent-dev` is installed next to `agent-runner`, backend is `runner`, and the user did not ask for manual/subagent execution), use the deterministic `agent-dev` Blueprint phases to eliminate mechanical orchestration loops across Claude and Antigravity:
 
 1. **Bootstrap:** `agent-dev bootstrap <ticket_or_target> --workspace <repo> [--base <base>] [--profile <standard|deep|...>] [--vendor <v>] [--plan|--no-plan]` — runs zero-LLM Linear/Scope/PR prefetch, evaluates the Fresh Scope shortcut, auto-runs blind `approach-planner` (stripped `blind-goal-bundle.md`, no prior Scope/PR diff) whenever a non-Fast tracked ticket lacks a fresh checked Scope, already has `> 300` changed lines / `> 10` files, or is rework round `>= 2` (plus pre-code cost check on heavy triggers), detects UI Bakery `develop-please` scripts, initializes `run.yaml`, emits any host-model warning automatically, and takes the ticket record.
 2. **Implement + Verify + Reduce:** after framing the `Implementation Contract` and choosing the Execution Profile, run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p> [--contract-revision N] [--continue-worker]` — executes `implementation-worker`, runs merge-base `verify-diff` (including `bloat_warning` for `> 400` total lines, `> 12` files, `test_changed >= 150` and `> 2× prod_changed`, or files outside Scope `Owning-modules`), automatically retries up to 2 `--resume-job` autofix rounds on check failures, and runs the conditional Reduction Pass when recommended.
@@ -31,7 +31,7 @@ In an interactive host chat (when `agent-dev` is installed next to `agent-runner
 
 Implement one coherent repository task at a time. Main owns task framing, model/vendor routing, integration, deterministic verification, Final Review coordination, and lifecycle actions. Do not invent business requirements.
 
-Before the first delegated job, resolve the delegation backend, vendor, and model policy. In runner mode (the default), initialize the run via `agent-dev bootstrap` (or `agent-run-manifest init` in manual/non-blueprint fallback); never hand-write `run.yaml` or silently relax an explicit `M`/`E` ceiling.
+Before the first delegated job, resolve the delegation backend, vendor, and model policy. In runner mode (the default), initialize the run via `agent-dev bootstrap` (or `agent-run-manifest init` in manual/non-blueprint fallback); never hand-write `run.yaml` or silently relax an explicit `M`/`E` ceiling: you pass it to the runner as `--mode main_ceiling` or `--maximum-model <model>`.
 
 If the request is analysis-only, do not edit files, run mutating commands, or start this workflow: answer with analysis and ask for explicit implementation approval.
 
@@ -49,7 +49,7 @@ When the user asks for a quick prototype (`draft`, "быстрый протот�
    - **Micro-styling or parity edits referencing existing UI** (e.g., «как у других кнопок», hover/focus/spacing parity): main MUST read the actual HTML/SCSS/tokens of the named sibling components and quote their exact classes, directive attributes (such as `nbButton` `.icon-only`), padding, and CSS variables in `contract.md` (`Relevant repository evidence & contracts to preserve`) BEFORE dispatching `implementation-worker`.
 3. **Implementation (`implementation-worker` with live `--resume-job`):**
    - One sole worktree writer per slice (`--contract-revision N`).
-   - Within the same `contract_revision`, follow-up micro-fixes (Reduction Pass cuts, `verify-diff` lint/tsc/test fixes, and Final Review delta-fixes) pass `--resume-job <prior_worker_job_id>` to reuse the worker's live session on Claude, Antigravity, or Codex while prior context `< 200k` tokens (automatic fresh fallback when `>= 200k`, revision bumps, or model promotes).
+   - Within the same `contract_revision`, follow-up micro-fixes (Reduction Pass cuts, `verify-diff` lint/tsc/test fixes, and Final Review delta-fixes) pass `--resume-job <prior_worker_job_id>` to reuse the worker's live session on Claude or Antigravity while prior context `< 200k` tokens (automatic fresh fallback when `>= 200k`, revision bumps, or model promotes).
 4. **Deterministic Diff Verification (`agent-projects verify-diff`):**
    - Right after the worker returns, run `agent-projects verify-diff --base <base>` (zero LLM tokens) to check base sync, prod vs test diff sizing, `bloat_warning` (`total > 400`, `files > 12`, `test >= 150` and `> 2× prod`), commitlint, repo lint (`lint:ts` with 6 GB heap, `lint:styles`), strict `tsc` (`chat`, Storybook), and syntax checks.
 5. **Conditional Reduction Pass (`code-simplicity-review`):**
@@ -118,8 +118,8 @@ A focused cleanup pass after implementation that only removes unjustified code o
 - **Backend:** `runner` by default (`references/agent-runner.md`); `subagents` only on explicit user request ("без раннера", "используй сабагентов"). Runner mode fails closed if `agent-runner` is unavailable.
 - **Matrix:** single matrix (`D` is an alias; reject removed `A`). `agent-run-manifest dispatch` and `route` derive model, effort, vendor peer, and ceiling automatically.
 - **Model Ceiling:** `adaptive` by default. For `M`, `E <model>`, or plain-language limits, read [`references/model-ceiling.md`](references/model-ceiling.md) before the first job. Never bypass or ask to raise a ceiling.
-- **Vendor:** home vendor by default (`claude`, `gemini`, or `codex`), except cross-vendor Final Review. Honor explicit vendor selection (`--vendor gemini|codex|claude`, which also applies to Final Review unless `cross-agent` is active) or cross-vendor review (`--vendor cross`, which routes `code-simplicity-review --for review`, `diagnosis-review`, and `finding-verifier` to the other vendor with automatic 15% usage-reserve fallback; for `approach-planner Mode: fresh` under `cross-agent`, pass `--vendor <other> --respect-reserve`). On quota/rate-limit failure off the home vendor, fall back to the home vendor and note `home-vendor fallback: usage limit` under the usage table.
-- **Bounded factual lookups:** use `--lookup` (T1 / Haiku / Hydrogen / Luna) only for bounded exploration/log classification. Never spawn an agent just to run a deterministic command — main runs it directly.
+- **Vendor:** home vendor by default (`claude` or `gemini`; `codex` is not implemented), except cross-vendor Final Review. Honor explicit vendor selection (`--vendor gemini|claude`, which also applies to Final Review unless `cross-agent` is active) or cross-vendor review (`--vendor cross`, which routes `code-simplicity-review --for review`, `diagnosis-review`, and `finding-verifier` to the other vendor with automatic 15% usage-reserve fallback; for `approach-planner Mode: fresh` under `cross-agent`, pass `--vendor <other> --respect-reserve`). On quota/rate-limit failure off the home vendor, fall back to the home vendor and note `home-vendor fallback: usage limit` under the usage table.
+- **Bounded factual lookups:** use `--lookup` (T1 / Haiku / Hydrogen) only for bounded exploration/log classification. Never spawn an agent just to run a deterministic command — main runs it directly.
 
 ## Ownership Invariants
 
@@ -138,8 +138,8 @@ Pick the smallest profile supported by repository evidence. Treat `Deep` as `Cri
 
 | Profile | Use when | Planning (`approach-planner`) | Implementation (`implementation-worker`) | Final Review / Verifier |
 | --- | --- | --- | --- | --- |
-| Fast | 1–2 local non-UI/non-E2E files, established pattern, low blast radius (`agent-dev` auto-upgrades UI/Storybook/E2E or `>2`-file diffs to `Standard`) | Skip (`--no-plan`) | `T2 medium` (`sonnet` / `hydrogen` / `terra`) | Skip Final Review (rely on `verify-diff` + focused tests) |
-| Standard | Bounded non-trivial change with clear requirements | `T2 high` blind on Rev 1 if no fresh Scope (`T3 high` + cost check if rework `>= 2` or diff `> 300`) | `T2 high` (`sonnet` / `hydrogen` / `terra`) | `T3 medium` (`opus` / `neon` / `sol`) |
+| Fast | 1–2 local non-UI/non-E2E files, established pattern, low blast radius (`agent-dev` auto-upgrades UI/Storybook/E2E or `>2`-file diffs to `Standard`) | Skip (`--no-plan`) | `T2 medium` (`sonnet` / `hydrogen`) | Skip Final Review (rely on `verify-diff` + focused tests) |
+| Standard | Bounded non-trivial change with clear requirements | `T2 high` blind on Rev 1 if no fresh Scope (`T3 high` + cost check if rework `>= 2` or diff `> 300`) | `T2 high` (`sonnet` / `hydrogen`) | `T3 medium` (`opus` / `neon`) |
 | Deep | Cross-layer, novel, ambiguous, high-risk, or hard to validate | `T3 high` on Rev 1 if no fresh Scope | `T3 high`; `T2 high` for visual/prose slice | `T3 high` |
 | Critical | Combined critical risks, low reversibility, or failed lower tier | `T3 xhigh` (Claude: `T4 high` Fable) on Rev 1 if no fresh Scope | `T3 high` bounded; `T3 xhigh` (Claude `T4 high`) for `critical-combined` slice | `T3 xhigh` (Claude `T4 high`) |
 | Exceptional | Evidenced novel coupled reasoning beyond Critical | `T4 high` | `T3 high` ordinary; `T4 high` for `exceptional` slice | `T4 high` |
@@ -201,9 +201,9 @@ Wait quietly on running jobs, tests, CI (using the outer workflow's read-only wa
 
 Every non-Fast run with a committed change ends with a blind **Final Review** (`review-task` in `standalone` mode) in a fresh session that knows nothing of this run's plan or contract:
 
-- **How to start:** run `agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>` (in manual/non-blueprint fallback, use `agent-run-manifest chat` per [`references/agent-runner.md`](references/agent-runner.md)). The prompt carries only `/review-task <PR or branch>` (or `$review-task` on Codex), `For: develop-task`, `Reduction Pass ran: yes|no`, `Paired review: primary|secondary` when paired, and any settled `Decisions`.
+- **How to start:** run `agent-dev review-cycle <run_dir> --target <pr_or_branch> --profile <p>` (in manual/non-blueprint fallback, use `agent-run-manifest chat` per [`references/agent-runner.md`](references/agent-runner.md)). The prompt carries only `/review-task <PR or branch>`, `For: develop-task`, `Reduction Pass ran: yes|no`, `Paired review: primary|secondary` when paired, and any settled `Decisions`.
 - **One or two reviewers (with 15% usage reserve protection):**
-  - If the user explicitly requested a single vendor (`--vendor claude|gemini|codex`), honor that vendor.
+  - If the user explicitly requested a single vendor (`--vendor claude|gemini`), honor that vendor.
   - Otherwise, for bounded non-critical `Standard` (`<= 300` changed lines, zero critical flags): **one** cross-vendor review (`--vendor cross`; falls back to `--vendor home` if `status: skipped_reserve`).
   - Larger `Standard` (`> 300` lines), `Deep`, `Critical`, `Exceptional`: **two** blind reviews in parallel (`Paired review: primary` on `--vendor home`, `Paired review: secondary` on `--vendor cross`). If `--vendor cross` returns `skipped_reserve`, proceed cleanly with the single completed review (never repeat the same model twice).
 - **Base sync before review:** fetch `origin/<base>` and merge if behind before starting Final Review so the review reads the exact target head. If base is merged again later, repeat review only if conflicts were resolved or the merge touched files changed by the PR.

@@ -1,10 +1,12 @@
-# Codex agent runner
+# Agent runner
 
-`agent-runner` is a foreground CLI for exactly one immutable YAML task. It starts one private Codex App Server through the stable Python SDK, or one headless Claude Code process when the task model starts with `claude-`, runs one ephemeral worker at a time, writes one unique YAML result, prints that result's absolute path to stdout, and exits. `agent-run-manifest` is a separate one-shot companion that initializes runs from the source chat invocation, applies a run-wide model ceiling, validates and registers immutable tasks, reconciles their results into a develop-task `run.yaml`, and finalizes the run. Launch separate runner processes for independent parallel work; there is no daemon, queue, scheduler, MCP server, or persistent conversation history.
+`agent-runner` is a foreground CLI for exactly one immutable YAML task. It starts one headless agent process, Claude Code (`claude -p`) for a `claude-*` model or Antigravity (`agy`) for a `gemini-*` model, watches it, writes one unique YAML result, prints that result's absolute path to stdout, and exits. `agent-run-manifest` is its companion: it initializes a run with the model policy the main agent passes, validates and caps jobs, starts jobs and chats, and reconciles results. Codex is not implemented: a `codex` vendor or a GPT model is refused with that message.
+
+Code layout: `agent_models.py` is the one table of models, tiers, and peers. `vendor_claude.py` and `vendor_gemini.py` hold everything that differs between the two CLIs (the command line, the stream events, the transcript, the limits), each under the names `agent_vendors.INTERFACE` lists; `cli_supervisor.py` runs any of them. A new vendor is one more `vendor_<name>.py` and one line in `agent_vendors.py`.
 
 ## Install and run
 
-Requirements: Python 3.10 or newer on POSIX and an installed `codex` CLI on `PATH`. Claude models also need the Claude Code CLI as `claude` on `PATH`, or its path in `AGENT_RUNNER_CLAUDE_BIN`. Advisory locking uses `fcntl`, so Windows is not supported.
+Requirements: Python 3.10 or newer on POSIX and the CLI of each vendor in use: Claude Code as `claude` on `PATH` (or its path in `AGENT_RUNNER_CLAUDE_BIN`), Antigravity as `agy` (or `AGENT_RUNNER_ANTIGRAVITY_BIN`). Advisory locking uses `fcntl`, so Windows is not supported.
 
 ```bash
 python3.12 -m venv .venv
@@ -17,7 +19,7 @@ python3.12 -m venv .venv
 .venv/bin/agent-run-manifest reconcile /absolute/path/to/run.yaml
 ```
 
-The Python dependencies are exactly `openai-codex==0.147.0` and `PyYAML==6.0.3`. Each invocation resolves `codex` from `PATH` and passes its absolute, resolved executable path to the SDK. Updating that CLI therefore updates the runtime used by subsequent runner jobs. The SDK's bundled runtime is not selected; a missing CLI produces a failed result with a clear error. The selected path is recorded as `runner.codex_bin`, and existing Codex authentication is reused. stdout contains only the absolute result path. Diagnostics go to stderr. Every successfully finalized, trustworthy result exits 0, regardless of its semantic status. Failure to create or finalize a reliable result exits 3. The YAML result—not the process exit code or console text—is the semantic source of truth.
+The Python dependencies are `PyYAML==6.0.3` and `pillow==13.0.0`. Each invocation resolves the vendor's CLI from `PATH`; a missing CLI produces a failed result with a clear error, and the CLI's own sign-in is reused. stdout contains only the absolute result path. Diagnostics go to stderr. Every successfully finalized, trustworthy result exits 0, regardless of its semantic status. Failure to create or finalize a reliable result exits 3. The YAML result—not the process exit code or console text—is the semantic source of truth.
 
 The main agent or caller must place the task and its derived `results/` directory outside the target workspace and repository, normally under a private temporary job directory. The runner always derives results beside the supplied task and intentionally does not enforce that location policy.
 
@@ -36,7 +38,7 @@ job:
 workspace:
   cwd: /absolute/path/to/repository
 agent:
-  model: gpt-5.4
+  model: claude-sonnet-5-5
   reasoning_effort: high
   developer_instructions: "Preserve unrelated worktree changes."
 permissions:
@@ -61,13 +63,13 @@ Supported permission combinations are:
 | `workspace_write` | `false` | Workspace writes, network disabled by the preset |
 | `danger_full_access` | `true` | Unsandboxed filesystem and network access |
 
-Network-enabled `read_only` or `workspace_write`, and `danger_full_access` with claimed network denial, are rejected because the public SDK presets cannot faithfully enforce those combinations at both thread and turn boundaries. Full access is dangerous: it removes filesystem restrictions and necessarily permits network access. Use the read-only example unless the task genuinely needs more.
+Network-enabled `read_only` or `workspace_write`, and `danger_full_access` with claimed network denial, are rejected: the runner cannot enforce those combinations. Full access is dangerous: it removes filesystem restrictions and necessarily permits network access. Use the read-only example unless the task genuinely needs more.
 
-The only unconditional runtime override is `agents.enabled=false`. Every fresh thread is ephemeral and receives the task model, cwd, fixed no-delegation instructions, optional task developer instructions, mapped sandbox, and deny-all approval mode. The turn repeats the model, cwd, sandbox, deny-all mode, reasoning effort, and universal output schema instead of relying on SDK defaults.
+Every job is a fresh headless session that receives the task model, cwd, reasoning effort, fixed no-delegation instructions, optional task developer instructions, the mapped sandbox, and the universal output schema.
 
 ## Worker output contract
 
-Each worker must return one structured object. The SDK supplies it as JSON; the runner validates it and writes the converted object under YAML `outcome` or an attempt checkpoint.
+Each worker must return one structured object. The CLI supplies it as JSON; the runner validates it and writes the converted object under YAML `outcome` or an attempt checkpoint.
 
 ```yaml
 status: completed # completed | checkpoint | blocked
@@ -107,9 +109,6 @@ task:
   job_id: fix-widget-test
 runner:
   version: 1.8.5
-  sdk_version: 0.147.0
-  sdk_package: openai-codex
-  codex_bin: /absolute/path/to/codex
   python_version: 3.12.13
   pyyaml_version: 6.0.3
 effective_configuration: {}
@@ -133,7 +132,7 @@ Attempts record fresh thread and turn IDs, timestamps, status, peak observed con
 
 ## Claude Code engine
 
-A task whose `agent.model` starts with `claude-` (for example `claude-opus-5-5`) runs through `claude -p` instead of the Codex SDK. The task schema, result schema, worktree lock, and exit codes are the same, so `agent-run-manifest` registers and reconciles these jobs like any other.
+A task whose `agent.model` starts with `claude-` (for example `claude-opus-5-5`) runs through `claude -p`; a `gemini-*` model runs through `agy` the same way (`vendor_gemini.py`). The task schema, result schema, worktree lock, and exit codes are the same, so `agent-run-manifest` registers and reconciles these jobs like any other.
 
 The runner passes the model, the effort, the fixed and task developer instructions (`--append-system-prompt`), and the universal output schema (`--json-schema`). It always adds `--permission-prompts none`, `--strict-mcp-config`, and `--no-session-persistence`. The prompt goes to stdin. Claude Code file tools have no OS sandbox, so each permission mode limits the tool list and runs Bash in Claude's own sandbox:
 
@@ -145,15 +144,11 @@ The runner passes the model, the effort, the fixed and task developer instructio
 
 The sandbox uses `failIfUnavailable: true` and `allowUnsandboxedCommands: false`: where it cannot start (for example Linux without bubblewrap), the job fails instead of running unsandboxed. User and project settings, hooks, and `CLAUDE.md` still load; MCP servers do not.
 
-Claude Code compacts its own context, so these jobs have one attempt and no context rotation; `supervision.context` is recorded but not enforced. A returned `checkpoint` status fails the job. Usage follows the Codex convention: `input_tokens` is uncached input plus cache reads plus cache writes, `cached_input_tokens` is cache reads, `cache_write_input_tokens` is cache writes, and `reasoning_output_tokens` is thinking tokens. The attempt's `thread_id` is the Claude session ID, and `runner.claude_bin` records the CLI path. On SIGINT or SIGTERM the runner forwards SIGINT to the CLI's process group, kills it after the cleanup grace period, and finalizes `interrupted`.
+Usage is counted one way for every vendor: `input_tokens` is uncached input plus cache reads plus cache writes, `cached_input_tokens` is cache reads, `cache_write_input_tokens` is cache writes, and `reasoning_output_tokens` is thinking tokens. The attempt's `thread_id` is the Claude session ID, and `runner.claude_bin` records the CLI path. On SIGINT or SIGTERM the runner forwards SIGINT to the CLI's process group, kills it after the cleanup grace period, and finalizes `interrupted`.
 
 ## Context rotation, signals, and cleanup
 
-The runner observes public `thread/tokenUsage/updated` stream events. Accumulated thread totals and the reported model context window are diagnostic only. At the absolute soft token limit it steers once for a structured checkpoint. At the absolute hard token limit, or after checkpoint grace expires, it interrupts and waits for the old turn to become terminal before starting a fresh ephemeral thread. Only the task, fixed instructions, and the structured checkpoint (or fallback partial agent output) cross the boundary; dialogue history does not.
-
-The terminal SDK turn status is authoritative. Structured output can complete or block a run only when the turn itself completed. A failed turn remains failed even if it emitted valid JSON first. A context-interrupted turn can contribute a valid checkpoint only as carry into a fresh attempt.
-
-Thresholds are best-effort at SDK event boundaries. A model may emit a usage event after it has crossed a token threshold. Rotation uses the latest turn's absolute `total_tokens` and does not depend on the model's reported context-window size. The runner deliberately has no wall-clock job timeout; a foreground invocation waits until the worker finishes, exhausts its context attempts, fails, or receives SIGINT/SIGTERM. On those signals it requests interruption for an active turn, waits a bounded cleanup interval, closes the SDK/private App Server, and finalizes the result when possible. SIGKILL, power loss, or host failure can leave a valid `running` result because no process can perform cleanup afterward.
+The runner follows the job's stream and counts the context each step uses. At the soft token limit it asks a Claude job once for a structured checkpoint (Antigravity takes no message mid-run and gets none). At the hard limit, or after the checkpoint grace expires, it stops the session, and a fresh one continues from the checkpoint or the last progress, up to `max_attempts`, then `context_exhausted`. Claude's own compaction is set above the hard limit, so the runner's rotation comes first. The runner has no wall-clock job timeout; a foreground invocation waits until the job ends or a signal stops it, and a signal stops the child process and writes a terminal result.
 
 ## Concurrency and locking
 
@@ -162,71 +157,31 @@ Read-only runs take no lock and can overlap. `workspace_write` and `danger_full_
 ## Run manifest companion
 
 `agent-run-manifest` operates on a strict `develop-task-run` schema v1 `run.yaml`.
-Run `init --workspace /absolute/worktree/path` from the main Codex chat. It creates
+Run `init --workspace /absolute/worktree/path` from the main chat. It creates
 a unique platform-temporary directory with mode `0700` and prints its absolute
-manifest path. No App Server is started by the helper.
+manifest path.
 
-`init` reads the latest unquoted develop-task invocation from the user messages
-in every rollout matching `CODEX_THREAD_ID` under the configured Codex home
-(falling back cleanly to the latest human user message as `adaptive` when the
-chat did not type `develop-task` literally).
-Codex may create another matching rollout after compaction; this is normal and
-does not require deleting or moving session files. The helper orders candidates
-by their event timestamps, ignores injected skills/context, fenced code, inline
-code, and block quotes, and pins the selected message and turn. Both
-`$develop-task` / `develop-task` and the Markdown skill-link form work.
-Parameters immediately after the skill name are authoritative:
+`init` does not read the chat for the model policy. The main agent reads `M`,
+`E <model>`, or the user's plain words and passes the result:
 
-- `D`: optional compatibility alias for the single default matrix. Place it
-  before a ceiling, for example `$develop-task D M`. A mode is removed and
-  rejected before run creation;
-- `M` / `main_ceiling` uses the supported model recorded in that invocation's
-  `turn_context`, not a later turn's model;
-- `E Luna`, `E: Sol`, `E Astra`, or `explicit_ceiling gpt-6.2-sol` selects the
-  named ceiling;
-- no restriction keeps `adaptive`.
+- nothing: `adaptive`, no ceiling;
+- `--mode main_ceiling`: the ceiling is the model of the main chat, read from its
+  transcript (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`), or
+  `--main-model <id>` when the transcript is not on disk;
+- `--maximum-model <model>` (with or without `--mode explicit_ceiling`): the named
+  ceiling.
 
-Supported ceilings follow this order: `gpt-6-luna`, `gpt-6.1-terra`,
-`gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.2-astra`. Claude
-models share their GPT peer's rank: `claude-haiku-5-5` = Luna, `claude-sonnet-5-5` =
-Terra, `claude-opus-5-5` = GPT-6.2 Sol, `claude-fable-5-2` = GPT-6.2 Astra (`claude-fable-5-1`
-keeps that rank for `M` and older runs). Short names
-(`Luna`, `Terra`, `Sol`, `Astra`, `Haiku`, `Sonnet`, `Opus`, `Fable`) resolve
-to these IDs. A capped job keeps its vendor: it gets that vendor's strongest
-model at or below the ceiling's rank, so `E Terra` caps `claude-opus-5-5` to
-`claude-sonnet-5-5`, and `gpt-6-sol` or `gpt-6.1-sol` caps it to Sonnet as well.
-Sol resolves to `gpt-6.2-sol` and Astra to `gpt-6.2-astra` for new runs; use a full
-earlier ID such as `gpt-6.1-sol` for an earlier-generation ceiling. Existing pinned Sol
-and Astra ceilings retain their recorded model. Full GPT-5.6 IDs, including `gpt-5.6-terra`, are rejected for new runs
-and jobs.
+Ceilings follow the order of `agent_models.py`: `haiku` < `sonnet` < `opus` <
+`fable`, with each Antigravity model at the rank of its Claude peer. Short names
+(`Haiku`, `Sonnet`, `Opus`, `Fable`, `Hydrogen`, `Carbon`, `Neon`, `T1`–`T4`) resolve
+to the IDs. A capped job keeps its vendor: it gets that vendor's strongest model at
+or below the ceiling's rank. An unknown ceiling fails before a run is created.
 
-Main still interprets natural-language constraints. It may pass
-`--mode main_ceiling`, or `--mode explicit_ceiling --maximum-model Luna` with
-the contextually selected model. These options cannot override explicit M/E
-parameters with or without the optional D prefix.
-Ambiguous/missing source, unknown ceiling, and conflicting options fail before
-creating a run. `current-model` remains a diagnostic for the latest model, not
-the source-turn snapshot.
-
-New runs record `run.routing_matrix: D`, `run.model_policy`
-(`mode`, `maximum_model`) and
-`run.model_policy_source` (`thread_id`, `turn_id`, `message_sha256`). The source
-identifies the original user message without copying the chat into the manifest.
-Every `new-job` re-reads that source and verifies the matrix, explicit
-parameters, and the invocation model before dispatch; editing `M` to `adaptive` fails. Later user
-messages, model changes, and `resume` do not replace the pinned source. Free-form
-language interpretation remains main's responsibility, not a natural-language
-parser in the helper. This protects the normal helper path, not arbitrary direct
-runner or native-subagent calls that bypass it.
-
-Historical A manifests remain readable for reconciliation and usage, but cannot
-dispatch new jobs. Legacy manifests remain readable, with missing matrix
-interpreted as D and missing policy as `adaptive` for reconciliation. To add a
-job to a legacy/manual manifest without a source,
-`new-job` first performs the same source check from the calling chat and records
-the source only if its existing matrix and policy agree. Missing fields cannot
-bypass a source M/E ceiling; no worker starts on a mismatch or
-unavailable source.
+New runs record `run.routing_matrix: D`, `run.model_policy` (`mode`,
+`maximum_model`), and `run.main_chat` (`vendor`, `session_id`), which `usage` and
+`finish` use to count the main chat's tokens. `new-job` and `dispatch` cap every job
+to the recorded policy. This protects the normal helper path, not direct runner or
+native-subagent calls that bypass it.
 
 `new-job` also validates a complete `agent-task` v2 draft, requires its workspace
 to match the run, caps the requested model when needed, creates the final immutable
@@ -292,13 +247,13 @@ user-facing handoff/final reports. See develop-task for the report requirements.
 
 ## Project checks and full chats
 
-Two commands serve project triggers (`planning/project-master.md`). Neither needs a
+Two commands serve project triggers (`skills/project-master/references/triggers.md`). Neither needs a
 run manifest.
 
 A **check** is an ordinary read-only job with the role `project-check`. It sorts one
 tracker event into one outcome of a trigger. It runs on the cheapest model whatever
 the profile, unless `--model` names another one; `--model` accepts short names such
-as `haiku` or `Sol`. The summary carries `check_outcome`, read from the `outcome:`
+as `haiku` or `Neon`. The summary carries `check_outcome`, read from the `outcome:`
 line of the report, so a script can branch without reading the report. Like every
 job it has no tracker and no network: the caller puts the event, the ticket's
 history, and the ticket's local record into the packet.
@@ -319,22 +274,21 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
 ```
 
 - `--vendor auto`, the default, follows the model's own name: a Claude name starts
-  `claude -p`, any other starts `codex exec`. `--vendor claude` or `--vendor codex`
+  `claude -p`, a Gemini name starts `agy`. `--vendor claude` or `--vendor gemini`
   moves the model to its peer on that vendor. Set `AGENT_RUNNER_CLAUDE_BIN` or
-  `AGENT_RUNNER_CODEX_BIN` when the application is not on `PATH`.
+  `AGENT_RUNNER_ANTIGRAVITY_BIN` when the application is not on `PATH`.
 - `--worktree <name>` gives the chat a worktree of its own. Claude Code makes it
   in `.claude/worktrees/<name>` and leaves it locked when the turn ends; remove it
-  with `git worktree unlock` and `git worktree remove`. Codex makes a managed one,
-  ignores the name, and does not print its path: the command takes the worktree
-  that appeared during the first turn. Later turns run in that copy.
+  with `git worktree unlock` and `git worktree remove`. Antigravity makes none:
+  the command makes the worktree itself. Later turns run in that copy.
 - Permissions are the application's own defaults on that machine. `--unrestricted`
   turns approvals and the sandbox off, only when the user allowed it. `--access` sets
   what a chat that nobody approves may do, as hard limits of Claude Code: `full`;
   `no_writes`, which forbids `git push` and `commit`, `gh` commands that write,
   `gh api`, and Linear tools that write; `notes`, which also leaves out the tools that
   change files and runs Bash in Claude's sandbox, writing only in the worktree and
-  the project files; and `message`, which has only the tools to message another chat.
-  On Codex `notes` and `message` are refused, and the others turn everything off.
+  the project files. Antigravity has no such rules: there the level reaches the chat
+  as instructions in its prompt.
 - The prompt goes to standard input. A chat started this way does not appear in the
   Claude sidebar.
 - `--run-dir` holds `chat.yaml` and, for every turn, the prompt (`prompt-1.md`), the
@@ -349,7 +303,7 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
 ## Watching and triggers
 
 `agent-projects` also watches the tracker for the triggers that projects turned on
-(`planning/project-master.md`, section "Triggers"). No model takes part: a loop reads
+(`skills/project-master/references/triggers.md`). No model takes part: a loop reads
 Linear, matches what it finds against the trigger files, and starts a full chat with
 `agent-run-manifest chat` for each match.
 
@@ -386,7 +340,7 @@ stop, and the notification to send.
 
 - The format of a trigger file is in `skills/project-master/references/triggers.md`.
 - Triggers are read from `agent-projects/triggers/` on the machine, then from
-  `skills/project-master/triggers/` as installed for Claude Code and for Codex. A trigger
+  `skills/project-master/triggers/` as installed. A trigger
   on the machine wins over a ready one with the same name. A file with anything the
   script does not understand is refused whole and reported as a problem, so that a
   misspelled condition never widens what a trigger starts.
@@ -427,7 +381,7 @@ stop, and the notification to send.
   nothing: what matches is recorded as `held`, and `watch start` or `watch dismiss`
   decides. Later matches are `waiting`, and the loop starts them within a minute.
 - A run is `agent-run-manifest chat` with the prompt
-  `/project-scope <project> <the trigger's command>` (`$` instead of `/` under Codex),
+  `/project-scope <project> <the trigger's command>`,
   in a worktree of its own, with approvals off, because nobody is there to
   approve. Its folder is `agent-projects/project-<name>/runs/<date>-<ticket>-<run>-<id>`,
   which `chat-resume` takes when the developer answers a question. The run files its
@@ -452,7 +406,7 @@ stop, and the notification to send.
 - Names of people and statuses from the tracker are reduced to plain words before
   they go into a prompt, and the text of a ticket or comment reaches only the check,
   between fences that hold a random word. Worktrees are removed only when they
-  are named after the run, which is true for Claude Code and not for Codex.
+  are named after the run, as the runner names them.
 - The events that wait are a queue. The loop starts the oldest first, and only while
   fewer than the limit run: three unless `watch limit <n>` says otherwise. Checks
   have a queue of their own with the same limit. A reading that adds more events

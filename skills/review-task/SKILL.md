@@ -40,7 +40,7 @@ vendor-agnostic `agent-review` CLI:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
-  --workspace /absolute/repo --depth <standard|deep|audit> [--cross] [--vendor <auto|home|gemini|claude|codex>] [--no-sanity-check]
+  --workspace /absolute/repo --depth <standard|deep|audit> [--cross] [--vendor <auto|home|gemini|claude>] [--no-sanity-check]
 ```
 
 It prefetches Linear/PR/CI/validation-receipt context with zero LLM tokens (wrapped in
@@ -110,15 +110,14 @@ them as subagents of this chat only when the user asks for it ("использу
 сабагентов", "без раннера"), or when the runner is not installed; say which in the
 report.
 
-The models below are named by their Claude IDs. On Antigravity or Codex every agent
+The models below are named by their Claude IDs. On Antigravity every agent
 takes the peer of its model there at the same effort, from the Model map of
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md):
-Haiku is Hydrogen or Luna, Sonnet is Hydrogen or Terra, Opus and Fable are Neon, or Sol
-and Astra. The runner maps it by itself; a subagent is given the peer explicitly.
+Haiku and Sonnet are Hydrogen, Opus and Fable are Neon. The runner maps it by itself; a subagent is given the peer explicitly.
 
 - `standard`: `claude-sonnet-5-5` high (`T2 high`); `deep`: `claude-opus-5-5` high (`T3 high`); `audit`:
   `claude-opus-5-5` xhigh (`T3 xhigh`; runs on `claude-fable-5-2` high on Claude when ceiling allows) by default.
-- Use `T4` (`claude-fable-5-2` high / `gemini-4-neon` xhigh / `gpt-6.2-astra` high) only when several critical risks combine, failure is
+- Use `T4` (`claude-fable-5-2` high / `gemini-4-neon` xhigh) only when several critical risks combine, failure is
   especially costly or hard to validate, or a lower `T3` tier made a conceptual
   mistake.
 - Runtime, preview, and visual probes (rendered UI, screenshots, Playwright)

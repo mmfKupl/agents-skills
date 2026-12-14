@@ -279,8 +279,8 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
   points (files and modules to start from) in the packet so jobs do not burn context on
   broad repository-wide searches.
 - `--model`, `--effort`, and `--reason` go together when overriding the default matrix.
-- Name the model by its Claude ID or tier (`t1`–`t4`). When a job runs on Antigravity or
-  Codex, `dispatch` starts the peer of that model there automatically.
+- Name the model by its Claude ID or tier (`t1`–`t4`). When a job runs on Antigravity,
+  `dispatch` starts the peer of that model there automatically.
 - The same command starts `test-review` and the `code-simplicity-review` cost check.
 - A job reads only its workspace. Add `--read-dir <folder>` for every file the
   packet names that lies outside it. When the scope or a baseline is in
@@ -291,7 +291,7 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
 
 [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)
 says how to wait for a job and read its result. With the `subagents` backend,
-start the same roles as subagents on the same models, and on Antigravity or Codex on
+start the same roles as subagents on the same models, and on Antigravity on
 their peers from that Model map at the same effort.
 
 If a required role is unavailable, stop and name it; never imitate it. A

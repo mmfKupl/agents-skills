@@ -16,11 +16,10 @@ run:
   routing_matrix: D (A only in historical runs)
   model_policy:
     mode: adaptive | explicit_ceiling | main_ceiling
-    maximum_model: supported Claude, Antigravity (gemini-*), or GPT model | null
-  model_policy_source:
-    thread_id: session the invocation came from
-    turn_id: invocation turn or message
-    message_sha256: SHA-256 of the invocation message
+    maximum_model: supported Claude or Antigravity (gemini-*) model | null
+  main_chat: the chat that started the run, for its usage | null
+    vendor: claude | gemini
+    session_id: string
   requirements:
     revision: integer, starts at 1
     amendments:
@@ -38,7 +37,7 @@ jobs:
             worktree_locked | invalid_task | context_exhausted
     execution_id: string | null
     session_id: string | null
-    vendor: claude | gemini | codex
+    vendor: claude | gemini
     report_path: absolute path | null
     context_peak_tokens: integer | null
     usage: null | mapping

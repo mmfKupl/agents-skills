@@ -44,7 +44,7 @@ skill for work outside that workflow.
    ```
    When the request names the `cross-agent` skill, add `--vendor <other> --respect-reserve`
    as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. In subagent mode (only
-   when explicitly requested), use `T2 high` (`sonnet` / `hydrogen` / `terra`) or higher.
+   when explicitly requested), use `T2 high` (`sonnet` / `hydrogen`) or higher.
    If the role is unavailable, run its checklist yourself and say so.
 4. Check each cut against the code before applying it. Apply the ones that are
    behavior-preserving. Skip a cut when the code shows it would change required

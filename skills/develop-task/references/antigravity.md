@@ -28,9 +28,11 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
   `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl`
   (detecting main's model for `--mode main_ceiling` and reporting `main` token usage).
   Pass `--main-model <model id>` only as a fallback if no transcript file exists on disk.
-- Run long-running commands (`agent-dev`, `agent-review`, a repository wait command) with
-  `run_command` and a suitable `NotificationTimeoutSeconds` (or let them background and
-  wait for the system wakeup notification — never poll in a loop).
+- Run long-running commands (`agent-dev`, `agent-review`, `agent-brainstorm`, a
+  repository wait command) with `run_command` and `NotificationTimeoutSeconds` of at least
+  the command's expected length, 3600 by default. The command's end wakes the chat anyway;
+  a short timeout only adds turns that reread the whole chat to say it is still waiting.
+  Never poll in a loop.
 - Antigravity's own `invoke_subagent` and `define_subagent` are not used: they take no
   effort and cannot pick a role.
 - When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,

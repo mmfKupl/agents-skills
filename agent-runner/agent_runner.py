@@ -20,14 +20,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Iterator
 
 import yaml
 import agent_models
 import agent_vendors
-import run_manifest
-import vendor_claude
-import vendor_gemini
+import cli_supervisor
 
 
 RUNNER_VERSION = "1.9.0"
@@ -45,24 +44,6 @@ Runner constraints (these override any conflicting task-specific instruction):
 - Use status "checkpoint" when asked to stop for context rotation; summarize durable
   progress precisely so a fresh worker can continue without dialogue history.
 """
-
-# Claude's sandbox auto-allows plain commands but asks for approval, which a
-# headless job cannot give, for shell expansions such as `$?` and for
-# `VAR=value` prefixes. A script in the job's scratch directory needs neither.
-CLAUDE_BASH_NOTE = """\
-Bash runs in a sandbox with no approval prompts. Run each check as a plain command,
-without `$?`, `$VAR`, `$(...)`, `;` chaining, or `VAR=value` prefixes: the exit status
-is reported to you.
-If a command is denied, rerun it once in its plainest form before reporting it as not run.
-"""
-CLAUDE_SCRATCH_NOTE = """\
-For a check that needs environment variables, pipes, or several steps, write a script in
-{scratch} with the Write tool and run `bash {scratch}/<name>.sh`. Put temporary files
-there too, never in the worktree. The directory is deleted when the job ends.
-"""
-DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/docker.sock")
-# Claude Code system events for a refusal, with and without its own model fallback.
-CLAUDE_REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
 
 CHECKPOINT_STEER = """\
 Stop new work now. Finish any operation that cannot safely be left half-applied, then
@@ -108,41 +89,6 @@ WORKER_OUTPUT_SCHEMA: dict[str, Any] = {
         },
         "warnings": {"type": "array", "items": {"type": "string"}},
         "questions": {"type": "array", "items": {"type": "string"}},
-    },
-}
-
-# Claude Code file tools have no OS sandbox, so each mode limits the tool list
-# and runs Bash inside Claude's own sandbox. A sandbox that cannot start fails
-# the job instead of running unsandboxed. Read-only jobs also deny writes to the
-# worktree root by absolute path; a relative "." also blocked Claude's own
-# temp files.
-CLAUDE_PERMISSIONS: dict[str, dict[str, Any]] = {
-    "read_only": {
-        "tools": "Read,Grep,Glob,Bash",
-        # dontAsk would deny every Bash call, including git diff; the sandbox
-        # blocks writes and network, and prompts are off.
-        "permission_mode": "default",
-        "sandbox": {
-            "enabled": True,
-            "failIfUnavailable": True,
-            "allowUnsandboxedCommands": False,
-            "autoAllowBashIfSandboxed": True,
-        },
-    },
-    "workspace_write": {
-        "tools": "Read,Grep,Glob,Bash,Edit,Write,NotebookEdit",
-        "permission_mode": "acceptEdits",
-        "sandbox": {
-            "enabled": True,
-            "failIfUnavailable": True,
-            "allowUnsandboxedCommands": False,
-            "autoAllowBashIfSandboxed": True,
-        },
-    },
-    "danger_full_access": {
-        "tools": "Read,Grep,Glob,Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch",
-        "permission_mode": "bypassPermissions",
-        "sandbox": None,
     },
 }
 
@@ -600,137 +546,6 @@ class AttemptResult:
     error: dict[str, str] | None = None
 
 
-def _writer_sandbox_filesystem(task_path: Path) -> dict[str, list[str]]:
-    """Let writers run browser and JVM tests without reaching Docker or the run's files.
-
-    Chrome and JVM self-attach (Mockito) need Unix sockets, and the JVM attach
-    socket lives in /tmp. Docker's socket is root-equivalent, and the job's run
-    directory holds the manifest and results the writer must not edit.
-    """
-    temp_roots = {str(Path(path).resolve()) for path in ("/tmp", tempfile.gettempdir()) if Path(path).is_dir()}
-    sockets: set[str] = set()
-    for candidate in DOCKER_SOCKETS:
-        path = Path(candidate).expanduser()
-        if path.exists():
-            sockets.update({str(path), str(path.resolve())})
-    run_root = task_path.parent
-    if len(task_path.parents) > 2 and (task_path.parents[2] / "run.yaml").exists():
-        run_root = task_path.parents[2]
-    return {
-        "allowWrite": sorted(temp_roots),
-        "denyRead": sorted(sockets),
-        "denyWrite": sorted(sockets | {str(run_root.resolve())}),
-    }
-
-
-def _claude_configuration(task: dict[str, Any], task_path: Path) -> dict[str, Any]:
-    sandbox_mode = task["permissions"]["sandbox_mode"]
-    permissions = CLAUDE_PERMISSIONS[sandbox_mode]
-    sandbox = dict(permissions["sandbox"]) if permissions["sandbox"] else None
-    if sandbox_mode == "read_only":
-        root = _canonical_worktree_root(task["workspace"]["cwd"])
-        sandbox["filesystem"] = {"denyWrite": [str(root)]}
-    elif sandbox_mode == "workspace_write":
-        sandbox["network"] = {"allowAllUnixSockets": True}
-        sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
-    persist_session = bool(task["job"].get("persist_session") or task["job"].get("resume_session"))
-    return {
-        "tools": permissions["tools"],
-        "permission_mode": permissions["permission_mode"],
-        "permission_prompts": "none",
-        "settings": {"sandbox": sandbox} if sandbox else None,
-        "strict_mcp_config": True,
-        "session_persistence": persist_session,
-        "context_rotation": True,
-    }
-
-
-def _claude_command(
-    claude_bin: str,
-    task: dict[str, Any],
-    configuration: dict[str, Any],
-    scratch: str | None = None,
-    resume_session: str | None = None,
-) -> list[str]:
-    note = CLAUDE_BASH_NOTE + (CLAUDE_SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
-    command = [claude_bin, "-p"]
-    if resume_session:
-        command += ["--resume", resume_session]
-    command += [
-        # Stream input lets the runner send the checkpoint request while the job runs.
-        "--input-format", "stream-json",
-        "--output-format", "stream-json",
-        "--verbose",
-        "--json-schema", json.dumps(WORKER_OUTPUT_SCHEMA),
-        "--model", task["agent"]["model"],
-        "--effort", task["agent"]["reasoning_effort"],
-        "--append-system-prompt", f"{_developer_instructions(task)}\n{note}",
-        "--tools", configuration["tools"],
-        "--permission-mode", configuration["permission_mode"],
-        "--permission-prompts", configuration["permission_prompts"],
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-    ]
-    if not configuration.get("session_persistence"):
-        command.append("--no-session-persistence")
-    if configuration["settings"] is not None:
-        command += ["--settings", json.dumps(configuration["settings"])]
-    if scratch:
-        command += ["--add-dir", scratch]
-    # Without this a read-only job cannot open files outside its worktree, such as
-    # the screenshots a visual-review job inspects.
-    for directory in task["workspace"].get("read_dirs", []):
-        command += ["--add-dir", directory]
-    return command
-
-
-def _claude_usage(value: Any) -> dict[str, int]:
-    # Claude reports uncached input, cache reads, and cache writes separately;
-    # input_tokens here includes all three.
-    usage = value if isinstance(value, dict) else {}
-
-    def count(raw: Any) -> int:
-        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
-
-    cached = count(usage.get("cache_read_input_tokens"))
-    cache_write = count(usage.get("cache_creation_input_tokens"))
-    input_tokens = count(usage.get("input_tokens")) + cached + cache_write
-    output = count(usage.get("output_tokens"))
-    details = usage.get("output_tokens_details")
-    return {
-        "input_tokens": input_tokens,
-        "cached_input_tokens": cached,
-        "cache_write_input_tokens": cache_write,
-        "output_tokens": output,
-        "reasoning_output_tokens": count(details.get("thinking_tokens")) if isinstance(details, dict) else 0,
-        "total_tokens": input_tokens + output,
-    }
-
-
-def _claude_final_event(stdout: str) -> dict[str, Any] | None:
-    """Return the result event of a stream-json run; system events may follow it."""
-    for line in reversed(stdout.splitlines()):
-        with contextlib.suppress(ValueError):
-            event = json.loads(line)
-            if isinstance(event, dict) and event.get("type", "result") == "result":
-                return event
-    return None
-
-
-def _claude_refused(stdout: str) -> bool:
-    """Tell whether a safety refusal stopped the run, in any message or Claude Code event."""
-    for line in stdout.splitlines():
-        with contextlib.suppress(ValueError):
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                continue
-            message = event.get("message")
-            reasons = {event.get("stop_reason"), message.get("stop_reason") if isinstance(message, dict) else None}
-            if "refusal" in reasons or event.get("subtype") in CLAUDE_REFUSAL_EVENTS:
-                return True
-    return False
-
-
 def _cli_attempt(result: dict[str, Any], number: int) -> dict[str, Any]:
     """Record one attempt of a job that a CLI runs."""
     attempt = {
@@ -761,14 +576,14 @@ def _run_cli(
     command: list[str],
     task: dict[str, Any],
     environment: dict[str, str],
-    vendor: str,
+    vendor: ModuleType,
     prompt: str,
     steer: str | None,
     attempt: dict[str, Any],
     result: dict[str, Any],
     writer: AtomicResultWriter,
     signals: SignalState,
-) -> run_manifest.CliRun:
+) -> cli_supervisor.CliRun:
     """Run one attempt of a headless CLI under the job's context budget."""
     last_heartbeat = time.monotonic()
 
@@ -781,7 +596,7 @@ def _run_cli(
     context = task["supervision"]["context"]
     attempt["status"] = "running"
     _touch(result, writer)
-    run = run_manifest.supervise_cli(
+    run = cli_supervisor.supervise_cli(
         command, vendor=vendor, cwd=task["workspace"]["cwd"], env=environment, prompt=prompt,
         limits=(context["soft_limit_tokens"], context["hard_limit_tokens"],
                 float(context["checkpoint_grace_seconds"])),
@@ -809,7 +624,7 @@ def _execute_cli_attempts(
 
 
 def _cli_outcome(
-    attempt: dict[str, Any], run: run_manifest.CliRun, structured: Any,
+    attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any,
     result: dict[str, Any], writer: AtomicResultWriter, signals: SignalState,
 ) -> AttemptResult:
     """The end of a CLI attempt once its result, if any, is read: a stop, a rotation, or the output."""
@@ -839,39 +654,32 @@ def _cli_outcome(
     return AttemptResult(output["status"], outcome=output)
 
 
-def _execute_claude(
+def _execute(
+    vendor: ModuleType,
     task: dict[str, Any],
     configuration: dict[str, Any],
     result: dict[str, Any],
     writer: AtomicResultWriter,
     signals: SignalState,
 ) -> AttemptResult:
-    """Run headless Claude Code under the job's context budget."""
-    claude_bin = vendor_claude.binary()
-    if not claude_bin:
+    """Run the vendor's headless CLI under the job's context budget."""
+    binary = vendor.binary()
+    if not binary:
         attempt = _cli_attempt(result, 1)
         attempt.update(finished_at=_utc_now(), status="failed")
         _touch(result, writer)
-        return AttemptResult("failed", error=_error(
-            "FileNotFoundError",
-            "Claude Code CLI not found on PATH; install it, add `claude` to PATH, "
-            "or set AGENT_RUNNER_CLAUDE_BIN.",
-        ))
-    claude_bin = str(Path(claude_bin).resolve())
-    result["runner"]["claude_bin"] = claude_bin
-    fable = task["agent"]["model"].startswith("claude-fable-")
+        return AttemptResult("failed", error=_error("FileNotFoundError", vendor.MISSING_BINARY))
+    binary = str(Path(binary).resolve())
+    result["runner"][vendor.RUNNER_KEY] = binary
     # AGENT_RUNNER_JOB tells user hooks, such as the chat-title reminder, that this
-    # is a worker, not a chat with the user. Claude's own compaction waits until past
-    # the hard limit, so the runner's rotation comes first.
-    base_env = agent_vendors.scrub_env(os.environ)
+    # is a worker, not a chat with the user.
     environment = {
-        **base_env, "AGENT_RUNNER_JOB": "1",
-        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(task["supervision"]["context"]["hard_limit_tokens"] + 20000),
+        **agent_vendors.scrub_env(os.environ),
+        "AGENT_RUNNER_JOB": "1",
+        **vendor.run_environment(
+            task["supervision"]["context"]["hard_limit_tokens"], job_model=task["agent"]["model"]
+        ),
     }
-    if fable:
-        # Dispatch reruns a refused Fable job on its Opus route; Claude Code's own
-        # fallback would quietly finish it on a model and effort no route chose.
-        environment["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
 
     def run_attempt(attempt_number: int, carry: dict[str, Any] | None) -> AttemptResult:
         attempt = _cli_attempt(result, attempt_number)
@@ -886,169 +694,42 @@ def _execute_claude(
             if task["permissions"]["sandbox_mode"] == "workspace_write":
                 scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))
                 scratch = str(Path(scratch).resolve())
-            resume_session = task["job"].get("resume_session") if attempt_number == 1 else None
+            command, prompt = vendor.job_launch(
+                binary, task, configuration,
+                schema=WORKER_OUTPUT_SCHEMA,
+                instructions=_developer_instructions(task),
+                worker_prompt=_worker_prompt(task, attempt_number, carry),
+                scratch=scratch,
+                resume_session=task["job"].get("resume_session") if attempt_number == 1 else None,
+            )
             try:
                 run = _run_cli(
-                    _claude_command(claude_bin, task, configuration, scratch, resume_session=resume_session),
-                    task, environment, "claude",
-                    _worker_prompt(task, attempt_number, carry), CHECKPOINT_STEER, attempt, result, writer, signals,
+                    command, task, environment, vendor, prompt,
+                    CHECKPOINT_STEER if vendor.STEERS else None, attempt, result, writer, signals,
                 )
             except OSError as exc:
                 return fail(type(exc).__name__, str(exc))
-        response = _claude_final_event(run.stdout)
-        if isinstance(response, dict):
-            usage = _claude_usage(response.get("usage"))
-            model_usage = response.get("modelUsage")
-            entry = model_usage.get(task["agent"]["model"]) if isinstance(model_usage, dict) else None
-            window = entry.get("contextWindow") if isinstance(entry, dict) else None
-            attempt["thread_id"] = response.get("session_id") or attempt["thread_id"]
-            attempt["token_usage"] = {
-                "last": usage,
-                "total": usage,
-                "model_context_window": window if isinstance(window, int) and window > 0 else None,
-            }
-            _aggregate_usage(result)
-        elif run.usage is not None:
-            attempt["token_usage"] = {
-                "last": run.usage,
-                "total": run.usage,
-                "model_context_window": None,
-            }
-            _aggregate_usage(result)
-        if run.stopped is None:
-            if fable and _claude_refused(run.stdout):
-                return fail("refusal", "a safety refusal stopped the Claude run")
-            if not isinstance(response, dict):
-                detail = (run.stderr or run.stdout).strip()[-2000:] or f"exit code {run.returncode}"
-                return fail("claude_cli", f"Claude Code did not return a JSON result: {detail}")
-            if response.get("is_error") or response.get("subtype") != "success":
-                return fail("worker_turn", str(response.get("result") or response.get("subtype") or "Claude Code run failed"))
-        return _cli_outcome(attempt, run, (response or {}).get("structured_output"), result, writer, signals)
-
-    return _execute_cli_attempts(task, run_attempt)
-
-
-def _gemini_configuration(task: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "model": agent_models.slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
-        # Antigravity's sandbox still reads the worktree and runs git and grep there
-        # (checked on 1.5.26). It does not stop writes in the worktree, so a read-only
-        # job is held to reading by its role.
-        "sandbox": task["permissions"]["sandbox_mode"] == "read_only",
-        "permission_prompts": "skipped",
-        # The CLI reads a second message only after the turn ends, so a job gets no
-        # checkpoint request and is stopped at the hard limit.
-        "context_rotation": True,
-        "checkpoint_steer": False,
-    }
-
-
-def _gemini_command(
-    agy_bin: str,
-    task: dict[str, Any],
-    configuration: dict[str, Any],
-    resume_session: str | None = None,
-) -> list[str]:
-    command = [
-        agy_bin,
-        "--input-format", "stream-json",
-        "--output-format", "stream-json",
-        "--json-schema", json.dumps(WORKER_OUTPUT_SCHEMA),
-        "--model", configuration["model"],
-        # Without it a headless run is denied its tools and still exits 0.
-        "--dangerously-skip-permissions",
-        "--disable-slash-commands",
-    ]
-    if resume_session:
-        command += ["--conversation", resume_session]
-    if configuration["sandbox"]:
-        command.append("--sandbox")
-    for directory in task["workspace"].get("read_dirs", []):
-        command += ["--add-dir", directory]
-    return command
-
-
-def _execute_gemini(
-    task: dict[str, Any],
-    configuration: dict[str, Any],
-    result: dict[str, Any],
-    writer: AtomicResultWriter,
-    signals: SignalState,
-) -> AttemptResult:
-    """Run the headless Antigravity CLI under the job's context budget, with no steer."""
-    agy_bin = vendor_gemini.binary()
-    if not agy_bin:
-        attempt = _cli_attempt(result, 1)
-        attempt.update(finished_at=_utc_now(), status="failed")
-        _touch(result, writer)
-        return AttemptResult("failed", error=_error(
-            "FileNotFoundError",
-            "Antigravity CLI not found; install it, add `agy` to PATH, or set AGENT_RUNNER_ANTIGRAVITY_BIN.",
-        ))
-    agy_bin = str(Path(agy_bin).resolve())
-    result["runner"]["antigravity_bin"] = agy_bin
-
-    def run_attempt(attempt_number: int, carry: dict[str, Any] | None) -> AttemptResult:
-        attempt = _cli_attempt(result, attempt_number)
-
-        def fail(kind: str, message: str) -> AttemptResult:
-            attempt.update({"finished_at": attempt["finished_at"] or _utc_now(), "status": "failed"})
-            _touch(result, writer)
-            return AttemptResult("failed", error=_error(kind, message))
-
-        # The CLI has no option for instructions of its own, so they lead its one message.
-        # Because headless `agy` receives no mid-turn checkpoint steer, tell it its ceiling upfront.
-        ctx_cfg = task["supervision"]["context"]
-        budget_note = (
-            f"Context budget: this headless Antigravity run has a hard limit of "
-            f"{ctx_cfg['hard_limit_tokens']:,} context tokens and receives no mid-turn warning — "
-            f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens. "
-            f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
-            f"{task['workspace']['cwd']} with StartLine <= EndLine."
-        )
-        resume_session = task["job"].get("resume_session") if attempt_number == 1 else None
-        if resume_session:
-            prompt = f"{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
-        else:
-            prompt = f"{_developer_instructions(task)}\n{budget_note}\n\n{_worker_prompt(task, attempt_number, carry)}"
-        base_env = agent_vendors.scrub_env(os.environ)
-        try:
-            run = _run_cli(
-                _gemini_command(agy_bin, task, configuration, resume_session=resume_session),
-                task, {**base_env, "AGENT_RUNNER_JOB": "1"},
-                "gemini", prompt, None, attempt, result, writer, signals,
-            )
-        except OSError as exc:
-            return fail(type(exc).__name__, str(exc))
-        response = vendor_gemini.result(run.stdout)
-        if response is not None:
-            usage = vendor_gemini.usage(response.get("usage"))
-            attempt["thread_id"] = response.get("conversation_id") or attempt["thread_id"]
-            attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": None}
-            _aggregate_usage(result)
-        elif run.usage is not None:
-            attempt["token_usage"] = {"last": run.usage, "total": run.usage, "model_context_window": None}
+        report = vendor.job_result(run, task["agent"]["model"])
+        usage = report["usage"] if report["usage"] is not None else run.usage
+        if usage is not None:
+            attempt["thread_id"] = report["session"] or attempt["thread_id"]
+            attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": report["context_window"]}
             _aggregate_usage(result)
         if (
-            run.stopped == "context"
-            and task["permissions"]["sandbox_mode"] == "read_only"
-            and not run.text.strip()
+            run.stopped == "context" and not vendor.STEERS
+            and task["permissions"]["sandbox_mode"] == "read_only" and not run.text.strip()
         ):
+            # A CLI that takes no checkpoint request hands over only what it printed, and
+            # a read-only job that printed nothing has nothing for a fresh attempt.
             attempt["status"] = "interrupted_for_context"
             attempt["checkpoint"] = _fallback_carry(run.text)
             _touch(result, writer)
-            return AttemptResult(
-                "context_exhausted",
-                error=_error("context_exhausted", "Antigravity read-only job reached hard context limit with no handoff text"),
-            )
-        if run.stopped is None:
-            if response is None:
-                detail = (run.stderr or run.stdout).strip()[-2000:] or f"exit code {run.returncode}"
-                return fail("antigravity_cli", f"Antigravity did not return a result: {detail}")
-            if response.get("status") != "SUCCESS":
-                # The CLI's own words, such as "authentication failed or timed out" or a quota error.
-                return fail("worker_turn", str(response.get("error") or response.get("status") or "Antigravity run failed"))
-        return _cli_outcome(attempt, run, (response or {}).get("structured_output"), result, writer, signals)
+            return AttemptResult("context_exhausted", error=_error(
+                "context_exhausted", f"{vendor.LABEL} read-only job reached hard context limit with no handoff text",
+            ))
+        if report["failure"]:
+            return fail(*report["failure"])
+        return _cli_outcome(attempt, run, report["structured_output"], result, writer, signals)
 
     return _execute_cli_attempts(task, run_attempt)
 
@@ -1145,10 +826,8 @@ def _continue_invocation(
         return InvocationResult(result_path, "invalid_task")
 
     result["task"]["job_id"] = task["job"]["id"]
-    vendor = agent_models.vendor_of(task["agent"]["model"])
-    configuration = (
-        _claude_configuration(task, task_path) if vendor == vendor_claude.NAME else _gemini_configuration(task)
-    )
+    vendor = agent_vendors.get(agent_models.vendor_of(task["agent"]["model"]))
+    configuration = vendor.job_configuration(task, task_path, _canonical_worktree_root(task["workspace"]["cwd"]))
     result["effective_configuration"] = {
         "workspace": {"cwd": task["workspace"]["cwd"]},
         "agent": {
@@ -1158,7 +837,7 @@ def _continue_invocation(
         },
         "permissions": dict(task["permissions"]),
         "supervision": dict(task["supervision"]),
-        vendor: configuration,
+        vendor.NAME: configuration,
     }
     _touch(result, writer)
 
@@ -1183,8 +862,7 @@ def _continue_invocation(
 
     try:
         try:
-            execute = _execute_claude if vendor == vendor_claude.NAME else _execute_gemini
-            terminal = execute(task, configuration, result, writer, signal_state)
+            terminal = _execute(vendor, task, configuration, result, writer, signal_state)
         except KeyboardInterrupt:
             terminal = AttemptResult(
                 "interrupted", error=_error("signal", "received KeyboardInterrupt")

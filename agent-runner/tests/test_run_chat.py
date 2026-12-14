@@ -19,6 +19,7 @@ import agent_models
 import agent_vendors
 import run_chat
 import run_manifest
+import vendor_gemini
 from test_agent_runner import SCRIPTED_CLI, claude_step
 
 # Each fake records how it was called, then prints what the real application prints.
@@ -275,7 +276,7 @@ class RunChatTests(unittest.TestCase):
             code, summary = self.start(model="neon", run_dir=str(agy))
         self.assertEqual((code, summary["status"], summary["error"]),
                          (1, "failed", "authentication failed or timed out"))
-        self.assertEqual(run_chat._parse_gemini("Authentication required\n")["error"],
+        self.assertEqual(vendor_gemini.parse_chat("Authentication required\n")["error"],
                          "the Antigravity run printed no result")
 
     def test_a_chat_that_fable_limit_stops_starts_over_on_opus(self) -> None:
@@ -439,7 +440,7 @@ class RunChatTests(unittest.TestCase):
         transcript.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
         glued = "Waiting for both independent diff-review passes to finish...\n### Verdict\nready: 0 blocking defects.\n\n### Findings\nnone"
         with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(agy_dir)}):
-            cleaned = run_chat._gemini_main_answer(session_id, glued)
+            cleaned = vendor_gemini.chat_answer(session_id, "", glued)
         self.assertTrue(cleaned.startswith("### Verdict\n"))
         self.assertNotIn("Waiting for both independent", cleaned)
 

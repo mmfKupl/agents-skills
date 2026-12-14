@@ -17,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_runner as runner
+import vendor_claude
 import vendor_gemini
 
 
@@ -503,7 +504,7 @@ class ClaudeEngineTests(RunnerTestCase):
         job = self.root / "run" / "jobs" / "002-implementation"
         job.mkdir(parents=True)
         (self.root / "run" / "run.yaml").write_text("kind: develop-task-run\n")
-        filesystem = runner._writer_sandbox_filesystem(job / "task.yaml")
+        filesystem = vendor_claude._writer_sandbox_filesystem(job / "task.yaml")
         self.assertIn(str((self.root / "run").resolve()), filesystem["denyWrite"])
 
     def test_large_prompt_reaches_a_slow_reader(self) -> None:

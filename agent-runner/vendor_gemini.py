@@ -224,3 +224,203 @@ def limits(program: str) -> list[dict[str, Any]]:
     except (OSError, subprocess.TimeoutExpired) as error:
         raise LimitsError(f"`agy usage` did not answer: {type(error).__name__}") from error
     return parse_limits(done.stdout)
+
+
+# The CLI in stream-json mode, as `cli_supervisor` drives it. A reply's text comes in
+# deltas. The CLI reads a second message only after the turn ends, so a run gets no
+# checkpoint request and is stopped at the hard limit.
+TEXT_JOIN = ""
+STEERS = False
+
+
+def stream_message(text: str) -> str:
+    """One user message in the CLI's stream-json input."""
+    return json.dumps({"event": "user", "message": {"content": text}}) + "\n"
+
+
+def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool]:
+    """Read one stream-json event: the context of a model step, the text it wrote, the
+    session it belongs to, and whether it is the run's result."""
+    if event.get("event") == "result":
+        final = event.get("result") if isinstance(event.get("result"), dict) else {}
+        return None, "", final.get("conversation_id"), True
+    step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+    context = usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
+    text = step.get("text_delta") if isinstance(step.get("text_delta"), str) else ""
+    return context, text, step.get("conversation_id") or event.get("conversation_id"), False
+
+
+def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
+    """Record a step's tokens, so that a run stopped at the hard limit does not report zero."""
+    step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+    if isinstance(step.get("usage"), dict):
+        index = step.get("step_index")
+        steps[str(index if index is not None else 0)] = usage(step["usage"])
+
+
+# Jobs: one task run to its structured output, as `agent_runner` starts it.
+
+MISSING_BINARY = "Antigravity CLI not found; install it, add `agy` to PATH, or set AGENT_RUNNER_ANTIGRAVITY_BIN."
+RUNNER_KEY = "antigravity_bin"
+
+
+def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
+    """How a job of this task runs: its model and whether it is sandboxed."""
+    return {
+        "model": agent_models.slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
+        # Antigravity's sandbox still reads the worktree and runs git and grep there
+        # (checked on 1.5.26). It does not stop writes in the worktree, so a read-only
+        # job is held to reading by its role.
+        "sandbox": task["permissions"]["sandbox_mode"] == "read_only",
+        "permission_prompts": "skipped",
+        # The CLI reads a second message only after the turn ends, so a job gets no
+        # checkpoint request and is stopped at the hard limit.
+        "context_rotation": True,
+        "checkpoint_steer": False,
+    }
+
+
+def job_launch(
+    binary: str,
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    *,
+    schema: dict[str, Any],
+    instructions: str,
+    worker_prompt: str,
+    scratch: str | None,
+    resume_session: str | None,
+) -> tuple[list[str], str]:
+    """The command of one attempt of a job and the message that starts it."""
+    command = [
+        binary,
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--json-schema", json.dumps(schema),
+        "--model", configuration["model"],
+        # Without it a headless run is denied its tools and still exits 0.
+        "--dangerously-skip-permissions",
+        "--disable-slash-commands",
+    ]
+    if resume_session:
+        command += ["--conversation", resume_session]
+    if configuration["sandbox"]:
+        command.append("--sandbox")
+    for directory in task["workspace"].get("read_dirs", []):
+        command += ["--add-dir", directory]
+    # The CLI has no option for instructions of its own, so they lead its one message.
+    # Because headless `agy` receives no mid-turn checkpoint steer, tell it its ceiling upfront.
+    ctx_cfg = task["supervision"]["context"]
+    budget_note = (
+        f"Context budget: this headless Antigravity run has a hard limit of "
+        f"{ctx_cfg['hard_limit_tokens']:,} context tokens and receives no mid-turn warning — "
+        f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens. "
+        f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
+        f"{task['workspace']['cwd']} with StartLine <= EndLine."
+    )
+    if resume_session:
+        prompt = f"{budget_note}\n\n{worker_prompt}"
+    else:
+        prompt = f"{instructions}\n{budget_note}\n\n{worker_prompt}"
+    return command, prompt
+
+
+def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
+    """What a run under the runner's context budget gets in its environment: nothing of the CLI's own."""
+    return {}
+
+
+def job_result(run: Any, model: str) -> dict[str, Any]:
+    """What a finished run says: its session, its tokens, its structured output, and why it failed, if it did."""
+    report: dict[str, Any] = {
+        "session": None, "usage": None, "context_window": None, "structured_output": None, "failure": None,
+    }
+    response = result(run.stdout)
+    if response is not None:
+        report.update(
+            session=response.get("conversation_id"),
+            usage=usage(response.get("usage")),
+            structured_output=response.get("structured_output"),
+        )
+    if run.stopped is None:
+        if response is None:
+            detail = (run.stderr or run.stdout).strip()[-2000:] or f"exit code {run.returncode}"
+            report["failure"] = ("antigravity_cli", f"Antigravity did not return a result: {detail}")
+        elif response.get("status") != "SUCCESS":
+            # The CLI's own words, such as "authentication failed or timed out" or a quota error.
+            report["failure"] = (
+                "worker_turn", str(response.get("error") or response.get("status") or "Antigravity run failed"),
+            )
+    return report
+
+
+# Chats: a session that takes a message a turn and keeps its history, as `run_chat` starts it.
+
+# The access levels a chat can run at. The CLI has no deny rules, so both run unlimited.
+CHAT_ACCESS = ("full", "no_writes")
+# The CLI works in the folder it starts in, so the runner makes a chat's worktree.
+MAKES_WORKTREE = False
+
+
+def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) -> list[str]:
+    """The command of one session of a chat."""
+    model, effort, session = record["model"], record["effort"], record["session"]
+    # Antigravity works in the folder it starts in and has no name for a chat. Without
+    # the last flag a run that nobody approves is denied its tools and still exits 0.
+    command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
+               "--model", agent_models.slug(model, effort)]
+    if not first:
+        command += ["--conversation", session]
+    return [*command, "--dangerously-skip-permissions"]
+
+
+def parse_chat(text: str) -> dict[str, Any]:
+    """What a turn of a chat printed when it ended: its session, its reply, its tokens, and its error."""
+    last = result(text)
+    if last is None:
+        return {"error": "the Antigravity run printed no result"}
+    tokens = usage(last.get("usage"))
+    error = None
+    if last.get("status") != "SUCCESS":
+        # The application's own words, such as "authentication failed or timed out".
+        error = str(last.get("error") or last.get("status") or "error")[:500]
+    return {
+        "session": last.get("conversation_id"),
+        "result": last.get("response") or "",
+        "error": error,
+        "usage": {key: tokens[key] for key in (
+            "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")},
+        "cost_usd": None,
+    }
+
+
+def chat_answer(session: str, started: str, last: str) -> str:
+    """Extract the final report of an Antigravity turn without glued reactive-wakeup blurbs.
+    `agy --output-format stream-json` concatenates every assistant reply of a multi-wakeup turn
+    into `result.response` (e.g. 'Waiting for diff-review passes...\\n### Verdict...')."""
+    path = transcript(session)
+    if path is None:
+        return last
+    replies: list[str] = []
+    with contextlib.suppress(RunnerError, OSError):
+        for entry in entries(path):
+            etype = entry.get("type")
+            if etype == "USER_INPUT" and entry.get("source") in (None, "USER_EXPLICIT"):
+                replies.clear()
+            elif etype == "PLANNER_RESPONSE":
+                content = entry.get("content")
+                if isinstance(content, str) and content.strip():
+                    replies.append(content.strip())
+    if len(replies) < 2:
+        return replies[0] if len(replies) == 1 and len(replies[0]) >= len(last.strip()) else last
+    final_reply = replies[-1]
+    structured = [r for r in replies if re.search(r"(?m)^#{2,3}\s+\S", r)]
+    main = max(structured, key=len, default="")
+    if main and main != final_reply and len(main) > len(final_reply):
+        return f"{main}\n\n---\n\n{final_reply}"
+    return final_reply
+
+
+def limit_fallback(model: str, effort: str, error: str) -> tuple[str, str] | None:
+    """The model and effort a chat goes on with when `error` is the usage limit of its own model: none here."""
+    return None

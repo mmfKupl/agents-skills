@@ -1,7 +1,7 @@
 """The vendors the runner can start. Each is one module; this file finds it by name.
 
-To add a vendor, write `vendor_<name>.py` with the names the others have, list it in
-`VENDORS`, and give its models rows in `agent_models`.
+To add a vendor, write `vendor_<name>.py` with the names in `INTERFACE`, list it in
+`VENDORS`, and give its models rows in `agent_models`. Nothing else names a vendor.
 """
 
 from __future__ import annotations
@@ -14,6 +14,16 @@ from typing import Mapping
 import vendor_claude
 import vendor_gemini
 from agent_models import RunnerError
+
+# What every vendor module has, by what it is for. A test holds each module to it.
+INTERFACE = {
+    "session": ("NAME", "LABEL", "PROGRAM", "BINARY_ENV", "SESSION_VARS", "in_session", "session_id"),
+    "transcript": ("transcript", "entries", "user_text", "main_model", "human_messages", "main_usage"),
+    "limits": ("limits", "parse_limits"),
+    "stream": ("TEXT_JOIN", "STEERS", "stream_message", "stream_step", "step_usage", "usage", "result"),
+    "jobs": ("MISSING_BINARY", "RUNNER_KEY", "job_configuration", "run_environment", "job_launch", "job_result"),
+    "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
+}
 
 VENDORS: dict[str, ModuleType] = {vendor.NAME: vendor for vendor in (vendor_claude, vendor_gemini)}
 NAMES = tuple(VENDORS)

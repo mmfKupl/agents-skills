@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Iterator
@@ -218,3 +219,399 @@ def limits(program: str) -> list[dict[str, Any]]:
             with contextlib.suppress(OSError):
                 pipe.close()  # type: ignore[union-attr]
     return parse_limits(lines)
+
+
+# The CLI in stream-json mode, as `cli_supervisor` drives it. A reply's text comes in whole
+# blocks, and the CLI reads a further message while a turn runs.
+TEXT_JOIN = "\n"
+STEERS = True
+
+
+def stream_message(text: str) -> str:
+    """One user message in the CLI's stream-json input."""
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text},
+                       "parent_tool_use_id": None, "session_id": ""}) + "\n"
+
+
+def usage(value: Any) -> dict[str, int]:
+    # Claude reports uncached input, cache reads, and cache writes separately;
+    # input_tokens here includes all three.
+    usage = value if isinstance(value, dict) else {}
+
+    def count(raw: Any) -> int:
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    cached = count(usage.get("cache_read_input_tokens"))
+    cache_write = count(usage.get("cache_creation_input_tokens"))
+    input_tokens = count(usage.get("input_tokens")) + cached + cache_write
+    output = count(usage.get("output_tokens"))
+    details = usage.get("output_tokens_details")
+    return {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached,
+        "cache_write_input_tokens": cache_write,
+        "output_tokens": output,
+        "reasoning_output_tokens": count(details.get("thinking_tokens")) if isinstance(details, dict) else 0,
+        "total_tokens": input_tokens + output,
+    }
+
+
+def _main_step(event: dict[str, Any]) -> dict[str, Any] | None:
+    """The message of a model step of the session itself. A subagent's steps are its own
+    context, not the session's."""
+    message = event.get("message")
+    if event.get("type") != "assistant" or not isinstance(message, dict) or event.get("parent_tool_use_id"):
+        return None
+    return message
+
+
+def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool]:
+    """Read one stream-json event: the context of a model step, the text it wrote, the
+    session it belongs to, and whether it is the run's result."""
+    session = event.get("session_id")
+    if event.get("type") == "result":
+        return None, "", session, True
+    message = _main_step(event)
+    if message is None:
+        return None, "", session, False
+    text = "\n".join(block["text"] for block in message.get("content") or []
+                     if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
+    return usage(message.get("usage"))["total_tokens"] or None, text, session, False
+
+
+def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
+    """Record a step's tokens, so that a run stopped at the hard limit does not report zero."""
+    message = _main_step(event)
+    if message is not None and isinstance(message.get("usage"), dict):
+        steps[str(message.get("id") or event.get("uuid") or len(steps))] = usage(message["usage"])
+
+
+# Jobs: one task run to its structured output, as `agent_runner` starts it.
+
+MISSING_BINARY = "Claude Code CLI not found on PATH; install it, add `claude` to PATH, or set AGENT_RUNNER_CLAUDE_BIN."
+RUNNER_KEY = "claude_bin"
+
+# Claude's sandbox auto-allows plain commands but asks for approval, which a
+# headless job cannot give, for shell expansions such as `$?` and for
+# `VAR=value` prefixes. A script in the job's scratch directory needs neither.
+BASH_NOTE = """\
+Bash runs in a sandbox with no approval prompts. Run each check as a plain command,
+without `$?`, `$VAR`, `$(...)`, `;` chaining, or `VAR=value` prefixes: the exit status
+is reported to you.
+If a command is denied, rerun it once in its plainest form before reporting it as not run.
+"""
+SCRATCH_NOTE = """\
+For a check that needs environment variables, pipes, or several steps, write a script in
+{scratch} with the Write tool and run `bash {scratch}/<name>.sh`. Put temporary files
+there too, never in the worktree. The directory is deleted when the job ends.
+"""
+DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/docker.sock")
+# Claude Code system events for a refusal, with and without its own model fallback.
+REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
+
+
+# Claude Code file tools have no OS sandbox, so each mode limits the tool list
+# and runs Bash inside Claude's own sandbox. A sandbox that cannot start fails
+# the job instead of running unsandboxed. Read-only jobs also deny writes to the
+# worktree root by absolute path; a relative "." also blocked Claude's own
+# temp files.
+PERMISSIONS: dict[str, dict[str, Any]] = {
+    "read_only": {
+        "tools": "Read,Grep,Glob,Bash",
+        # dontAsk would deny every Bash call, including git diff; the sandbox
+        # blocks writes and network, and prompts are off.
+        "permission_mode": "default",
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "allowUnsandboxedCommands": False,
+            "autoAllowBashIfSandboxed": True,
+        },
+    },
+    "workspace_write": {
+        "tools": "Read,Grep,Glob,Bash,Edit,Write,NotebookEdit",
+        "permission_mode": "acceptEdits",
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "allowUnsandboxedCommands": False,
+            "autoAllowBashIfSandboxed": True,
+        },
+    },
+    "danger_full_access": {
+        "tools": "Read,Grep,Glob,Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch",
+        "permission_mode": "bypassPermissions",
+        "sandbox": None,
+    },
+}
+
+
+def _writer_sandbox_filesystem(task_path: Path) -> dict[str, list[str]]:
+    """Let writers run browser and JVM tests without reaching Docker or the run's files.
+
+    Chrome and JVM self-attach (Mockito) need Unix sockets, and the JVM attach
+    socket lives in /tmp. Docker's socket is root-equivalent, and the job's run
+    directory holds the manifest and results the writer must not edit.
+    """
+    temp_roots = {str(Path(path).resolve()) for path in ("/tmp", tempfile.gettempdir()) if Path(path).is_dir()}
+    sockets: set[str] = set()
+    for candidate in DOCKER_SOCKETS:
+        path = Path(candidate).expanduser()
+        if path.exists():
+            sockets.update({str(path), str(path.resolve())})
+    run_root = task_path.parent
+    if len(task_path.parents) > 2 and (task_path.parents[2] / "run.yaml").exists():
+        run_root = task_path.parents[2]
+    return {
+        "allowWrite": sorted(temp_roots),
+        "denyRead": sorted(sockets),
+        "denyWrite": sorted(sockets | {str(run_root.resolve())}),
+    }
+
+
+def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
+    """How a job of this task runs: its tools, its permission mode, and its sandbox."""
+    sandbox_mode = task["permissions"]["sandbox_mode"]
+    permissions = PERMISSIONS[sandbox_mode]
+    sandbox = dict(permissions["sandbox"]) if permissions["sandbox"] else None
+    if sandbox_mode == "read_only":
+        sandbox["filesystem"] = {"denyWrite": [str(worktree_root)]}
+    elif sandbox_mode == "workspace_write":
+        sandbox["network"] = {"allowAllUnixSockets": True}
+        sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
+    persist_session = bool(task["job"].get("persist_session") or task["job"].get("resume_session"))
+    return {
+        "tools": permissions["tools"],
+        "permission_mode": permissions["permission_mode"],
+        "permission_prompts": "none",
+        "settings": {"sandbox": sandbox} if sandbox else None,
+        "strict_mcp_config": True,
+        "session_persistence": persist_session,
+        "context_rotation": True,
+    }
+
+
+def job_launch(
+    binary: str,
+    task: dict[str, Any],
+    configuration: dict[str, Any],
+    *,
+    schema: dict[str, Any],
+    instructions: str,
+    worker_prompt: str,
+    scratch: str | None,
+    resume_session: str | None,
+) -> tuple[list[str], str]:
+    """The command of one attempt of a job and the message that starts it."""
+    note = BASH_NOTE + (SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
+    command = [binary, "-p"]
+    if resume_session:
+        command += ["--resume", resume_session]
+    command += [
+        # Stream input lets the runner send the checkpoint request while the job runs.
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--json-schema", json.dumps(schema),
+        "--model", task["agent"]["model"],
+        "--effort", task["agent"]["reasoning_effort"],
+        "--append-system-prompt", f"{instructions}\n{note}",
+        "--tools", configuration["tools"],
+        "--permission-mode", configuration["permission_mode"],
+        "--permission-prompts", configuration["permission_prompts"],
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+    ]
+    if not configuration.get("session_persistence"):
+        command.append("--no-session-persistence")
+    if configuration["settings"] is not None:
+        command += ["--settings", json.dumps(configuration["settings"])]
+    if scratch:
+        command += ["--add-dir", scratch]
+    # Without this a read-only job cannot open files outside its worktree, such as
+    # the screenshots a visual-review job inspects.
+    for directory in task["workspace"].get("read_dirs", []):
+        command += ["--add-dir", directory]
+    return command, worker_prompt
+
+
+def result(stdout: str) -> dict[str, Any] | None:
+    """Return the result event of a stream-json run; system events may follow it."""
+    for line in reversed(stdout.splitlines()):
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if isinstance(event, dict) and event.get("type", "result") == "result":
+                return event
+    return None
+
+
+def _refused(stdout: str) -> bool:
+    """Tell whether a safety refusal stopped the run, in any message or Claude Code event."""
+    for line in stdout.splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                continue
+            message = event.get("message")
+            reasons = {event.get("stop_reason"), message.get("stop_reason") if isinstance(message, dict) else None}
+            if "refusal" in reasons or event.get("subtype") in REFUSAL_EVENTS:
+                return True
+    return False
+
+
+def _fable(model: str) -> bool:
+    return model.startswith("claude-fable-")
+
+
+def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
+    """What a run under the runner's context budget gets in its environment; `job_model` is set for a job."""
+    # Claude's own compaction waits until past the hard limit, so the runner's rotation comes first.
+    environment = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(hard_limit + 20000)}
+    if job_model and _fable(job_model):
+        # Dispatch reruns a refused Fable job on its Opus route; Claude Code's own
+        # fallback would quietly finish it on a model and effort no route chose.
+        environment["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
+    return environment
+
+
+def job_result(run: Any, model: str) -> dict[str, Any]:
+    """What a finished run says: its session, its tokens, its structured output, and why it failed, if it did."""
+    report: dict[str, Any] = {
+        "session": None, "usage": None, "context_window": None, "structured_output": None, "failure": None,
+    }
+    response = result(run.stdout)
+    if response is not None:
+        model_usage = response.get("modelUsage")
+        entry = model_usage.get(model) if isinstance(model_usage, dict) else None
+        window = entry.get("contextWindow") if isinstance(entry, dict) else None
+        report.update(
+            session=response.get("session_id"),
+            usage=usage(response.get("usage")),
+            context_window=window if isinstance(window, int) and window > 0 else None,
+            structured_output=response.get("structured_output"),
+        )
+    if run.stopped is None:
+        if _fable(model) and _refused(run.stdout):
+            report["failure"] = ("refusal", "a safety refusal stopped the Claude run")
+        elif response is None:
+            detail = (run.stderr or run.stdout).strip()[-2000:] or f"exit code {run.returncode}"
+            report["failure"] = ("claude_cli", f"Claude Code did not return a JSON result: {detail}")
+        elif response.get("is_error") or response.get("subtype") != "success":
+            report["failure"] = (
+                "worker_turn", str(response.get("result") or response.get("subtype") or "Claude Code run failed"),
+            )
+    return report
+
+
+# Chats: a session that takes a message a turn and keeps its history, as `run_chat` starts it.
+
+# The access levels this CLI can hold a chat to; `run_chat.ACCESS` says what each allows.
+CHAT_ACCESS = ("full", "no_writes", "notes", "message")
+# `--worktree` makes the chat's worktree itself, at `<workspace>/.claude/worktrees/<name>`.
+MAKES_WORKTREE = True
+LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
+LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
+                 "restore", "retire", "prepare")
+SHELL_WRITES = (
+    "git push", "git commit",
+    "gh api", "gh auth", "gh issue", "gh release", "gh repo", "gh secret", "gh variable", "gh label",
+    "gh workflow run", "gh run rerun", "gh run cancel",
+    *(f"gh pr {verb}" for verb in ("create", "edit", "comment", "review", "merge", "close", "reopen", "ready", "lock", "unlock")),
+)
+# `git -C x push` and `git --no-pager push` too: a `*` in the middle matches them (checked
+# on Claude Code 2.1.332; `Bash(git -C * push:*)` did not).
+DENIED = [*(f"Bash({command}:*)" for command in SHELL_WRITES),
+          *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *")),
+          *(f"{server}__{verb}_*" for server in LINEAR_SERVERS for verb in LINEAR_WRITES)]
+NOTES_TOOLS = "Read,Grep,Glob,Bash,ToolSearch,Skill"
+MESSAGE_TOOLS = "ToolSearch,SendMessage,ListAgents"
+# Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
+# goes on Opus one effort higher.
+OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
+# Fable has a usage limit of its own, while Opus still runs: "You've hit your Fable
+# limit · resets Nov 29, 6am (UTC)". A job stopped by it reruns on the same Opus route.
+FABLE_LIMIT = re.compile(r"hit your Fable limit", re.IGNORECASE)
+
+
+def _notes_settings() -> str:
+    """Bash in the sandbox: it writes only in the worktree and the project files."""
+    home = os.environ.get("AGENT_PROJECTS_HOME") or str(Path.home() / "agent-projects")
+    return json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+                                   "autoAllowBashIfSandboxed": True, "filesystem": {"allowWrite": [home]}}})
+
+
+def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) -> list[str]:
+    """The command of one session of a chat, held to its access level by the CLI's own limits."""
+    model, effort, session = record["model"], record["effort"], record["session"]
+    command = [binary, "-p"]
+    if first:
+        if record["worktree"]:
+            command += ["--worktree", record["worktree"]]
+        if record["name"]:
+            command += ["--name", record["name"]]
+    else:
+        command += ["--resume", session]
+    # Stream input lets the runner ask for a checkpoint while the turn runs.
+    command += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--model", model, "--effort", effort]
+    if access != "default":
+        command += ["--permission-mode", "bypassPermissions"]
+    if access in ("no_writes", "notes"):
+        command += ["--disallowedTools", *DENIED]
+    if access == "notes":
+        command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
+    if access == "message":
+        command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
+    return command
+
+
+def parse_chat(text: str) -> dict[str, Any]:
+    """What a turn of a chat printed when it ended: its session, its last reply, its tokens, and its error."""
+    last = result(text)
+    if last is None:
+        return {"error": "the Claude run printed no result"}
+    error = None
+    if last.get("is_error"):
+        # Claude Code says `subtype: success` also for a turn that an API error ended.
+        subtype = last.get("subtype")
+        words = str(last.get("result") or "")[:500]
+        error = words if subtype in (None, "success") and words else f"{subtype or 'error'}: {words}"
+    tokens = usage(last.get("usage"))
+    return {
+        "session": last.get("session_id"),
+        "result": last.get("result") or "",
+        "error": error,
+        "usage": {key: tokens[key] for key in (
+            "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")},
+        "cost_usd": last.get("total_cost_usd"),
+    }
+
+
+def chat_answer(session: str, started: str, last: str) -> str:
+    """The answer of a Claude turn. Claude Code prints only the text of the turn's very
+    last reply, and a run that left a background command going replies once more when it
+    ends: one review's result was only its answer to its own timer, and the report was in
+    the transcript. So the longest reply of this turn in the session's transcript is the
+    answer, and a different last reply follows it under a rule."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    replies: list[str] = []
+    for path in home.glob(f"projects/*/{session}.jsonl"):
+        with contextlib.suppress(OSError):
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                with contextlib.suppress(ValueError, AttributeError, TypeError):
+                    entry = json.loads(line)
+                    if entry.get("type") != "assistant" or str(entry.get("timestamp") or "") < started:
+                        continue
+                    replies += [block["text"] for block in entry["message"].get("content") or []
+                                if isinstance(block, dict) and block.get("type") == "text" and block.get("text")]
+    main = max(replies, key=len, default="")
+    if len(main) <= len(last) or main.strip() in last:
+        return last
+    return main if not last.strip() or last.strip() in main else f"{main}\n\n---\n\n{last}"
+
+
+def limit_fallback(model: str, effort: str, error: str) -> tuple[str, str] | None:
+    """The model and effort a chat goes on with when `error` is the usage limit of its own model."""
+    if _fable(model) and FABLE_LIMIT.search(error):
+        return agent_models.model_id("opus"), OPUS_EFFORT[effort]
+    return None

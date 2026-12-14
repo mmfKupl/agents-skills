@@ -19,6 +19,7 @@ import yaml
 import agent_models
 import agent_vendors
 import run_manifest as manifest
+import vendor_claude
 
 try:
     import tomllib
@@ -122,9 +123,6 @@ def chat_budget_for(profile: str, vendor: str = "") -> tuple[int, int, int, int]
 # refusal stops reruns on the strongest Opus route.
 CLAUDE_UPGRADES = {(OPUS, "xhigh"): (FABLE, "high")}
 REFUSAL_ROUTE = (OPUS, "xhigh")
-# Fable has a usage limit of its own, while Opus still runs: "You've hit your Fable
-# limit · resets Nov 29, 6am (UTC)". A job stopped by it reruns on the same Opus route.
-FABLE_LIMIT = re.compile(r"hit your Fable limit", re.IGNORECASE)
 RETRY = """\
 A previous job for this packet ran on Claude Fable and stopped on {why}.
 This is the rerun on Claude Opus. The worktree may hold that job's partial edits:
@@ -1083,7 +1081,7 @@ def dispatch(
             # The watching script branches on this, so it does not parse the report.
             summary["check_outcome"] = check_outcome(raw_report if isinstance(raw_report, str) else None)
     error = summary.get("error") or {}
-    limited = bool(FABLE_LIMIT.search(str(error.get("message") or "")))
+    limited = bool(vendor_claude.FABLE_LIMIT.search(str(error.get("message") or "")))
     if (error.get("type") == "refusal" or limited) and not model and str(summary.get("model")).startswith("claude-fable-"):
         why, key = ("Fable's usage limit", "fable_limit") if limited else ("a safety refusal", "refused")
         with tempfile.TemporaryDirectory() as retry_dir:

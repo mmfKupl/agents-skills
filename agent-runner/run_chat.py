@@ -11,7 +11,6 @@ import contextlib
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -24,14 +23,11 @@ import yaml
 
 import agent_models
 import agent_vendors
+import cli_supervisor
 import run_dispatch
 import run_manifest as manifest
 import usage_limits
-import vendor_gemini
 
-# Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
-# goes on Opus one effort higher.
-OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
 DEFAULT_TIMEOUT_MINUTES = 180.0
 # A chat's turns get the context budget of a job of this profile, from run_dispatch.BUDGETS.
 DEFAULT_PROFILE = "deep"
@@ -79,68 +75,11 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 #   change files are not there;
 # - message: send one message to another chat, and nothing else.
 # Antigravity has no deny rules, so there only `full` and `no_writes` run, both unlimited.
+# A vendor's `CHAT_ACCESS` names the levels it runs, and its `chat_command` enforces them.
 ACCESS = ("full", "no_writes", "notes", "message")
-LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
-LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
-                 "restore", "retire", "prepare")
-SHELL_WRITES = (
-    "git push", "git commit",
-    "gh api", "gh auth", "gh issue", "gh release", "gh repo", "gh secret", "gh variable", "gh label",
-    "gh workflow run", "gh run rerun", "gh run cancel",
-    *(f"gh pr {verb}" for verb in ("create", "edit", "comment", "review", "merge", "close", "reopen", "ready", "lock", "unlock")),
-)
-# `git -C x push` and `git --no-pager push` too: a `*` in the middle matches them (checked
-# on Claude Code 2.1.332; `Bash(git -C * push:*)` did not).
-DENIED = [*(f"Bash({command}:*)" for command in SHELL_WRITES),
-          *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *")),
-          *(f"{server}__{verb}_*" for server in LINEAR_SERVERS for verb in LINEAR_WRITES)]
-NOTES_TOOLS = "Read,Grep,Glob,Bash,ToolSearch,Skill"
-MESSAGE_TOOLS = "ToolSearch,SendMessage,ListAgents"
-
-
-def _notes_settings() -> str:
-    """Bash in the sandbox: it writes only in the worktree and the project files."""
-    home = os.environ.get("AGENT_PROJECTS_HOME") or str(Path.home() / "agent-projects")
-    return json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-                                   "autoAllowBashIfSandboxed": True, "filesystem": {"allowWrite": [home]}}})
-
-
 def access_of(record: dict[str, Any]) -> str:
     """The level of a chat; a record from before levels says only whether it was unlimited."""
     return str(record.get("access") or ("full" if record.get("unrestricted") else "default"))
-
-
-def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
-    model, effort, session = record["model"], record["effort"], record["session"]
-    if record["vendor"] == "claude":
-        command = [binary, "-p"]
-        if first:
-            if record["worktree"]:
-                command += ["--worktree", record["worktree"]]
-            if record["name"]:
-                command += ["--name", record["name"]]
-        else:
-            command += ["--resume", session]
-        # Stream input lets the runner ask for a checkpoint while the turn runs.
-        command += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                    "--model", model, "--effort", effort]
-        access = access_of(record)
-        if access != "default":
-            command += ["--permission-mode", "bypassPermissions"]
-        if access in ("no_writes", "notes"):
-            command += ["--disallowedTools", *DENIED]
-        if access == "notes":
-            command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
-        if access == "message":
-            command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
-        return command
-    # Antigravity works in the folder it starts in and has no name for a chat. Without
-    # the last flag a run that nobody approves is denied its tools and still exits 0.
-    command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
-               "--model", agent_models.slug(model, effort)]
-    if not first:
-        command += ["--conversation", session]
-    return [*command, "--dangerously-skip-permissions"]
 
 
 def _child_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
@@ -157,8 +96,8 @@ def _supervised(
     record: dict[str, Any], binary: str, first: bool, prompt: str, files: dict[str, Path], timeout: float,
     *, extra_env: dict[str, str] | None = None,
 ) -> tuple[int | None, str, str | None, list[dict[str, Any]], str | None, dict[str, int] | None]:
-    """Run one turn of a Claude or Antigravity chat under its context budget, as a job runs:
-    past the soft limit Claude is asked for a checkpoint, and past the hard limit, or the
+    """Run one turn of a chat under its context budget, as a job runs: past the soft limit a
+    CLI that takes a message while it runs is asked for a checkpoint, and past the hard limit, or the
     grace after the request, the session stops. A fresh session then goes on from the
     checkpoint, or from what the stopped one wrote, and becomes the chat's session.
     Return the last session's exit code, output, and session, the sessions that were
@@ -166,20 +105,18 @@ def _supervised(
     soft, hard, grace, attempts = run_dispatch.chat_budget_for(
         record.get("profile") or DEFAULT_PROFILE, record["vendor"]
     )
-    environment = _child_env(extra_env)
-    steer = None
-    if record["vendor"] == "claude":
-        # Claude's own compaction waits until past the hard limit, so the rotation comes first.
-        environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(hard + 20000)
-        steer = CHECKPOINT_STEER
+    vendor = agent_vendors.get(record["vendor"])
+    environment = {**_child_env(extra_env), **vendor.run_environment(hard)}
+    steer = CHECKPOINT_STEER if vendor.STEERS else None
     deadline = time.monotonic() + timeout
     message, rotated = prompt, []
     last_usage: dict[str, int] | None = None
     for number in range(1, attempts + 1):
         # A session after the first one runs in the worktree the first one made.
         made = Path(record["cwd"]) != Path(record["workspace"])
-        run = manifest.supervise_cli(
-            _command({**record, "worktree": None} if made else record, binary, first), vendor=record["vendor"],
+        run = cli_supervisor.supervise_cli(
+            vendor.chat_command(binary, {**record, "worktree": None} if made else record, first, access_of(record)),
+            vendor=vendor,
             cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer, deadline=deadline,
         )
         if run.usage is not None:
@@ -188,7 +125,7 @@ def _supervised(
             out.write(run.stdout)
         with files["stderr"].open("a", encoding="utf-8") as err:
             err.write(run.stderr)
-        if first and record["vendor"] == "claude" and record["worktree"] and not made:
+        if first and vendor.MAKES_WORKTREE and record["worktree"] and not made:
             # Claude Code keeps a session with the folder it ran in, so later sessions run in
             # the worktree it made, when the first one got far enough to make it.
             copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
@@ -198,14 +135,15 @@ def _supervised(
             return None, run.stdout, run.session, rotated, "timed_out", last_usage
         carry: dict[str, Any] | None = None
         if run.stopped == "context":
-            if record["vendor"] == "gemini" and not run.text.strip() and access_of(record) != "full":
+            # A CLI that takes no checkpoint request hands over only what it printed.
+            if not vendor.STEERS and not run.text.strip() and access_of(record) != "full":
                 rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
                                 "ended": "interrupted_for_context"})
                 return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
             carry = {"kind": "fallback_partial_agent_output", "text": run.text.strip(),
                      "note": "The prior session crossed its context limit before a checkpoint."}
         elif run.steered:
-            reply = str(PARSERS[record["vendor"]](run.stdout).get("result") or "")
+            reply = str(vendor.parse_chat(run.stdout).get("result") or "")
             if reply.lstrip().startswith(CHECKPOINT):
                 carry = {"kind": "checkpoint", "text": reply.strip()}
         if carry is None:
@@ -258,126 +196,10 @@ def _remove_ephemeral_worktree(workspace: str, copy: str, name: str) -> None:
 REPORT_STDOUT_LIMIT = 2000
 
 
-def _json_lines(text: str) -> list[dict[str, Any]]:
-    values = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict):
-            values.append(value)
-    return values
-
-
-def _parse_claude(text: str) -> dict[str, Any]:
-    # In stream-json every event names the session; the result is the turn's end.
-    events = [event for event in _json_lines(text) if "session_id" in event and event.get("type") == "result"]
-    if not events:
-        return {"error": "the Claude run printed no result"}
-    last = events[-1]
-    usage = last.get("usage") or {}
-    cached, write = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
-    error = None
-    if last.get("is_error"):
-        # Claude Code says `subtype: success` also for a turn that an API error ended.
-        subtype = last.get("subtype")
-        text = str(last.get("result") or "")[:500]
-        error = text if subtype in (None, "success") and text else f"{subtype or 'error'}: {text}"
-    return {
-        "session": last.get("session_id"),
-        "result": last.get("result") or "",
-        "error": error,
-        # As in a job's result, input_tokens counts uncached, cached, and cache-write input together.
-        "usage": {
-            "input_tokens": usage.get("input_tokens", 0) + cached + write,
-            "cached_input_tokens": cached,
-            "cache_write_input_tokens": write,
-            "output_tokens": usage.get("output_tokens", 0),
-        },
-        "cost_usd": last.get("total_cost_usd"),
-    }
-
-
-def _parse_gemini(text: str) -> dict[str, Any]:
-    last = vendor_gemini.result(text)
-    if last is None:
-        return {"error": "the Antigravity run printed no result"}
-    usage = vendor_gemini.usage(last.get("usage"))
-    error = None
-    if last.get("status") != "SUCCESS":
-        # The application's own words, such as "authentication failed or timed out".
-        error = str(last.get("error") or last.get("status") or "error")[:500]
-    return {
-        "session": last.get("conversation_id"),
-        "result": last.get("response") or "",
-        "error": error,
-        "usage": {key: usage[key] for key in (
-            "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")},
-        "cost_usd": None,
-    }
-
-
-PARSERS = {"claude": _parse_claude, "gemini": _parse_gemini}
-
-
 def _save(path: Path, record: dict[str, Any]) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(yaml.safe_dump(record, sort_keys=False, allow_unicode=True), encoding="utf-8")
     os.replace(temporary, path)
-
-
-def _main_answer(session: str, started: str, last: str) -> str:
-    """The answer of a Claude turn. Claude Code prints only the text of the turn's very
-    last reply, and a run that left a background command going replies once more when it
-    ends: one review's result was only its answer to its own timer, and the report was in
-    the transcript. So the longest reply of this turn in the session's transcript is the
-    answer, and a different last reply follows it under a rule."""
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    replies: list[str] = []
-    for path in home.glob(f"projects/*/{session}.jsonl"):
-        with contextlib.suppress(OSError):
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                with contextlib.suppress(ValueError, AttributeError, TypeError):
-                    entry = json.loads(line)
-                    if entry.get("type") != "assistant" or str(entry.get("timestamp") or "") < started:
-                        continue
-                    replies += [block["text"] for block in entry["message"].get("content") or []
-                                if isinstance(block, dict) and block.get("type") == "text" and block.get("text")]
-    main = max(replies, key=len, default="")
-    if len(main) <= len(last) or main.strip() in last:
-        return last
-    return main if not last.strip() or last.strip() in main else f"{main}\n\n---\n\n{last}"
-
-
-def _gemini_main_answer(session: str, last: str) -> str:
-    """Extract the final report of an Antigravity turn without glued reactive-wakeup blurbs.
-    `agy --output-format stream-json` concatenates every assistant reply of a multi-wakeup turn
-    into `result.response` (e.g. 'Waiting for diff-review passes...\\n### Verdict...')."""
-    path = vendor_gemini.transcript(session)
-    if path is None:
-        return last
-    replies: list[str] = []
-    with contextlib.suppress(agent_models.RunnerError, OSError):
-        for entry in vendor_gemini.entries(path):
-            etype = entry.get("type")
-            if etype == "USER_INPUT" and entry.get("source") in (None, "USER_EXPLICIT"):
-                replies.clear()
-            elif etype == "PLANNER_RESPONSE":
-                content = entry.get("content")
-                if isinstance(content, str) and content.strip():
-                    replies.append(content.strip())
-    if len(replies) < 2:
-        return replies[0] if len(replies) == 1 and len(replies[0]) >= len(last.strip()) else last
-    final_reply = replies[-1]
-    structured = [r for r in replies if re.search(r"(?m)^#{2,3}\s+\S", r)]
-    main = max(structured, key=len, default="")
-    if main and main != final_reply and len(main) > len(final_reply):
-        return f"{main}\n\n---\n\n{final_reply}"
-    return final_reply
 
 
 def _turn(
@@ -386,6 +208,7 @@ def _turn(
 ) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
     record["vendor"] = agent_vendors.vendor_name(record["vendor"])
+    vendor = agent_vendors.get(record["vendor"])
     with (run_dir / "chat.lock").open("a+", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -406,7 +229,7 @@ def _turn(
             record, agent_vendors.binary(record["vendor"]), first, prompt, files, timeout_minutes * 60,
             extra_env=extra_env,
         )
-        parsed = PARSERS[record["vendor"]](text)
+        parsed = vendor.parse_chat(text)
         if not parsed.get("usage") and step_usage is not None:
             parsed["usage"] = {
                 key: step_usage.get(key, 0)
@@ -425,10 +248,8 @@ def _turn(
             status, error = "completed", None
         # A session the runner stopped printed no result, but a later turn continues it.
         parsed["session"] = parsed.get("session") or session
-        if record["vendor"] == "claude" and parsed.get("session") and access_of(record) != "message":
-            parsed["result"] = _main_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
-        elif record["vendor"] == "gemini" and parsed.get("session"):
-            parsed["result"] = _gemini_main_answer(str(parsed["session"]), parsed.get("result") or "")
+        if parsed.get("session") and access_of(record) != "message":
+            parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
         full_report = parsed.get("result") or ""
         files["result"].write_text(full_report, encoding="utf-8")
         if parsed.get("session") and access_of(record) != "message":
@@ -461,17 +282,17 @@ def _turn_on_opus_past_fable_limit(
     run_dir: Path, record: dict[str, Any], prompt: str, timeout_minutes: float,
     *, print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
-    """Run one turn; when Fable's own usage limit stops it, send the same message again on
-    Opus. A stopped first turn starts over in the same worktree: its message may be a
+    """Run one turn; when the usage limit of its own model stops it (Fable's), send the same
+    message again on the model its vendor names (Opus). A stopped first turn starts over in the same worktree: its message may be a
     skill's command, which must stay the first thing a session gets."""
     code, output = _turn(run_dir, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env)
     last = record["turns"][-1]
-    if not (record["vendor"] == "claude" and record["model"].startswith("claude-fable-")
-            and last["status"] == "failed" and run_dispatch.FABLE_LIMIT.search(str(last.get("error") or ""))):
+    fallback = agent_vendors.get(record["vendor"]).limit_fallback(
+        record["model"], record["effort"], str(last.get("error") or "")) if last["status"] == "failed" else None
+    if fallback is None:
         return code, output
     stopped = {"turn": last["number"], "model": record["model"], "error": last["error"]}
-    record.update(model=chat_route("opus", "claude")[1], effort=OPUS_EFFORT[record["effort"]],
-                  fable_limit=stopped)
+    record.update(model=fallback[0], effort=fallback[1], fable_limit=stopped)
     if len(record["turns"]) == 1:
         record.update(session=None)
         if not record.get("precreated_worktree"):
@@ -511,9 +332,10 @@ def start(
         raise agent_models.RunnerError(f"workspace is not a folder: {folder}")
     normalized_vendor = agent_vendors.vendor_name(vendor)
     chosen_vendor, chosen_model = chat_route(model, normalized_vendor)
-    if chosen_vendor != "claude" and access in ("notes", "message"):
+    if access != "default" and access not in agent_vendors.get(chosen_vendor).CHAT_ACCESS:
+        able = " or ".join(one.LABEL for one in agent_vendors.VENDORS.values() if access in one.CHAT_ACCESS)
         raise agent_models.RunnerError(
-            f"access {access} needs a Claude model: {agent_vendors.label(chosen_vendor)} cannot hold a chat to it")
+            f"access {access} needs a {able} model: {agent_vendors.label(chosen_vendor)} cannot hold a chat to it")
     target = Path(run_dir).expanduser().resolve() if run_dir else Path(tempfile.mkdtemp(prefix="agent-chat-"))
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
@@ -546,7 +368,8 @@ def start(
                     "reserve": low, "note": note, "error": None, "report": "",
                 }
                 return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
-    precreated = bool(worktree and (chosen_vendor == "gemini" or ephemeral_worktree or ref))
+    precreated = bool(worktree and (
+        not agent_vendors.get(chosen_vendor).MAKES_WORKTREE or ephemeral_worktree or ref))
     record: dict[str, Any] = {
         "kind": "agent-chat", "schema_version": 1, "vendor": chosen_vendor, "model": chosen_model,
         "effort": effort, "workspace": str(folder), "cwd": str(folder), "worktree": worktree,

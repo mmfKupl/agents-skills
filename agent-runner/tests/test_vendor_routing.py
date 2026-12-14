@@ -25,6 +25,11 @@ class VendorRoutingTests(unittest.TestCase):
         # An Antigravity chat may itself be started from a Claude Code terminal.
         self.assertEqual(agent_vendors.session_vendor({"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "1"}), "gemini")
 
+    def test_every_vendor_module_has_the_whole_interface(self) -> None:
+        for name, vendor in agent_vendors.VENDORS.items():
+            missing = [one for group in agent_vendors.INTERFACE.values() for one in group if not hasattr(vendor, one)]
+            self.assertEqual(missing, [], name)
+
     def test_a_vendor_the_runner_does_not_have_is_refused_by_name(self) -> None:
         with self.assertRaises(RunnerError) as raised:
             vendor_routing.normalize_order("codex,claude")

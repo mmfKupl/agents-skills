@@ -36,6 +36,10 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertIn("Codex is not implemented", str(raised.exception))
         self.assertEqual(vendor_routing.normalize_order("antigravity,claude"), ["gemini", "claude"])
 
+    def test_the_default_order_puts_claude_first(self) -> None:
+        with patch.dict(os.environ, {vendor_routing.VENDOR_ORDER_ENV: ""}):
+            self.assertEqual(vendor_routing.normalize_order(), ["claude", "gemini"])
+
     def test_select_vendor_skips_unreadable_and_low_reserve_and_fast_paths(self) -> None:
         probed: list[tuple[str, str]] = []
 

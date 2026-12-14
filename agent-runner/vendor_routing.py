@@ -16,7 +16,7 @@ import main_chat
 import usage_limits
 from agent_models import RunnerError
 
-DEFAULT_VENDOR_ORDER: tuple[str, ...] = ("gemini", "claude")
+DEFAULT_VENDOR_ORDER: tuple[str, ...] = ("claude", "gemini")
 VENDOR_ORDER_ENV = "AGENT_RUNNER_VENDOR_ORDER"
 
 

@@ -27,7 +27,7 @@ and report it; only an explicit user instruction selects direct subagents.
 
 ### Blueprint CLI Companion Commands
 
-`agent-dev`, `agent-review`, and `agent-brainstorm` wrap `run_dispatch`, `run_chat`,
+`agent-dev` and `agent-brainstorm` wrap `run_dispatch`, `run_chat`,
 `verify_diff`, and quota-aware multi-vendor selection (`vendor_routing.py`) with atomic
 `state.yaml` persistence and zero-LLM Linear/GitHub/git prefetching (`workflow_context.py`).
 Every inner chat spawned by a Blueprint CLI receives `AGENT_WORKFLOW_INNER=1` (in addition
@@ -229,8 +229,8 @@ use shell `&`, a daemon, or a scheduler, and keep one implementation job per wor
 
 ## Start A Review Chat (Manual / Non-Blueprint Fallback)
 
-Interactive `develop-task` runs use `agent-dev review-cycle` (and standalone reviews use
-`agent-review`). When invoking a blind Final Review chat manually, it runs as a chat of
+Interactive `develop-task` runs use `agent-dev review-cycle`, which runs the review-task
+scheme (`agent-review`, see `agent-runner/SCHEMES.md`). When invoking a blind Final Review chat manually, it runs as a chat of
 its own, not as a job: it has no manifest, role file, or packet. Write the prompt to a file
 outside the worktree, then run one foreground command:
 

@@ -3,152 +3,45 @@
 Load this reference only after repository evidence identifies the UI Bakery
 monorepo. Verify every starting assumption against current code.
 
-## Workflow Integration
+## The repository's rules for develop-task
 
-This section applies **only to the host (main) chat running `$develop-task`**. Delegated
-workers, subagents, and non-development chats (`$review-task`, `$brainstorm-task`,
-`$visual-evidence`, `$ui-mockup`, `$triage-review`, `$post-scope`, `$project-master`) must **not** load `$develop-please`;
-they read this file only for `## Dev Stands`, `## Validation Hints`, or the Linear
-language rule.
+In UI Bakery the repository's own rules for the remote and the tracker are the
+`$develop-please` skill, also when the developer wrote only `$develop-task`. Without it
+only when the developer says so ("without develop-please", "stay local", "no PR", "do
+not touch Linear"). Only the chat that runs develop-task reads it; workers, reviews and
+the other skills read this file only for `## Dev Stands`, `## Validation Hints` or the
+Linear language rule.
 
-In UI Bakery, `$develop-task` always runs together with `$develop-please`, also when the
-developer wrote only `$develop-task`: they do not want to name it every time. Run without
-`$develop-please` only when the developer says so in this request ("without
-develop-please", "stay local", "no PR", "do not touch Linear", or the like); then
-`$develop-task`'s standalone lifecycle applies within what they allowed.
+Find it in this order: `~/.local/share/uibakery-develop-please-override`,
+`.agents/skills/develop-please`, `.codex/skills/develop-please` (or
+`git show origin/dev:.agents/skills/develop-please/<file>`). Read its `SKILL.md` and
+`references/linear.md`, and `references/e2e-preview.md`, `references/validation.md` and
+`references/e2e-auto.md` when their conditions apply. Its `scripts/pr-facts.cjs --pr <N>
+--wait <minutes>` is the repository's wait command for the contract's `wait`.
 
-### Loading `$develop-please` (Host Chat Only)
+The exceptions to `$develop-please` when it runs under develop-task:
 
-As soon as this reference identifies the UI Bakery repository — before the first branch,
-edit, commit, push, PR, or Linear action — load the full `$develop-please` skill in this
-host chat if it is not already loaded. Resolve `SKILL_DIR` in this exact priority order:
+- **Work limit:** its 3-hour limit of one invocation does not stop a develop-task run.
+- **Commit and PR title:** at most 100 characters (`header-max-length` in
+  `commitlint.config.js`; `AGENTS.md` says 120, but commitlint refuses more than 100).
+- **Draft:** a draft run opens a draft PR, skips `/suggest-e2e run` and the `In AI Review`
+  transition, and keeps the ticket in `In Progress`.
+- **Visual evidence:** capture it per
+  [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md);
+  `$develop-please` publishes it in the Linear issue description under `Solution`, never as
+  a separate comment. No Ready closeout while a defect it shows is open.
+- **Final chat response:** develop-task's report format; `$develop-please`'s `Final Chat
+  Response` bullet block goes verbatim inside `### State`, without another `- **Linear:**`
+  or `- **Ticket:**` line. `### Needs from you` stays in the chat, never in Linear.
+- **Delegation:** develop-task's workers and reviews are allowed, despite
+  `$develop-please`'s "Do not use subagents".
+- **Previews:** `*.pr.uibakery.dev` and `test.uibakery.io` need the VPN or an allowlisted
+  VM IP; `next.uibakery.io` is public. Run remote e2e with `/suggest-e2e run` or
+  `/e2e-preview projects/e2e/tests/<dir-or-spec>`. For visual evidence use the preview when
+  this host reaches it, otherwise a local stand (`## Dev Stands`).
 
-1. `~/.local/share/uibakery-develop-please-override` (when present on this machine — local
-   override carrying the unified skill before PR #7788 merges);
-2. `.agents/skills/develop-please` (the unified canonical in-repo path across Codex,
-   Claude Code, and Antigravity);
-3. `.codex/skills/develop-please` (symlink / legacy fallback on older checkouts, or
-   `git show origin/dev:.agents/skills/develop-please/<file>` /
-   `git show origin/dev:.codex/skills/develop-please/<file>`).
-
-Read `$SKILL_DIR/SKILL.md` and `$SKILL_DIR/references/linear.md` at entry, plus
-`$SKILL_DIR/references/e2e-preview.md` (once a PR exists), `$SKILL_DIR/references/validation.md`,
-and `$SKILL_DIR/references/e2e-auto.md` whenever their conditions apply. When
-`$SKILL_DIR/scripts/pr-facts.cjs` exists, use it for read-only PR snapshots and waiting
-instead of manual GraphQL/check polling loops:
-- `node "$SKILL_DIR/scripts/pr-facts.cjs" --pr <N> [--wait <minutes>]` (strictly read-only
-  JSON facts: checks, GraphQL `reviewThreads.isResolved`, preview readiness, pending
-  `/suggest-e2e` slot, dynamic `<base>` / `behindBy`, and recent comments; exit `0` means
-  read succeeded, not a `Ready` verdict).
-
-Never improvise the Linear, PR, or e2e lifecycle from memory: without the full outer
-skill loaded, required Linear/PR/e2e gates get skipped.
-
-For `$develop-task draft` (explicit quick prototype) in UI Bakery: open the PR as a draft
-(`gh pr create --draft --base <base> --title "<title>" --body ""`), skip `/suggest-e2e run`
-and the `In AI Review` transition, and keep the ticket in `In Progress` unless the developer
-asks to promote it to Ready.
-
-### Combined Sequence (`$develop-task` + `$develop-please`)
-
-Follow this exact order in UI Bakery so the two workflows never duplicate or fight over steps:
-
-1. **Entry & planning:** resolve the Linear issue via Linear MCP (`references/linear.md`), move to `In Progress` (`[Working]` prefix, `🧭 planning`, self-assign, attach Agent Chat Link), create/continue the task branch from `<base>` (`dev` by default), then run `agent-dev bootstrap <UIB-ID> --workspace <repo> --profile <preliminary_profile>`.
-2. **Contract & UI alignment:** read bootstrap outputs (`discovery-bundle.md`, blind `approach-planner`, pre-code cost check), apply the Pre-code UI Alignment Gate (`/ui-mockup` or exact sibling token quotes), and set Linear status line to `🛠️ implementation`.
-3. **Implement + verify + reduce:** run `agent-dev exec-cycle <run_dir> --contract-file <file> --profile <p>` plus any Main-only checks (Docker stands via `agent-projects stand take`, `only-test-database`, etc.).
-4. **Commit + PR:** commit cleanly (title `<= 100` chars, Husky enabled), record clean-HEAD receipts (`agent-projects validation record`), sync with `origin/<base>` (`git fetch origin <base>` + `git merge origin/<base>`), push, and open/update the PR (`gh pr create --base <base> --title "<title>" --body ""` — empty PR body, never edit it).
-5. **Parallel Final Review + initial CI/preview:** run `agent-dev review-cycle <run_dir> --target <pr> --profile <p>` in parallel with `node "$SKILL_DIR/scripts/pr-facts.cjs" --pr <pr> --wait <minutes>` (status line `⏳ waiting for checks`).
-6. **Fix round (if needed):** apply actionable Final Review, CI, or review-thread fixes via `agent-dev exec-cycle ... --continue-worker` (`--skip-reduction` unless `bloat_warning` is true), commit, push, and run the second Final Review only if production logic changed.
-7. **E2E & full PR verification:** on the final head, follow `$SKILL_DIR/references/e2e-preview.md` (Stage 1 required-target `/suggest-e2e run` when mandatory targets exist, then Stage 2 broad `/suggest-e2e run`, or explicit non-runtime rationale for docs/skills-only diffs), waiting via `pr-facts.cjs --wait` until all Hard Gates hold and all review threads are resolved.
-8. **Visual Evidence:** capture after screenshots/video per `visual-evidence/references/ui-bakery.md`; embed media and preview Storybook links inside the Linear **issue description under `Solution`** (preserving `🤖 Agent status:` and all chat links — never as a separate comment).
-9. **Closeout:** take a final `pr-facts.cjs --pr <pr>` snapshot, close out Linear in English via Linear MCP per `$SKILL_DIR/references/linear.md` (including `Docs` sub-issue in `Todo` and `Good for demo` label on `Ready` when applicable), release any active `agent-projects stand done`, run `agent-dev closeout <run_dir> --status <status> --pr <url> --report-file <path>`, update `chat-title`, and return the short chat report.
-
-### Ownership Split
-
-When `$develop-please` wraps `$develop-task`, let `$develop-please` own:
-
-- Linear issue lifecycle (assignment, `In Progress` / `In AI Review`, status line, title
-  prefixes `[Working]` / `[Needs reply]` / `[Blocked]`, chat link, terminal closeout, and
-  threaded `$develop-please:` report comments);
-- branch source, base, naming, and cleanup policy;
-- PR target (`dev` by default), title, empty PR body (never write or edit the PR body —
-  GitHub Actions inserts and updates the `<!-- preview-hetzner -->` and `<!-- suggest-e2e -->`
-  blocks automatically), and ready vs draft state (default to a **ready PR** when
-  validation is complete, not a draft PR);
-- GitHub checks, opaque Azure diagnostics, and base branch sync;
-- Hetzner preview, `/suggest-e2e run` (required-target + broad 30-test validation), evals,
-  and DB migration gates;
-- review-thread handling (use `agent-projects gh-read review-threads <pr>` when inspecting
-  `reviewThreads.isResolved`);
-- terminal Ready, No-op, or Blocked outcome.
-
-Keep `$develop-task` responsible for mandatory engineering gates, adaptive model routing,
-implementation ownership, validation evidence, scope control, and approval state. Do not
-independently commit, push, open or edit a PR, update Linear, wait on CI or preview
-environments, or resolve review threads outside `$develop-please`'s steps unless the
-outer workflow delegates that exact action. The Linear issue keeps its title: the
-`ticket-title` skill does not apply in this repository, and `$develop-please` changes only
-its state prefix. Write every Linear text in English per
-`.codex/skills/linear-issue-writing/SKILL.md` (using
-`git show origin/dev:.codex/skills/linear-issue-writing/SKILL.md` if absent locally; read
-once before the first Linear write).
-
-### Overrides On Top Of `$develop-please`
-
-Keep `$develop-please`'s PR body rule (empty PR body, never edit), Linear report comment
-format (`$develop-please:` -> `Problem` -> `Solution` -> `Ready confirmation`/`Blocker`/`Outcome`
--> `+++ Details`, with no `Needs from you` section in Linear), and Linear lifecycle
-completely unchanged so every Linear issue and PR matches the team's standard `$develop-please`
-output. Only the engineering/VM rules below add to or adjust `$develop-please`:
-
-- **Commit and PR title length:** keep the first line within **100 characters**
-  (`header-max-length` in `commitlint.config.js`; `AGENTS.md` says 120, but commitlint
-  rejects > 100).
-- **Deterministic diff verification:** after every worker implementation or fix job, run
-  `agent-projects verify-diff --base origin/dev` (it checks `base_behind`, prod vs test
-  diff stats, `reduction_pass_recommended`, commitlint, chunked `lint:ts` with 6 GB heap,
-  `lint:styles`, `chat:tsc`, and Storybook `tsc` at zero LLM token cost).
-- **Clean-HEAD validation receipt:** right after committing validated changes on a clean
-  working tree, record passed test commands with
-  `agent-projects validation record --ticket UIB-123 --command "<exact command>"` so Final
-  Review and follow-up reviews can verify and reuse them without rerunning heavy suites.
-- **Visual Evidence:** capture walkthrough screenshots, video, and Playwright assertions
-  via [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md)
-  (which fulfills `$develop-please`'s Screenshot Evidence requirement without duplicating
-  manual screenshot steps); `$develop-please` owns publishing them by embedding after
-  screenshots, video, and preview Storybook links directly in the Linear issue description
-  under `Solution` (preserving `🤖 Agent status:` and all chat links; never post a separate
-  Visual Evidence or Storybook comment). Do not close out as Ready while a defect from its
-  inspection is open.
-- **Final chat response:** use `$develop-task`'s Report Format (full report in
-  `.agent-reports/...`, short report in chat) and place `$develop-please`'s
-  `Final Chat Response` bullet block verbatim inside `### State` (that block already
-  includes `- **Linear:** [UIB-123](<issue url>)`, so do not duplicate `- **Linear:**`
-  or `- **Ticket:**`).
-  Keep `### Needs from you` in chat only, never in Linear.
-- **Timebox:** `$develop-please`'s 3-hour invocation timebox does not stop a
-  `$develop-task` run. Stop only on `$develop-task`'s Bounded Review Loop, a real blocker,
-  or a decision only the developer can make, keeping `$develop-please`'s Linear and PR
-  closeout for whichever stop comes first.
-- **Final Review timing:** run `$develop-task`'s Final Review right after
-  `$develop-please`'s commit and PR step and Base Branch Sync (run that sync before each
-  Final Review, not only before handoff), while GitHub checks and Hetzner preview build in
-  parallel. Push any fix round as new commits to the same PR, and run the second review on
-  the new head when Final Review calls for one. Do not close out as Ready before Final
-  Review finishes.
-- **Hetzner preview & environment access on the shared VM:** `*.pr.uibakery.dev` previews
-  (and `test.uibakery.io`) require VPN or an allowlisted VM IP in
-  `HETZNER_PREVIEW_HTTPS_ALLOWED_SOURCES`, whereas `next.uibakery.io` is public. Run remote
-  e2e via `/suggest-e2e run` or `/e2e-preview projects/e2e/tests/<dir-or-spec>` (always
-  include the `projects/e2e/tests/` prefix). For browser/Playwright visual evidence, use the
-  PR preview if reachable from this host; otherwise use a local `agent-projects stand take`.
-- **Local Docker stands & delegation:** treat a `$develop-task` request in UI Bakery as
-  user intent to use `$develop-task` review/worker delegation (overriding
-  `$develop-please`'s "Do not use subagents" checklist item for `$develop-task`'s own
-  routing, while respecting higher-priority constraints). On the shared VM
-  (`~/agent-projects` exists), start local `run-bakery-dev-in-docker` stacks **only** via
-  `agent-projects stand take` / `stand done` (see `## Dev Stands`), never with
-  `bakery-dev-docker.sh up` directly.
+The Linear issue keeps its title (`ticket-title` does not apply here). Every Linear text
+is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
 
 ## Owner Map
 
@@ -182,8 +75,7 @@ attempts on the launcher name and the `front/dist` rights.
 
 The pre-commit hook runs `lint-staged`, which lints every staged `.ts` and `.html` file
 whole with `cd front && npm run lint:ts -- <files>`, so old errors anywhere in a touched
-file block the commit. Run exactly that command on the likely files before committing (and
-before Final Review), and have the writer run it on every file it changed before returning. On the 16 GB VM, when
+file block the commit. Put exactly that command for the changed files into the contract's `verify`, and have the writer run it on every file it changed before returning. On the 16 GB VM, when
 linting 15 or more files in one invocation, pass `NODE_OPTIONS=--max-old-space-size=6144`
 so TypeScript-ESLint does not run out of V8 heap.
 

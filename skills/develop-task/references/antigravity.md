@@ -21,14 +21,14 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
 ## Delegation backend
 
 - `runner` is the default and the only way to get an exact role, model, and effort: use
-  the Blueprint CLIs (`agent-dev`, `agent-review`, `agent-brainstorm`) or
+  the scheme commands (`agent-dev`, `agent-review`, `agent-brainstorm`) or
   `agent-run-manifest` as in [`references/agent-runner.md`](agent-runner.md). Both
   `agent-run-manifest init --workspace <path>` and `agent-run-manifest usage` / `finish`
   **automatically read** the active Antigravity transcript at
   `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl`
   (detecting main's model for `--mode main_ceiling` and reporting `main` token usage).
   Pass `--main-model <model id>` only as a fallback if no transcript file exists on disk.
-- Run long-running commands (`agent-dev`, `agent-review`, `pr-facts.cjs --wait`) with
+- Run long-running commands (`agent-dev`, `agent-review`, a repository wait command) with
   `run_command` and a suitable `NotificationTimeoutSeconds` (or let them background and
   wait for the system wakeup notification — never poll in a loop).
 - Antigravity's own `invoke_subagent` takes only `Model` (`inherit`, `flash_lite`,

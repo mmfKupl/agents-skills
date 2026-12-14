@@ -1,0 +1,641 @@
+"""The steps of develop-task: the request, a plan or a fresh Scope, the chat's contract, one
+worker session that writes and fixes the code, the contract's commands, a nested review
+before the push, and the pull request's checks waited for at zero tokens.
+
+The chat writes the contract, the visual evidence and the report; everything else is Python.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+import contract as C
+import findings as F
+import run_manifest
+import scheme
+import steps_common as common
+import steps_review
+import workflow_context as wctx
+
+PROG = "agent-dev"
+REPORT_KIND = "develop"
+CHAT_ACCESS = "full"
+PROMOTE = ("draft", "verify")
+JOBS_DIR = "jobs"
+WORK_DIR = "worktree"
+CONTRACT_FILE = "contract.yaml"
+CHECKS_FILE = "checks.yaml"
+CHECKS_DIR = "checks"
+REVIEW_DIRS = ("review", "review-main")
+RECHECK_DIR = "recheck-review"
+VERIFY_ROUNDS = 2
+COMMAND_TIMEOUT_SECONDS = 1800
+OUTPUT_TAIL = 6000
+POLL_SECONDS = 240
+MAX_POLLS = 30
+EMPTY_POLLS = 3
+DEADLINE_MINUTES = 120
+MAX_WAIT_EXITS = 6
+DECISIONS = ("wait", "fix", "done", "stop")
+RED_BUCKETS = ("fail", "cancel")
+REPORT_SECTIONS = ("What changed", "How to see it", "Needs from you", "Follow-ups", "Final review",
+                   "Checked and not checked", "Accepted risks", "State", "Details", "Suggestions")
+PLAN_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["plan"],
+    "properties": {"plan": {"type": "string"}},
+}
+OPTIONS: list[tuple[str, dict[str, Any]]] = [
+    ("--request-file", {"help": "the developer's request, word for word"}),
+    ("--notes-file", {"help": "notes from whoever started the run"}),
+]
+sleep = time.sleep
+
+
+def _state(run: scheme.Run) -> dict[str, Any]:
+    return run.data.setdefault("develop", {})
+
+
+def _git(cwd: str | Path, *args: str, check: bool = True) -> str:
+    return steps_review._git(cwd, *args, check=check)
+
+
+def _read(path: str | Path | None) -> str:
+    return Path(path).read_text(encoding="utf-8").strip() if path and Path(path).is_file() else ""
+
+
+def _contract(run: scheme.Run) -> C.Contract:
+    try:
+        return C.load(run.dir / CONTRACT_FILE, Path(_state(run)["repo"]))
+    except C.ContractError as error:
+        raise common.StepFailed(f"the contract: {error}") from error
+
+
+def _check_contract(run: scheme.Run) -> None:
+    C.load(run.dir / CONTRACT_FILE, Path(_state(run)["repo"]))
+
+
+def _visible_change(run: scheme.Run) -> bool:
+    return _contract(run).visible_change
+
+
+def _ticket_text(run: scheme.Run, ticket: str | None, pr: int | None, repo: str, target: dict[str, Any]) -> str:
+    parts = ["# The request"]
+    for title, name in (("Request", "request_file"), ("Notes", "notes_file")):
+        text = _read(run.option(name))
+        if text:
+            parts.append(f"## {title}\n\n{text}")
+    if pr:
+        info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=repo).get("pr") or {}
+        parts.append(f"## Pull request #{pr}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
+                     f"into {info.get('baseRefName', '')}.\n\n"
+                     + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
+    if ticket:
+        record = wctx.ticket_record_context(ticket)
+        parts.append(f"## Ticket {ticket}\n\nRead its description and comments in the tracker with your own tools.")
+        if record.get("available") and record.get("content"):
+            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+    return "\n\n".join(parts) + "\n"
+
+
+def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    target = wctx.parse_target(run.data.get("target"))
+    try:
+        snap = wctx.git_snapshot(run.workspace)
+    except ValueError as error:
+        raise common.StepFailed(str(error)) from error
+    ticket = target.get("ticket")
+    (run.dir / "ticket.md").write_text(_ticket_text(run, ticket, target.get("pr"), snap["repo_root"], target),
+                                       encoding="utf-8")
+    fresh: dict[str, Any] = {"fresh": False, "reason": "no Scope from brainstorm-task"}
+    scope = wctx.find_local_scope_file(run.workspace, ticket)
+    if scope:
+        text = scope.read_text(encoding="utf-8")
+        (run.dir / "scope.md").write_text(text, encoding="utf-8")
+        fresh = wctx.check_fresh_scope(snap["repo_root"], text, snap["base_ref"])
+    state = _state(run)
+    state.update(repo=snap["repo_root"], fresh_scope=bool(fresh["fresh"]), scope_reason=fresh["reason"])
+    run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}")
+    run.save()
+    common.ticket_take(ticket, "develop", run.data.get("project"), snap["repo_root"], run.data["chat_id"])
+    return {"base": snap["base_ref"], "branch": snap["branch"], "fresh_scope": bool(fresh["fresh"]),
+            "scope": str(scope) if scope else None}
+
+
+def _criteria_files() -> list[Path]:
+    root = scheme.load("review-task").root / "criteria"
+    return [root / name for name in steps_review.CRITERIA]
+
+
+def plan(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    parts = [job.text.read_text(encoding="utf-8").strip(), _read(run.dir / "ticket.md"), _read(run.dir / "scope.md"),
+             *(_read(path) for path in _criteria_files())]
+    summary = common.dispatch(run.dir / JOBS_DIR, job, "plan", "\n\n".join(filter(None, parts)) + "\n",
+                              workspace=_state(run)["repo"], output_schema=PLAN_SCHEMA, read_dirs=[str(run.dir)])
+    output = steps_review._output(run, summary)
+    (run.dir / "plan.md").write_text(str(output["plan"]).strip() + "\n", encoding="utf-8")
+    return {"jobs": [common.job_record(summary)]}
+
+
+def _work(run: scheme.Run) -> Path:
+    """Where the worker writes: the workspace when it is on the contract's branch, else a
+    worktree of the run."""
+    state, agreed = _state(run), _contract(run)
+    if state.get("work") and Path(state["work"]).is_dir():
+        return Path(state["work"])
+    repo = state["repo"]
+    if _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == agreed.branch:
+        work = Path(repo)
+    else:
+        work = run.dir / WORK_DIR
+        _git(repo, "fetch", "--quiet", "origin", agreed.branch, check=False)
+        if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{agreed.branch}", check=False).strip():
+            _git(repo, "worktree", "add", str(work), agreed.branch)
+        elif _git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{agreed.branch}", check=False).strip():
+            _git(repo, "worktree", "add", "-b", agreed.branch, str(work), f"origin/{agreed.branch}")
+        else:
+            _git(repo, "worktree", "add", "-b", agreed.branch, str(work), agreed.base)
+        try:
+            steps_review.run_dispatch.populate_worktree_dependencies(Path(repo), work, hardlink=True)
+        except Exception as error:
+            run.warn([f"the worktree's dependencies were not linked: {error}"])
+    stands = run.data.setdefault("stand_dirs", [])
+    if str(work) not in stands:
+        stands.append(str(work))
+    state.update(work=str(work), base=agreed.base)
+    run.save()
+    return work
+
+
+def _manifest(run: scheme.Run, work: Path) -> Path:
+    state = _state(run)
+    known = Path(state.get("manifest") or "")
+    if known.is_file() and Path(wctx.load_yaml_mapping(known)["run"]["workspace"]) == work.resolve():
+        return known
+    path = run_manifest.init_manifest(str(work))
+    state["manifest"] = str(path)
+    run.save()
+    return path
+
+
+def _worker_job(run: scheme.Run) -> common.Job:
+    return run.job(next(step for step in run.scheme.steps if step.name == "implement"))
+
+
+def _worker(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
+    """One turn of the run's worker session; the session goes on from the last turn."""
+    state, work = _state(run), _work(run)
+    job = _worker_job(run)
+    summary = common.dispatch_worker(run.dir / JOBS_DIR, job, name, text, manifest=_manifest(run, work),
+                                     resume_job=state.get("worker_job"), read_dirs=[str(run.dir)])
+    run.warn(common.warnings_of([summary]))
+    if summary.get("code") == 0 and summary.get("execution_status") == "completed":
+        state["worker_job"] = summary.get("job")
+        run.save()
+        return common.job_record(summary)
+    said = summary.get("summary") or (summary.get("error") or {}).get("message") or summary.get("report") or ""
+    if common.stops_run(summary):
+        raise common.Stop(f"the worker stopped ({summary.get('execution_status')}): {str(said).strip()[:1500]}")
+    raise common.StepFailed(f"the worker failed ({summary.get('execution_status') or 'not run'}): {str(said).strip()[:600]}")
+
+
+def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    guide = run.dir / ("scope.md" if _state(run).get("fresh_scope") else "plan.md")
+    parts = [job.text.read_text(encoding="utf-8").strip(),
+             f"## The contract\n\n```yaml\n{_read(run.dir / CONTRACT_FILE)}\n```",
+             f"## The request\n\nRead {run.dir / 'ticket.md'}.",
+             *([f"## The {guide.stem}\n\n{_read(guide)}"] if guide.is_file() else []),
+             *(_read(path) for path in _criteria_files())]
+    return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
+
+
+def _run_command(work: Path, command: C.Command) -> tuple[bool, str]:
+    cwd = work / command.cwd
+    try:
+        done = subprocess.run(list(command.argv), cwd=cwd, capture_output=True, text=True,
+                              timeout=COMMAND_TIMEOUT_SECONDS, check=False)
+        ok, code, output = done.returncode == 0, str(done.returncode), done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as error:
+        ok, code, output = False, "not run", str(error)
+    return ok, (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
+                f"```\n{output[-OUTPUT_TAIL:]}\n```")
+
+
+def _run_verify(run: scheme.Run, label: str) -> list[str]:
+    """Runs the contract's commands into `<label>.md`; returns the names that failed."""
+    work, failed, parts = _work(run), [], [f"# {label}"]
+    for command in _contract(run).verify:
+        ok, text = _run_command(work, command)
+        parts.append(text)
+        if not ok:
+            failed.append(command.name)
+    (run.dir / f"{label}.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    return failed
+
+
+def _verify_until_green(run: scheme.Run, label: str) -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    for round_number in range(VERIFY_ROUNDS + 1):
+        failed = _run_verify(run, label)
+        if not failed:
+            return jobs
+        if round_number == VERIFY_ROUNDS:
+            raise common.Stop(f"the contract's checks still fail after {VERIFY_ROUNDS} rounds of fixes: "
+                              f"{', '.join(failed)}. The output is in {run.dir / f'{label}.md'}.")
+        output = _read(run.dir / f"{label}.md")
+        jobs.append(_worker(run, f"{label}-fix-{round_number + 1}",
+                            "The contract's checks failed. Fix the code so that they pass; do not weaken the checks.\n\n"
+                            f"The contract is {run.dir / CONTRACT_FILE}.\n\n{output}\n"))
+    return jobs
+
+
+def verify(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    return {"jobs": _verify_until_green(run, "verify")}
+
+
+def _git_commit(work: Path, message: str) -> subprocess.CompletedProcess[str]:
+    _git(work, "add", "-A")
+    return subprocess.run(["git", "-C", str(work), "commit", "-m", message], capture_output=True, text=True, check=False)
+
+
+def _commit(run: scheme.Run, label: str) -> dict[str, Any]:
+    """Commits with the repository's hooks; a hook that refuses gets one round of the worker."""
+    work, agreed, state = _work(run), _contract(run), _state(run)
+    if not _git(work, "status", "--porcelain").strip():
+        return {"commit": None}
+    jobs: list[dict[str, Any]] = []
+    done = _git_commit(work, agreed.commit_message)
+    if done.returncode != 0:
+        output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
+        jobs.append(_worker(run, f"{label}-hooks", "git commit failed in the repository's hooks. Fix what they "
+                                                   f"report; never skip a hook.\n\n```\n{output}\n```\n"))
+        done = _git_commit(work, agreed.commit_message)
+        if done.returncode != 0:
+            raise common.Stop("git commit failed in the repository's hooks after one fix round:\n\n"
+                              + (done.stdout + done.stderr)[-OUTPUT_TAIL:])
+    head = _git(work, "rev-parse", "HEAD").strip()
+    state.setdefault("commits", []).append(head)
+    run.save()
+    return {"commit": head, "jobs": jobs}
+
+
+def commit(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    return _commit(run, "commit")
+
+
+def _checks_file(run: scheme.Run) -> Path:
+    path = run.dir / CHECKS_FILE
+    path.write_text(yaml.safe_dump([command.as_check() for command in _contract(run).verify], sort_keys=False),
+                    encoding="utf-8")
+    return path
+
+
+def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
+    agreed = _contract(run)
+    options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / "ticket.md"),
+               "notes_file": None, "decisions_file": None, "pair_role": None, "for_develop": True}
+    vendors = [("review", run.vendor("second"))] + ([("review-main", run.vendor())] if run.size == "hard" else [])
+    return [{"folder": folder, "vendor": vendor, "target": None, "workspace": str(_work(run)), "options": options}
+            for folder, vendor in vendors]
+
+
+def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[dict[str, Any]]:
+    """Confirmed findings of the review runs, new to this change: defects and cuts."""
+    claims: list[dict[str, Any]] = []
+    for folder in folders:
+        path = run.dir / folder / steps_review.FINDINGS_FILE
+        found = F.load(path).get("claims") or [] if path.is_file() else []
+        for claim in found:
+            result = claim.get("result") or {}
+            if result.get("verdict") == "confirmed" and not (claim["kind"] == "defect" and result.get("on_base")):
+                claims.append({**claim, "id": f"{folder}/{claim['id']}"})
+    return claims
+
+
+def _card(claim: dict[str, Any]) -> str:
+    result = claim.get("result") or {}
+    return "\n".join([f"### {claim['id']}: {claim['title']} ({claim['kind']})", "",
+                      f"- Where: {claim.get('where', '')}", f"- What happens: {claim.get('what_happens', '')}",
+                      f"- Fix direction: {claim.get('fix_direction', '')}",
+                      f"- The verifier's check: {result.get('check') or claim.get('how_to_check', '')}",
+                      f"- Its evidence: {result.get('evidence', '')}"])
+
+
+def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    state, claims = _state(run), _confirmed(run)
+    state["reviewed_head"] = _git(_work(run), "rev-parse", "HEAD").strip()
+    run.save()
+    if not claims:
+        return {"claims": 0}
+    text = ("# Fix the confirmed findings\n\nThe review of this change confirmed the findings below. Fix each one; "
+            "a cut means removing the code or test it names. Change nothing else.\n\n"
+            + "\n\n".join(_card(claim) for claim in claims) + "\n")
+    (run.dir / "fix.md").write_text(text, encoding="utf-8")
+    jobs = [_worker(run, "fix", text + f"\nThe contract is {run.dir / CONTRACT_FILE}.\n")]
+    jobs += _verify_until_green(run, "fix-verify")
+    committed = _commit(run, "fix")
+    return {"claims": len(claims), "jobs": jobs + committed.get("jobs", []), "commit": committed["commit"]}
+
+
+def _verifier_job(run: scheme.Run) -> common.Job:
+    vendor = run.vendor("second")
+    model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high", run.data.get("ceiling"))
+    text = scheme.load("review-task").root / "steps" / "verify-findings.md"
+    return common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
+
+
+def _still_there(run: scheme.Run, claims: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+    job, work = _verifier_job(run), _work(run)
+    summaries = common.dispatch_many([
+        lambda claim=claim: common.dispatch(
+            run.dir / JOBS_DIR, job, f"recheck-{claim['id'].replace('/', '-')}",
+            "\n\n".join([job.text.read_text(encoding="utf-8").strip(), F.verifier_packet(claim),
+                         "The change now holds a fix for this claim. Run the check again on the change as it is "
+                         f"now. Answer `confirmed` only when the problem is still there. The earlier check: "
+                         f"{(claim.get('result') or {}).get('check', '')}"]) + "\n",
+            workspace=str(work), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA, read_dirs=[str(run.dir)])
+        for claim in claims])
+    run.warn(common.warnings_of(summaries))
+    still = []
+    for claim, summary in zip(claims, summaries):
+        verdict = (summary.get("output") or {}).get("verdict") if not common.job_problem(summary) else "could_not_check"
+        if verdict != "did_not_hold_up":
+            still.append(f"{claim['id']} {claim['title']}: {verdict}")
+    return still, [common.job_record(summary) for summary in summaries]
+
+
+def _production_changed(work: Path, since: str) -> bool:
+    names = _git(work, "diff", "--name-only", since, "HEAD").split()
+    return any(not steps_review.TEST_NAME.search(name) for name in names)
+
+
+def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    state, claims, work = _state(run), _confirmed(run), _work(run)
+    if not claims:
+        return {"skipped": "the review confirmed nothing to fix"}
+    failed = _run_verify(run, "recheck-verify")
+    if failed:
+        raise common.Stop(f"after the fix the contract's checks fail: {', '.join(failed)}; see {run.dir / 'recheck-verify.md'}")
+    still, jobs = _still_there(run, claims)
+    record: dict[str, Any] = {"jobs": jobs}
+    if _production_changed(work, state["reviewed_head"]):
+        request = run.dir / "recheck-request.md"
+        request.write_text(_read(run.dir / "fix.md") + "\n\nReview only the fix: the diff from the reviewed head "
+                           f"{state['reviewed_head']}, and the callers of the code it changes.\n", encoding="utf-8")
+        result = scheme.nested(run, "review-task", "small", {
+            "folder": RECHECK_DIR, "vendor": run.vendor("second"), "target": None, "workspace": str(work),
+            "options": {"base": state["reviewed_head"], "checks_file": str(_checks_file(run)),
+                        "request_file": str(request), "notes_file": None, "decisions_file": None,
+                        "pair_role": None, "for_develop": True}})
+        if result["code"] != scheme.EXIT_DONE:
+            raise common.Stop(f"the review of the fix did not finish: {result['question'] or result['error']}")
+        still += [f"{claim['id']} {claim['title']}: new in the fix" for claim in _confirmed(run, (RECHECK_DIR,))]
+        record["review"] = result["child"]
+    if still:
+        raise common.Stop("open after the fix round:\n" + "\n".join(f"- {line}" for line in still))
+    return record
+
+
+def _base_branch(base: str) -> str:
+    return base.removeprefix("origin/")
+
+
+def _gh(work: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(["gh", *args], cwd=work, capture_output=True, text=True, check=False, timeout=120)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise common.StepFailed(f"gh {args[0]} {args[1] if len(args) > 1 else ''}: {error}") from error
+
+
+def _pr_view(work: Path, branch: str) -> dict[str, Any] | None:
+    done = _gh(work, "pr", "view", branch, "--json", "number,url,isDraft,state")
+    if done.returncode != 0:
+        return None
+    info = json.loads(done.stdout or "{}")
+    return info if info.get("state") == "OPEN" else None
+
+
+def _push(run: scheme.Run) -> None:
+    work, agreed = _work(run), _contract(run)
+    done = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", agreed.branch],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise common.Stop(f"git push failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+
+
+def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    work, agreed, state = _work(run), _contract(run), _state(run)
+    _push(run)
+    draft = run.size == "draft" or agreed.pr.draft
+    info = _pr_view(work, agreed.branch)
+    if info is None:
+        created = _gh(work, "pr", "create", "--base", _base_branch(agreed.base), "--head", agreed.branch,
+                      "--title", agreed.pr.title, "--body-file", str(agreed.pr.body_file), *(["--draft"] if draft else []))
+        if created.returncode != 0:
+            raise common.StepFailed(f"gh pr create: {(created.stderr or created.stdout).strip()[:600]}")
+        info = _pr_view(work, agreed.branch)
+        if info is None:
+            raise common.StepFailed(f"the pull request of {agreed.branch} was created but cannot be read")
+    elif info.get("isDraft") and not draft:
+        ready = _gh(work, "pr", "ready", str(info["number"]))
+        if ready.returncode != 0:
+            raise common.StepFailed(f"gh pr ready: {(ready.stderr or ready.stdout).strip()[:600]}")
+    state.update(pr=info["number"], pr_url=info["url"], pushed=_git(work, "rev-parse", "HEAD").strip())
+    run.data["pr_url"] = info["url"]
+    run.save()
+    return {"pr": info["number"], "url": info["url"], "draft": draft}
+
+
+def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
+    """The one fix round red checks get: worker, the contract's commands, commit, push."""
+    state = _state(run)
+    if state.get("checks_fixed"):
+        raise common.Stop(f"the pull request's checks are red again after one fix round:\n\n{what}")
+    state["checks_fixed"] = True
+    run.save()
+    jobs = [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
+                                       f"(`gh run view --log-failed` reads them) and fix it.\n\n{what}\n")]
+    jobs += _verify_until_green(run, "checks-verify")
+    jobs += _commit(run, "checks-fix").get("jobs", [])
+    _push(run)
+    return jobs
+
+
+def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
+    jobs: list[dict[str, Any]] = []
+    deadline, empty = time.monotonic() + DEADLINE_MINUTES * 60, 0
+    for polls in range(1, MAX_POLLS + 1):
+        done = _gh(work, "pr", "checks", str(pr), "--json", "name,state,bucket,link")
+        try:
+            items = json.loads(done.stdout or "[]")
+        except ValueError:
+            items = []
+        red = [item for item in items if item.get("bucket") in RED_BUCKETS]
+        if red:
+            jobs += _red_round(run, "\n".join(f"- {item['name']}: {item.get('state')} {item.get('link', '')}" for item in red))
+        elif items and all(item.get("bucket") not in ("pending", None) for item in items):
+            return {"polls": polls, "checks": len(items), "jobs": jobs}
+        elif not items:
+            empty += 1
+            if empty >= EMPTY_POLLS:
+                run.mark("The pull request reported no checks.")
+                return {"polls": polls, "checks": 0, "jobs": jobs}
+        if time.monotonic() >= deadline:
+            break
+        sleep(POLL_SECONDS)
+    raise common.Stop(f"the pull request's checks did not finish within {DEADLINE_MINUTES} minutes and {MAX_POLLS} polls")
+
+
+def _check_decision(path: Path) -> None:
+    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or value.get("decision") not in DECISIONS or not str(value.get("reason") or "").strip():
+        raise ValueError(f"write {{decision: {' | '.join(DECISIONS)}, reason: <one line>}}")
+
+
+def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int) -> Path:
+    output = run.dir / CHECKS_DIR / f"wait-{index}.txt"
+    if output.is_file():
+        return output
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        done = subprocess.run(list(argv), cwd=work, capture_output=True, text=True,
+                              timeout=DEADLINE_MINUTES * 60, check=False)
+        code, text = str(done.returncode), done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as error:
+        code, text = "not run", str(error)
+    output.write_text(f"$ {shlex.join(argv)}\nexit {code}\n\n{text[-OUTPUT_TAIL * 2:]}\n", encoding="utf-8")
+    return output
+
+
+def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> dict[str, Any]:
+    state, jobs, turns = _state(run), [], []
+    while True:
+        index = state.get("wait_exits", 0) + 1
+        if index > MAX_WAIT_EXITS:
+            raise common.Stop(f"the repository's wait command ended {MAX_WAIT_EXITS} times without a final answer")
+        output = _wait_command(run, work, argv, index)
+        decision_file = run.dir / CHECKS_DIR / f"decision-{index}.yaml"
+        turns += scheme.ask_chat(run, run.scheme.root / "steps" / "checks.md", decision_file,
+                                 [output, run.dir / CONTRACT_FILE, run.dir / "ticket.md"], _check_decision)
+        decision = yaml.safe_load(decision_file.read_text(encoding="utf-8"))
+        state["wait_exits"] = index
+        run.save()
+        if decision["decision"] == "done":
+            return {"wait_exits": index, "jobs": jobs, "turns": turns}
+        if decision["decision"] == "stop":
+            raise common.Stop(str(decision["reason"]))
+        if decision["decision"] == "fix":
+            jobs += _red_round(run, f"{decision['reason']}\n\nThe wait command's output: {output}")
+
+
+def checks(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    agreed, state, work = _contract(run), _state(run), _work(run)
+    if agreed.wait:
+        return _wait_with_command(run, work, agreed.wait)
+    return _poll(run, work, state["pr"])
+
+
+def _check_report(run: scheme.Run) -> None:
+    report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
+    missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
+    if missing:
+        raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")
+
+
+def _review_files(run: scheme.Run) -> list[Path]:
+    return [run.dir / folder / name for folder in (*REVIEW_DIRS, RECHECK_DIR)
+            for name in (scheme.REPORT_FILE, steps_review.FINDINGS_FILE)]
+
+
+CONDITIONS = {"fresh_scope": lambda run: bool(_state(run).get("fresh_scope")), "visible_change": _visible_change}
+STEPS = {"context": context, "verify": verify, "commit": commit, "fix": fix, "recheck": recheck, "push": push,
+         "checks": checks}
+AGENTS = {"plan": plan, "implement": implement}
+VALIDATORS = {"contract": _check_contract, "closeout": _check_report}
+CHAT_FILES = {
+    "contract": lambda run: [run.dir / "ticket.md", run.dir / "scope.md", run.dir / "plan.md", *_criteria_files()],
+    "evidence": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / scheme.RUN_FILE],
+    "closeout": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / "plan.md",
+                             *(run.dir / f"{name}.md" for name in ("verify", "fix", "fix-verify", "recheck-verify",
+                                                                   "evidence")),
+                             *_review_files(run), run.dir / CHECKS_DIR, run.dir / scheme.RUN_FILE,
+                             run.scheme.root / "SKILL.md"],
+}
+
+
+def stop_report(run: scheme.Run, status: str, text: str) -> str:
+    state = _state(run)
+    stat = ""
+    if state.get("work") and Path(state["work"]).is_dir():
+        stat = _git(state["work"], "diff", "--stat", f"{state['base']}...HEAD", check=False).strip()
+    question = text if status == "needs_user_input" else "none"
+    sections = {
+        "What changed": f"```\n{stat}\n```" if stat else "nothing was committed",
+        "How to see it": "none",
+        "Needs from you": question,
+        "Follow-ups": "none",
+        "Final review": "- **Verdict:** the run ended before its report.\n- **Fixed after the first review:** none\n"
+                        "- **Not fixed:** none",
+        "Checked and not checked": f"**Not checked:** the run ended as {status}." + ("" if question != "none" else f" {text}"),
+        "Accepted risks": "none",
+        "State": f"Worktree {state.get('work') or 'not made'}; pull request {state.get('pr_url') or 'none'}. "
+                 f"Continue with `{PROG} next {run.dir}`.",
+        "Details": f"```\n{scheme.status_text(run)}\n```",
+        "Suggestions": "none",
+    }
+    return "\n".join(f"### {name}\n\n{body}\n" for name, body in sections.items())
+
+
+def _copy_report(run: scheme.Run) -> None:
+    report = Path(run.data.get("report_path") or "")
+    if not report.is_file():
+        return
+    try:
+        folder = wctx.ensure_reports_dir(_state(run).get("repo") or run.workspace, prefer_main_checkout=True)
+    except (OSError, ValueError) as error:
+        run.warn([f"the report was not copied to .agent-reports: {error}"])
+        return
+    name = run.data.get("ticket") or wctx.safe_slug(run.dir.name, "develop", 28)
+    copy = common.unique_path(folder, f"{wctx.utc_now()[:10]}-{str(name).lower()}-develop")
+    shutil.copyfile(report, copy)
+    _state(run)["report_copy"] = str(copy)
+
+
+def finish(run: scheme.Run, status: str) -> None:
+    common.ticket_release(run.data.get("ticket"), f"develop {status}", run.data.get("chat_id") or "")
+    _copy_report(run)
+    state = _state(run)
+    work = Path(state.get("work") or "")
+    if status == "completed" and work == run.dir / WORK_DIR and work.is_dir():
+        _git(state["repo"], "worktree", "remove", "--force", str(work), check=False)
+        state.pop("work", None)
+
+
+def promoted(run: scheme.Run, draft: str) -> None:
+    for name in (*REVIEW_DIRS, RECHECK_DIR, CHECKS_DIR):
+        folder = run.dir / name
+        if folder.is_dir():
+            folder.rename(common.unique_path(run.dir, f"{name}-{draft}", ""))
+    path = run.dir / CONTRACT_FILE
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["pr"]["draft"] = False
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    state = _state(run)
+    for key in ("checks_fixed", "wait_exits", "reviewed_head", "report_copy"):
+        state.pop(key, None)
+
+
+def launch(args: argparse.Namespace) -> int | None:
+    for name in ("request_file", "notes_file"):
+        value = getattr(args, name, None)
+        if value:
+            setattr(args, name, str(Path(value).expanduser().resolve()))
+    return None

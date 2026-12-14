@@ -55,9 +55,10 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--pair-role", {"choices": ("primary", "secondary")}),
     ("--cross", {"action": "store_true", "help": "two runs, one per vendor, and a comparing chat"}),
     ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),
-    ("--for-develop", {"action": "store_true", "help": "the report is for develop-task"}),
+    ("--for-develop", {"action": "store_true", "help": "a step of develop-task: findings only, no report chat"}),
+    ("--base", {"help": "the base the change is measured from; by default the repository's main branch"}),
 ]
-CONDITIONS = {"reused": lambda run: bool(run.data.get("reused"))}
+CONDITIONS = {"reused": lambda run: bool(run.data.get("reused")), "for_develop": lambda run: bool(run.option("for_develop"))}
 
 
 def default_vendor() -> str:
@@ -185,7 +186,7 @@ def _earlier(run: scheme.Run, key: str) -> Path | None:
 def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     target = wctx.parse_target(run.data.get("target"))
     try:
-        snap = wctx.git_snapshot(run.workspace)
+        snap = wctx.git_snapshot(run.workspace, run.option("base"))
     except ValueError as error:
         raise common.StepFailed(str(error)) from error
     change = _change(run, target, snap)
@@ -384,6 +385,10 @@ CHAT_FILES = {"report": lambda run: [
 
 
 def stop_report(run: scheme.Run, status: str, text: str) -> str:
+    findings_path = run.dir / FINDINGS_FILE
+    if status == "completed" and run.option("for_develop") and findings_path.is_file():
+        findings = F.load(findings_path)
+        return f"### Verdict\n\n{F.ready_word(findings)}\n\n{F.render(findings)}"
     question = text if status == "needs_user_input" else "none"
     reason = "" if status == "needs_user_input" else text
     return "\n".join([
@@ -418,7 +423,8 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
         children.append(scheme.create("review-task", target=args.target, workspace=args.workspace, size=args.size,
                                       vendor=vendor, ceiling=args.tier_ceiling, headless=True,
                                       run_dir=str(parent / name), project=None,
-                                      options={**options, "pair_role": role, "for_develop": args.for_develop}))
+                                      options={**options, "pair_role": role, "for_develop": args.for_develop,
+                                               "base": args.base}))
     return parent, children
 
 
@@ -469,29 +475,3 @@ def launch(args: argparse.Namespace) -> int | None:
     code, report = run_pair(args)
     print(f"review pair finished: {report}")
     return code
-
-
-def review_for_develop(*, target: str, workspace: str, size: str, vendor: str | None, pair: bool,
-                       request_file: str | None, decisions_file: str | None, run_dir: str) -> tuple[int, str, dict[str, Any]]:
-    """The review develop-task runs before it hands a change over: a headless run, or a pair."""
-    args = argparse.Namespace(target=target, workspace=workspace, size=size, vendor=vendor, tier_ceiling=None,
-                              run_dir=run_dir, project=None, request_file=request_file, notes_file=None,
-                              checks_file=None, decisions_file=decisions_file, pair_role=None, cross=pair,
-                              no_analysis=True, for_develop=True, headless=True)
-    _absolute(args)
-    if pair:
-        code, report = run_pair(args)
-        runs = [scheme.open_run(Path(folder)) for folder in wctx.load_yaml_mapping(report.parent / PAIR_FILE)["runs"]]
-    else:
-        folder = scheme.create("review-task", target=target, workspace=workspace, size=size, vendor=vendor, ceiling=None,
-                               headless=True, run_dir=run_dir, project=None,
-                               options={**{name: getattr(args, name) for name in FILE_OPTIONS}, "pair_role": None,
-                                        "cross": False, "no_analysis": True, "for_develop": True})
-        code = scheme.drive(scheme.open_run(folder))
-        runs = [scheme.open_run(folder)]
-        report = Path(runs[0].data.get("report_path") or folder / scheme.REPORT_FILE)
-    reviews = [{"vendor": run.vendor(), "status": run.data.get("status"), "report_path": run.data.get("report_path"),
-                "marks": run.data.get("marks") or []} for run in runs]
-    status = "completed" if code == scheme.EXIT_DONE else "needs_user_input" if code == scheme.EXIT_STOP else "failed"
-    message = wctx.format_for_chat(f"Review {status}: {report}", [f"read {report} and act on its findings"])
-    return code, message, {"status": status, "report_path": str(report), "reviews": reviews}

@@ -103,8 +103,7 @@ A `Hydrogen` ceiling (`M` in a Hydrogen chat, or `E Hydrogen`) permits up to `T2
 
 One exception: an Opus xhigh route runs on Claude as `fable` high when the ceiling
 allows it, and a Fable job that a refusal or Fable's own usage limit stops reruns on
-`opus` xhigh. See `references/routing.md`,
-Fable on Claude.
+`opus` xhigh.
 
 In `subagents` mode, get every home-vendor route from `agent-run-manifest route --role
 <role> --profile <profile> [--ceiling <model>]` and pass its Claude model as the
@@ -113,7 +112,7 @@ matching Agent alias.
 Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `fable`.
 For `M`, the ceiling is the model this chat runs on. A capped job keeps its vendor:
 under `E Sonnet`, an Antigravity Final Review runs on `gemini-4-hydrogen`. You pass the
-ceiling to the runner; it does not read the chat for it (`references/model-ceiling.md`). In `subagents` mode nothing enforces the
+ceiling to the runner; it does not read the chat for it. In `subagents` mode nothing enforces the
 ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
 --no-manifest` for every job off the home vendor.
 

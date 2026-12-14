@@ -2,7 +2,8 @@
 steps, run step by step into a run folder, with a chat for the decisions.
 
 `start` makes the run folder, `next` runs every python, agent and nested step up to the
-next chat step, a stop or the end, and `status` prints where the run stands. In the
+next chat step, a stop or the end, `status` prints where the run stands, and `promote`
+turns a finished draft into a full size. In the
 interactive mode a chat called the command and gets the packet of the chat steps; in the
 headless mode the interpreter starts one chat itself and continues it at later chat steps.
 See SCHEMES.md.
@@ -39,7 +40,7 @@ CHAT_DIR = "chat"
 REPORT_FILE = "report.md"
 QUESTION_FILE = "question.md"
 RUN_KIND = "scheme-run"
-REGISTRY = {"review-task": "steps_review"}
+REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "brainstorm-task": "steps_brainstorm"}
 TOP_KEYS = ("skill", "sizes", "steps")
 STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run")
 SCHEME_TIERS = ("T2", "T3")
@@ -282,21 +283,37 @@ def _run_one(run: Run, step: Step) -> dict[str, Any]:
     return _run_nested(run, step)
 
 
-def _run_nested(run: Run, step: Step) -> dict[str, Any]:
-    child_dir = run.dir / step.name
+def _launches(run: Run, step: Step) -> list[dict[str, Any]]:
+    hook = getattr(run.module, "nested_launches", None)
+    if hook:
+        return hook(run, step)
+    return [{"folder": step.name, "vendor": run.vendor(step.spec.get("vendor", "main")),
+             "target": run.data.get("target"), "workspace": run.workspace, "options": {}}]
+
+
+def nested(run: Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+    """One run of `skill` in a folder of this run; created on the first call, continued after."""
+    child_dir = run.dir / launch["folder"]
     if not (child_dir / RUN_FILE).is_file():
-        options = getattr(run.module, "nested_options", lambda _run, _step: {})(run, step)
-        create(step.spec["run"], target=run.data.get("target"), workspace=run.workspace,
-               size=step.tier(run.size)["size"], vendor=run.vendor(step.spec.get("vendor", "main")),
+        create(skill, target=launch.get("target"), workspace=launch["workspace"], size=size, vendor=launch["vendor"],
                ceiling=run.data.get("ceiling"), headless=True, run_dir=str(child_dir),
-               project=run.data.get("project"), options=options)
+               project=run.data.get("project"), options=launch.get("options") or {})
     code = drive(open_run(child_dir))
     child = wctx.load_yaml_mapping(child_dir / RUN_FILE)
-    if code == EXIT_STOP:
-        raise common.Stop(child.get("question") or f"the nested {step.spec['run']} run stopped")
-    if code != EXIT_DONE:
-        raise common.StepFailed(child.get("error") or f"the nested {step.spec['run']} run failed")
-    return {"child": str(child_dir), "report": child.get("report_path")}
+    return {"code": code, "child": str(child_dir), "report": child.get("report_path"),
+            "question": child.get("question"), "error": child.get("error")}
+
+
+def _run_nested(run: Run, step: Step) -> dict[str, Any]:
+    skill, size = step.spec["run"], step.tier(run.size)["size"]
+    results = common.dispatch_many([lambda launch=launch: nested(run, skill, size, launch) for launch in _launches(run, step)])
+    for result in results:
+        if result["code"] == EXIT_STOP:
+            raise common.Stop(result["question"] or f"the nested {skill} run stopped")
+    for result in results:
+        if result["code"] != EXIT_DONE:
+            raise common.StepFailed(result["error"] or f"the nested {skill} run failed")
+    return {"children": [{"child": result["child"], "report": result["report"]} for result in results]}
 
 
 def _chat_errors(run: Run, steps: list[Step]) -> dict[str, str]:
@@ -346,6 +363,45 @@ def _question(run: Run) -> str | None:
     return text or None
 
 
+def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Callable[[Path], None]) -> list[dict[str, Any]]:
+    """A decision a python step hands to the chat. Returns the chat's turns once `artifact`
+    passes `check`; in the interactive mode prints the packet and raises `Waiting`."""
+    headless = run.data.get("mode") == "headless"
+    turns: list[dict[str, Any]] = []
+    problem = _artifact_problem(artifact, check)
+    while problem:
+        question = _question(run)
+        if question:
+            raise common.Stop(question)
+        parts = [f"# {run.scheme.skill}: a decision", f"Run folder: {run.dir}.", text.read_text(encoding="utf-8").strip()]
+        readable = [str(path) for path in files if path.exists()]
+        if readable:
+            parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
+        parts.append(f"Write: {artifact}")
+        if artifact.is_file():
+            parts.append(f"The last attempt was refused: {problem}")
+        parts.append("End your turn when it is written." if headless else
+                     f"When it is written, run `{_continue_command(run)}`.")
+        if not headless:
+            print("\n\n".join(parts) + "\n")
+            raise common.Waiting()
+        if len(turns) >= CHAT_TURNS:
+            raise common.StepFailed(f"{artifact.name}: {problem}")
+        turns.append(_chat_turn(run, "\n\n".join(parts) + "\n"))
+        problem = _artifact_problem(artifact, check)
+    return turns
+
+
+def _artifact_problem(artifact: Path, check: Callable[[Path], None]) -> str | None:
+    if not artifact.is_file():
+        return f"{artifact} is not written yet"
+    try:
+        check(artifact)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def _chat_turn(run: Run, text: str) -> dict[str, Any]:
     prompt = Path(tempfile.mkstemp(prefix="scheme-chat-", suffix=".md", dir=run.dir)[1])
     prompt.write_text(text, encoding="utf-8")
@@ -363,9 +419,9 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
                 model = common.lower_model(model) or model
             _code, output = run_chat.start(
                 workspace=run.workspace, model=model, effort=effort, prompt_file=str(prompt), vendor=vendor,
-                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access="no_writes",
+                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access=getattr(run.module, "CHAT_ACCESS", "no_writes"),
                 timeout_minutes=CHAT_TIMEOUT_MINUTES, profile=common.SIZE_PROFILES.get(run.size, "standard"),
-                ignore_reserve=True, extra_env=env)
+                ignore_reserve=True, extra_env={**common.project_env(), **env})
     except agent_models.RunnerError as error:
         raise common.StepFailed(f"the chat did not start: {error}") from error
     finally:
@@ -457,6 +513,9 @@ def advance(run: Run, headless: bool) -> str:
             except common.Stop as stop:
                 _end_records(run, pending, started, "needs_user_input", question=stop.question)
                 raise
+            except common.Waiting:
+                _end_records(run, pending, started, "waiting")
+                return "waiting"
             except Exception as error:
                 _end_records(run, pending, started, "failed", error=str(error))
                 raise
@@ -549,6 +608,38 @@ def drive(run: Run) -> int:
     return EXIT_DONE
 
 
+def promote(run: Run, size: str) -> None:
+    """A finished draft becomes `size`: the steps before the module's re-entry step stay done,
+    the rest run again on the new size."""
+    draft, start = getattr(run.module, "PROMOTE", (None, None))
+    if not start:
+        raise SchemeError(f"{run.scheme.skill} runs cannot be promoted")
+    if run.size != draft or size == draft or size not in run.scheme.sizes:
+        raise SchemeError(f"promote turns a {draft} run into one of {', '.join(s for s in run.scheme.sizes if s != draft)}; "
+                          f"this run is {run.size}")
+    if run.data.get("status") == "running":
+        raise SchemeError(f"{run.dir} is running")
+    names = [step.name for step in run.scheme.steps]
+    run.data["size"] = size
+    previous = ""
+    for index, step in enumerate(run.scheme.steps):
+        path = _record_path(run, index, step)
+        if index >= names.index(start):
+            path.unlink(missing_ok=True)
+            artifact = run.dir / str(step.spec.get("artifact") or "")
+            if step.kind == "chat" and artifact.is_file():
+                artifact.rename(common.unique_path(run.dir, f"{artifact.stem}-{draft}", artifact.suffix))
+            continue
+        previous = _input_hash(run, step, previous)
+        if path.is_file():
+            _write_record(run, index, step, {**record_of(run, index, step), "input_hash": previous})
+    hook = getattr(run.module, "promoted", None)
+    if hook:
+        hook(run, draft)
+    run.data.update(report_path=None, question=None, error=None)
+    run.mark(f"Promoted from {draft} to {size}; the run went on from {start}.")
+
+
 def create(skill: str, *, target: str | None, workspace: str, size: str, vendor: str | None,
            ceiling: str | None, headless: bool, run_dir: str | None, project: str | None,
            options: dict[str, Any]) -> Path:
@@ -632,6 +723,10 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     following.add_argument("run_dir")
     status = commands.add_parser("status", help="print a run's steps")
     status.add_argument("run_dir")
+    if getattr(module, "PROMOTE", None):
+        promoted = commands.add_parser("promote", help="turn a finished draft run into a full size and continue it")
+        promoted.add_argument("run_dir")
+        promoted.add_argument("--size", default="standard")
     return parser
 
 
@@ -644,6 +739,10 @@ def main(skill: str, argv: list[str] | None = None) -> int:
             return EXIT_DONE
         if args.command == "next":
             return drive(open_run(Path(args.run_dir).expanduser().resolve()))
+        if args.command == "promote":
+            run = open_run(Path(args.run_dir).expanduser().resolve())
+            promote(run, args.size)
+            return drive(run)
         launched = getattr(module, "launch", lambda _args: None)(args)
         if launched is not None:
             return launched
@@ -660,3 +759,11 @@ def main(skill: str, argv: list[str] | None = None) -> int:
 
 def main_review(argv: list[str] | None = None) -> int:
     return main("review-task", sys.argv[1:] if argv is None else argv)
+
+
+def main_develop(argv: list[str] | None = None) -> int:
+    return main("develop-task", sys.argv[1:] if argv is None else argv)
+
+
+def main_brainstorm(argv: list[str] | None = None) -> int:
+    return main("brainstorm-task", sys.argv[1:] if argv is None else argv)

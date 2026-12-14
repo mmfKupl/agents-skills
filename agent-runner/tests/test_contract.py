@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import contract as C
+
+
+def valid() -> dict[str, Any]:
+    return {
+        "criteria": ["a second save keeps the latest value"],
+        "owned_paths": ["app.py", "tests"],
+        "verify": [{"name": "tests", "cwd": ".", "argv": ["python", "-m", "unittest"]}],
+        "commit_message": "fix: keep the latest value",
+        "branch": "fix/latest-value",
+        "base": "main",
+        "pr": {"title": "fix: keep the latest value", "body_file": "pr-body.md", "draft": False},
+        "visible_change": False,
+    }
+
+
+class ContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(tempfile.mkdtemp(prefix="contract-test-"))
+        self.repo = self.temp / "repo"
+        self.repo.mkdir()
+        for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
+                     ["commit", "-q", "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        self.run_dir = self.temp / "run"
+        self.run_dir.mkdir()
+        (self.run_dir / "pr-body.md").write_text("Keeps the latest value.\n", encoding="utf-8")
+
+    def parse(self, **changes: Any) -> C.Contract:
+        return C.parse({**valid(), **changes}, self.repo, self.run_dir)
+
+    def refused(self, text: str, **changes: Any) -> None:
+        with self.assertRaises(C.ContractError) as caught:
+            self.parse(**changes)
+        self.assertIn(text, str(caught.exception))
+
+    def test_a_valid_contract_loads(self) -> None:
+        agreed = self.parse(wait=["node", "scripts/wait.js", "--pr", "7"])
+        self.assertEqual(agreed.verify[0].argv, ("python", "-m", "unittest"))
+        self.assertEqual(agreed.pr.body_file, self.run_dir / "pr-body.md")
+        self.assertEqual(agreed.wait, ("node", "scripts/wait.js", "--pr", "7"))
+        self.assertIsNone(self.parse().wait)
+
+    def test_commands_are_argv_lists_and_never_a_shell(self) -> None:
+        self.refused("not a shell line", verify=[{"name": "t", "cwd": ".", "argv": "npm test && rm -rf /"}])
+        self.refused("starts a shell", verify=[{"name": "t", "cwd": ".", "argv": ["bash", "-c", "npm test"]}])
+        self.refused("starts a shell", verify=[{"name": "t", "cwd": ".", "argv": ["/usr/bin/env", "FOO=1", "sh", "-c", "x"]}])
+        self.refused("starts a shell", wait=["zsh", "-c", "sleep 1"])
+        self.refused("not a shell line", wait="gh pr checks --watch")
+
+    def test_paths_stay_inside_the_repository(self) -> None:
+        self.refused("leaves the repository", verify=[{"name": "t", "cwd": "../elsewhere", "argv": ["make"]}])
+        self.refused("relative to the repository", verify=[{"name": "t", "cwd": "/tmp", "argv": ["make"]}])
+        self.refused("leaves the repository", owned_paths=["../secrets"])
+        self.assertEqual(self.parse(verify=[{"name": "t", "cwd": "tests", "argv": ["make"]}]).verify[0].cwd, "tests")
+
+    def test_keys_branch_base_and_pr_are_checked(self) -> None:
+        self.refused("unknown keys: shell", shell="bash")
+        data = valid()
+        del data["visible_change"]
+        with self.assertRaises(C.ContractError) as caught:
+            C.parse(data, self.repo, self.run_dir)
+        self.assertIn("missing keys: visible_change", str(caught.exception))
+        self.refused("not a valid branch name", branch="bad..name")
+        self.refused("does not resolve", base="origin/nowhere")
+        self.refused("does not exist", pr={"title": "t", "body_file": "missing.md", "draft": False})
+        self.refused("true or false", visible_change="yes")
+
+    def test_load_reports_a_missing_file(self) -> None:
+        with self.assertRaises(C.ContractError):
+            C.load(self.run_dir / "contract.yaml", self.repo)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -29,4 +29,5 @@ steps:
       hard: {tier: T3, effort: high}
   - name: report
     chat: true
+    unless: for_develop
     artifact: report.md

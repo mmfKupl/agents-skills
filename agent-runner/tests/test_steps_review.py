@@ -232,7 +232,7 @@ class PairTest(ReviewRunCase):
         args = argparse.Namespace(target=None, workspace=str(self.repo), size="standard", vendor=None, tier_ceiling=None,
                                   run_dir=str(self.temp / "pair"), project=None, request_file=None, notes_file=None,
                                   checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=False,
-                                  for_develop=False)
+                                  for_develop=False, base=None)
         with mock.patch.object(steps_review.scheme, "drive", side_effect=finished), \
                 mock.patch.object(steps_review, "_compare", return_value="## Comparison\n\nThey agree.") as compare, \
                 mock.patch.object(steps_review, "default_vendor", return_value="claude"):

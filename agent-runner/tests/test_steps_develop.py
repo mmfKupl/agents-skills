@@ -1,0 +1,401 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent_projects
+import project_watch
+import scheme
+import steps_common as common
+import steps_develop
+import steps_review
+import workflow_context as wctx
+
+SKILLS = Path(__file__).resolve().parents[2] / "skills"
+CHECK_VALUE = "import pathlib, sys; sys.exit(pathlib.Path('value.txt').read_text().strip() != 'good')"
+REPORT = "\n".join(f"### {name}\n\nnone\n" for name in steps_develop.REPORT_SECTIONS)
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout
+
+
+def confirmed(claim_id: str, title: str, check: str = "python check.py") -> dict[str, Any]:
+    return {"id": claim_id, "kind": "defect", "title": title, "severity": "P1", "where": "app.py:1",
+            "what_happens": "the old value wins", "why_it_matters": "edits are lost", "how_to_check": check,
+            "fix_direction": "keep the latest value",
+            "result": {"verdict": "confirmed", "evidence": "the check failed", "on_base": False, "check": check}}
+
+
+class DevelopRunCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(tempfile.mkdtemp(prefix="develop-test-"))
+        origin, self.repo = self.temp / "origin.git", self.temp / "repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True, capture_output=True)
+        git(self.repo, "config", "user.email", "t@example.com")
+        git(self.repo, "config", "user.name", "T")
+        git(self.repo, "checkout", "-qb", "main")
+        (self.repo / "app.py").write_text("VALUE = 'old'\n", encoding="utf-8")
+        (self.repo / "value.txt").write_text("bad\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "base")
+        git(self.repo, "push", "-q", "-u", "origin", "main")
+        self.events: list[str] = []
+        self.worker_value = "good"
+        self.fix_file = "app.py"
+        self.review_claims: dict[str, list[dict[str, Any]]] = {}
+        self.recheck_verdicts: dict[str, str] = {}
+        self.pr: dict[str, Any] | None = None
+        self.checks_answers: list[list[dict[str, str]]] = []
+        for patcher in (
+            mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
+            mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
+            mock.patch.object(common, "dispatch", side_effect=self.dispatch),
+            mock.patch.object(common, "dispatch_worker", side_effect=self.worker),
+            mock.patch.object(common, "below_reserve", return_value=None),
+            mock.patch.object(common, "release_stands"),
+            mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
+            mock.patch.object(steps_review.agent_vendors, "home_vendor", return_value="claude"),
+            mock.patch.object(steps_develop, "_manifest", return_value=self.temp / "manifest.yaml"),
+            mock.patch.object(steps_develop, "_gh", side_effect=self.gh),
+            mock.patch.object(steps_develop, "sleep"),
+            mock.patch.object(scheme, "nested", side_effect=self.nested),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        self.events.append(f"dispatch:{name}")
+        if name == "plan":
+            output: dict[str, Any] = {"plan": "Change app.py so that the latest value wins."}
+        else:
+            claim_id = name.removeprefix("recheck-")
+            output = {"verdict": self.recheck_verdicts.get(claim_id, "did_not_hold_up"), "evidence": "rerun"}
+        return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
+
+    def worker(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        self.events.append(f"worker:{name}")
+        work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+        if name == "implement" or "-fix-" in name:
+            (work / "value.txt").write_text(self.worker_value + "\n", encoding="utf-8")
+        if name == "fix":
+            (work / self.fix_file).write_text("VALUE = 'latest'\n", encoding="utf-8")
+        if name == "checks-fix":
+            (work / "app.py").write_text("VALUE = 'green'\n", encoding="utf-8")
+        return {"code": 0, "job": f"job-{name}", "role": job.role, "execution_status": "completed"}
+
+    def nested(self, run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+        self.events.append(f"nested:{launch['folder']}:{size}:{launch['vendor']}")
+        folder = run.dir / launch["folder"]
+        folder.mkdir(parents=True, exist_ok=True)
+        claims = self.review_claims.get(launch["folder"], [])
+        (folder / steps_review.FINDINGS_FILE).write_text(yaml.safe_dump({"claims": claims}), encoding="utf-8")
+        return {"code": scheme.EXIT_DONE, "child": str(folder), "report": None, "question": None, "error": None}
+
+    def gh(self, work: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        self.events.append("gh:" + " ".join(args[:2]))
+        answer = ""
+        if args[:2] == ("pr", "view"):
+            if self.pr is None:
+                return subprocess.CompletedProcess(args, 1, "", "no pull requests found")
+            answer = json.dumps(self.pr)
+        elif args[:2] == ("pr", "create"):
+            self.pr = {"number": 7, "url": "https://example.test/pull/7", "isDraft": "--draft" in args, "state": "OPEN"}
+            self.events.append("gh:draft" if "--draft" in args else "gh:ready-pr")
+        elif args[:2] == ("pr", "ready"):
+            assert self.pr is not None
+            self.pr["isDraft"] = False
+        elif args[:2] == ("pr", "checks"):
+            answer = json.dumps(self.checks_answers.pop(0) if self.checks_answers else [{"name": "ci", "bucket": "pass"}])
+        return subprocess.CompletedProcess(args, 0, answer, "")
+
+    def create(self, size: str = "standard") -> Path:
+        return scheme.create("develop-task", target=None, workspace=str(self.repo), size=size, vendor="claude",
+                             ceiling=None, headless=False, run_dir=str(self.temp / "runs" / size), project=None,
+                             options={"request_file": None, "notes_file": None})
+
+    def contract(self, folder: Path, **changes: Any) -> None:
+        (folder / "pr-body.md").write_text("Keeps the latest value.\n", encoding="utf-8")
+        data = {
+            "criteria": ["the latest value wins"], "owned_paths": ["app.py", "value.txt"],
+            "verify": [{"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]}],
+            "commit_message": "fix: keep the latest value", "branch": "fix/latest", "base": "main",
+            "pr": {"title": "fix: keep the latest value", "body_file": "pr-body.md", "draft": False},
+            "visible_change": False, **changes,
+        }
+        (folder / steps_develop.CONTRACT_FILE).write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def drive(self, folder: Path) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.drive(scheme.open_run(folder))
+        return code, out.getvalue()
+
+    def to_closeout(self, size: str = "standard", **changes: Any) -> Path:
+        folder = self.create(size)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step contract", printed)
+        self.contract(folder, **changes)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("## Step closeout", printed)
+        return folder
+
+    def record(self, folder: Path, name: str) -> dict[str, Any]:
+        run = scheme.open_run(folder)
+        index = [step.name for step in run.scheme.steps].index(name)
+        return scheme.record_of(run, index, run.scheme.steps[index])
+
+    def status(self, folder: Path) -> str:
+        return scheme.open_run(folder).data["status"]
+
+
+class DevelopFlowTest(DevelopRunCase):
+    def test_standard_reviews_before_the_push_and_finishes_after_the_report(self) -> None:
+        folder = self.to_closeout()
+        self.assertEqual(self.events[:2], ["dispatch:plan", "worker:implement"])
+        self.assertLess(self.events.index("nested:review:standard:gemini"), self.events.index("gh:pr create"))
+        self.assertIn("gh:ready-pr", self.events)
+        self.assertEqual(self.record(folder, "evidence")["status"], "skipped")
+        self.assertEqual(git(self.temp / "origin.git", "log", "-1", "--format=%s", "fix/latest").strip(),
+                         "fix: keep the latest value")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+        self.assertFalse((folder / steps_develop.WORK_DIR).exists())
+
+    def test_the_report_keeps_every_section(self) -> None:
+        folder = self.to_closeout()
+        (folder / scheme.REPORT_FILE).write_text("### What changed\n\nthe value\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("the report has no section How to see it", printed)
+
+    def test_a_fresh_scope_skips_the_plan(self) -> None:
+        with mock.patch.object(steps_develop.wctx, "find_local_scope_file", return_value=self.repo / "app.py"), \
+                mock.patch.object(steps_develop.wctx, "check_fresh_scope", return_value={"fresh": True, "reason": "ok"}):
+            self.to_closeout()
+        self.assertNotIn("dispatch:plan", self.events)
+
+    def test_hard_reviews_on_both_vendors_and_fixes_their_union(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")],
+                              "review-main": [confirmed("F1", "A second save is dropped")]}
+        folder = self.to_closeout("hard")
+        self.assertIn("nested:review:hard:gemini", self.events)
+        self.assertIn("nested:review-main:hard:claude", self.events)
+        fix = (folder / "fix.md").read_text(encoding="utf-8")
+        self.assertIn("review/F1: The old value wins", fix)
+        self.assertIn("review-main/F1: A second save is dropped", fix)
+        self.assertIn("dispatch:recheck-review-F1", self.events)
+        self.assertIn("dispatch:recheck-review-main-F1", self.events)
+        self.assertLess(self.events.index("worker:fix"), self.events.index("gh:pr create"))
+
+    def test_draft_opens_a_draft_pr_and_promote_reviews_before_making_it_ready(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("draft")
+        self.assertIn("nested:review:small:gemini", self.events)
+        self.assertIn("gh:draft", self.events)
+        self.assertNotIn("worker:fix", self.events)
+        for name in ("fix", "recheck", "checks", "evidence"):
+            self.assertEqual(self.record(folder, name)["status"], "skipped", name)
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        self.assertEqual(self.status(folder), "completed")
+
+        self.events.clear()
+        run = scheme.open_run(folder)
+        scheme.promote(run, "standard")
+        run.save()
+        self.assertTrue((folder / "review-draft").is_dir())
+        self.assertFalse(yaml.safe_load((folder / steps_develop.CONTRACT_FILE).read_text())["pr"]["draft"])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertNotIn("worker:implement", self.events)
+        self.assertLess(self.events.index("nested:review:standard:gemini"), self.events.index("gh:pr ready"))
+        self.assertIn("worker:fix", self.events)
+        self.assertIn("gh:pr checks", self.events)
+        self.assertIn("## Step closeout", printed)
+
+
+class DevelopVerifyTest(DevelopRunCase):
+    def test_failing_checks_go_back_to_the_worker_twice_then_stop(self) -> None:
+        self.worker_value = "still bad"
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertEqual(self.status(folder), "needs_user_input")
+        self.assertEqual([event for event in self.events if event.startswith("worker:")],
+                         ["worker:implement", "worker:verify-fix-1", "worker:verify-fix-2"])
+        self.assertIn("still fail after 2 rounds", scheme.open_run(folder).data["question"])
+        self.assertNotIn("nested:review:small:gemini", self.events)
+        self.assertTrue((folder / scheme.REPORT_FILE).is_file())
+
+    def test_the_worker_resumes_its_own_session(self) -> None:
+        self.worker_value = "bad"
+        resumed: list[str | None] = []
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            resumed.append(kwargs["resume_job"])
+            self.worker_value = "good" if name == "verify-fix-1" else self.worker_value
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            folder = self.create("small")
+            self.drive(folder)
+            self.contract(folder)
+            self.drive(folder)
+        self.assertEqual(resumed, [None, "job-implement"])
+
+
+class DevelopRecheckTest(DevelopRunCase):
+    def test_a_finding_still_there_stops_before_the_push(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"review-F1": "confirmed"}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("review/F1 The old value wins: confirmed", scheme.open_run(folder).data["question"])
+        self.assertNotIn("gh:pr create", self.events)
+
+    def test_a_production_fix_gets_one_review_of_the_fix_only(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("small")
+        self.assertIn("nested:recheck-review:small:gemini", self.events)
+        request = (folder / "recheck-request.md").read_text(encoding="utf-8")
+        self.assertIn("Review only the fix", request)
+        self.assertIn(self.record(folder, "fix")["commit"] or "", git(self.repo, "log", "--all", "--format=%H"))
+
+    def test_a_test_only_fix_is_not_reviewed_again(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.fix_file = "app_test.py"
+        self.to_closeout("small")
+        self.assertNotIn("nested:recheck-review:small:gemini", self.events)
+
+    def test_a_new_finding_in_the_fix_stops(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")],
+                              "recheck-review": [confirmed("F1", "The fix drops the first save")]}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("The fix drops the first save: new in the fix", scheme.open_run(folder).data["question"])
+
+    def test_nothing_confirmed_skips_the_fix_round(self) -> None:
+        folder = self.to_closeout("small")
+        self.assertNotIn("worker:fix", self.events)
+        self.assertEqual(self.record(folder, "recheck")["skipped"], "the review confirmed nothing to fix")
+
+
+class DevelopChecksTest(DevelopRunCase):
+    def test_polling_waits_until_the_checks_finish(self) -> None:
+        self.checks_answers = [[{"name": "ci", "bucket": "pending"}], [{"name": "ci", "bucket": "pass"}]]
+        folder = self.to_closeout("small")
+        self.assertEqual(self.record(folder, "checks")["polls"], 2)
+        self.assertEqual(steps_develop.sleep.call_count, 1)
+
+    def test_red_checks_get_one_fix_round_then_stop(self) -> None:
+        red = [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
+        self.checks_answers = [red, [{"name": "ci", "bucket": "pass"}]]
+        self.to_closeout("small")
+        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+
+        self.events.clear()
+        self.checks_answers = [red, red]
+        with mock.patch.object(steps_develop, "RED_BUCKETS", ("fail",)):
+            self.temp = self.temp / "again"
+            folder = self.create("small")
+            self.drive(folder)
+            self.contract(folder, branch="fix/again")
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("red again after one fix round", scheme.open_run(folder).data["question"])
+
+    def test_no_checks_at_all_is_marked(self) -> None:
+        self.checks_answers = [[], [], []]
+        folder = self.to_closeout("small")
+        self.assertIn("The pull request reported no checks.", scheme.open_run(folder).data["marks"])
+
+    def test_a_repository_wait_command_hands_each_exit_to_the_chat(self) -> None:
+        wait = [sys.executable, "-c", "print('checks: 1 failing (lint)')"]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=wait)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("a decision", printed)
+        self.assertIn(str(folder / "checks" / "wait-1.txt"), printed)
+        self.assertNotIn("gh:pr checks", self.events)
+        self.assertIn("1 failing (lint)", (folder / "checks" / "wait-1.txt").read_text())
+
+        (folder / "checks" / "decision-1.yaml").write_text("decision: maybe\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertIn("The last attempt was refused", printed)
+
+        (folder / "checks" / "decision-1.yaml").write_text("decision: fix\nreason: lint fails\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+        self.assertIn(str(folder / "checks" / "wait-2.txt"), printed)
+
+        (folder / "checks" / "decision-2.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step closeout", printed)
+        self.assertEqual(self.record(folder, "checks")["wait_exits"], 2)
+
+
+class DevelopLaunchTest(unittest.TestCase):
+    def test_project_master_starts_develop_on_the_scheme(self) -> None:
+        temp = Path(tempfile.mkdtemp(prefix="develop-launch-"))
+        repo = temp / "repo"
+        repo.mkdir()
+        spawned: dict[str, Any] = {}
+
+        class FakeProc:
+            pid = 43211
+
+        def fake_popen(command: list[str], *args: Any, **kwargs: Any) -> FakeProc:
+            spawned["command"] = command
+            return FakeProc()
+
+        event = {"id": 5, "ticket": "UIB-5", "trigger": "t", "run": "dev"}
+        run = {"command": "/develop-task {ticket} draft\nkeep it small", "model": "sonnet", "effort": "high"}
+        with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), \
+                mock.patch.object(project_watch, "_sync_project_repo"), \
+                mock.patch("subprocess.Popen", side_effect=fake_popen):
+            project_watch._spawn_blueprint("demo", str(repo), run, event, temp / "run", pair_id=None, triggers={})
+        project_watch._children.pop(43211, None)
+        command = spawned["command"]
+        self.assertIn("scheme.main_develop", command[2])
+        self.assertEqual(command[3:5], ["start", "UIB-5"])
+        self.assertIn("--headless", command)
+        self.assertEqual(command[command.index("--size") + 1], "draft")
+        self.assertNotIn("--access", command)
+        self.assertIn("keep it small", (temp / "run" / "notes.md").read_text(encoding="utf-8"))
+        self.assertEqual(project_watch.SCHEME_CLI_NAMES["develop-task"], "agent-dev")
+        self.assertNotIn("develop", agent_projects.__dict__.get("BLUEPRINT_CLI_NAMES", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

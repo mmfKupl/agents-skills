@@ -39,6 +39,10 @@ class Stop(RuntimeError):
         self.question = question
 
 
+class Waiting(RuntimeError):
+    """A python step handed a decision to the interactive chat; `next` continues the step."""
+
+
 @dataclass(frozen=True)
 class Job:
     role: str
@@ -153,6 +157,27 @@ def dispatch(
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
             vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
             ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
+        )
+    except agent_models.RunnerError as error:
+        return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+    summary = yaml.safe_load(output) or {}
+    summary["code"] = code
+    (jobs_dir / f"{name}.yaml").write_text(output, encoding="utf-8")
+    return summary
+
+
+def dispatch_worker(jobs_dir: Path, job: Job, name: str, prompt: str, *, manifest: Path,
+                    resume_job: str | None, read_dirs: list[str]) -> dict[str, Any]:
+    """The implementation worker in the run's manifest, so that its session persists and a
+    later call with `resume_job` continues it."""
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    prompt_file = jobs_dir / f"{name}.md"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    try:
+        code, output = run_dispatch.dispatch(
+            role=job.role, profile=job.profile, prompt_file=str(prompt_file), run_manifest=str(manifest),
+            contract_revision=1, vendor=job.vendor, model=job.model, effort=job.effort,
+            reason="the scheme's tier for this step", resume_job=resume_job, read_dirs=read_dirs,
         )
     except agent_models.RunnerError as error:
         return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}

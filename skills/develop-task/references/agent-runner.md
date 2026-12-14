@@ -25,20 +25,17 @@ required binaries to succeed before starting. Do not install, upgrade, or repair
 inside the workflow. If `agent-runner` or `agent-run-manifest` is missing, fail closed
 and report it; only an explicit user instruction selects direct subagents.
 
-### Blueprint CLI Companion Commands
+### Scheme Commands
 
-`agent-dev` and `agent-brainstorm` wrap `run_dispatch`, `run_chat`,
-`verify_diff`, and quota-aware multi-vendor selection (`vendor_routing.py`) with atomic
-`state.yaml` persistence and zero-LLM Linear/GitHub/git prefetching (`workflow_context.py`).
-Every inner chat spawned by a Blueprint CLI receives `AGENT_WORKFLOW_INNER=1` (in addition
-to `AGENT_RUNNER_HEADLESS_CHAT=1`) via per-call `extra_env` without mutating global
-`os.environ`, preventing recursive re-invocation.
+`agent-dev`, `agent-review`, and `agent-brainstorm` run their skill's scheme
+(`agent-runner/SCHEMES.md`): `start`, `next`, and `status`, plus `promote` for `agent-dev`.
+Every inner chat they spawn gets `AGENT_WORKFLOW_INNER=1` and
+`AGENT_RUNNER_HEADLESS_CHAT=1`, so it never starts a workflow of its own.
 
-## Initialize The Run And Model Policy (Manual / Headless Fallback)
+## Initialize The Run And Model Policy (Manual Fallback)
 
-Interactive `develop-task` runs use `agent-dev bootstrap` (which calls `init` and writes
-`run.yaml` automatically). Use the manual `agent-run-manifest` commands below only when
-running without the `agent-dev` Blueprint CLI (manual fallback or direct headless chat):
+Use the manual `agent-run-manifest` commands below only when running without a scheme
+command:
 
 Once the target worktree is known, before the first job:
 
@@ -53,7 +50,7 @@ call.
 
 The model policy is what you pass: nothing for `adaptive`, `--mode main_ceiling` for `M`
 or a plain-language "not above this chat's model", and `--maximum-model <model>` for
-`E <model>` or a named limit (`references/model-ceiling.md`). `D` names the single
+`E <model>` or a named limit. `D` names the single
 matrix and needs no flag. `main_ceiling` reads the model of this chat from its
 transcript (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`); when the
 transcript is not on disk, add `--main-model <its own model id>`. Report the resulting
@@ -150,18 +147,6 @@ flags (and `--ceiling`) and prints the route without running anything.
   allowed unrestricted execution. Never broaden a job because it needs network or an
   approval; ask the user instead.
 
-After every implementation or fix job, run deterministic verification at zero LLM cost:
-
-```bash
-agent-projects verify-diff --base origin/dev --cwd /absolute/worktree [--title "<PR title>"] [--record-ticket UIB-123]
-```
-
-It reports `status: pass|fail`, `base_behind`, prod vs test diff sizing, `bloat_warning`
-(`total_changed > 400`, `files_total > 12`, or `test_changed >= 150` and `> 2× prod_changed`),
-`reduction_pass_recommended` (`prod_changed > 80`, `prod_files_count > 3`, `test_changed > 200`,
-or `bloat_warning`), commitlint, UI Bakery `lint:ts` (chunked per project
-with 6 GB heap), `lint:styles`, `chat:tsc`, Storybook `tsc`, and Python syntax checks.
-
 The packet holds what the role needs: requirements revision, IDs, exact excerpts, sources,
 and amendments apart from the hypothesis, the contract revision, and for the writer the
 Implementation Contract. Every job gets its own immutable job directory; read-only reviewers
@@ -227,10 +212,9 @@ reports and raw specialist evidence, never a whole prior result. Run independent
 reviews as separate parallel calls when the tool layer allows, otherwise in sequence; never
 use shell `&`, a daemon, or a scheduler, and keep one implementation job per worktree.
 
-## Start A Review Chat (Manual / Non-Blueprint Fallback)
+## Start A Review Chat (Manual Fallback)
 
-Interactive `develop-task` runs use `agent-dev review-cycle`, which runs the review-task
-scheme (`agent-review`, see `agent-runner/SCHEMES.md`). When invoking a blind Final Review chat manually, it runs as a chat of
+`develop-task` reviews through the nested review-task scheme. When invoking a blind review chat manually, it runs as a chat of
 its own, not as a job: it has no manifest, role file, or packet. Write the prompt to a file
 outside the worktree, then run one foreground command:
 

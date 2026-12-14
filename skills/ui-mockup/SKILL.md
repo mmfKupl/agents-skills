@@ -15,6 +15,7 @@ Show how a proposed UI change or redesign could look and behave **before** produ
 
 ## Core Contract
 
+- **No scheme:** this skill is an interactive loop with the developer around a running build, Storybook or the app itself: build a variant, show it, take the next tweak. It starts no runner jobs.
 - **Disposable worktree only:** never edit the user's working checkout, never commit, never push, never open a PR, and never mutate Linear unless the developer explicitly asks to attach `[Mockup]` media to a ticket.
 - **Lightest sufficient runtime first:**
   1. **Storybook (default)** for components, dialogs, drawers, side panels, toolbars, cards, tables, forms, empty/loading/error states, dark/light themes, or responsive tweaks. Fast startup, instant HMR across variants, zero backend/DB/auth overhead.
@@ -44,7 +45,7 @@ Show how a proposed UI change or redesign could look and behave **before** produ
    - **Standalone interactive chat:** once the server is stopped (`0 MB` RAM), you may keep the lightweight disposable worktree on disk while actively iterating on follow-up tweaks ("сделай кнопку синей и покажи ещё раз"); remove it (`git worktree remove --force <path>`) as soon as the user finishes or chooses a variant.
    - **Called from `$brainstorm-task`:** remove the disposable worktree right after capture; keep only the copied media and optional `.patch` visual reference in scratch.
    - Remind the developer if they pick a variant that `.patch` is throwaway visual reference for `$develop-task`, not production code to apply blindly.
-   - **Transition to implementation:** when the developer picks a variant and asks to implement it («реализуй», «делаем вариант А» — even without writing `/develop-task`), immediately remove the mockup worktree and load/run [`../develop-task/SKILL.md`](../develop-task/SKILL.md) end-to-end (including Final Review, waiting for green CI, Visual Evidence, and tracker closeout) — never hand-edit, push to the PR, and stop while CI is still running.
+   - **Transition to implementation:** when the developer picks a variant and asks to implement it («реализуй», «делаем вариант А» — even without writing `/develop-task`), immediately remove the mockup worktree and load/run [`../develop-task/SKILL.md`](../develop-task/SKILL.md) end-to-end (its scheme runs `review`, `push`, `checks`, `evidence`, and `closeout`) — never hand-edit, push to the PR, and stop while CI is still running.
 5. **Deliver media where the developer sees it:**
    - **Antigravity IDE:** copy final PNGs and WebM/MP4 videos into `<appDataDir>/brain/<conversation-id>/ui-mockups/<slug>/`. Present the screenshots inline in a markdown artifact (using a ````carousel```` for variants or `before` → `after` comparisons, embedding only files copied into `<appDataDir>/brain/<conversation-id>/` by absolute path) and link the artifact + video files in chat.
    - **Claude Code desktop / Remote Control:** deliver via `SendUserFile` (desktop) or a private HTML `Artifact` with `<img>` and `<video controls>` (Remote Control phone, per [`../project-master/references/hosts.md`](../project-master/references/hosts.md)).

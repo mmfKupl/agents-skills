@@ -40,7 +40,9 @@ value = {{
     "usage": {{"input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 10,
                "output_tokens": 7, "reasoning_output_tokens": 2, "total_tokens": 107}},
     "outcome": {{"status": "completed", "summary": "done",
-                 "report": os.environ.get("FAKE_REPORT", "Decision: proceed")}},
+                 "report": os.environ.get("FAKE_REPORT", "Decision: proceed"),
+                 **({{"result": {{"echo": sorted(task["job"]["output_schema"])}}}}
+                    if "output_schema" in task["job"] else {{}})}},
     "approval": {{}}, "error": None,
 }}
 if os.environ.get("FAKE_REFUSE") and task["agent"]["model"].startswith("claude-fable-"):
@@ -304,6 +306,18 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("| 001-approach | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
+
+    def test_reader_job_carries_its_output_schema_and_returns_the_result(self) -> None:
+        schema = {"type": "object", "properties": {"claims": {"type": "array"}}}
+        code, summary = self.dispatch(
+            role="reader", profile="standard", workspace=str(self.workspace),
+            model="sonnet", effort="high", reason="scheme step", output_schema=schema,
+        )
+        self.assertEqual(code, 0)
+        task = yaml.safe_load(Path(summary["task"]).read_text())
+        self.assertEqual(task["job"]["output_schema"], schema)
+        self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
+        self.assertEqual(summary["output"], {"echo": ["properties", "type"]})
 
     def test_worker_resume_job_reuses_session_under_200k_and_falls_back_over_limit_or_rev_change(self) -> None:
         code1, first = self.dispatch(

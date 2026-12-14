@@ -105,6 +105,17 @@ TERMINAL_STATUSES = {
 }
 
 
+def worker_schema(output_schema: dict[str, Any] | None) -> dict[str, Any]:
+    """The worker envelope, plus a required `result` when the job names its own output."""
+    if output_schema is None:
+        return WORKER_OUTPUT_SCHEMA
+    return {
+        **WORKER_OUTPUT_SCHEMA,
+        "required": [*WORKER_OUTPUT_SCHEMA["required"], "result"],
+        "properties": {**WORKER_OUTPUT_SCHEMA["properties"], "result": output_schema},
+    }
+
+
 class TaskValidationError(ValueError):
     """Raised when a task is not a strict agent-task v2 document."""
 
@@ -197,7 +208,7 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("schema_version must be integer 2")
 
     job = _require_optional_mapping(
-        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session"}
+        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session", "output_schema"}
     )
     _nonempty_string(job["id"], "job.id")
     _nonempty_string(job["prompt"], "job.prompt")
@@ -205,6 +216,8 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("job.persist_session must be a boolean")
     if "resume_session" in job:
         _nonempty_string(job["resume_session"], "job.resume_session")
+    if "output_schema" in job and not isinstance(job["output_schema"], dict):
+        raise TaskValidationError("job.output_schema must be a mapping")
 
     workspace = _require_optional_mapping(
         root["workspace"], "workspace", {"cwd"}, {"read_dirs"}
@@ -293,7 +306,7 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
     return root
 
 
-def validate_worker_output(value: Any) -> dict[str, Any]:
+def validate_worker_output(value: Any, output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
     required = {
         "status",
         "summary",
@@ -306,7 +319,13 @@ def validate_worker_output(value: Any) -> dict[str, Any]:
         "warnings",
         "questions",
     }
+    if output_schema is not None:
+        required.add("result")
     output = _require_mapping(value, "worker output", required)
+    if output_schema is not None:
+        expected = {"object": dict, "array": list}.get(output_schema.get("type", ""))
+        if expected is not None and not isinstance(output["result"], expected):
+            raise TaskValidationError(f"worker output result must be an {output_schema['type']}")
     if output["status"] not in {"completed", "checkpoint", "blocked"}:
         raise TaskValidationError("worker output status is invalid")
     for key in ("summary", "report"):
@@ -576,6 +595,7 @@ def _execute_cli_attempts(
 def _cli_outcome(
     attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any,
     result: dict[str, Any], writer: AtomicResultWriter, signals: SignalState,
+    output_schema: dict[str, Any] | None = None,
 ) -> AttemptResult:
     """The end of a CLI attempt once its result, if any, is read: a stop, a rotation, or the output."""
     if run.stopped == "signal":
@@ -591,7 +611,7 @@ def _cli_outcome(
         _touch(result, writer)
         return AttemptResult("rotate", carry=attempt["checkpoint"])
     try:
-        output = validate_worker_output(structured)
+        output = validate_worker_output(structured, output_schema)
     except TaskValidationError as exc:
         attempt["status"] = "failed"
         _touch(result, writer)
@@ -646,7 +666,7 @@ def _execute(
                 scratch = str(Path(scratch).resolve())
             command, prompt = vendor.job_launch(
                 binary, task, configuration,
-                schema=WORKER_OUTPUT_SCHEMA,
+                schema=worker_schema(task["job"].get("output_schema")),
                 instructions=_developer_instructions(task),
                 worker_prompt=_worker_prompt(task, attempt_number, carry),
                 scratch=scratch,
@@ -679,7 +699,10 @@ def _execute(
             ))
         if report["failure"]:
             return fail(*report["failure"])
-        return _cli_outcome(attempt, run, report["structured_output"], result, writer, signals)
+        return _cli_outcome(
+            attempt, run, report["structured_output"], result, writer, signals,
+            task["job"].get("output_schema"),
+        )
 
     return _execute_cli_attempts(task, run_attempt)
 

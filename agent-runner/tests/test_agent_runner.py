@@ -270,6 +270,23 @@ class ValidationTests(RunnerTestCase):
         with self.assertRaisesRegex(runner.TaskValidationError, "missing"):
             runner.validate_worker_output(invalid_validation)
 
+    def test_job_output_schema_adds_a_required_result(self) -> None:
+        own = {"type": "object", "properties": {"verdict": {"type": "string"}}}
+        schema = runner.worker_schema(own)
+        self.assertIn("result", schema["required"])
+        self.assertEqual(schema["properties"]["result"], own)
+        self.assertNotIn("result", runner.WORKER_OUTPUT_SCHEMA["required"])
+        with_result = worker_output(result={"verdict": "confirmed"})
+        self.assertEqual(runner.validate_worker_output(with_result, own)["result"]["verdict"], "confirmed")
+        with self.assertRaisesRegex(runner.TaskValidationError, "missing"):
+            runner.validate_worker_output(worker_output(), own)
+        with self.assertRaisesRegex(runner.TaskValidationError, "must be an object"):
+            runner.validate_worker_output(worker_output(result=[]), own)
+        value = self.task_value()
+        value["job"]["output_schema"] = own  # type: ignore[index]
+        parsed = runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
+        self.assertEqual(parsed["job"]["output_schema"], own)
+
 
 class ResultTests(RunnerTestCase):
     def test_task_hash_nonmutation_unique_results_and_early_running(self) -> None:

@@ -130,8 +130,8 @@ message** — load and execute `/develop-task` (which in UI Bakery automatically
 
 - **Never abandon a PR right after `git push`:** NEVER end your turn saying «пуш сделал,
   CI сейчас крутится — если нужно, могу дождаться или прогнать `/e2e-preview`». Every
-  push to a PR must complete the full closeout loop (`verify-diff`, blind Final Review
-  when non-Fast, the outer workflow's CI/E2E gates and Visual Evidence when behavior/UI
+  push to a PR must complete the full closeout loop (develop-task's verify and
+  review, the outer workflow's CI/E2E gates and Visual Evidence when behavior/UI
   changed, and tracker closeout) unless I explicitly wrote «не жди CI», «оставь локально»,
   or «без develop-please».
 - **Freeform investigations before coding:** if a chat started as a freeform question,

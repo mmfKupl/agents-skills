@@ -169,196 +169,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertIn("[T2 high (gemini-4-hydrogen)]", captured_prompts[0])
         self.assertIn("[T2 medium (claude-sonnet-5-5)]", captured_prompts[0])
 
-    def test_agent_dev_bootstrap_exec_cycle_autofix_reduction_and_closeout(self) -> None:
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-        ):
-            b_code, _, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
-        self.assertEqual(b_code, 0)
-        run_dir = str(Path(b_state["bundle_path"]).parent)
-        contract = Path(run_dir) / "contract.md"
-        contract.write_text("Goal: add feature\n", encoding="utf-8")
-
-        calls: list[dict] = []
-
-        def fake_dispatch(**kwargs):
-            calls.append(kwargs)
-            idx = len(calls)
-            rep = Path(run_dir) / f"job-{idx}.md"
-            if kwargs["role"] == "implementation-worker" and idx == 1:
-                # Introduce a Python syntax error + >80 lines to trigger BOTH autofix AND Reduction Pass!
-                (self.repo / "app.py").write_text("def broken(:\n" + "x = 1\n" * 90, encoding="utf-8")
-                rep.write_text("implemented\n", encoding="utf-8")
-                return 0, yaml.safe_dump({"job": "001-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-            if kwargs["role"] == "implementation-worker" and idx == 2:
-                # Autofix round fixes syntax error (keeping >80 lines so Reduction Pass triggers!)
-                self.assertEqual(kwargs.get("resume_job"), "001-implementation")
-                (self.repo / "app.py").write_text("x = 1\n" * 90, encoding="utf-8")
-                rep.write_text("fixed syntax\n", encoding="utf-8")
-                return 0, yaml.safe_dump({"job": "002-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-            if kwargs["role"] == "code-simplicity-review":
-                rep.write_text("- Delete 80 duplicate assignment lines in app.py\n", encoding="utf-8")
-                return 0, yaml.safe_dump({"job": "003-simplicity", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-            # Reduction apply via --resume-job
-            self.assertEqual(kwargs.get("resume_job"), "002-implementation")
-            (self.repo / "app.py").write_text("x = 2\n", encoding="utf-8")
-            rep.write_text("reduced\n", encoding="utf-8")
-            return 0, yaml.safe_dump({"job": "004-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-
-        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
-            e_code, e_out, e_state = bw.dev_exec_cycle(
-                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=2
-            )
-        self.assertEqual(e_code, 0)
-        self.assertEqual(len(calls), 4)  # worker -> autofix -> simplicity -> reduction-apply
-        self.assertTrue(e_state["last_reduction"]["ran"])
-        self.assertTrue(e_state["last_reduction"]["applied"])
-        self.assertEqual(e_state["last_worker_job_id"], "004-implementation")
-        self.assertIn("exec-cycle passed", e_out)
-
-        # Closeout finishes run.yaml cleanly
-        with patch.dict(os.environ, env, clear=True):
-            c_code, c_out, c_state = bw.dev_closeout(run_dir=run_dir, status="completed")
-        self.assertEqual(c_code, 0)
-        self.assertEqual(c_state["status"], "completed")
-        self.assertIn("| Job | Model / effort |", c_out)
-        # Outside a live develop-task session with no notes_file, synthetic CLI invocation is NOT saved as original-request.md.
-        self.assertIsNone(b_state.get("original_request_path"))
-
-    def test_agent_dev_verbatim_request_flows_to_bootstrap_worker_reduction_and_final_review(self) -> None:
-        verbatim_phrase = "сейчас там простенько сделано у других кнопок, нужно так же сделать"
-        app_dir = self.root / "agy"
-        logs = app_dir / "brain" / "conv-verbatim" / ".system_generated" / "logs"
-        logs.mkdir(parents=True)
-        (logs / "transcript.jsonl").write_text(
-            "\n".join([
-                json.dumps({
-                    "type": "USER_INPUT",
-                    "step_index": 0,
-                    "content": f"<USER_REQUEST>/develop-task UIB-6950 {verbatim_phrase}</USER_REQUEST>",
-                }),
-                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-medium"}),
-            ]) + "\n",
-            encoding="utf-8",
-        )
-        env = {
-            "AGENT_PROJECTS_HOME": str(self.projects_home),
-            "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing"),
-            "ANTIGRAVITY_AGENT": "1",
-            "ANTIGRAVITY_CONVERSATION_ID": "conv-verbatim",
-            "ANTIGRAVITY_APP_DATA_DIR": str(app_dir),
-        }
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-        ):
-            b_code, b_out, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
-        self.assertEqual(b_code, 0)
-        orig_path = Path(str(b_state["original_request_path"]))
-        self.assertTrue(orig_path.is_file())
-        self.assertIn(verbatim_phrase, orig_path.read_text(encoding="utf-8"))
-        self.assertIn("Original request (verbatim)", b_out)
-        self.assertIn(verbatim_phrase, Path(b_state["bundle_path"]).read_text(encoding="utf-8"))
-
-        run_dir = str(Path(b_state["bundle_path"]).parent)
-        contract = Path(run_dir) / "contract.md"
-        contract.write_text("Goal: add hover bg-basic-transparent-100! to button\n", encoding="utf-8")
-
-        captured_worker_prompts: list[str] = []
-        captured_red_req_files: list[str] = []
-
-        def fake_dispatch(**kwargs):
-            role = kwargs["role"]
-            rep = Path(run_dir) / f"{role}-{len(captured_worker_prompts)}.md"
-            if role == "implementation-worker":
-                captured_worker_prompts.append(Path(kwargs["prompt_file"]).read_text(encoding="utf-8"))
-                # Trigger Reduction Pass (>80 changed lines)
-                (self.repo / "app.py").write_text("x = 1\n" * 90, encoding="utf-8")
-                rep.write_text("implemented\n", encoding="utf-8")
-                return 0, yaml.safe_dump({"job": "001-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-            if role == "code-simplicity-review":
-                captured_red_req_files.append(Path(kwargs["requirements_file"]).read_text(encoding="utf-8"))
-                rep.write_text("Cut list: none\n", encoding="utf-8")
-                return 0, yaml.safe_dump({"job": "002-simplicity", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-            raise AssertionError(f"unexpected role: {role}")
-
-        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
-            e_code, _, _ = bw.dev_exec_cycle(
-                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=0
-            )
-        self.assertEqual(e_code, 0)
-        self.assertEqual(len(captured_worker_prompts), 1)
-        self.assertIn("## Original User Request (Verbatim)", captured_worker_prompts[0])
-        self.assertIn(verbatim_phrase, captured_worker_prompts[0])
-        # Caller's contract.md must remain untouched on disk
-        self.assertNotIn(verbatim_phrase, contract.read_text(encoding="utf-8"))
-        # Reduction Pass also received the verbatim request as requirements
-        self.assertEqual(len(captured_red_req_files), 1)
-        self.assertIn(verbatim_phrase, captured_red_req_files[0])
-
-        # Final Review via dev_review_cycle runs the review scheme with the verbatim request.
-        reviewed = {"status": "completed", "report_path": "r.md", "reviews": []}
-        with patch("steps_review.review_for_develop", return_value=(0, "done", reviewed)) as review:
-            r_code, _, r_state = bw.dev_review_cycle(run_dir=run_dir, target="local", profile="standard", paired=False)
-        self.assertEqual(r_code, 0)
-        request = review.call_args.kwargs["request_file"]
-        self.assertIn(verbatim_phrase, Path(request).read_text(encoding="utf-8"))
-        self.assertEqual((review.call_args.kwargs["size"], review.call_args.kwargs["pair"]), ("standard", False))
-        self.assertEqual(r_state["final_reviews"][0]["report_path"], "r.md")
-
-    def test_agent_dev_fast_profile_auto_upgrades_on_ui_diff_and_incomplete_verify_skips_autofix(self) -> None:
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-        ):
-            b_code, _, b_state = bw.dev_bootstrap(target="local", workspace=str(self.repo), base="dev")
-        self.assertEqual(b_code, 0)
-        run_dir = str(Path(b_state["bundle_path"]).parent)
-        contract = Path(run_dir) / "contract.md"
-        contract.write_text("Goal: tweak UI component\n", encoding="utf-8")
-
-        worker_calls = 0
-
-        def fake_dispatch(**kwargs):
-            nonlocal worker_calls
-            worker_calls += 1
-            rep = Path(run_dir) / f"job-{worker_calls}.md"
-            (self.repo / "btn.component.html").write_text("<button>ok</button>\n", encoding="utf-8")
-            rep.write_text("implemented\n", encoding="utf-8")
-            return 0, yaml.safe_dump({"job": f"00{worker_calls}-implementation", "execution_status": "completed", "report_path": str(rep), "model": "gemini-4-hydrogen"})
-
-        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
-            e_code, e_out, e_state = bw.dev_exec_cycle(
-                run_dir=run_dir, contract_file=str(contract), profile="fast", base="dev", max_fix_rounds=2
-            )
-        self.assertEqual(e_code, 0)
-        self.assertEqual(e_state["effective_profile"], "standard")
-        self.assertIn("Profile auto-upgraded", e_out)
-
-        # Even if caller still passes profile="fast", review_cycle runs standard Final Review!
-        reviewed = {"status": "completed", "report_path": "r.md", "reviews": []}
-        with patch("steps_review.review_for_develop", return_value=(0, "done", reviewed)) as review:
-            r_code, _, _ = bw.dev_review_cycle(run_dir=run_dir, target="local", profile="fast", paired=False)
-        self.assertEqual(r_code, 0)
-        self.assertEqual(review.call_args.kwargs["size"], "standard")
-
-        # Missing front/node_modules returns incomplete -> exec_cycle does NOT burn autofix worker rounds
-        (self.repo / "front").mkdir()
-        (self.repo / "front/package.json").write_text('{"name":"front"}\n', encoding="utf-8")
-        (self.repo / "front/a.ts").write_text("export const a = 1;\n", encoding="utf-8")
-        worker_calls = 0
-        with patch.dict(os.environ, env, clear=True), patch("run_dispatch.dispatch", side_effect=fake_dispatch):
-            inc_code, inc_out, _ = bw.dev_exec_cycle(
-                run_dir=run_dir, contract_file=str(contract), profile="standard", base="dev", max_fix_rounds=2
-            )
-        self.assertEqual(inc_code, 1)
-        self.assertEqual(worker_calls, 1)  # NO wasted autofix retries on skipped checks!
-        self.assertIn("incomplete", inc_out)
-        self.assertIn("SKIPPED", inc_out)
-
     def test_project_watch_vendor_agnostic_discovery_unit_deliver_and_blueprint_engine(self) -> None:
         # 1. trigger_folders() and project_messages.files() include gemini in exact precedence order
         with patch.dict(
@@ -528,22 +338,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertIn("text", captured_req["body"]["prompt"][0])
         self.assertEqual(captured_req["csrf"], "tok-secret")
 
-        # 8. attach_run maps workflow="develop" -> "agent-dev attach" (never "agent-develop")
-        dev_bp = self.root / "dev-bp"
-        dev_bp.mkdir()
-        (dev_bp / "state.yaml").write_text(
-            yaml.safe_dump({"kind": "agent-blueprint", "workflow": "develop", "vendor": "gemini", "model": "gemini-4-hydrogen", "status": "completed", "turns": []}),
-            encoding="utf-8",
-        )
-        watch_state["events"].append({
-            "id": 8, "project": "demo", "ticket": "UIB-8", "state": "finished",
-            "run_dir": str(dev_bp), "run": "dev", "trigger": None, "found": "2026-12-10T00:00:00Z",
-        })
-        (self.projects_home / "watch.yaml").write_text(yaml.safe_dump(watch_state), encoding="utf-8")
-        with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
-            dev_att = project_watch.attach_run(8)
-        self.assertTrue(dev_att["resume_command"].startswith("agent-dev attach "))
-
         # 9. develop-task trigger runs always use Blueprint and require explicit access: full
         bad_dev_trig = self.projects_home / "triggers" / "bad-dev.yaml"
         bad_dev_trig.write_text(
@@ -566,25 +360,9 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             self.assertEqual(raw_trig.get("vendors"), ["gemini", "claude"], name)
 
     def test_code_review_regression_guards(self) -> None:
-        # 1. _has_actionable_cuts returns False on realistic lean code-simplicity-review output
-        lean_report = (
-            "Scope:\n- 2 files changed\n\n"
-            "Ledger:\n- app.py:1-10 -> R1\n\n"
-            "Cut list:\n- none\n"
-            "Requirement-changing cuts: none\n\n"
-            "Keep:\n- app.py:1-10 required\n\n"
-            "Reduction Verdict:\n- **lean**\n"
-        )
-        self.assertFalse(bw._has_actionable_cuts(lean_report))
-        cut_report = "Scope:\n- 1 file\n\nCut list:\n- app.py:20-50 delete unused helper\n\nReduction Verdict:\n- cut\n"
-        self.assertTrue(bw._has_actionable_cuts(cut_report))
-
         # 2. _infer_ticket_id skips UTF-8 / SHA-256 and picks real ticket ID
         self.assertEqual(bw._infer_ticket_id("fix UTF-8 and SHA-256 handling for UIB-55"), "UIB-55")
         self.assertIsNone(bw._infer_ticket_id("fix UTF-8 and SHA-256"))
-
-        # 3. agent-dev run without --headless fails closed (exit 2)
-        self.assertEqual(bw.main_dev(["run", "UIB-1"]), 2)
 
         # 4. _spawn_blueprint invokes _sync_project_repo(Path(repository)) cleanly and passes pair-role & env
         spawned: dict = {}
@@ -617,51 +395,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         notes_body = (run_dir / "notes.md").read_text(encoding="utf-8")
         self.assertIn("focus on ACL", notes_body)
         self.assertIn("check auth edge case", notes_body)
-
-    def test_agent_dev_run_headless_seeds_inner_chat_and_cleans_up_on_exit(self) -> None:
-        seen: dict = {}
-
-        def fake_chat_start(**kwargs):
-            seen.update(kwargs)
-            rdir = Path(kwargs["run_dir"])
-            rdir.mkdir(parents=True, exist_ok=True)
-            res = rdir / "result-1.md"
-            res.write_text("### What changed\ndone\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "session": "s-dev", "turn": 1, "status": "completed",
-                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 10}, "cost_usd": 0.0, "error": None,
-            })
-
-        planner_calls: list[dict] = []
-
-        def fake_dispatch(**kwargs):
-            planner_calls.append(kwargs)
-            rep = self.root / "blind-plan.md"
-            rep.write_text("Closest existing analog in repo:\n- app.py:1\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "job": "001-plan", "execution_status": "completed",
-                "model": "gemini-4-hydrogen", "effort": "high",
-                "report_path": str(rep), "usage": {"input_tokens": 30, "output_tokens": 10},
-            })
-
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
-            patch("run_chat.start", side_effect=fake_chat_start),
-        ):
-            code, out, state = bw.dev_run_headless(target="UIB-42", workspace=str(self.repo), base="dev")
-        self.assertEqual(code, 0)
-        self.assertEqual(state["status"], "completed")
-        self.assertEqual(seen["extra_env"]["AGENT_WORKFLOW_INNER"], "1")
-        self.assertIn("UIB-42", out)
-        # Auto-triggered blind approach-planner on tracked ticket with no fresh Scope
-        self.assertEqual(len(planner_calls), 1)
-        self.assertEqual(planner_calls[0]["role"], "approach-planner")
-        self.assertIn("blind-goal-bundle.md", Path(planner_calls[0]["prompt_file"]).read_text(encoding="utf-8"))
-        self.assertIn("blind-plan.md", Path(seen["prompt_file"]).read_text(encoding="utf-8"))
 
     def test_select_pr_for_workspace_prefers_matching_origin_repo_and_open_pr(self) -> None:
         # 1. Mixed repos: docs-next#2 listed before uibakery#7761 -> picks uibakery#7761.
@@ -707,52 +440,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             )
             self.assertEqual((pr_num3, pr_repo3), (2, "uibakery/docs-next"))
 
-    def test_blind_goal_bundle_isolates_scope_and_pr_and_deduplicates_discovery_scope(self) -> None:
-        fake_linear = {
-            "available": True,
-            "issue": {
-                "identifier": "UIB-555",
-                "title": "Add rate limit",
-                "url": "https://linear.app/uibakery/issue/UIB-555",
-                "description": "Prevent spam signups.",
-                "state": {"name": "In Progress"},
-                "assignee": {"name": "Ivan"},
-                "project": {"name": "Auth"},
-                "labels": {"nodes": []},
-                "comments": {"nodes": [
-                    {"createdAt": "2026-12-11", "user": {"name": "Ivan"}, "body": "Keep UX simple."},
-                    {"createdAt": "2026-12-11", "user": {"name": "Bot"}, "body": "$develop-please: PR #999 Ready"},
-                ]},
-            },
-            "pr_urls": ["https://github.com/uibakery/uibakery/pull/999"],
-            "documents": [
-                {"id": "doc-scope-1", "title": "Scope", "content": "SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"},
-                {"id": "doc-other-2", "title": "Notes", "content": "Customer complaint details"},
-            ],
-            "scope_document": {"id": "doc-scope-1", "title": "Scope", "content": "SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"},
-            "siblings": [],
-        }
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(wctx, "fetch_linear_context", return_value=fake_linear),
-            patch.object(bw, "_select_pr_for_workspace", return_value=(999, "uibakery/uibakery", {"available": False})),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-        ):
-            b_code, _, b_state = bw.dev_bootstrap(target="UIB-555", workspace=str(self.repo), base="dev", no_plan=True)
-        self.assertEqual(b_code, 0)
-        discovery_text = Path(b_state["bundle_path"]).read_text(encoding="utf-8")
-        blind_text = Path(b_state["blind_bundle_path"]).read_text(encoding="utf-8")
-        # Discovery bundle includes Scope ONCE (not duplicated!)
-        self.assertEqual(discovery_text.count("SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK"), 1)
-        self.assertIn("Customer complaint details", discovery_text)
-        # Blind goal bundle excludes Scope, PR URLs, and automated $develop-please: comments!
-        self.assertNotIn("SECRET_OLD_TECHNICAL_APPROACH_DO_NOT_LEAK", blind_text)
-        self.assertNotIn("pull/999", blind_text)
-        self.assertNotIn("$develop-please:", blind_text)
-        self.assertIn("Prevent spam signups.", blind_text)
-        self.assertIn("Keep UX simple.", blind_text)
-
     def test_brainstorm_duplicate_guard_and_force_and_host_model_warning(self) -> None:
         def fake_synth(**kwargs):
             rdir = Path(kwargs["run_dir"])
@@ -795,64 +482,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             c5, _, s5 = bw.run_brainstorm(target="UIB-889", workspace=str(self.repo), depth="bounded", headless=False)
             self.assertEqual(c5, 0)
             self.assertEqual(s5["status"], "duplicate_skipped")
-
-    def test_dev_bootstrap_rework_triggers_blind_planner_plus_cost_check_and_respects_no_plan(self) -> None:
-        # Seed a real-format ticket record showing 1 prior develop run (rework round >= 2)
-        (self.projects_home / "tickets" / "UIB-700.md").write_text(
-            "---\nticket: UIB-700\n---\n\n# UIB-700\n\n## History\n\n"
-            "- 2026-12-10T00:03:04Z taken for develop by \"W develop: UIB-700\" (gemini)\n",
-            encoding="utf-8",
-        )
-        calls: list[dict] = []
-
-        def fake_dispatch(**kwargs):
-            role = kwargs["role"]
-            calls.append(kwargs)
-            rep = self.root / f"{role}.md"
-            rep.write_text(f"# {role}\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "job": f"00{len(calls)}-{role}", "execution_status": "completed",
-                "model": "gemini-4-neon" if role == "approach-planner" else "gemini-4-hydrogen",
-                "effort": "high", "report_path": str(rep),
-                "usage": {"input_tokens": 25, "output_tokens": 10},
-            })
-
-        warn_payload = {"fit": "too_high", "message": "Совет по модели: T4 избыточен."}
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-            patch("vendor_routing.check_main_model_for_skill", return_value=warn_payload),
-            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
-        ):
-            code, out, state = bw.dev_bootstrap(target="UIB-700", workspace=str(self.repo), base="dev")
-            self.assertEqual(code, 0)
-            self.assertEqual([c["role"] for c in calls], ["approach-planner", "code-simplicity-review"])
-            # cost-check receives attach_reports pointing to planner job so sandbox can read it
-            self.assertEqual(calls[1]["attach_reports"], ["001-approach-planner"])
-            self.assertTrue(calls[0]["read_dirs"][0].endswith("/blind"))
-            self.assertTrue(state["planner_report_path"])
-            self.assertTrue(state["cost_check_path"])
-            self.assertIn("Совет по модели: T4 избыточен.", out)
-
-            # Round-1 self-take in ticket record does NOT false-trigger rework cost-check!
-            (self.projects_home / "tickets" / "UIB-701.md").write_text(
-                "---\nticket: UIB-701\ntaken:\n- workflow: develop\n  chat: self-chat-1\n---\n\n# UIB-701\n\n## History\n\n"
-                "- 2026-12-11T10:00:00Z taken for develop by \"W develop: UIB-701\" (gemini)\n",
-                encoding="utf-8",
-            )
-            calls.clear()
-            with patch.object(agent_projects, "_chat", return_value={"id": "self-chat-1"}):
-                code_r1, _, _ = bw.dev_bootstrap(target="UIB-701", workspace=str(self.repo), base="dev")
-            self.assertEqual(code_r1, 0)
-            self.assertEqual([c["role"] for c in calls], ["approach-planner"])
-
-            # --no-plan skips both cleanly
-            calls.clear()
-            code2, _, state2 = bw.dev_bootstrap(target="UIB-700", workspace=str(self.repo), base="dev", no_plan=True)
-            self.assertEqual(code2, 0)
-            self.assertEqual(calls, [])
-            self.assertIsNone(state2["planner_report_path"])
 
     def test_interactive_brainstorm_preserves_ticket_lease_while_headless_releases(self) -> None:
         released: list[tuple] = []

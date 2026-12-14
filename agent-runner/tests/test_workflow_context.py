@@ -8,7 +8,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import verify_diff
 import workflow_context as wctx
 
 
@@ -98,28 +97,6 @@ class WorkflowContextTests(unittest.TestCase):
         self.assertEqual(out, self.repo / ".agent-reports")
         exclude = (self.repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
         self.assertIn(".agent-reports/", exclude)
-
-    def test_verify_diff_uses_merge_base_when_branch_is_behind_base(self) -> None:
-        # Create feature branch with a tiny 1-line change, then add 120 upstream lines on dev.
-        self.git(self.repo, "checkout", "-q", "-b", "feat/small")
-        (self.repo / "mod_a" / "a.py").write_text("a = 99\n", encoding="utf-8")
-        self.git(self.repo, "add", ".")
-        self.git(self.repo, "commit", "-q", "-m", "fix: small change")
-
-        self.git(self.repo, "checkout", "-q", "dev")
-        (self.repo / "mod_b" / "upstream.py").write_text("u = 1\n" * 120, encoding="utf-8")
-        self.git(self.repo, "add", ".")
-        self.git(self.repo, "commit", "-q", "-m", "feat: upstream big commit")
-
-        self.git(self.repo, "checkout", "-q", "feat/small")
-        code, report = verify_diff.verify_diff(cwd=str(self.repo), base="dev")
-        self.assertEqual(code, 0)
-        self.assertTrue(report["base_behind"])
-        self.assertEqual(report["base_behind_count"], 1)
-        # Merge-base ensures upstream's 120 lines do NOT inflate prod_changed or trigger Reduction Pass!
-        self.assertEqual(report["diff"]["prod_files_count"], 1)
-        self.assertLess(report["diff"]["prod_changed"], 10)
-        self.assertFalse(report["diff"]["reduction_pass_recommended"])
 
     def test_detect_uibakery_resolves_canonical_agents_skills_dir(self) -> None:
         (self.repo / "front/projects/bakery").mkdir(parents=True)

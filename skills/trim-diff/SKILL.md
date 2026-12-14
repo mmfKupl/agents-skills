@@ -5,66 +5,60 @@ description: Shrink an existing diff without changing behavior by removing code 
 
 # Trim Diff
 
-## Claude Code runtime
+Make a diff smaller while it keeps doing what it does. Every extra line is read, tested
+and kept by someone after the merge, so a cut that keeps the behaviour is worth taking;
+a cut that changes it is not a trim. This skill only removes code. It does not look for
+defects: that is `review-task`.
 
-If you are running in Claude Code rather than Codex, read
-[`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) before
-anything else. It maps Codex tools, model names, and delegation to Claude
-Code. Its delegation-backend, spawning, and model-map sections apply here.
+In Claude Code read [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
+first; in Antigravity (`ANTIGRAVITY_AGENT=1`) read
+[`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md).
+Jobs run through the runner, `R=${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest`,
+as [`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md) says.
 
-In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first; it points back to
-`claude-code.md` for what stays the same.
+## Flow
 
-## Goal
-
-Make the diff smaller while keeping what it does. This skill only removes code:
-it never adds behavior, guards, tests, or validation, and it does not review
-correctness. Use `review-task` for that.
-
-`develop-task` runs the same step as its conditional Reduction Pass. Use this
-skill for work outside that workflow.
-
-## Workflow
-
-1. Find the diff. Default to the uncommitted changes plus commits on the
-   current branch since it left the base branch. Use the branch or PR the user
-   names instead. Preserve unrelated dirty files.
-2. Collect the requirements: the user's request, the ticket, the PR
-   description, or the commit messages. Number them. If none exist, use the
-   stated purpose of the change and say so in the report.
-3. Dispatch a fresh read-only `code-simplicity-review` agent with no
-   conversation history. Give it only the requirements, the base revision, the
-   full diff, and the paths of related existing tests. Do not give it the
-   reasoning behind the implementation. In runner mode (the default), run:
+1. **The diff and the requirement.** By default the uncommitted changes plus the commits
+   of the current branch since it left its base; the branch or PR the developer names
+   instead. The requirement is the request, the ticket, the PR description or the
+   commit messages; when there is none, the stated purpose of the change, and the report
+   says so. Leave unrelated dirty files as they are.
+2. **One review.** A `reader` job gets the requirement, the diff and
+   [`../review-task/criteria/simplicity.md`](../review-task/criteria/simplicity.md), and
+   nothing about why the code was written this way. It returns cut claims: each names the
+   exact cut (file, lines, what replaces them) and why the behaviour stays the same.
    ```bash
-   ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-run-manifest dispatch \
-     --no-manifest --workspace /absolute/repo --role code-simplicity-review \
-     --profile standard --model t2 --effort high --reason "trim-diff" \
-     --include-diff <base> --prompt-file /absolute/packet.md
+   $R dispatch --no-manifest --workspace /absolute/repo --role reader --profile standard \
+     --model t2 --effort high --reason trim-diff --include-diff <base> --prompt-file /absolute/review.md
    ```
-   When the request names the `cross-agent` skill, add `--vendor <other> --respect-reserve`
-   as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says. In subagent mode (only
-   when explicitly requested), use `T2 high` (`sonnet` / `hydrogen`) or higher.
-   If the role is unavailable, run its checklist yourself and say so.
-4. Check each cut against the code before applying it. Apply the ones that are
-   behavior-preserving. Skip a cut when the code shows it would change required
-   behavior or break a check, and record why.
-5. Never apply a requirement-changing cut. List it for the user.
-6. Rerun the checks that cover the changed files: the affected tests, lint, and
-   typecheck. If a cut breaks a check, revert that cut rather than fixing
-   forward.
-7. Do not commit, push, or update a PR unless the user asked for it. If the user asks
-   to commit and push to an existing tracked PR, run through `develop-task` closeout
-   (CI / Final Review / outer workflow) unless they explicitly opted out.
+3. **Every cut to the verifier.** One `finding-verifier` job per cut, in a disposable
+   copy: it applies the cut and runs the tests that cover the code. A cut holds when the
+   tests pass and the requested behaviour stays; nothing is cut without this.
+   ```bash
+   $R dispatch --no-manifest --workspace /absolute/repo --role finding-verifier --profile standard \
+     --model t2 --effort high --reason trim-diff --ephemeral-copy --include-diff <base> \
+     --prompt-file /absolute/cut-N.md
+   ```
+4. **Apply.** One `implementation-worker` job applies the confirmed cuts exactly, in the
+   developer's worktree, and adds nothing. A cut that changes what the requirement asks
+   is never applied; it goes to the developer.
+5. **Verify.** Run the checks that cover the changed files: the affected tests, lint and
+   type check. A cut that breaks one is reverted, not fixed forward.
+
+With `cross-agent`, the review and verifier jobs take `--vendor cross --respect-reserve`
+as [`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says.
+
+Nothing is committed, pushed or posted unless the developer asks. A commit and push to
+an existing PR goes through `develop-task`.
 
 ## Output
 
 Report:
 
-- what was reviewed: base, diff, and the requirements used;
+- what was reviewed: base, diff, and the requirement used;
 - cuts applied, with production and test lines removed;
-- cuts skipped, with the reason for each;
-- requirement-changing cuts left for the user, if any;
+- cuts the verifier did not confirm, with its reason;
+- requirement-changing cuts left for the developer, if any;
 - checks rerun and their results;
 - Suggestions: what this run showed could be better in this skill, the repository's
   instructions, or its checks, as

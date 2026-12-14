@@ -6,28 +6,19 @@ so every CLI entry point can route cleanly without circular imports.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import Any, Mapping, Sequence
 
-import run_chat
-import run_dispatch
-import run_manifest as manifest
+import agent_models
+import agent_vendors
+import main_chat
 import usage_limits
+import vendor_gemini
+from agent_models import RunnerError
 
-DEFAULT_VENDOR_ORDER: tuple[str, ...] = ("gemini", "claude", "codex")
+DEFAULT_VENDOR_ORDER: tuple[str, ...] = ("gemini", "claude")
 VENDOR_ORDER_ENV = "AGENT_RUNNER_VENDOR_ORDER"
-
-
-def detect_session_vendor(env: Mapping[str, str] | None = None) -> str | None:
-    """Return the active interactive/headless chat vendor, or None outside an agent session."""
-    source = os.environ if env is None else env
-    if source.get("CODEX_THREAD_ID"):
-        return "codex"
-    if source.get("ANTIGRAVITY_AGENT") == "1" or source.get("ANTIGRAVITY_CONVERSATION_ID"):
-        return "gemini"
-    if source.get("CLAUDECODE") == "1" or source.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude"
-    return None
 
 
 def normalize_order(order: Sequence[str] | str | None = None) -> list[str]:
@@ -43,8 +34,8 @@ def normalize_order(order: Sequence[str] | str | None = None) -> list[str]:
 
     result: list[str] = []
     for item in raw_items:
-        vendor = manifest.vendor_name(item.lower())
-        if vendor in usage_limits.VENDORS and vendor not in result:
+        vendor = agent_vendors.vendor_name(item.lower())
+        if vendor in agent_vendors.NAMES and vendor not in result:
             result.append(vendor)
     if not result:
         return list(DEFAULT_VENDOR_ORDER)
@@ -54,9 +45,9 @@ def normalize_order(order: Sequence[str] | str | None = None) -> list[str]:
 def is_vendor_installed(vendor: str) -> bool:
     """Return True when the vendor's CLI binary can be located."""
     try:
-        run_chat._binary(manifest.vendor_name(vendor))
+        agent_vendors.binary(agent_vendors.vendor_name(vendor))
         return True
-    except (KeyError, manifest.ManifestError):
+    except RunnerError:
         return False
 
 
@@ -66,7 +57,7 @@ def _probe_candidate(
     reserve: int,
     snapshot: dict[str, Any],
 ) -> dict[str, Any]:
-    peer_model = run_dispatch.vendor_model(model_id, vendor)
+    peer_model = agent_models.peer(model_id, vendor)
     if not is_vendor_installed(vendor):
         return {
             "vendor": vendor,
@@ -145,21 +136,20 @@ def select_vendor(
     Fast-paths on the first healthy installed vendor in preference order so cold CLI
     probes do not block unnecessarily on remaining vendors.
     """
-    model_id = manifest._model_id(model) or model
+    model_id = agent_models.model_id(model) or model
     threshold = usage_limits.configured_reserve() if reserve is None else max(0, int(reserve))
     env_order_set = bool((os.environ.get(VENDOR_ORDER_ENV) or "").strip())
     base_order = normalize_order(order)
-    pref_norm = manifest.vendor_name((preferred or "auto").strip().lower())
-    valid_preferred = {"auto", "home", *usage_limits.VENDORS}
+    pref_norm = agent_vendors.vendor_name((preferred or "auto").strip().lower())
+    valid_preferred = {"auto", "home", *agent_vendors.NAMES}
     if pref_norm not in valid_preferred:
         raise ValueError(f"unsupported vendor {preferred!r}; expected one of {', '.join(sorted(valid_preferred))}")
-    session_vendor = detect_session_vendor()
+    session_vendor = agent_vendors.session_vendor()
 
     if pref_norm == "home":
-        home_target = session_vendor or run_dispatch.home_vendor()
-        pref_norm = home_target
+        pref_norm = agent_vendors.home_vendor()
 
-    if pref_norm in usage_limits.VENDORS:
+    if pref_norm in agent_vendors.NAMES:
         # Explicit concrete vendor (or resolved `home`) requested by user or trigger.
         snapshot = usage_limits._watch_state() if state is None else state
         probe = _probe_candidate(pref_norm, model_id, threshold if strict_reserve else 0, snapshot)
@@ -220,7 +210,7 @@ def select_vendor(
             "vendor": None,
             "model": None,
             "status": "unavailable",
-            "reason": "no supported agent CLI (agy, claude, codex) is installed",
+            "reason": "no supported agent CLI (agy, claude) is installed",
             "candidates": probed,
             "session_vendor": session_vendor,
         }
@@ -261,8 +251,8 @@ def select_cross_vendor(
     state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Select a secondary vendor distinct from `primary_vendor` that meets the usage reserve."""
-    primary = manifest.vendor_name(primary_vendor.strip().lower())
-    model_id = manifest._model_id(model) or model
+    primary = agent_vendors.vendor_name(primary_vendor.strip().lower())
+    model_id = agent_models.model_id(model) or model
     threshold = usage_limits.configured_reserve() if reserve is None else max(0, int(reserve))
 
     env_order_set = bool((os.environ.get(VENDOR_ORDER_ENV) or "").strip())
@@ -270,14 +260,9 @@ def select_cross_vendor(
     if order is not None or env_order_set:
         candidates = [v for v in normalize_order(order) if v != primary]
     else:
-        if primary == "claude":
-            try:
-                preferred_cross = run_dispatch.cross_vendor()
-            except manifest.ManifestError:
-                preferred_cross = "gemini"
-            candidates.append(preferred_cross)
-        else:
-            candidates.append("claude")
+        # A cross vendor the environment names wrongly is skipped; the order below still applies.
+        with contextlib.suppress(RunnerError):
+            candidates.append(agent_vendors.cross_vendor(primary))
         for vendor in normalize_order(None):
             if vendor != primary and vendor not in candidates:
                 candidates.append(vendor)
@@ -317,7 +302,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2 (gemini-4-hydrogen-medium)",
             "claude": "T2 (claude-sonnet-5-5)",
-            "codex": "T2 (gpt-6.1-terra)",
         },
         "reason_high": "код, планирование и Final Review всё равно запускаются через agent-dev / agent-runner на нужных моделях; основному чату хватает T2",
         "reason_weak": "основной чат формулирует Implementation Contract, правит тесты и разбирает падения CI — на T1 выше риск ошибок",
@@ -328,7 +312,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
-            "codex": "T1–T2 (gpt-6-luna / gpt-6.1-terra)",
         },
         "reason_high": "само ревью выполняет agent-review на старших моделях; основной чат только запускает его, показывает отчёт и отвечает на вопросы",
         "reason_weak": "для запуска agent-review и показа отчёта хватает T1–T2",
@@ -339,7 +322,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
-            "codex": "T1–T2 (gpt-6-luna / gpt-6.1-terra)",
         },
         "reason_high": "оба независимых ревью и их сравнение идут в отдельных запусках; основному чату достаточно T1–T2",
         "reason_weak": "для оркестрации двойного ревью хватает T1–T2",
@@ -350,7 +332,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
-            "codex": "T1–T2 (gpt-6-luna / gpt-6.1-terra)",
         },
         "reason_high": "чат проекта только вызывает команды agent-projects и показывает готовый статус — код и ревью он не делает",
         "reason_weak": "для диспетчера проекта хватает T1–T2",
@@ -361,7 +342,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2–T3 (gemini-4-hydrogen-high / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-5 / claude-opus-5-5)",
-            "codex": "T2–T3 (gpt-6.1-terra / gpt-6.2-sol)",
         },
         "reason_high": "T4 здесь избыточен для обычного brainstorm (если это не глубокая архитектурная задача)",
         "reason_weak": "архитектурный разбор, интервью и текст скоупа пишет сам основной чат — на T1 качество решений заметно ниже",
@@ -372,7 +352,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2–T3 (gemini-4-hydrogen-medium / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-5 / claude-opus-5-5)",
-            "codex": "T2–T3 (gpt-6.1-terra / gpt-6.2-sol)",
         },
         "reason_high": "T4 здесь избыточен для разбора комментариев ревью",
         "reason_weak": "разбор замечаний, проверка по коду и аргументация ответов идут в основном чате — на T1 выше риск согласиться с ошибкой ревьюера",
@@ -383,7 +362,6 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2 (gemini-4-hydrogen-medium)",
             "claude": "T2 (claude-sonnet-5-5)",
-            "codex": "T2 (gpt-6.1-terra)",
         },
         "reason_high": "для быстрых UI-мокапов в Storybook и съёмки Playwright хватает T2–T3, T4 избыточен",
         "reason_weak": "правки Angular/Storybook-компонентов и Playwright-сценария идут прямо в основном чате — на T1 выше риск сломать сборку или вёрстку",
@@ -399,9 +377,9 @@ def _classify_main_model(
     """Classify a detected main-chat model into vendor, effective tier range (1..4), and display label."""
     cleaned = raw_model.strip()
     lower = cleaned.lower()
-    suffix_match = manifest._ANTIGRAVITY_EFFORT_SUFFIX.search(lower)
+    suffix_match = vendor_gemini.EFFORT_SUFFIX.search(lower)
     eff = (effort or (suffix_match.group(1) if suffix_match else None) or "").strip().lower() or None
-    normalized = manifest._model_id(cleaned) or lower
+    normalized = agent_models.model_id(cleaned) or lower
 
     if normalized.startswith("gemini-") or "hydrogen" in lower or "carbon" in lower or "neon" in lower:
         vendor = "gemini"
@@ -434,19 +412,8 @@ def _classify_main_model(
             tier_min, tier_max, tier_label = 4, 4, "T4"
         else:
             tier_min, tier_max, tier_label = 3, 3, "T3"
-    elif normalized.startswith("gpt-") or any(k in lower for k in ("luna", "terra", "sol", "astra")):
-        vendor = "codex"
-        avoid = False
-        if "luna" in normalized:
-            tier_min, tier_max, tier_label = 1, 1, "T1"
-        elif "terra" in normalized:
-            tier_min, tier_max, tier_label = 2, 2, "T2"
-        elif "astra" in normalized:
-            tier_min, tier_max, tier_label = 4, 4, "T4"
-        else:
-            tier_min, tier_max, tier_label = 3, 3, "T3"
     else:
-        vendor = manifest.vendor_name(vendor_hint.lower()) if vendor_hint else (detect_session_vendor() or "claude")
+        vendor = agent_vendors.vendor_name(vendor_hint.lower()) if vendor_hint else agent_vendors.home_vendor()
         tier_min, tier_max, tier_label, avoid = 0, 0, "unknown", False
 
     display_id = cleaned if (vendor == "gemini" and suffix_match) else normalized
@@ -512,11 +479,11 @@ def check_main_model_for_skill(
     detected_vendor = vendor
     if not raw_model:
         try:
-            info = manifest.resolve_main_model_info()
+            info = main_chat.model_info()
             raw_model = str(info["raw_model"])
             detected_effort = detected_effort or info.get("effort")
             detected_vendor = detected_vendor or info.get("vendor")
-        except manifest.ManifestError as exc:
+        except RunnerError as exc:
             return {
                 "skill": skill_name,
                 "fit": "unknown",
@@ -525,7 +492,7 @@ def check_main_model_for_skill(
             }
 
     classified = _classify_main_model(raw_model, effort=detected_effort, vendor_hint=detected_vendor)
-    v_key = classified["vendor"] if classified["vendor"] in ("gemini", "claude", "codex") else "claude"
+    v_key = classified["vendor"] if classified["vendor"] in agent_vendors.NAMES else agent_vendors.DEFAULT
     recommended = policy["recommended"][v_key]
 
     min_tier = int(policy["min_tier"])
@@ -547,19 +514,18 @@ def check_main_model_for_skill(
         result["fit"] = "unknown"
         return result
 
-    sigil = "$" if v_key == "codex" else "/"
     if classified["avoid_variant"]:
         result["fit"] = "avoid_variant"
         result["message"] = (
             f"Совет по модели: `{classified['display']}` расходует квоту Antigravity в разы быстрее — "
-            f"для `{sigil}{skill_name}` лучше `{recommended}`."
+            f"для `/{skill_name}` лучше `{recommended}`."
         )
         return result
 
     if classified["tier_max"] < min_tier:
         result["fit"] = "too_weak"
         result["message"] = (
-            f"Совет по модели: этот чат на `{classified['display']}`, но для `{sigil}{skill_name}` "
+            f"Совет по модели: этот чат на `{classified['display']}`, но для `/{skill_name}` "
             f"лучше `{recommended}` — {policy['reason_weak']}."
         )
         return result
@@ -567,7 +533,7 @@ def check_main_model_for_skill(
     if classified["tier_min"] > max_tier:
         result["fit"] = "too_high"
         result["message"] = (
-            f"Совет по модели: этот чат на `{classified['display']}`, но для `{sigil}{skill_name}` "
+            f"Совет по модели: этот чат на `{classified['display']}`, но для `/{skill_name}` "
             f"достаточно `{recommended}` — {policy['reason_high']}."
         )
         return result

@@ -28,12 +28,12 @@ from pathlib import Path
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 
+import agent_models
 import agent_projects as projects
+import agent_vendors
 import project_messages as messages
 import project_stands
 import run_chat
-import run_dispatch
-import run_manifest as manifest
 import usage_limits
 from agent_projects import ProjectsError
 from project_messages import say
@@ -255,10 +255,10 @@ def _trigger(path: Path) -> dict[str, Any]:
 
 
 def _model_problem(model: Any, effort: Any) -> str | None:
-    if manifest._model_id(str(model)) not in {*manifest.MODEL_ORDER, *manifest.CLAUDE_MODEL_PEERS, *manifest.GEMINI_MODELS}:
+    if not agent_models.known(agent_models.model_id(str(model))):
         return f"unknown model {model!r}"
-    if effort not in run_chat.EFFORTS:
-        return f"`effort` must be one of {', '.join(run_chat.EFFORTS)}"
+    if effort not in agent_models.EFFORTS:
+        return f"`effort` must be one of {', '.join(agent_models.EFFORTS)}"
     return None
 
 
@@ -282,8 +282,8 @@ def _read_trigger(path: Path) -> dict[str, Any]:
     name, entries, runs, check = (document.get(key) for key in ("name", "on_any", "run", "check"))
     vendors = document.get("vendors")
     if vendors is not None and (not isinstance(vendors, list) or not vendors or len(set(vendors)) != len(vendors)
-                                or any(vendor not in usage_limits.VENDORS for vendor in vendors)):
-        raise bad(f"`vendors` must list each of {', '.join(usage_limits.VENDORS)} at most once, the one to prefer first")
+                                or any(vendor not in agent_vendors.NAMES for vendor in vendors)):
+        raise bad(f"`vendors` must list each of {', '.join(agent_vendors.NAMES)} at most once, the one to prefer first")
     if not isinstance(name, str) or not name.strip():
         raise bad("`name` must be text")
     if not isinstance(runs, dict) or not runs:
@@ -301,7 +301,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             if not isinstance(run.get(field, ""), str):
                 raise bad(f"run `{key}`: `{field}` must be text")
         model_and_effort(run, f"run `{key}`")
-        if vendors and not manifest._model_id(str(run["model"])).startswith("claude-"):
+        if vendors and not agent_models.model_id(str(run["model"])).startswith("claude-"):
             raise bad(f"run `{key}`: with `vendors` a model is named as a Claude model, such as opus; its peer on another vendor is chosen by the order")
         if run.get("access", "no_writes") not in RUN_ACCESS:
             raise bad(f"run `{key}`: `access` must be {', '.join(RUN_ACCESS)}")
@@ -312,7 +312,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             if bp_skill == "develop-task" and run.get("access") != "full":
                 raise bad(f"run `{key}`: `develop-task` trigger runs require explicit `access: full`")
         if run.get("access") == "notes" and run_chat.chat_route(run["model"], "auto")[0] != "claude":
-            raise bad(f"run `{key}`: `access: notes` needs a Claude model; Codex cannot be held to it")
+            raise bad(f"run `{key}`: `access: notes` needs a Claude model; no other agent can be held to it")
         if run.get("second") is True and not vendors:
             raise bad(f"run `{key}`: `second: true` needs `vendors` in the trigger; without it `second` names a model")
         if vendors and "second" in run and run["second"] is not True:
@@ -321,7 +321,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             problem = _model_problem(run["second"], run["effort"])
             if problem:
                 raise bad(f"run `{key}`: `second`: {problem}")
-            if manifest._model_id(str(run["second"])) == manifest._model_id(str(run["model"])):
+            if agent_models.model_id(str(run["second"])) == agent_models.model_id(str(run["model"])):
                 raise bad(f"run `{key}`: `second` must be another model than `model`: the same model twice is no second opinion")
             if run.get("access") == "notes" and run_chat.chat_route(run["second"], "auto")[0] != "claude":
                 raise bad(f"run `{key}`: `access: notes` needs a Claude model in `second` too")
@@ -329,7 +329,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
         if not isinstance(check, dict) or set(check) != {"model", "effort", "prompt"} or not isinstance(check["prompt"], str):
             raise bad("`check` must hold `model`, `effort`, and `prompt`")
         model_and_effort(check, "`check`")
-        if vendors and not manifest._model_id(str(check["model"])).startswith("claude-"):
+        if vendors and not agent_models.model_id(str(check["model"])).startswith("claude-"):
             raise bad("`check`: with `vendors` a model is named as a Claude model, such as haiku")
     if not isinstance(entries, list) or not entries:
         raise bad("`on_any` must list at least one event")
@@ -817,7 +817,8 @@ def _read_state(root: Path) -> dict[str, Any]:
         if not isinstance(state.get(key), dict):
             state[key] = {}
     for key in ("limited", "usage"):
-        state[key] = {manifest.vendor_name(vendor): kept for vendor, kept in state[key].items()}
+        kept_by_vendor = {agent_vendors.stored_name(vendor): kept for vendor, kept in state[key].items()}
+        state[key] = {vendor: kept for vendor, kept in kept_by_vendor.items() if vendor in agent_vendors.NAMES}
     return state
 
 
@@ -1155,7 +1156,7 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
         other = event.pop("pair_with", None) if run["second"] is True else {"model": str(run["second"])}
         if not other:
             continue
-        models = [manifest._model_id(str(model)) for model in (run["model"], other["model"])]
+        models = [agent_models.model_id(str(model)) for model in (run["model"], other["model"])]
         vendors = [run_chat.chat_route(model, "auto")[0] for model in models]
         # Two agents are told apart by their names, two models of one agent by the models'.
         names = ([_vendor_name(vendor) for vendor in vendors] if vendors[0] != vendors[1]
@@ -1359,7 +1360,7 @@ def _vendor(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str |
         return str(event["check_vendor"])
     try:
         return run_chat.chat_route(step["model"], "auto")[0] if isinstance(step, dict) else None
-    except (KeyError, manifest.ManifestError, ValueError):
+    except (KeyError, agent_models.RunnerError, ValueError):
         return None
 
 
@@ -1402,7 +1403,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             with (folder / "summary.yaml").open("wb") as out, (folder / "runner.log").open("ab") as log:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=log,
                                            start_new_session=True, env=environment)
-        except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
+        except (ProjectsError, agent_models.RunnerError, OSError, KeyError) as error:
             failed(f"the check could not start: {error}")
             return
         _children[process.pid] = process
@@ -1417,7 +1418,7 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         summary = {}
     outcome = summary.get("check_outcome")
     stopped = str((summary.get("error") or {}).get("message") or "") if isinstance(summary.get("error"), dict) else ""
-    vendor = manifest.vendor_name(str(summary.get("vendor") or "claude"))
+    vendor = agent_vendors.stored_name(str(summary.get("vendor") or "claude"))
     if _limit_reached(stopped, vendor):
         _hit_limit(event, stopped, vendor)  # it stays `checking`
         return
@@ -1555,7 +1556,7 @@ def _spawn_blueprint(
         cli_args += ["--vendors", ",".join(str(v) for v in vendors_list)]
 
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
-    base_env = manifest.scrub_vendor_env(os.environ)
+    base_env = agent_vendors.scrub_env(os.environ)
     for stale_key in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, "AGENT_PROJECTS_PROJECT"):
         base_env.pop(stale_key, None)
     environment = {
@@ -1591,12 +1592,9 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
         if _blueprint_skill(run):
             pid = _spawn_blueprint(event["project"], project["repository"], run, event, run_dir, pair_id, triggers)
         else:
-            vendor, _ = run_chat.chat_route(run["model"], "auto")
-            # A skill is a slash command in Claude Code and in Antigravity; only Codex takes `$`.
-            sigil = "$" if vendor == "codex" else "/"
             text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
             if "command" in run:
-                text = sigil + text.lstrip("/$")
+                text = "/" + text.lstrip("/$")
             if event.get("words"):
                 # What the developer wrote when they sent the ticket to the project chat.
                 text += f"\n{event['words']}"
@@ -1604,7 +1602,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                       f"Started by the trigger \"{event['trigger']}\": {event['ticket']} was {event['what']}.\n"
                       + (f"A check sorted this event as `{event['run']}`.\n" if event.get("check_dir") else ""))
             prompt = (
-                f"{sigil}project-scope {event['project']} {text}\n\n{origin}"
+                f"/project-scope {event['project']} {text}\n\n{origin}"
                 "The developer is not in this chat. Do not wait for an answer: put every question into the report.\n"
             )
             if pair_id:
@@ -1623,7 +1621,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
                               name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
                               event=event["id"], pair=pair_id)
-    except (ProjectsError, manifest.ManifestError, OSError, KeyError) as error:
+    except (ProjectsError, agent_models.RunnerError, OSError, KeyError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
     if event.get("run_dir"):
@@ -1702,7 +1700,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
     known = record.get("status") in ("failed", "timed_out", "blocked")
     reason = str(record.get("error") or last.get("error") or "no reason recorded") if known else "the run stopped without a result"
-    vendor = manifest.vendor_name(str(record.get("vendor") or "claude"))
+    vendor = agent_vendors.stored_name(str(record.get("vendor") or "claude"))
     if known and _limit_reached(reason, vendor):
         # Not the ticket's failure: the run starts again when the limit ends.
         event["state"] = "waiting"
@@ -1772,10 +1770,10 @@ def _unsent(state: dict[str, Any]) -> list[str]:
 def _agents() -> list[dict[str, Any]] | None:
     """The chats that Claude Code lists on this machine; None when they cannot be listed."""
     try:
-        listed = subprocess.run([run_chat._binary("claude"), "agents", "--json"], stdin=subprocess.DEVNULL,
+        listed = subprocess.run([agent_vendors.binary("claude"), "agents", "--json"], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30)
         return [row for row in json.loads(listed.stdout) if isinstance(row, dict)]
-    except (manifest.ManifestError, OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+    except (agent_models.RunnerError, OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         return None
 
 
@@ -1835,11 +1833,11 @@ def _wake_chats(root: Path, state: dict[str, Any]) -> list[str]:
         # One try an hour: a chat that does not wake must not be tried every minute.
         state["woken"][name] = _stamp()
         try:
-            done = subprocess.run([run_chat._binary("claude"), "--bg", "--resume", str(chat["id"])], cwd=str(row.get("cwd")),
+            done = subprocess.run([agent_vendors.binary("claude"), "--bg", "--resume", str(chat["id"])], cwd=str(row.get("cwd")),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                   timeout=120)
             said = None if done.returncode == 0 else (done.stdout.strip().splitlines() or ["claude failed"])[-1]
-        except (manifest.ManifestError, OSError, subprocess.TimeoutExpired) as error:
+        except (agent_models.RunnerError, OSError, subprocess.TimeoutExpired) as error:
             said = str(error)
         lines.append(f"problem: the chat of project {name} was stopped and did not wake: {said}" if said
                      else f"project {name}: its chat had been stopped and was woken")
@@ -1861,8 +1859,8 @@ def _retire_chat(chat: dict[str, Any], forget: bool) -> str | None:
     if row is None or row.get("kind", "background") != "background":
         return None
     try:
-        binary = run_chat._binary("claude")
-    except manifest.ManifestError:
+        binary = agent_vendors.binary("claude")
+    except agent_models.RunnerError:
         return None
     short = str(row.get("id") or chat["id"])
     script = "; ".join(shlex.join([binary, step, short]) for step in (("stop", "rm") if forget else ("stop",)))
@@ -1887,7 +1885,7 @@ def _takeover(root: Path, project_name: str, project: dict[str, Any]) -> None:
     folder = _fresh(projects._project_dir(root, project_name) / "runs" / f"{_stamp()[:10]}-new-project-chat")
     folder.mkdir(parents=True)
     with (folder / "claude.log").open("ab") as log:
-        subprocess.run([run_chat._binary("claude"), "--bg", "--remote-control", title, "--name", title, prompt],
+        subprocess.run([agent_vendors.binary("claude"), "--bg", "--remote-control", title, "--name", title, prompt],
                        cwd=project["repository"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=120)
 
 
@@ -1904,7 +1902,7 @@ def _deliver(root: Path, state: dict[str, Any], project_name: str, text: str,
             _send(root, state, project_name, project, (live or {}).get(chat.get("id")), [line], text)
             return None
         if chat.get("host") and chat.get("host") != "claude":
-            # Non-Claude hosts (Antigravity, Codex) read news via `agent-projects news <project>`
+            # Other hosts, such as Antigravity, read news via `agent-projects news <project>`
             # directly and must never trigger a Claude Remote Control takeover or leak undelivered lines.
             state["undelivered"].pop(project_name, None)
             return None
@@ -1914,7 +1912,7 @@ def _deliver(root: Path, state: dict[str, Any], project_name: str, text: str,
             state["takeover"][project_name] = _stamp()
             _takeover(root, project_name, project)
         return None
-    except (ProjectsError, manifest.ManifestError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+    except (ProjectsError, agent_models.RunnerError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         return f"could not tell the project chat of {project_name}: {error}"
 
 
@@ -1993,7 +1991,8 @@ def _dated(text: str, state: dict[str, Any], stamp: str | None = None) -> str:
 
 
 def _vendor_name(vendor: str) -> str:
-    return run_chat.VENDOR_NAMES.get(vendor, vendor)
+    known = agent_vendors.VENDORS.get(vendor)
+    return known.LABEL if known else vendor
 
 
 def _clock_local(state: dict[str, Any], stamp: str) -> str:
@@ -2412,7 +2411,7 @@ def _status_step(event: dict[str, Any] | None, triggers: dict[str, dict[str, Any
             or names.get(kind) or (str(event["run"]).replace("_", " ") if event and event.get("run") else "")
             or say("status_step_unknown"))
     # The two runs of a pair are told apart by the agent and the model that ran each:
-    # "review Codex (gpt-6.2-sol, high)".
+    # "review Antigravity (gemini-4-neon, high)".
     if event and event.get("who") and isinstance(run, dict):
         return say("step_who", step=step, who=event["who"], model=run.get("model"), effort=run.get("effort"))
     if event and event.get("analysis") and isinstance(run, dict):
@@ -2540,12 +2539,12 @@ def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
     be read, or that has hit its limit, is not one that has the reserve. A run the developer
     sent on takes the first vendor whatever is left."""
     reserve = int(state.get("reserve", RESERVE_PERCENT))
-    claude = run_dispatch.vendor_model(manifest._model_id(str(model)), "claude")
+    claude = agent_models.peer(agent_models.model_id(str(model)), "claude")
     routes: list[tuple[str, str, str]] = []
     notes: list[str] = []
     lows: list[dict[str, Any]] = []
     for vendor in order:
-        route = (vendor, run_dispatch.vendor_model(claude, vendor), effort)
+        route = (vendor, agent_models.peer(claude, vendor), effort)
         if free and not routes:
             routes.append(route)
         elif vendor in state["limited"]:
@@ -2614,7 +2613,7 @@ def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[
         return {**(lows[0] if lows else {"vendor": order[0], "unreadable": True}),
                 "note": "not started by itself: " + "; ".join(notes), "vendors": order}
     vendor, model = run_chat.chat_route(run["model"], "auto")
-    if vendor not in usage_limits.VENDORS:
+    if vendor not in agent_vendors.NAMES:
         return None
     kept = _usage(state, vendor)
     if kept.get("problem"):
@@ -2764,7 +2763,7 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
             "id": state["next_id"], "key": f"analysis|{ticket}|{state['next_id']}", "project": project, "ticket": ticket,
             "found": _stamp(), "trigger": None, "run": "cross-review", "title": reviews[0].get("title"),
             "url": reviews[0].get("url"), "what": "both reviews of a pair are in", "state": "waiting",
-            "asked": {"command": "\n".join([f"$cross-review analyze {ticket}", "The two reports:", *lines]),
+            "asked": {"command": "\n".join([f"/cross-review analyze {ticket}", "The two reports:", *lines]),
                       "model": model, "effort": effort},
             "pair": pair, "analysis": True, "known": True})
 
@@ -3060,8 +3059,8 @@ def _remove_copy(run_dir: Path) -> str | None:
     if not workspace or not copy or copy == workspace or not Path(copy).is_dir():
         return None
     if not record.get("worktree") or Path(copy).name != record["worktree"]:
-        # Only a copy named after the run is certainly the run's own. Codex names its
-        # copies itself, and the one on record may belong to another run.
+        # Only a copy named after the run is certainly the run's own: the one on record
+        # may belong to another run.
         return f"{copy}: not removed, because its name does not tie it to this run"
     return _git_remove(workspace, copy, f"worktree-{record['worktree']}")
 
@@ -3301,7 +3300,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 problems += [problem] if problem else []
             try:
                 _flush(root, state, live)
-            except (ProjectsError, manifest.ManifestError, OSError) as error:
+            except (ProjectsError, agent_models.RunnerError, OSError) as error:
                 problems.append(f"lines that waited could not be sent: {error}")
     for pid in list(_children):
         _alive(pid)
@@ -3825,20 +3824,20 @@ def _pair_models(model: str, effort: str, *, vendors: list[str] | None = None) -
     """The two runs of a pair: each agent's model and effort, and its display name.
     When `vendors` is given (from an active trigger's vendor order), pairs its first two
     vendors; otherwise preserves the default Claude + cross-vendor pair."""
-    claude = run_dispatch.vendor_model(manifest._model_id(model), "claude")
-    if claude not in manifest.CLAUDE_MODEL_PEERS:
+    claude = agent_models.peer(agent_models.model_id(model), "claude")
+    if not agent_models.known(claude):
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
     if vendors and len(vendors) >= 2:
-        first_v, second_v = manifest.vendor_name(vendors[0]), manifest.vendor_name(vendors[1])
+        first_v, second_v = agent_vendors.vendor_name(vendors[0]), agent_vendors.vendor_name(vendors[1])
         return [
-            (run_dispatch.vendor_model(claude, first_v), effort, _vendor_name(first_v)),
-            (run_dispatch.vendor_model(claude, second_v), effort, _vendor_name(second_v)),
+            (agent_models.peer(claude, first_v), effort, _vendor_name(first_v)),
+            (agent_models.peer(claude, second_v), effort, _vendor_name(second_v)),
         ]
     try:
-        other = run_dispatch.cross_vendor()
-    except manifest.ManifestError as error:
+        other = agent_vendors.cross_vendor("claude")
+    except agent_models.RunnerError as error:
         raise ProjectsError(str(error)) from error
-    return [(claude, effort, "Claude"), (run_dispatch.vendor_model(claude, other),
+    return [(claude, effort, "Claude"), (agent_models.peer(claude, other),
                                          effort, _vendor_name(other))]
 
 
@@ -3883,7 +3882,7 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
         scored: list[tuple[float, tuple[str, str, str]]] = []
         for each, level, who in runs:
             v_name, _ = run_chat.chat_route(each, "auto")
-            if not reserve_pct or v_name not in usage_limits.VENDORS:
+            if not reserve_pct or v_name not in agent_vendors.NAMES:
                 eligible.append((each, level, who))
                 continue
             win, readable = usage_limits.vendor_limiting_window(v_name, each, state_snapshot)
@@ -4010,7 +4009,7 @@ def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -
 
 def attach_run(number: int, *, open_antigravity: bool = False, title: str | None = None) -> dict[str, Any]:
     """Return vendor-agnostic paths, resume command, and report pointers for any finished run
-    (Claude, Antigravity, Codex, chat.yaml, or Blueprint state.yaml). Optionally seeds a new
+    (Claude, Antigravity, chat.yaml, or Blueprint state.yaml). Optionally seeds a new
     Antigravity IDE conversation when `--open-antigravity` is requested."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
@@ -4066,7 +4065,7 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
 def open_run(number: int, title: str | None, *, open_antigravity: bool = False) -> dict[str, Any]:
     """Continue the run of an event as a chat the developer finds in the sidebar on Claude Code,
     or return vendor-agnostic attach context (and optional seeded Antigravity conversation) for
-    Antigravity, Codex, and Blueprint runs."""
+    Antigravity and Blueprint runs."""
     root = projects._require_home()
     event = next((item for item in _read_state(root)["events"] if item["id"] == number), None)
     if event is None:
@@ -4101,7 +4100,7 @@ def open_run(number: int, title: str | None, *, open_antigravity: bool = False) 
                                 f"{(added.stdout.strip().splitlines() or ['git failed'])[-1]}")
     # A chat that was opened before keeps its title and Remote Control; given again, they start a copy of it.
     options = [] if event.get("chat") else ["--remote-control", title, "--name", title]
-    done = subprocess.run([run_chat._binary("claude"), "--bg", "--resume", session, *options], cwd=copy,
+    done = subprocess.run([agent_vendors.binary("claude"), "--bg", "--resume", session, *options], cwd=copy,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     if done.returncode != 0:
         raise ProjectsError(f"the chat did not open: {(done.stdout.strip().splitlines() or ['claude failed'])[-1]}")
@@ -4120,9 +4119,9 @@ def _close_chat(run_dir: Path) -> None:
         record = _load_run_record(run_dir)
         session = str(record.get("session") or "")
         if record.get("vendor") == "claude" and session:
-            subprocess.run([run_chat._binary("claude"), "stop", session[:8]], stdin=subprocess.DEVNULL,
+            subprocess.run([agent_vendors.binary("claude"), "stop", session[:8]], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-    except (ProjectsError, manifest.ManifestError, OSError, subprocess.TimeoutExpired):
+    except (ProjectsError, agent_models.RunnerError, OSError, subprocess.TimeoutExpired):
         pass
 
 
@@ -4174,7 +4173,6 @@ UNIT_ENV_ALLOWLIST = (
     "XDG_CONFIG_HOME",
     "CODEX_AGENT_RUNNER",
     "AGENT_RUNNER_CLAUDE_BIN",
-    "AGENT_RUNNER_CODEX_BIN",
     "AGENT_RUNNER_ANTIGRAVITY_BIN",
     "AGENT_RUNNER_CROSS_VENDOR",
     "AGENT_RUNNER_RESERVE_PERCENT",

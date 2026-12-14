@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import agent_models
 import agent_projects
 import blueprint_workflow as bw
 import project_messages
@@ -46,24 +48,22 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             text=True,
         )
 
-    def test_run_manifest_blueprint_outside_session_and_no_ceiling_bypass_inside_session(self) -> None:
-        # 1. Outside any live chat session, blueprint_run_id initializes and verifies cleanly.
-        with patch.dict(os.environ, {}, clear=True):
-            path = manifest.init_manifest(
-                str(self.repo),
-                mode="explicit_ceiling",
-                maximum_model="sonnet",
-                blueprint_run_id="bp-1",
-                blueprint_main_model="gemini-4-hydrogen",
-            )
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-            self.assertEqual(doc["run"]["model_policy"]["mode"], "explicit_ceiling")
-            self.assertEqual(doc["run"]["model_policy"]["maximum_model"], "claude-sonnet-5-5")
-            # Re-verify succeeds via existing _verify_model_policy!
-            manifest._verify_model_policy(doc["run"])
+    def test_a_run_takes_its_ceiling_from_the_flags_inside_and_outside_a_chat(self) -> None:
+        def run_of(**flags: str) -> dict:
+            path = manifest.init_manifest(str(self.repo), **flags)
+            self.addCleanup(shutil.rmtree, path.parent)
+            return yaml.safe_load(path.read_text(encoding="utf-8"))["run"]
 
-        # 2. Inside a live Claude session invoked with `/develop-task E Haiku`, blueprint_run_id
-        #    MUST NOT bypass the transcript ceiling!
+        with patch.dict(os.environ, {}, clear=True):
+            run = run_of(maximum_model="sonnet")
+            self.assertEqual(run["model_policy"], {"mode": "explicit_ceiling", "maximum_model": "claude-sonnet-5-5"})
+            self.assertIsNone(run["main_chat"])
+            run = run_of(mode="main_ceiling", main_model="gemini-4-hydrogen")
+            self.assertEqual(run["model_policy"], {"mode": "main_ceiling", "maximum_model": "gemini-4-hydrogen"})
+            with self.assertRaisesRegex(agent_models.RunnerError, "adaptive"):
+                manifest.init_manifest(str(self.repo), mode="adaptive", maximum_model="sonnet")
+
+        # Inside a chat the run records the chat; what its messages say sets no ceiling.
         claude_dir = self.root / ".claude"
         proj_dir = claude_dir / "projects" / "test"
         proj_dir.mkdir(parents=True)
@@ -78,26 +78,9 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         )
         env = {"CLAUDE_CONFIG_DIR": str(claude_dir), "CLAUDE_CODE_SESSION_ID": session_id, "CLAUDECODE": "1"}
         with patch.dict(os.environ, env, clear=True):
-            with self.assertRaises(manifest.ManifestError):
-                manifest.init_manifest(
-                    str(self.repo),
-                    mode="adaptive",
-                    blueprint_run_id="bp-bypass-attempt",
-                )
-            # Passing matching policy succeeds and keeps Haiku ceiling!
-            valid = manifest.init_manifest(str(self.repo), blueprint_run_id="bp-ok")
-            vdoc = yaml.safe_load(valid.read_text(encoding="utf-8"))
-            self.assertEqual(vdoc["run"]["model_policy"]["maximum_model"], "claude-haiku-5-5")
-
-        # 3. Inside Antigravity with NO transcript on disk, blueprint_run_id MUST fail closed (no bypass!).
-        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "missing-conv"}, clear=True):
-            with self.assertRaises(manifest.ManifestError):
-                manifest.init_manifest(str(self.repo), blueprint_run_id="bp-agy-bypass")
-
-        # 4. Inside CLAUDECODE=1 without CLAUDE_CODE_SESSION_ID, blueprint_run_id MUST also fail closed.
-        with patch.dict(os.environ, {"CLAUDECODE": "1"}, clear=True):
-            with self.assertRaises(manifest.ManifestError):
-                manifest.init_manifest(str(self.repo), blueprint_run_id="bp-claude-bypass")
+            run = run_of()
+            self.assertEqual(run["model_policy"], {"mode": "adaptive", "maximum_model": None})
+            self.assertEqual(run["main_chat"], {"vendor": "claude", "session_id": session_id})
 
     def test_run_chat_child_env_threads_extra_env_and_scrubs_antigravity_metadata(self) -> None:
         base_env = {
@@ -492,7 +475,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
                 "LINEAR_API_KEY": "lin_secret_nope",
                 "ANTHROPIC_API_KEY": "sk-ant-nope",
                 "ANTIGRAVITY_CSRF_TOKEN": "csrf-nope",
-                "CODEX_THREAD_ID": "t-nope",
                 "CLAUDECODE": "1",
                 "ANTIGRAVITY_AGENT": "1",
             },
@@ -502,7 +484,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertIn("AGENT_RUNNER_CROSS_VENDOR=gemini", unit)
         self.assertIn("AGENT_RUNNER_RESERVE_PERCENT=20", unit)
         self.assertIn("AGENT_RUNNER_VENDOR_ORDER=gemini,claude", unit)
-        for forbidden in ("LINEAR_API_KEY", "ANTHROPIC_API_KEY", "ANTIGRAVITY_CSRF_TOKEN", "CODEX_THREAD_ID", "CLAUDECODE", "ANTIGRAVITY_AGENT"):
+        for forbidden in ("LINEAR_API_KEY", "ANTHROPIC_API_KEY", "ANTIGRAVITY_CSRF_TOKEN", "CLAUDECODE", "ANTIGRAVITY_AGENT"):
             self.assertNotIn(forbidden, unit)
 
         # 4. _deliver() for non-Claude (gemini) project chat skips Claude takeover & undelivered leak
@@ -1146,7 +1128,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             })
 
         def fake_select(tier, preferred="auto", order=None, **kwargs):
-            v = preferred if preferred in ("claude", "gemini", "codex") else "claude"
+            v = preferred if preferred in ("claude", "gemini") else "claude"
             return {"vendor": v, "model": "claude-sonnet-5-5" if v == "claude" else "gemini-4-hydrogen", "status": "selected", "reason": "ok"}
 
         env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}

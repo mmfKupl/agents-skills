@@ -17,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_projects
+import agent_vendors
 
 
 class AgentProjectsTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class AgentProjectsTests(unittest.TestCase):
 
     def use_chat(self, chat_id: str, variable: str = "CLAUDE_CODE_SESSION_ID") -> None:
         environment = {key: value for key, value in os.environ.items()
-                       if key not in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")}
+                       if key not in agent_vendors.SESSION_VARS}
         # No Linear key here, so no command reaches for the network.
         environment.update({agent_projects.HOME_VARIABLE: str(self.home), variable: chat_id,
                             "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.home.parent / "no-linear-key"),
@@ -194,7 +195,7 @@ class AgentProjectsTests(unittest.TestCase):
     def test_second_chat_sees_the_first_holder(self) -> None:
         self.ok("init")
         self.ok("ticket", "take", "UIB-123", "--workflow", "develop", "--title", "W develop: UIB-123")
-        self.use_chat("thread-two", variable="CODEX_THREAD_ID")
+        self.use_chat("conversation-two", variable="ANTIGRAVITY_CONVERSATION_ID")
         second = self.ok("ticket", "take", "UIB-123", "--workflow", "review")
         self.assertEqual([(other["title"], other["host"], other["workflow"]) for other in second["also_taken_by"]],
                          [("W develop: UIB-123", "claude", "develop")])

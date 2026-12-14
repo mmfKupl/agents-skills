@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import asyncio
 import json
 import os
 import subprocess
@@ -11,7 +10,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import yaml
@@ -19,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_runner as runner
+import vendor_gemini
 
 
 def worker_output(status: str = "completed", **updates: object) -> dict[str, object]:
@@ -40,174 +39,50 @@ def worker_output(status: str = "completed", **updates: object) -> dict[str, obj
     return value
 
 
-def event(method: str, payload: object) -> SimpleNamespace:
-    return SimpleNamespace(method=method, payload=payload)
+FAKE_CLAUDE = """#!{python}
+import json, os, signal, sys, time
+from pathlib import Path
+
+time.sleep(float(os.environ.get("FAKE_CLAUDE_DELAY", "0")))
+Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
+    {{"argv": sys.argv[1:], "stdin": sys.stdin.readline(), "cwd": os.getcwd(),
+      "no_refusal_fallback": os.environ.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"),
+      "runner_job": os.environ.get("AGENT_RUNNER_JOB")}}
+))
+if os.environ.get("FAKE_CLAUDE_WAIT"):
+    ready = Path(os.environ["FAKE_CLAUDE_WAIT"])
+
+    def stop(signum, _frame):
+        ready.with_suffix(".signal").write_text(signal.Signals(signum).name)
+        sys.exit(130)
+
+    signal.signal(signal.SIGINT, stop)
+    ready.write_text("ready")
+    while True:
+        time.sleep(0.05)
+sys.stdout.write(os.environ.get("FAKE_CLAUDE_RESPONSE", ""))
+"""
 
 
-def usage_event(
-    last_total: int,
-    window: int | None = 100,
-    input_tokens: int | None = None,
-    accumulated_total: int | None = None,
-) -> SimpleNamespace:
-    last_breakdown = SimpleNamespace(
-        input_tokens=last_total if input_tokens is None else input_tokens,
-        cached_input_tokens=0,
-        cache_write_input_tokens=0,
-        output_tokens=0,
-        reasoning_output_tokens=0,
-        total_tokens=last_total,
-    )
-    total = last_total if accumulated_total is None else accumulated_total
-    total_breakdown = SimpleNamespace(
-        input_tokens=total if input_tokens is None else input_tokens,
-        cached_input_tokens=0,
-        cache_write_input_tokens=0,
-        output_tokens=0,
-        reasoning_output_tokens=0,
-        total_tokens=total,
-    )
-    usage = SimpleNamespace(
-        last=last_breakdown,
-        total=total_breakdown,
-        model_context_window=window,
-    )
-    return event("thread/tokenUsage/updated", SimpleNamespace(token_usage=usage))
-
-
-def message_event(value: dict[str, object]) -> SimpleNamespace:
-    item = SimpleNamespace(
-        root=SimpleNamespace(type="agentMessage", phase="final_answer", text=json.dumps(value))
-    )
-    return event("item/completed", SimpleNamespace(item=item))
-
-
-def delta_event(text: str) -> SimpleNamespace:
-    return event("item/agentMessage/delta", SimpleNamespace(delta=text))
-
-
-def completed_event(status: str = "completed", error: str | None = None) -> SimpleNamespace:
-    error_value = SimpleNamespace(message=error) if error else None
-    turn = SimpleNamespace(status=SimpleNamespace(value=status), error=error_value)
-    return event("turn/completed", SimpleNamespace(turn=turn))
-
-
-class FakeTurn:
-    def __init__(
-        self,
-        turn_id: str,
-        events: list[SimpleNamespace],
-        *,
-        stall: bool = False,
-        complete_on_interrupt: bool = False,
-        on_stream: object = None,
-    ) -> None:
-        self.id = turn_id
-        self.events = events
-        self.stall = stall
-        self.complete_on_interrupt = complete_on_interrupt
-        self.on_stream = on_stream
-        self.steer_inputs: list[str] = []
-        self.interrupt_count = 0
-
-    async def steer(self, value: str) -> None:
-        self.steer_inputs.append(value)
-
-    async def interrupt(self) -> None:
-        self.interrupt_count += 1
-
-    async def stream(self):
-        if self.on_stream:
-            self.on_stream()
-        for item in self.events:
-            yield item
-        if self.complete_on_interrupt:
-            while self.interrupt_count == 0:
-                await asyncio.sleep(0.001)
-            yield completed_event("interrupted")
-        if self.stall:
-            await asyncio.Event().wait()
-
-
-class FakeThread:
-    def __init__(self, thread_id: str, turn: FakeTurn, owner: "FakeCodex") -> None:
-        self.id = thread_id
-        self._turn = turn
-        self._owner = owner
-
-    async def turn(self, prompt: str, **kwargs: object) -> FakeTurn:
-        self._owner.turn_calls.append((prompt, kwargs))
-        return self._turn
-
-
-class FakeCodex:
-    def __init__(
-        self,
-        config: object,
-        scenarios: list[dict[str, object]],
-        *,
-        enter_error: Exception | None = None,
-        on_enter: object = None,
-    ) -> None:
-        self.config = config
-        self.scenarios = list(scenarios)
-        self.enter_error = enter_error
-        self.on_enter = on_enter
-        self.thread_calls: list[dict[str, object]] = []
-        self.resume_calls: list[tuple[str, dict[str, object]]] = []
-        self.turn_calls: list[tuple[str, dict[str, object]]] = []
-        self.turns: list[FakeTurn] = []
-        self.closed = False
-
-    async def __aenter__(self) -> "FakeCodex":
-        if self.on_enter:
-            self.on_enter()
-        if self.enter_error:
-            raise self.enter_error
-        return self
-
-    async def thread_start(self, **kwargs: object) -> FakeThread:
-        index = len(self.thread_calls) + len(self.resume_calls) + 1
-        self.thread_calls.append(kwargs)
-        scenario = self.scenarios.pop(0)
-        turn = FakeTurn(
-            f"turn-{index}",
-            scenario.get("events", []),
-            stall=bool(scenario.get("stall", False)),
-            complete_on_interrupt=bool(scenario.get("complete_on_interrupt", False)),
-            on_stream=scenario.get("on_stream"),
-        )
-        self.turns.append(turn)
-        return FakeThread(f"thread-{index}", turn, self)
-
-    async def thread_resume(self, thread_id: str, **kwargs: object) -> FakeThread:
-        index = len(self.thread_calls) + len(self.resume_calls) + 1
-        self.resume_calls.append((thread_id, kwargs))
-        scenario = self.scenarios.pop(0)
-        turn = FakeTurn(
-            f"turn-{index}",
-            scenario.get("events", []),
-            stall=bool(scenario.get("stall", False)),
-            complete_on_interrupt=bool(scenario.get("complete_on_interrupt", False)),
-            on_stream=scenario.get("on_stream"),
-        )
-        self.turns.append(turn)
-        return FakeThread(thread_id, turn, self)
-
-    async def close(self) -> None:
-        self.closed = True
-
-
-class Factory:
-    def __init__(self, scenarios: list[dict[str, object]], **kwargs: object) -> None:
-        self.scenarios = scenarios
-        self.kwargs = kwargs
-        self.instances: list[FakeCodex] = []
-
-    def __call__(self, config: object) -> FakeCodex:
-        instance = FakeCodex(config, self.scenarios, **self.kwargs)
-        self.instances.append(instance)
-        return instance
+def claude_response(output: object = None, **updates: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "session_id": "session-1",
+        "result": "",
+        "structured_output": worker_output() if output is None else output,
+        "usage": {
+            "input_tokens": 4,
+            "cache_creation_input_tokens": 10,
+            "cache_read_input_tokens": 100,
+            "output_tokens": 20,
+            "output_tokens_details": {"thinking_tokens": 5},
+        },
+        "modelUsage": {"claude-opus-5-5": {"contextWindow": 1000000}},
+    }
+    value.update(updates)
+    return value
 
 
 class RunnerTestCase(unittest.TestCase):
@@ -218,14 +93,15 @@ class RunnerTestCase(unittest.TestCase):
         self.workspace.mkdir()
         self.cli_dir = self.root / "bin"
         self.cli_dir.mkdir()
-        self.codex_bin = self.cli_dir / "codex"
-        self.codex_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        self.codex_bin.chmod(0o755)
-        path_patch = mock.patch.dict(
-            os.environ, {"PATH": f"{self.cli_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
-        )
-        path_patch.start()
-        self.addCleanup(path_patch.stop)
+        self.claude_bin = self.cli_dir / "claude"
+        self.claude_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
+        self.claude_bin.chmod(0o755)
+        self.log = self.root / "claude-call.json"
+        env_patch = mock.patch.dict(os.environ, {
+            "PATH": f"{self.cli_dir}{os.pathsep}{os.environ.get('PATH', '')}", "FAKE_CLAUDE_LOG": str(self.log)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("AGENT_RUNNER_CLAUDE_BIN", None)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -236,7 +112,7 @@ class RunnerTestCase(unittest.TestCase):
             "schema_version": 2,
             "job": {"id": "job-1", "prompt": "Do one focused thing."},
             "workspace": {"cwd": str(self.workspace)},
-            "agent": {"model": "gpt-test", "reasoning_effort": "high"},
+            "agent": {"model": "claude-opus-5-5", "reasoning_effort": "high"},
             "permissions": {
                 "sandbox_mode": "read_only",
                 "approval_policy": "never",
@@ -259,15 +135,22 @@ class RunnerTestCase(unittest.TestCase):
         path.write_text(yaml.safe_dump(value or self.task_value(), sort_keys=False), encoding="utf-8")
         return path
 
-    def run_with(self, scenarios: list[dict[str, object]], **kwargs: object):
-        path = self.write_task(kwargs.pop("task", None))
-        factory = Factory(scenarios, **kwargs)
-        invocation = runner.run_invocation(str(path), sdk_factory=factory)
+    def run_claude(self, response: object, task: dict[str, object] | None = None, **kwargs: object):
+        path = self.write_task(task)
+        payload = response if isinstance(response, str) else json.dumps(response)
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": payload}):
+            invocation = runner.run_invocation(str(path), **kwargs)
         result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
-        return invocation, result, factory.instances[0], path
+        call = json.loads(self.log.read_text()) if self.log.exists() else None
+        return invocation, result, call
 
 
 class ValidationTests(RunnerTestCase):
+    def test_a_model_the_runner_does_not_support_is_rejected(self) -> None:
+        value = self.task_value(agent={"model": "gpt-6-sol", "reasoning_effort": "high"})
+        with self.assertRaisesRegex(runner.TaskValidationError, "not a model the runner supports: gpt-6-sol"):
+            runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
+
     def test_valid_task_and_duplicate_keys(self) -> None:
         path = self.write_task()
         parsed = runner.parse_task(path.read_bytes(), path)
@@ -387,343 +270,38 @@ class ValidationTests(RunnerTestCase):
             runner.validate_worker_output(invalid_validation)
 
 
-class ResultAndSdkTests(RunnerTestCase):
-    def test_installed_codex_is_passed_to_sdk_and_recorded(self) -> None:
-        invocation, result, codex, _ = self.run_with(
-            [{"events": [message_event(worker_output()), completed_event()]}]
-        )
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(codex.config.codex_bin, str(self.codex_bin.resolve()))
-        self.assertEqual(result["runner"]["codex_bin"], codex.config.codex_bin)
-
-    def test_missing_codex_fails_without_starting_bundled_runtime(self) -> None:
-        path = self.write_task()
-        factory = Factory([])
-        with mock.patch.dict(os.environ, {"PATH": str(self.workspace)}):
-            invocation = runner.run_invocation(str(path), sdk_factory=factory)
-        result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
-        self.assertEqual(invocation.status, "failed")
-        self.assertIn("Codex CLI not found on PATH", result["error"]["message"])
-        self.assertEqual(factory.instances, [])
-        self.assertIsNone(result["runner"]["codex_bin"])
-
-    def test_agent_message_deltas_use_rate_limited_result_heartbeats(self) -> None:
-        writes = 0
-        original_write = runner.AtomicResultWriter.write
-
-        def counting_write(writer: runner.AtomicResultWriter, result: dict[str, object]) -> None:
-            nonlocal writes
-            writes += 1
-            original_write(writer, result)  # type: ignore[arg-type]
-
-        events = [delta_event("x") for _ in range(100)]
-        events.extend([message_event(worker_output()), completed_event()])
-        with mock.patch.object(runner.AtomicResultWriter, "write", new=counting_write):
-            invocation, _, _, _ = self.run_with([{"events": events}])
-        self.assertEqual(invocation.status, "completed")
-        self.assertLess(writes, 20)
-
+class ResultTests(RunnerTestCase):
     def test_task_hash_nonmutation_unique_results_and_early_running(self) -> None:
         path = self.write_task()
         original = path.read_bytes()
-        observed_statuses: list[str] = []
+        written: list[tuple[str, bool]] = []
+        original_write = runner.AtomicResultWriter.write
 
-        def on_enter() -> None:
-            result_paths = list((self.root / "results").glob("*.yaml"))
-            observed_statuses.append(yaml.safe_load(result_paths[-1].read_text())["execution"]["status"])
+        def recording_write(writer: runner.AtomicResultWriter, result: dict[str, object]) -> None:
+            written.append((result["execution"]["status"], self.log.exists()))  # type: ignore[index]
+            original_write(writer, result)  # type: ignore[arg-type]
 
-        scenario = [{"events": [message_event(worker_output()), completed_event()]}]
-        first_factory = Factory(scenario, on_enter=on_enter)
-        first = runner.run_invocation(str(path), sdk_factory=first_factory)
-        second_factory = Factory(
-            [{"events": [message_event(worker_output()), completed_event()]}]
-        )
-        second = runner.run_invocation(str(path), sdk_factory=second_factory)
+        with mock.patch.object(runner.AtomicResultWriter, "write", new=recording_write):
+            first, first_result, _ = self.run_claude(claude_response())
+        second, _, _ = self.run_claude(claude_response())
         self.assertNotEqual(first.path, second.path)
-        self.assertEqual(observed_statuses, ["running"])
+        # The result says the job runs before the CLI starts.
+        self.assertEqual(written[0], ("running", False))
+        self.assertEqual(written[-1][0], "completed")
         self.assertEqual(path.read_bytes(), original)
-        first_result = yaml.safe_load(first.path.read_text())
         self.assertEqual(first_result["task"]["sha256"], hashlib.sha256(original).hexdigest())
         self.assertFalse(list((self.root / "results").glob(".*.tmp")))
 
-    def test_exact_read_only_sdk_mapping_and_deny_all_at_both_boundaries(self) -> None:
-        invocation, result, codex, _ = self.run_with(
-            [{"events": [message_event(worker_output()), completed_event()]}]
-        )
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(codex.config.config_overrides, ("agents.enabled=false",))
-        self.assertEqual(len(codex.thread_calls), 1)
-        thread_call = codex.thread_calls[0]
-        self.assertIs(thread_call["approval_mode"], runner.ApprovalMode.deny_all)
-        self.assertIs(thread_call["sandbox"], runner.Sandbox.read_only)
-        self.assertTrue(thread_call["ephemeral"])
-        self.assertTrue(invocation.path.with_suffix(".events.jsonl").read_text(encoding="utf-8"))
-        self.assertEqual(thread_call["model"], "gpt-test")
-        self.assertEqual(thread_call["cwd"], str(self.workspace))
-        self.assertIn("Do not create subagents", thread_call["developer_instructions"])
-        prompt, turn_call = codex.turn_calls[0]
-        self.assertIn("Do one focused thing", prompt)
-        self.assertIs(turn_call["approval_mode"], runner.ApprovalMode.deny_all)
-        self.assertIs(turn_call["sandbox"], runner.Sandbox.read_only)
-        self.assertEqual(turn_call["effort"], "high")
-        self.assertIs(turn_call["output_schema"], runner.WORKER_OUTPUT_SCHEMA)
-        self.assertEqual(result["approval"]["requested"], False)
-        self.assertTrue(codex.closed)
-
-    def test_workspace_and_full_access_mappings(self) -> None:
-        workspace_task = self.task_value()
-        workspace_task["permissions"].update(  # type: ignore[union-attr]
-            {"sandbox_mode": "workspace_write", "network_access": False}
-        )
-        _, _, codex, _ = self.run_with(
-            [{"events": [message_event(worker_output()), completed_event()]}],
-            task=workspace_task,
-        )
-        self.assertEqual(codex.config.config_overrides, ("agents.enabled=false",))
-        self.assertIs(codex.thread_calls[0]["sandbox"], runner.Sandbox.workspace_write)
-
-        full_task = self.task_value()
-        full_task["permissions"].update(  # type: ignore[union-attr]
-            {"sandbox_mode": "danger_full_access", "network_access": True}
-        )
-        _, _, full_codex, _ = self.run_with(
-            [{"events": [message_event(worker_output()), completed_event()]}],
-            task=full_task,
-        )
-        self.assertEqual(full_codex.config.config_overrides, ("agents.enabled=false",))
-        self.assertIs(full_codex.thread_calls[0]["sandbox"], runner.Sandbox.full_access)
-
-    def test_invalid_task_still_has_structurally_valid_result_without_sdk(self) -> None:
+    def test_invalid_task_still_has_structurally_valid_result(self) -> None:
         path = self.write_task({"kind": "wrong"})
-        factory = Factory([])
-        invocation = runner.run_invocation(str(path), sdk_factory=factory)
+        invocation = runner.run_invocation(str(path))
         result = yaml.safe_load(invocation.path.read_text())
         self.assertEqual(invocation.status, "invalid_task")
         self.assertEqual(result["kind"], "agent-result")
         self.assertEqual(result["schema_version"], 1)
         self.assertEqual(result["execution"]["status"], "invalid_task")
         self.assertIsNotNone(result["execution"]["finished_at"])
-        self.assertEqual(factory.instances, [])
-
-
-class SupervisionTests(RunnerTestCase):
-    def test_only_last_turn_usage_controls_context_pressure(self) -> None:
-        scenarios = [
-            {
-                "events": [
-                    usage_event(50, accumulated_total=95),
-                    message_event(worker_output()),
-                    completed_event(),
-                ]
-            }
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(result["attempts"][0]["context_peak_tokens"], 50)
-        self.assertEqual(result["attempts"][0]["context_peak_percent"], 50.0)
-        self.assertEqual(codex.turns[0].steer_inputs, [])
-        self.assertEqual(codex.turns[0].interrupt_count, 0)
-
-    def test_checkpoint_rotates_to_fresh_ephemeral_thread_with_only_handoff(self) -> None:
-        checkpoint = worker_output(
-            "checkpoint", summary="checkpoint summary", remaining=["finish it"]
-        )
-        scenarios = [
-            {
-                "events": [
-                    usage_event(75),
-                    message_event(checkpoint),
-                    completed_event(),
-                ]
-            },
-            {
-                "events": [
-                    usage_event(20),
-                    message_event(worker_output()),
-                    completed_event(),
-                ]
-            },
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual([call["ephemeral"] for call in codex.thread_calls], [True, True])
-        self.assertEqual([a["thread_id"] for a in result["attempts"]], ["thread-1", "thread-2"])
-        self.assertEqual(codex.turns[0].steer_inputs, [runner.CHECKPOINT_STEER])
-        second_prompt = codex.turn_calls[1][0]
-        self.assertIn("structured_checkpoint", second_prompt)
-        self.assertIn("checkpoint summary", second_prompt)
-        self.assertNotIn("dialogue history", json.dumps(checkpoint))
-        self.assertEqual(result["attempts"][0]["checkpoint"]["status"], "checkpoint")
-
-    def test_hard_limit_interrupts_then_rotates_after_terminal(self) -> None:
-        scenarios = [
-            {
-                "events": [
-                    delta_event("partial durable work"),
-                    usage_event(95, window=None),
-                    completed_event("interrupted"),
-                ]
-            },
-            {"events": [message_event(worker_output()), completed_event()]},
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(codex.turns[0].interrupt_count, 1)
-        self.assertEqual(codex.turns[0].steer_inputs, [runner.CHECKPOINT_STEER])
-        self.assertEqual(result["attempts"][0]["context_peak_tokens"], 95)
-        self.assertEqual(result["attempts"][0]["context_peak_percent"], 0.0)
-        self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
-        self.assertIn("partial durable work", codex.turn_calls[1][0])
-
-    def test_failed_terminal_status_overrides_valid_completed_output(self) -> None:
-        scenarios = [
-            {
-                "events": [
-                    message_event(worker_output()),
-                    completed_event("failed", "terminal failure"),
-                ]
-            }
-        ]
-        invocation, result, _, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "failed")
-        self.assertIsNone(result["outcome"])
-        self.assertEqual(result["attempts"][0]["status"], "failed")
-        self.assertIn("terminal failure", result["error"]["message"])
-
-    def test_unexpected_interrupted_status_overrides_completed_output(self) -> None:
-        scenarios = [
-            {"events": [message_event(worker_output()), completed_event("interrupted")]}
-        ]
-        invocation, result, _, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "interrupted")
-        self.assertIsNone(result["outcome"])
-        self.assertEqual(result["attempts"][0]["status"], "interrupted")
-
-    def test_context_interrupted_completed_output_is_only_fallback_carry(self) -> None:
-        task = self.task_value()
-        task["supervision"]["max_attempts"] = 1  # type: ignore[index]
-        scenarios = [
-            {
-                "events": [
-                    usage_event(95),
-                    message_event(worker_output()),
-                    completed_event("interrupted"),
-                ]
-            }
-        ]
-        invocation, result, _, _ = self.run_with(scenarios, task=task)
-        self.assertEqual(invocation.status, "context_exhausted")
-        self.assertIsNone(result["outcome"])
-        self.assertEqual(
-            result["attempts"][0]["checkpoint"]["kind"],
-            "fallback_partial_agent_output",
-        )
-
-    def test_context_interrupted_checkpoint_is_rotation_carry_only(self) -> None:
-        checkpoint = worker_output(
-            "checkpoint", summary="safe handoff", remaining=["continue"]
-        )
-        scenarios = [
-            {
-                "events": [
-                    usage_event(95),
-                    message_event(checkpoint),
-                    completed_event("interrupted"),
-                ]
-            },
-            {"events": [message_event(worker_output()), completed_event()]},
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
-        self.assertEqual(result["attempts"][0]["checkpoint"]["status"], "checkpoint")
-        self.assertIn("safe handoff", codex.turn_calls[1][0])
-        self.assertEqual(result["outcome"]["status"], "completed")
-
-    def test_checkpoint_grace_interrupts_and_waits_for_terminal_before_rotation(self) -> None:
-        task = self.task_value()
-        task["supervision"]["context"]["checkpoint_grace_seconds"] = 0.02  # type: ignore[index]
-        scenarios = [
-            {"events": [usage_event(65)], "complete_on_interrupt": True},
-            {"events": [message_event(worker_output()), completed_event()]},
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios, task=task)
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(codex.turns[0].interrupt_count, 1)
-        self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
-        self.assertEqual(len(codex.thread_calls), 2)
-
-    def test_nonterminal_context_interrupt_does_not_start_next_attempt(self) -> None:
-        scenarios = [
-            {"events": [usage_event(95)]},
-            {"events": [message_event(worker_output()), completed_event()]},
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios)
-        self.assertEqual(invocation.status, "failed")
-        self.assertEqual(len(codex.thread_calls), 1)
-        self.assertEqual(result["attempts"][0]["status"], "failed")
-
-    def test_max_attempts_yields_context_exhausted(self) -> None:
-        task = self.task_value()
-        task["supervision"]["max_attempts"] = 2  # type: ignore[index]
-        scenarios = [
-            {"events": [usage_event(95), completed_event("interrupted")]},
-            {"events": [usage_event(95), completed_event("interrupted")]},
-        ]
-        invocation, result, codex, _ = self.run_with(scenarios, task=task)
-        self.assertEqual(invocation.status, "context_exhausted")
-        self.assertEqual(len(result["attempts"]), 2)
-        self.assertEqual(len(codex.thread_calls), 2)
-        self.assertEqual(result["error"]["type"], "context_exhausted")
-
-    def test_usage_is_aggregated_from_final_attempt_totals(self) -> None:
-        first = worker_output("checkpoint", remaining=["continue"])
-        scenarios = [
-            {"events": [usage_event(40, input_tokens=40), message_event(first), completed_event()]},
-            {"events": [usage_event(30, input_tokens=30), message_event(worker_output()), completed_event()]},
-        ]
-        _, result, _, _ = self.run_with(scenarios)
-        self.assertEqual(result["usage"]["input_tokens"], 70)
-        self.assertEqual(result["usage"]["total_tokens"], 70)
-        self.assertEqual(result["attempts"][0]["context_peak_tokens"], 40)
-        self.assertEqual(result["attempts"][0]["context_peak_percent"], 40.0)
-
-    def test_signal_interrupts_active_turn_and_closes_sdk(self) -> None:
-        state = runner.SignalState()
-
-        def trigger() -> None:
-            state.triggered = "SIGTERM"
-
-        path = self.write_task()
-        factory = Factory([{"events": [], "stall": True, "on_stream": trigger}])
-        invocation = runner.run_invocation(str(path), sdk_factory=factory, signals=state)
-        result = yaml.safe_load(invocation.path.read_text())
-        codex = factory.instances[0]
-        self.assertEqual(invocation.status, "interrupted")
-        self.assertEqual(result["error"]["message"], "received SIGTERM")
-        self.assertEqual(codex.turns[0].interrupt_count, 1)
-        self.assertTrue(codex.closed)
-
-    def test_sdk_initialization_error_closes_and_finalizes(self) -> None:
-        path = self.write_task()
-        factory = Factory([], enter_error=RuntimeError("no auth"))
-        invocation = runner.run_invocation(str(path), sdk_factory=factory)
-        result = yaml.safe_load(invocation.path.read_text())
-        self.assertEqual(invocation.status, "failed")
-        self.assertIn("no auth", result["error"]["message"])
-        self.assertTrue(factory.instances[0].closed)
-
-    def test_sdk_factory_constructor_error_finalizes_existing_result(self) -> None:
-        path = self.write_task()
-
-        def broken_factory(_config: object) -> FakeCodex:
-            raise RuntimeError("constructor failed")
-
-        invocation = runner.run_invocation(str(path), sdk_factory=broken_factory)
-        result = yaml.safe_load(invocation.path.read_text())
-        self.assertEqual(invocation.status, "failed")
-        self.assertEqual(result["execution"]["status"], "failed")
-        self.assertIn("constructor failed", result["error"]["message"])
+        self.assertFalse(self.log.exists())
 
 
 class LockAndCliTests(RunnerTestCase):
@@ -739,12 +317,12 @@ class LockAndCliTests(RunnerTestCase):
     def test_subprocess_sigterm_finalizes_result(self) -> None:
         path = self.write_task()
         ready = self.root / "signal-ready"
-        fixture = Path(__file__).with_name("subprocess_fixture.py")
         process = subprocess.Popen(
-            [sys.executable, str(fixture), "signal", str(path), str(ready)],
+            [sys.executable, str(Path(runner.__file__).resolve()), str(path)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env={**os.environ, "FAKE_CLAUDE_WAIT": str(ready)},
         )
         try:
             self.wait_for_path(ready, process)
@@ -774,7 +352,6 @@ class LockAndCliTests(RunnerTestCase):
             [
                 sys.executable,
                 str(fixture),
-                "hold-lock",
                 str(self.workspace),
                 str(ready),
                 str(release),
@@ -800,29 +377,24 @@ class LockAndCliTests(RunnerTestCase):
         result = yaml.safe_load(Path(completed.stdout.strip()).read_text())
         self.assertEqual(result["execution"]["status"], "worktree_locked")
 
-    def test_write_lock_contention_never_starts_sdk(self) -> None:
+    def test_write_lock_contention_never_starts_the_cli(self) -> None:
         task = self.task_value()
         task["permissions"].update(  # type: ignore[union-attr]
             {"sandbox_mode": "workspace_write", "network_access": False}
         )
-        path = self.write_task(task)
         held = runner.WorktreeLock(str(self.workspace))
         self.assertTrue(held.acquire())
         try:
-            factory = Factory([])
-            invocation = runner.run_invocation(str(path), sdk_factory=factory)
+            invocation, _, call = self.run_claude(claude_response(), task)
         finally:
             held.release()
-        result = yaml.safe_load(invocation.path.read_text())
         self.assertEqual(invocation.status, "worktree_locked")
-        self.assertEqual(factory.instances, [])
+        self.assertIsNone(call)
         self.assertFalse((self.workspace / "run.yaml").exists())
 
     def test_read_only_does_not_acquire_lock(self) -> None:
-        path = self.write_task()
-        factory = Factory([{"events": [message_event(worker_output()), completed_event()]}])
         with mock.patch.object(runner.WorktreeLock, "acquire", side_effect=AssertionError("lock")):
-            invocation = runner.run_invocation(str(path), sdk_factory=factory)
+            invocation, _, _ = self.run_claude(claude_response())
         self.assertEqual(invocation.status, "completed")
 
     def test_cli_invalid_task_prints_only_absolute_result_path(self) -> None:
@@ -842,85 +414,15 @@ class LockAndCliTests(RunnerTestCase):
         self.assertEqual(completed.stderr, "")
 
 
-FAKE_CLAUDE = """#!{python}
-import json, os, signal, sys, time
-from pathlib import Path
-
-time.sleep(float(os.environ.get("FAKE_CLAUDE_DELAY", "0")))
-Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
-    {{"argv": sys.argv[1:], "stdin": sys.stdin.readline(), "cwd": os.getcwd(),
-      "no_refusal_fallback": os.environ.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"),
-      "runner_job": os.environ.get("AGENT_RUNNER_JOB")}}
-))
-if os.environ.get("FAKE_CLAUDE_WAIT"):
-    ready = Path(os.environ["FAKE_CLAUDE_WAIT"])
-
-    def stop(signum, _frame):
-        ready.with_suffix(".signal").write_text(signal.Signals(signum).name)
-        sys.exit(130)
-
-    signal.signal(signal.SIGINT, stop)
-    ready.write_text("ready")
-    while True:
-        time.sleep(0.05)
-sys.stdout.write(os.environ.get("FAKE_CLAUDE_RESPONSE", ""))
-"""
-
-
-def claude_response(output: object = None, **updates: object) -> dict[str, object]:
-    value: dict[str, object] = {
-        "type": "result",
-        "subtype": "success",
-        "is_error": False,
-        "session_id": "session-1",
-        "result": "",
-        "structured_output": worker_output() if output is None else output,
-        "usage": {
-            "input_tokens": 4,
-            "cache_creation_input_tokens": 10,
-            "cache_read_input_tokens": 100,
-            "output_tokens": 20,
-            "output_tokens_details": {"thinking_tokens": 5},
-        },
-        "modelUsage": {"claude-opus-5-5": {"contextWindow": 1000000}},
-    }
-    value.update(updates)
-    return value
-
-
 class ClaudeEngineTests(RunnerTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        claude_bin = self.cli_dir / "claude"
-        claude_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
-        claude_bin.chmod(0o755)
-        self.claude_bin = claude_bin
-        self.log = self.root / "claude-call.json"
-        env_patch = mock.patch.dict(os.environ, {"FAKE_CLAUDE_LOG": str(self.log)})
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
-        os.environ.pop("AGENT_RUNNER_CLAUDE_BIN", None)
-
     def claude_task(self, sandbox_mode: str = "read_only") -> dict[str, object]:
         return self.task_value(
-            agent={"model": "claude-opus-5-5", "reasoning_effort": "high"},
             permissions={
                 "sandbox_mode": sandbox_mode,
                 "approval_policy": "never",
                 "network_access": sandbox_mode == "danger_full_access",
             },
         )
-
-    def run_claude(self, response: object, task: dict[str, object] | None = None, **kwargs: object):
-        path = self.write_task(task or self.claude_task())
-        factory = Factory([])
-        payload = response if isinstance(response, str) else json.dumps(response)
-        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": payload}):
-            invocation = runner.run_invocation(str(path), sdk_factory=factory, **kwargs)
-        self.assertEqual(factory.instances, [])
-        result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
-        call = json.loads(self.log.read_text()) if self.log.exists() else None
-        return invocation, result, call
 
     @staticmethod
     def option(argv: list[str], name: str) -> str:
@@ -1097,6 +599,18 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(result["error"]["type"], "signal")
         self.assertEqual(ready.with_suffix(".signal").read_text(), "SIGINT")
 
+    def test_persist_and_resume_session_passes_resume_flag_and_keeps_persistence(self) -> None:
+        task = self.task_value(
+            job={"id": "002-implementation", "prompt": "Fix lint.", "persist_session": True, "resume_session": "sess-99"},
+            agent={"model": "claude-sonnet-5-5", "reasoning_effort": "high", "developer_instructions": "You are worker."},
+            permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
+        )
+        invocation, result, call = self.run_claude(claude_response(session_id="sess-99"), task)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(self.option(call["argv"], "--resume"), "sess-99")
+        self.assertNotIn("--no-session-persistence", call["argv"])
+        self.assertTrue(result["effective_configuration"]["claude"]["session_persistence"])
+
 
 # A Claude or Antigravity CLI that plays one scripted session per call: each step prints
 # an event, reads the next message on its input, or waits to be stopped.
@@ -1149,7 +663,7 @@ class CliSupervisionTests(RunnerTestCase):
             "AGENT_RUNNER_CLAUDE_BIN": str(cli), "AGENT_RUNNER_ANTIGRAVITY_BIN": str(cli),
             "FAKE_CALLS": str(calls), "FAKE_SCRIPT": str(self.root / "script.json"),
         }):
-            invocation = runner.run_invocation(str(path), sdk_factory=Factory([]))
+            invocation = runner.run_invocation(str(path))
         result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
         calls_made = [json.loads(line) for line in calls.read_text().splitlines()]
         for number, call in enumerate(calls_made):
@@ -1173,9 +687,25 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertIn("checkpoint summary", second)
         self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
         self.assertEqual(result["attempts"][0]["context_peak_tokens"], 65)
+        self.assertEqual(result["usage"]["input_tokens"], sum(
+            attempt["token_usage"]["total"]["input_tokens"] for attempt in result["attempts"]))
         # Claude's own compaction waits until past the hard limit.
         self.assertEqual(calls[0]["compact_window"], "20070")
         self.assertIn("stream-json", calls[0]["argv"][calls[0]["argv"].index("--input-format") + 1])
+
+    def test_a_stream_of_events_does_not_rewrite_the_result_on_each(self) -> None:
+        writes = 0
+        original_write = runner.AtomicResultWriter.write
+
+        def counting_write(writer: runner.AtomicResultWriter, result: dict[str, object]) -> None:
+            nonlocal writes
+            writes += 1
+            original_write(writer, result)  # type: ignore[arg-type]
+
+        with mock.patch.object(runner.AtomicResultWriter, "write", new=counting_write):
+            invocation, _, _ = self.run_script("claude-opus-5-5", [[*[claude_step(10, "x")] * 100, claude_response()]])
+        self.assertEqual(invocation.status, "completed")
+        self.assertLess(writes, 20)
 
     def test_claude_past_hard_without_a_checkpoint_is_stopped_and_its_progress_carried(self) -> None:
         # The grace after the steer is longer than the test, so only the hard limit stops it.
@@ -1206,6 +736,7 @@ class CliSupervisionTests(RunnerTestCase):
         ])
         self.assertEqual(invocation.status, "context_exhausted")
         self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context"] * 2)
+        self.assertEqual(result["error"]["type"], "context_exhausted")
         self.assertEqual([call["later"] for call in calls], [[], []])
         self.assertIn("first half", calls[1]["message"]["message"]["content"])
         self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
@@ -1245,10 +776,8 @@ class AntigravityEngineTests(RunnerTestCase):
             permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never",
                          "network_access": sandbox_mode == "danger_full_access"},
         ))
-        factory = Factory([])
         with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": response}):
-            invocation = runner.run_invocation(str(path), sdk_factory=factory)
-        self.assertEqual(factory.instances, [])
+            invocation = runner.run_invocation(str(path))
         result = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
         return invocation, result, json.loads(self.log.read_text()) if self.log.exists() else None
 
@@ -1320,13 +849,13 @@ class AntigravityEngineTests(RunnerTestCase):
             path.chmod(0o755)
         with mock.patch.object(Path, "home", return_value=home), \
                 mock.patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": "", "PATH": str(launcher.parent)}):
-            self.assertEqual(runner.run_manifest.antigravity_binary(), str(own))
+            self.assertEqual(vendor_gemini.binary(), str(own))
             with mock.patch.dict(os.environ, {"PATH": str(self.cli_dir)}):
-                self.assertEqual(runner.run_manifest.antigravity_binary(), str(self.agy_bin))
+                self.assertEqual(vendor_gemini.binary(), str(self.agy_bin))
             own.unlink()
-            self.assertEqual(runner.run_manifest.antigravity_binary(), str(launcher))
+            self.assertEqual(vendor_gemini.binary(), str(launcher))
             with mock.patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": "/named/agy"}):
-                self.assertEqual(runner.run_manifest.antigravity_binary(), "/named/agy")
+                self.assertEqual(vendor_gemini.binary(), "/named/agy")
 
     def test_gemini_resume_session_passes_conversation_and_omits_repeated_instructions(self) -> None:
         path = self.write_task(self.task_value(
@@ -1334,9 +863,8 @@ class AntigravityEngineTests(RunnerTestCase):
             agent={"model": "gemini-4-neon", "reasoning_effort": "high", "developer_instructions": "You are worker."},
             permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
         ))
-        factory = Factory([])
         with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": gemini_stream(conversation_id="conv-prev-42")}):
-            invocation = runner.run_invocation(str(path), sdk_factory=factory)
+            invocation = runner.run_invocation(str(path))
         self.assertEqual(invocation.status, "completed")
         call = json.loads(self.log.read_text())
         self.assertIn("--conversation", call["argv"])
@@ -1344,56 +872,6 @@ class AntigravityEngineTests(RunnerTestCase):
         message = json.loads(call["stdin"].splitlines()[0])["message"]["content"]
         self.assertIn("Apply reduction cuts.", message)
         self.assertNotIn("You are worker.", message)
-
-
-class WorkerSessionResumeTests(RunnerTestCase):
-    def test_codex_persist_and_resume_session_uses_thread_resume_and_non_ephemeral(self) -> None:
-        first_task = self.write_task(self.task_value(
-            job={"id": "001-implementation", "prompt": "Initial edit.", "persist_session": True},
-        ))
-        factory1 = Factory([{"events": [message_event(worker_output()), completed_event()]}])
-        inv1 = runner.run_invocation(str(first_task), sdk_factory=factory1)
-        self.assertEqual(inv1.status, "completed")
-        self.assertFalse(factory1.instances[0].thread_calls[0]["ephemeral"])
-        res1 = yaml.safe_load(inv1.path.read_text(encoding="utf-8"))
-        self.assertFalse(res1["effective_configuration"]["sdk"]["ephemeral_threads"])
-
-        second_task = self.write_task(self.task_value(
-            job={"id": "002-implementation", "prompt": "Follow-up fix.", "persist_session": True, "resume_session": "thread-1"},
-        ))
-        factory2 = Factory([{"events": [message_event(worker_output()), completed_event()]}])
-        inv2 = runner.run_invocation(str(second_task), sdk_factory=factory2)
-        self.assertEqual(inv2.status, "completed")
-        self.assertEqual(len(factory2.instances[0].resume_calls), 1)
-        self.assertEqual(factory2.instances[0].resume_calls[0][0], "thread-1")
-        self.assertEqual(factory2.instances[0].thread_calls, [])
-
-    def test_claude_persist_and_resume_session_passes_resume_flag_and_keeps_persistence(self) -> None:
-        claude_bin = self.cli_dir / "claude"
-        claude_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
-        claude_bin.chmod(0o755)
-        log = self.root / "claude-resume.json"
-        path = self.write_task(self.task_value(
-            job={"id": "002-implementation", "prompt": "Fix lint.", "persist_session": True, "resume_session": "sess-99"},
-            agent={"model": "claude-sonnet-5-5", "reasoning_effort": "high", "developer_instructions": "You are worker."},
-            permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
-        ))
-        response = json.dumps({
-            "type": "result", "subtype": "success", "is_error": False,
-            "session_id": "sess-99", "structured_output": worker_output(),
-            "usage": {"input_tokens": 10, "output_tokens": 5},
-        })
-        with mock.patch.dict(os.environ, {
-            "FAKE_CLAUDE_LOG": str(log), "AGENT_RUNNER_CLAUDE_BIN": str(claude_bin), "FAKE_CLAUDE_RESPONSE": response,
-        }):
-            invocation = runner.run_invocation(str(path), sdk_factory=Factory([]))
-        self.assertEqual(invocation.status, "completed")
-        call = json.loads(log.read_text())
-        self.assertIn("--resume", call["argv"])
-        self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], "sess-99")
-        self.assertNotIn("--no-session-persistence", call["argv"])
-        res = yaml.safe_load(invocation.path.read_text(encoding="utf-8"))
-        self.assertTrue(res["effective_configuration"]["claude"]["session_persistence"])
 
 
 if __name__ == "__main__":

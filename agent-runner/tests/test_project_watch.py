@@ -23,13 +23,12 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import agent_models
 import agent_projects
 import project_messages
 import project_watch
-import run_dispatch
-import run_manifest
 import usage_limits
-from test_run_chat import FAKE_AGY, FAKE_CLAUDE, FAKE_CODEX
+from test_run_chat import FAKE_AGY, FAKE_CLAUDE
 
 SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
 # The tests are about one run for an event, so they read the ready triggers without the
@@ -145,17 +144,13 @@ class ProjectWatchTests(unittest.TestCase):
         fake_agy = self.root / "fake-agy"
         fake_agy.write_text(FAKE_AGY.format(python=sys.executable))
         fake_agy.chmod(0o755)
-        fake_codex = self.root / "fake-codex"
-        fake_codex.write_text(FAKE_CODEX.format(python=sys.executable))
-        fake_codex.chmod(0o755)
         environment = {key: value for key, value in os.environ.items()
-                       if key not in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "FAKE_MODE")}
+                       if key not in ("CLAUDE_CODE_SESSION_ID", "FAKE_MODE")}
         environment.update({
             agent_projects.HOME_VARIABLE: str(self.home), "CLAUDE_CODE_SESSION_ID": "project-chat",
             project_watch.KEY_VARIABLE: str(self.key), project_watch.TRIGGERS_VARIABLE: str(READY_TRIGGERS),
             "AGENT_RUNNER_CLAUDE_BIN": str(fake),
             "AGENT_RUNNER_ANTIGRAVITY_BIN": str(fake_agy),
-            "AGENT_RUNNER_CODEX_BIN": str(fake_codex),
             "FAKE_LOG": str(self.log),
             # No file with other words, so the texts are the English ones.
             project_messages.MESSAGES_VARIABLE: "",
@@ -896,22 +891,6 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual((analysis["analysis"], analysis["state"], analysis["pair"]), (True, "held", 1))
         self.assertIn("claude has 3% of its five-hour limit left", analysis["note"])
 
-    def test_a_run_on_codex_is_held_with_little_of_codexs_limit_left(self) -> None:
-        self.write_trigger(self.root / "mine", (READY_TRIGGERS / "my-review.yaml").read_text().replace(
-            "model: opus", "model: sol", 1), "my-review.yaml")
-        self.usage["codex"] = [{"name": "seven_day", "left": 12.0, "resets": None}]
-        self.watched_project()
-        self.issues = [issue("UIB-1", minutes_ago=30)]
-        project_watch.poll(NOW)
-
-        with patch.object(project_watch, "_tell", return_value=None):
-            project_watch.cycle(read_tracker=False)
-
-        event = self.by_id()[1]
-        self.assertEqual((event["state"], event["note"]), (
-            "held", "not started by itself: codex has 12% of its weekly limit left, less than the reserve of 15%"))
-        self.assertIn("- notify: UIB-1: review not started, Codex has 12% of its weekly limit left", self.news())
-
     def test_the_cap_of_one_model_holds_only_the_runs_on_that_model(self) -> None:
         self.shipped_project()
         self.usage["claude"] = [{"name": "seven_day", "left": 60.0, "resets": None},
@@ -1032,7 +1011,7 @@ class ProjectWatchTests(unittest.TestCase):
         command = check.commands[0]
         # Haiku is Hydrogen on Antigravity: the job maps the model, the script names the vendor.
         self.assertEqual((command[command.index("--vendor") + 1], command[command.index("--model") + 1]), ("gemini", "haiku"))
-        self.assertEqual(run_dispatch.vendor_model(run_manifest._model_id("haiku"), "gemini"), "gemini-4-hydrogen")
+        self.assertEqual(agent_models.peer(agent_models.model_id("haiku"), "gemini"), "gemini-4-hydrogen")
         self.usage["gemini"] = self.LITTLE
         with project_watch._state() as state:
             state["usage"].clear()
@@ -1382,9 +1361,9 @@ class ProjectWatchTests(unittest.TestCase):
         code, _, stderr = self.command("trigger", "check", str(broken))
         self.assertEqual(code, 2)
         self.assertIn("an entry with `then` and `author: current_user` needs a `prefix`", stderr)
-        codex = self.root / "codex.yaml"
-        codex.write_text((READY_TRIGGERS / "my-review.yaml").read_text().replace("model: sonnet", "model: sol", 1))
-        code, _, stderr = self.command("trigger", "check", str(codex))
+        other = self.root / "other.yaml"
+        other.write_text((READY_TRIGGERS / "my-review.yaml").read_text().replace("model: sonnet", "model: neon", 1))
+        code, _, stderr = self.command("trigger", "check", str(other))
         self.assertEqual(code, 2)
         self.assertIn("`access: notes` needs a Claude model", stderr)
 
@@ -2423,7 +2402,7 @@ run:
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-8\n")):
             self.assertIn("has no peer", self.command("watch", "add", "billing", "UIB-8", "--pair", "--model", "nope")[2])
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-9\n")):
-            named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "astra", "--effort", "xhigh")
+            named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "fable", "--effort", "xhigh")
         self.assertEqual([(event["asked"]["model"], event["asked"]["effort"]) for event in named["events"]],
                          [("claude-fable-5-2", "xhigh"), ("gemini-4-neon", "xhigh")])
 
@@ -2465,7 +2444,7 @@ run:
         self.assertEqual([(event["id"], event["pair"], event["asked"]["model"], event["asked"]["effort"]) for event in analysis],
                          [(5, 1, "sonnet", "medium")])
         self.assertEqual(analysis[0]["asked"]["command"].splitlines(), [
-            "$cross-review analyze UIB-7", "The two reports:",
+            "/cross-review analyze UIB-7", "The two reports:",
             f"- Claude (claude-opus-5-5, high): {self.home}/project-billing/reports/{day}-UIB-7-review-2.md",
             f"- Antigravity (gemini-4-neon, high): {self.home}/project-billing/reports/{day}-UIB-7-review.md"])
         self.assertEqual(project_watch._access(analysis[0], analysis[0]["asked"]), "no_writes")
@@ -2502,24 +2481,25 @@ run:
         self.assertNotIn("1 question", self.command("board", "billing")[1])
 
 
-    def test_a_pair_goes_to_codex_when_cross_review_is_set_back_to_it(self) -> None:
-        # Sonnet's peer on Antigravity is Neon, at medium whatever the job asked.
+    def test_a_pair_is_claude_and_the_peer_model_of_the_other_agent(self) -> None:
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
                          [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-hydrogen", "xhigh", "Antigravity")])
+        self.assertEqual(project_watch._pair_models("neon", "high"),
+                         [("claude-opus-5-5", "high", "Claude"), ("gemini-4-neon", "high", "Antigravity")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
-            self.assertEqual(project_watch._pair_models("opus", "high"),
-                             [("claude-opus-5-5", "high", "Claude"), ("gpt-6.2-sol", "high", "Codex")])
+            with self.assertRaisesRegex(agent_projects.ProjectsError, "Codex is not implemented"):
+                project_watch._pair_models("opus", "high")
 
-    def test_a_run_on_gemini_calls_its_skill_with_a_slash(self) -> None:
+    def test_every_run_calls_its_skill_with_a_slash(self) -> None:
         self.project()
         project_watch.cycle(read_tracker=False)
         self.ok("watch", "limit", "4")
         prompts = {}
-        for ticket, model in (("UIB-7", "neon"), ("UIB-8", "sol")):
+        for ticket, model in (("UIB-7", "neon"), ("UIB-8", "opus")):
             with patch.object(sys, "stdin", io.StringIO(f"$cross-review {ticket}\n")):
                 self.ok("watch", "add", "billing", ticket, "--model", model)
         bp_calls = []
-        for ticket, model in (("UIB-9", "neon"), ("UIB-10", "sol")):
+        for ticket, model in (("UIB-9", "neon"), ("UIB-10", "opus")):
             with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
                 self.ok("watch", "add", "billing", ticket, "--model", model)
         with (
@@ -2532,8 +2512,8 @@ run:
         ):
             project_watch.cycle(read_tracker=False)
         self.assertTrue(prompts["neon"].startswith("/project-scope billing /cross-review UIB-7\n"), prompts)
-        self.assertTrue(prompts["sol"].startswith("$project-scope billing $cross-review UIB-8\n"), prompts)
-        self.assertEqual(bp_calls, [("UIB-9", "neon"), ("UIB-10", "sol")])
+        self.assertTrue(prompts["opus"].startswith("/project-scope billing /cross-review UIB-8\n"), prompts)
+        self.assertEqual(bp_calls, [("UIB-9", "neon"), ("UIB-10", "opus")])
 
     def test_a_quota_error_is_a_usage_limit_only_on_gemini(self) -> None:
         for text in ("RESOURCE_EXHAUSTED: try later", "You exceeded your current quota", "Rate limit reached"):

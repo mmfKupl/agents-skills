@@ -15,6 +15,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import agent_models
+import agent_vendors
 import run_chat
 import run_manifest
 from test_agent_runner import SCRIPTED_CLI, claude_step
@@ -64,26 +66,6 @@ print(json.dumps({{
               "output_tokens": 40}},
 }}))
 """
-FAKE_CODEX = """#!{python}
-import json, os, sys
-prompt = sys.stdin.read()
-with open(os.environ["FAKE_LOG"], "a") as handle:
-    handle.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
-events = [
-    {{"type": "thread.started", "thread_id": "codex-thread-1"}},
-    {{"type": "turn.started"}},
-    {{"type": "item.completed", "item": {{"type": "agent_message", "text": "thinking aloud"}}}},
-    {{"type": "item.completed", "item": {{"type": "agent_message", "text": "answer to: " + prompt}}}},
-    {{"type": "turn.completed", "usage": {{"input_tokens": 700, "cached_input_tokens": 500,
-                                          "cache_write_input_tokens": 0, "output_tokens": 30,
-                                          "reasoning_output_tokens": 5}}}},
-]
-if os.environ.get("FAKE_MODE") == "error":
-    events = events[:2] + [{{"type": "turn.failed", "error": {{"message": "usage limit reached"}}}}]
-print("not json noise")
-for event in events:
-    print(json.dumps(event))
-"""
 FAKE_AGY = """#!{python}
 import json, os, sys
 prompt = sys.stdin.read()
@@ -112,14 +94,13 @@ class RunChatTests(unittest.TestCase):
         self.run_dir = self.root / "chat"
         self.log = self.root / "calls.jsonl"
         binaries = {}
-        for name, text in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("agy", FAKE_AGY)):
+        for name, text in (("claude", FAKE_CLAUDE), ("agy", FAKE_AGY)):
             binaries[name] = self.root / f"fake-{name}"
             binaries[name].write_text(text.format(python=sys.executable))
             binaries[name].chmod(0o755)
         environment = patch.dict(os.environ, {
-            **{key: "" for key in run_manifest.VENDOR_SESSION_VARS},
+            **{key: "" for key in agent_vendors.SESSION_VARS},
             "AGENT_RUNNER_CLAUDE_BIN": str(binaries["claude"]),
-            "AGENT_RUNNER_CODEX_BIN": str(binaries["codex"]),
             "AGENT_RUNNER_ANTIGRAVITY_BIN": str(binaries["agy"]),
             "FAKE_LOG": str(self.log), "FAKE_MODE": "ok", "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
             "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
@@ -144,14 +125,15 @@ class RunChatTests(unittest.TestCase):
 
     def test_route_follows_the_model_name_unless_a_vendor_is_given(self) -> None:
         self.assertEqual(run_chat.chat_route("opus", "auto"), ("claude", "claude-opus-5-5"))
-        self.assertEqual(run_chat.chat_route("Sol", "auto"), ("codex", "gpt-6.2-sol"))
         self.assertEqual(run_chat.chat_route("claude-haiku-5-5", "auto"), ("claude", "claude-haiku-5-5"))
-        self.assertEqual(run_chat.chat_route("opus", "codex"), ("codex", "gpt-6.2-sol"))
-        self.assertEqual(run_chat.chat_route("terra", "claude"), ("claude", "claude-sonnet-5-5"))
+        self.assertEqual(run_chat.chat_route("hydrogen", "claude"), ("claude", "claude-haiku-5-5"))
         self.assertEqual(run_chat.chat_route("carbon", "auto"), ("gemini", "gemini-4-carbon"))
         self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("gemini", "gemini-4-neon"))
         self.assertEqual(run_chat.chat_route("opus", "gemini"), ("gemini", "gemini-4-neon"))
-        self.assertEqual(run_chat.chat_route("hydrogen", "codex"), ("codex", "gpt-6-luna"))
+        with self.assertRaisesRegex(agent_models.RunnerError, "Codex is not implemented"):
+            run_chat.chat_route("opus", "codex")
+        with self.assertRaisesRegex(agent_models.RunnerError, "unsupported model"):
+            run_chat.chat_route("Sol", "auto")
         with patch.dict(os.environ, {"CLAUDECODE": "1"}):
             self.assertEqual(run_chat.chat_route("opus", "cross"), ("gemini", "gemini-4-neon"))
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
@@ -165,9 +147,9 @@ class RunChatTests(unittest.TestCase):
         self.assertNotIn("--tools", argv)
         run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "next.md"))
         self.assertIn("Bash(git push:*)", self.calls()[1]["argv"])     # a later turn keeps the level
-        with self.assertRaisesRegex(run_manifest.ManifestError, "access notes needs a Claude model"):
-            self.start(model="sol", access="notes", run_dir=str(self.root / "other"))
-        with self.assertRaisesRegex(run_manifest.ManifestError, "access message needs a Claude model: Antigravity"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "access notes needs a Claude model"):
+            self.start(model="neon", access="notes", run_dir=str(self.root / "other"))
+        with self.assertRaisesRegex(agent_models.RunnerError, "access message needs a Claude model: Antigravity"):
             self.start(model="neon", access="message", run_dir=str(self.root / "other"))
 
     def test_claude_chat_starts_records_and_continues(self) -> None:
@@ -218,45 +200,6 @@ class RunChatTests(unittest.TestCase):
         run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
         self.assertEqual(self.calls()[1]["cwd"], str(copy))
 
-    def test_codex_chat_starts_and_continues(self) -> None:
-        code, summary = self.start(model="Sol", worktree="any", unrestricted=True)
-        self.assertEqual(code, 0)
-        self.assertEqual((summary["vendor"], summary["model"], summary["session"]),
-                         ("codex", "gpt-6.2-sol", "codex-thread-1"))
-        self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
-        self.assertEqual(summary["usage"], {"input_tokens": 700, "cached_input_tokens": 500,
-                                            "cache_write_input_tokens": 0, "output_tokens": 30})
-        self.assertIsNone(summary["cost_usd"])
-        self.assertEqual(self.calls()[0]["argv"], [
-            "exec", "--json", "--skip-git-repo-check", "-m", "gpt-6.2-sol", "-c",
-            'model_reasoning_effort="high"', "-C", str(self.workspace), "--worktree",
-            "--dangerously-bypass-approvals-and-sandbox", "-",
-        ])
-        code, _ = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
-        self.assertEqual(code, 0)
-        self.assertEqual(self.calls()[1]["argv"], [
-            "exec", "resume", "codex-thread-1", "--json", "--skip-git-repo-check", "-m", "gpt-6.2-sol",
-            "-c", 'model_reasoning_effort="high"', "--dangerously-bypass-approvals-and-sandbox", "-",
-        ])
-        self.assertEqual(self.calls()[1]["cwd"], str(self.workspace))
-
-    def test_later_codex_turns_run_in_the_working_copy_codex_made(self) -> None:
-        copy = self.root / "codex-home" / "worktrees" / "38e5" / "repo"
-        copy.mkdir(parents=True)
-        known = {str(self.workspace)}
-        with patch("run_chat._worktree_paths", side_effect=[known, known | {str(copy)}]):
-            self.start(model="Sol", worktree="any")
-        record = yaml.safe_load((self.run_dir / "chat.yaml").read_text())
-        self.assertEqual(record["cwd"], str(copy))
-        run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
-        self.assertEqual(self.calls()[1]["cwd"], str(copy))
-
-        # Two worktrees appeared at once, so there is no telling which one is the chat's.
-        other = self.root / "chat-two"
-        with patch("run_chat._worktree_paths", side_effect=[known, known | {str(copy), str(self.root)}]):
-            self.start(model="Sol", worktree="any", run_dir=str(other))
-        self.assertEqual(yaml.safe_load((other / "chat.yaml").read_text())["cwd"], str(self.workspace))
-
     def test_gemini_chat_starts_and_continues(self) -> None:
         code, summary = self.start(model="carbon", effort="xhigh", name="W review: UIB-1")
         self.assertEqual(code, 0)
@@ -304,15 +247,9 @@ class RunChatTests(unittest.TestCase):
         run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
         self.assertEqual(self.calls()[1]["cwd"], str(copy))
         # The name is taken, so a second chat does not start in the first one's worktree.
-        with self.assertRaisesRegex(run_manifest.ManifestError, "cannot make the worktree"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "cannot make the worktree"):
             self.start(model="neon", worktree="uib-1-review", run_dir=str(self.root / "chat-two"))
         self.assertEqual(len(self.calls()), 2)
-
-    def test_worktree_paths_lists_the_repository_copies(self) -> None:
-        self.assertEqual(run_chat._worktree_paths(str(self.workspace)), set())
-        import subprocess
-        subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
-        self.assertEqual(run_chat._worktree_paths(str(self.workspace)), {str(self.workspace)})
 
     def test_unrestricted_claude_chat_skips_approvals(self) -> None:
         self.start(unrestricted=True)
@@ -330,13 +267,8 @@ class RunChatTests(unittest.TestCase):
             code, summary = self.start(run_dir=str(other))
         self.assertEqual((code, summary["status"], summary["session"]), (1, "failed", None))
         self.assertIn("printed no result", summary["error"])
-        with self.assertRaisesRegex(run_manifest.ManifestError, "no session to continue"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "no session to continue"):
             run_chat.resume(run_dir=str(other), prompt_file=self.prompt("again", "answer.md"))
-
-        codex = self.root / "chat-codex"
-        with patch.dict(os.environ, {"FAKE_MODE": "error"}):
-            code, summary = self.start(model="gpt-6.2-sol", run_dir=str(codex))
-        self.assertEqual((code, summary["status"], summary["error"]), (1, "failed", "usage limit reached"))
 
         agy = self.root / "chat-agy"
         with patch.dict(os.environ, {"FAKE_MODE": "error"}):
@@ -412,18 +344,18 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(record["status"], "timed_out")
 
     def test_bad_input_is_refused_before_anything_starts(self) -> None:
-        with self.assertRaisesRegex(run_manifest.ManifestError, "unsupported effort"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "unsupported effort"):
             self.start(effort="max")
-        with self.assertRaisesRegex(run_manifest.ManifestError, "not a folder"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "not a folder"):
             self.start(workspace=str(self.root / "missing"))
-        with self.assertRaisesRegex(run_manifest.ManifestError, "prompt is empty"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "prompt is empty"):
             self.start(prompt_file=self.prompt("  \n", "empty.md"))
         self.assertFalse(self.log.exists())
         self.start()
-        with self.assertRaisesRegex(run_manifest.ManifestError, "already holds a chat"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "already holds a chat"):
             self.start()
         with patch.dict(os.environ, {"AGENT_RUNNER_CLAUDE_BIN": "", "PATH": str(self.root)}):
-            with self.assertRaisesRegex(run_manifest.ManifestError, "cannot find `claude`"):
+            with self.assertRaisesRegex(agent_models.RunnerError, "cannot find `claude`"):
                 self.start(run_dir=str(self.root / "chat-no-binary"))
 
     def test_the_command_line_starts_and_continues_a_chat(self) -> None:
@@ -468,23 +400,6 @@ class RunChatTests(unittest.TestCase):
         self.assertNotIn("--worktree", first["argv"])
         self.assertEqual(first["cwd"], str(copy))
         self.assertNotIn("Read(*/reports/*-review*.md)", first["argv"])
-        self.assertFalse(copy.exists())
-
-    def test_ephemeral_worktree_passes_ephemeral_cwd_to_codex_dash_c(self) -> None:
-        import subprocess
-        git = ["git", "-C", str(self.workspace), "-c", "user.email=t@example.com", "-c", "user.name=t"]
-        subprocess.run([*git, "init", "-q"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
-        copy = self.workspace / ".claude" / "worktrees" / "ephem-codex"
-        code, summary = self.start(
-            model="sol", effort="high", vendor="codex", worktree="ephem-codex",
-            ephemeral_worktree=True, access="no_writes",
-        )
-        self.assertEqual((code, summary["status"]), (0, "completed"))
-        argv = self.calls()[0]["argv"]
-        c_idx = argv.index("-C")
-        self.assertEqual(argv[c_idx + 1], str(copy))
-        self.assertNotIn("--worktree", argv)
         self.assertFalse(copy.exists())
 
     def test_ephemeral_worktree_with_ref_checks_out_requested_commit(self) -> None:

@@ -8,18 +8,28 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import run_manifest as manifest
+import agent_vendors
+import main_chat
 import vendor_routing
+from agent_models import RunnerError
 
 
 class VendorRoutingTests(unittest.TestCase):
-    def test_detect_session_vendor_covers_all_env_markers(self) -> None:
-        self.assertIsNone(vendor_routing.detect_session_vendor({}))
-        self.assertEqual(vendor_routing.detect_session_vendor({"CODEX_THREAD_ID": "t1"}), "codex")
-        self.assertEqual(vendor_routing.detect_session_vendor({"ANTIGRAVITY_AGENT": "1"}), "gemini")
-        self.assertEqual(vendor_routing.detect_session_vendor({"ANTIGRAVITY_CONVERSATION_ID": "c1"}), "gemini")
-        self.assertEqual(vendor_routing.detect_session_vendor({"CLAUDECODE": "1"}), "claude")
-        self.assertEqual(vendor_routing.detect_session_vendor({"CLAUDE_CODE_SESSION_ID": "s1"}), "claude")
+    def test_session_vendor_covers_all_env_markers(self) -> None:
+        self.assertIsNone(agent_vendors.session_vendor({}))
+        self.assertIsNone(agent_vendors.session_vendor({"CODEX_THREAD_ID": "t1"}))
+        self.assertEqual(agent_vendors.session_vendor({"ANTIGRAVITY_AGENT": "1"}), "gemini")
+        self.assertEqual(agent_vendors.session_vendor({"ANTIGRAVITY_CONVERSATION_ID": "c1"}), "gemini")
+        self.assertEqual(agent_vendors.session_vendor({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual(agent_vendors.session_vendor({"CLAUDE_CODE_SESSION_ID": "s1"}), "claude")
+        # An Antigravity chat may itself be started from a Claude Code terminal.
+        self.assertEqual(agent_vendors.session_vendor({"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "1"}), "gemini")
+
+    def test_a_vendor_the_runner_does_not_have_is_refused_by_name(self) -> None:
+        with self.assertRaises(RunnerError) as raised:
+            vendor_routing.normalize_order("codex,claude")
+        self.assertIn("Codex is not implemented", str(raised.exception))
+        self.assertEqual(vendor_routing.normalize_order("antigravity,claude"), ["gemini", "claude"])
 
     def test_select_vendor_skips_unreadable_and_low_reserve_and_fast_paths(self) -> None:
         probed: list[tuple[str, str]] = []
@@ -30,27 +40,25 @@ class VendorRoutingTests(unittest.TestCase):
         def fake_window(vendor: str, model: str, state: dict) -> tuple[dict | None, bool]:
             probed.append((vendor, model))
             if vendor == "gemini":
-                return None, False  # Broken/unauthenticated CLI must NOT look healthy!
-            if vendor == "claude":
-                return {"name": "five_hour", "left": 8.0, "resets": None}, True  # Below 15% reserve
+                return gemini_answer
             return {"name": "five_hour", "left": 82.0, "resets": None}, True
 
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("run_chat._binary", side_effect=fake_binary),
+            patch("agent_vendors.binary", side_effect=fake_binary),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window),
             patch("usage_limits._watch_state", return_value={}),
         ):
-            picked = vendor_routing.select_vendor("t3", order=("gemini", "claude", "codex"), reserve=15)
+            # A broken or unauthenticated CLI must not look healthy, and neither must one below the 15% reserve.
+            for gemini_answer in ((None, False), ({"name": "five_hour", "left": 8.0, "resets": None}, True)):
+                probed.clear()
+                picked = vendor_routing.select_vendor("t3", order=("gemini", "claude"), reserve=15)
 
-        self.assertEqual(picked["status"], "selected")
-        self.assertEqual(picked["vendor"], "codex")
-        self.assertEqual(picked["model"], "gpt-6.2-sol")
-        # Each vendor received its own mapped peer model.
-        self.assertEqual(
-            probed,
-            [("gemini", "gemini-4-neon"), ("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-sol")],
-        )
+                self.assertEqual(picked["status"], "selected")
+                self.assertEqual(picked["vendor"], "claude")
+                self.assertEqual(picked["model"], "claude-opus-5-5")
+                # Each vendor received its own mapped peer model.
+                self.assertEqual(probed, [("gemini", "gemini-4-neon"), ("claude", "claude-opus-5-5")])
 
     def test_select_vendor_fast_paths_on_first_healthy_vendor(self) -> None:
         probed: list[str] = []
@@ -61,28 +69,28 @@ class VendorRoutingTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("run_chat._binary", return_value="/usr/bin/agy"),
+            patch("agent_vendors.binary", return_value="/usr/bin/agy"),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window),
             patch("usage_limits._watch_state", return_value={}),
         ):
-            picked = vendor_routing.select_vendor("t2", order=("gemini", "claude", "codex"), reserve=15)
+            picked = vendor_routing.select_vendor("t2", order=("gemini", "claude"), reserve=15)
 
         self.assertEqual(picked["vendor"], "gemini")
         self.assertEqual(probed, ["gemini"])
 
     def test_select_vendor_strict_vs_fallback_when_all_low(self) -> None:
         def fake_window(vendor: str, model: str, state: dict) -> tuple[dict | None, bool]:
-            left = {"gemini": 4.0, "claude": 11.0, "codex": 2.0}[vendor]
+            left = {"gemini": 4.0, "claude": 11.0}[vendor]
             return {"name": "five_hour", "left": left, "resets": None}, True
 
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("run_chat._binary", return_value="/usr/bin/fake"),
+            patch("agent_vendors.binary", return_value="/usr/bin/fake"),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window),
             patch("usage_limits._watch_state", return_value={}),
         ):
-            strict = vendor_routing.select_vendor("t3", order=("gemini", "claude", "codex"), reserve=15, strict_reserve=True)
-            fallback = vendor_routing.select_vendor("t3", order=("gemini", "claude", "codex"), reserve=15, strict_reserve=False)
+            strict = vendor_routing.select_vendor("t3", order=("gemini", "claude"), reserve=15, strict_reserve=True)
+            fallback = vendor_routing.select_vendor("t3", order=("gemini", "claude"), reserve=15, strict_reserve=False)
 
         self.assertEqual(strict["status"], "below_reserve")
         self.assertIsNone(strict["vendor"])
@@ -91,8 +99,6 @@ class VendorRoutingTests(unittest.TestCase):
 
     def test_select_cross_vendor_picks_distinct_healthy_or_skips_reserve(self) -> None:
         def fake_binary(vendor: str) -> str:
-            if vendor == "codex":
-                raise manifest.ManifestError("missing codex")
             return f"/usr/bin/{vendor}"
 
         def fake_window_ok(vendor: str, model: str, state: dict) -> tuple[dict | None, bool]:
@@ -102,7 +108,7 @@ class VendorRoutingTests(unittest.TestCase):
             return {"name": "five_hour", "left": 5.0, "resets": None}, True
 
         with (
-            patch("run_chat._binary", side_effect=fake_binary),
+            patch("agent_vendors.binary", side_effect=fake_binary),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window_ok),
             patch("usage_limits._watch_state", return_value={}),
         ):
@@ -112,7 +118,7 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertEqual(ok["model"], "claude-opus-5-5")
 
         with (
-            patch("run_chat._binary", side_effect=fake_binary),
+            patch("agent_vendors.binary", side_effect=fake_binary),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window_low),
             patch("usage_limits._watch_state", return_value={}),
         ):
@@ -125,13 +131,13 @@ class VendorRoutingTests(unittest.TestCase):
             vendor_routing.select_vendor("t3", preferred="claud")
 
         def fake_window(vendor: str, model: str, state: dict) -> tuple[dict | None, bool]:
-            left = {"gemini": 5.0, "claude": 80.0, "codex": 80.0}[vendor]
+            left = {"gemini": 5.0, "claude": 80.0}[vendor]
             return {"name": "five_hour", "left": left, "resets": None}, True
 
         # preferred="home" in Gemini session with strict_reserve stays on gemini (below_reserve), never drifts to claude.
         with (
             patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=True),
-            patch("run_chat._binary", return_value="/usr/bin/fake"),
+            patch("agent_vendors.binary", return_value="/usr/bin/fake"),
             patch("usage_limits.vendor_limiting_window", side_effect=fake_window),
             patch("usage_limits._watch_state", return_value={}),
         ):
@@ -139,17 +145,17 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertEqual(home_res["status"], "below_reserve")
         self.assertIsNone(home_res["vendor"])
 
-        # AGENT_RUNNER_VENDOR_ORDER wins over session_vendor in auto mode and over hardcoded claude in cross mode.
+        # AGENT_RUNNER_VENDOR_ORDER wins over session_vendor in auto mode.
         with (
-            patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "AGENT_RUNNER_VENDOR_ORDER": "codex,claude"}, clear=True),
-            patch("run_chat._binary", return_value="/usr/bin/fake"),
+            patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "AGENT_RUNNER_VENDOR_ORDER": "claude,gemini"}, clear=True),
+            patch("agent_vendors.binary", return_value="/usr/bin/fake"),
             patch("usage_limits.vendor_limiting_window", return_value=({"name": "five_hour", "left": 80.0, "resets": None}, True)),
             patch("usage_limits._watch_state", return_value={}),
         ):
             auto_res = vendor_routing.select_vendor("t3", preferred="auto", reserve=15)
             cross_res = vendor_routing.select_cross_vendor("gemini", "t3", reserve=15)
-        self.assertEqual(auto_res["vendor"], "codex")
-        self.assertEqual(cross_res["vendor"], "codex")
+        self.assertEqual(auto_res["vendor"], "claude")
+        self.assertEqual(cross_res["vendor"], "claude")
 
     def test_main_model_check_across_skills_vendors_and_guards(self) -> None:
         import io
@@ -172,11 +178,6 @@ class VendorRoutingTests(unittest.TestCase):
         high_dev = vendor_routing.check_main_model_for_skill("develop-task", model="claude-opus-5-5")
         self.assertEqual(high_dev["fit"], "too_high")
         self.assertIn("claude-sonnet-5-5", high_dev["message"])
-
-        codex_dev = vendor_routing.check_main_model_for_skill("develop-task", model="gpt-6.2-sol")
-        self.assertEqual(codex_dev["fit"], "too_high")
-        self.assertIn("$develop-task", codex_dev["message"])
-        self.assertIn("gpt-6.1-terra", codex_dev["message"])
 
         carbon = vendor_routing.check_main_model_for_skill("review-task", model="gemini-4-carbon-high")
         self.assertEqual(carbon["fit"], "avoid_variant")
@@ -232,7 +233,7 @@ class VendorRoutingTests(unittest.TestCase):
             )
             env = {"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-42", "ANTIGRAVITY_APP_DATA_DIR": str(app_dir)}
             with patch.dict(os.environ, env, clear=True):
-                info = manifest.resolve_main_model_info()
+                info = main_chat.model_info()
                 self.assertEqual(info, {
                     "vendor": "gemini",
                     "model": "gemini-4-neon",

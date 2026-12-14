@@ -1,0 +1,164 @@
+"""The models the runner knows: one table that routing, ceilings, and limits read.
+
+A new model is one row here. A new vendor is its rows here and one module named in `agent_vendors`.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+EFFORTS = ("low", "medium", "high", "xhigh")
+
+
+class RunnerError(ValueError):
+    """What the runner tells the caller when it refuses a request or cannot read its own files."""
+
+
+class LimitsError(Exception):
+    """The usage limits of a vendor could not be read."""
+
+
+@dataclass(frozen=True)
+class Model:
+    id: str
+    vendor: str
+    alias: str
+    # 1 to 4: the rank of a job that asks for this model. A ceiling compares tiers, so one
+    # ceiling covers every vendor.
+    tier: int
+    # The tiers this model takes over when a job routed to another vendor's model runs on
+    # this vendor. Empty: the model runs only when a job or a ceiling names it.
+    serves: tuple[int, ...] = ()
+    # The highest tier it permits as a ceiling, when that is not its own tier.
+    permits: int = 0
+    efforts: tuple[str, ...] = EFFORTS
+
+
+MODELS = (
+    Model("claude-haiku-5-5", "claude", "haiku", 1, serves=(1,)),
+    Model("claude-sonnet-5-5", "claude", "sonnet", 2, serves=(2,)),
+    Model("claude-opus-5-5", "claude", "opus", 3, serves=(3,)),
+    Model("claude-fable-5-2", "claude", "fable", 4, serves=(4,)),
+    # The earlier Fable keeps its tier so that older runs and chats still resolve.
+    Model("claude-fable-5-1", "claude", "", 4),
+    # Hydrogen is close to Sonnet on code and agent benchmarks and the cheapest Gemini model
+    # (modelmenu.dev, Nov 2026), so it serves both lower tiers and as a ceiling permits Sonnet.
+    Model("gemini-4-hydrogen", "gemini", "hydrogen", 1, serves=(1, 2), permits=2),
+    # Carbon burns the Gemini quota several times faster than the others and has no xhigh.
+    Model("gemini-4-carbon", "gemini", "carbon", 2, efforts=EFFORTS[:3]),
+    # Antigravity has no fourth tier, so Neon serves Fable's jobs too.
+    Model("gemini-4-neon", "gemini", "neon", 3, serves=(3, 4)),
+)
+BY_ID = {model.id: model for model in MODELS}
+TIER_MODELS = {"t1": "claude-haiku-5-5", "t2": "claude-sonnet-5-5", "t3": "claude-opus-5-5", "t4": "claude-fable-5-2"}
+# Antigravity names its strongest model this way in a transcript.
+RAW_PREFIXES = {"gemini-pro-orchestrator": "gemini-4-neon"}
+MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
+ADAPTIVE = {"mode": "adaptive", "maximum_model": None}
+
+_ALIASES = {model.alias: model.id for model in MODELS if model.alias}
+_EFFORT_SUFFIX = re.compile(r"-(?:low|medium|high|xhigh)$")
+
+
+def model_id(value: str | None) -> str | None:
+    """The full id of a model named by a tier, an alias, or an id with an effort suffix.
+    An unknown name comes back normalized, for the caller to refuse."""
+    if value is None:
+        return None
+    name = str(value).strip().lower()
+    name = TIER_MODELS.get(name, name)
+    stripped = _EFFORT_SUFFIX.sub("", name)
+    if stripped in BY_ID:
+        return stripped
+    for prefix, known in RAW_PREFIXES.items():
+        if name.startswith(prefix):
+            return known
+    return _ALIASES.get(stripped, _ALIASES.get(name, name))
+
+
+def known(model: str | None) -> bool:
+    return model in BY_ID
+
+
+def get(model: str) -> Model:
+    try:
+        return BY_ID[model]
+    except KeyError:
+        raise RunnerError(f"unsupported model: {model!r}; supported: {', '.join(BY_ID)}") from None
+
+
+def vendor_of(model: str) -> str:
+    return get(model).vendor
+
+
+def vendor_models(vendor: str) -> list[Model]:
+    return [model for model in MODELS if model.vendor == vendor]
+
+
+def peer(model: str, vendor: str) -> str:
+    """The model of `vendor` that does the work of `model`. A model the vendor already has
+    stays as named, and so does a name no row has."""
+    if model not in BY_ID or BY_ID[model].vendor == vendor:
+        return model
+    tier = BY_ID[model].tier
+    return next((own.id for own in vendor_models(vendor) if tier in own.serves), model)
+
+
+def slug(model: str, effort: str) -> str:
+    """The name Antigravity takes on its command line: the model with the effort it supports."""
+    efforts = get(model).efforts
+    return f"{model}-{effort if effort in efforts else efforts[-1]}"
+
+
+def validate_policy(policy: dict, location: str = "model policy") -> dict:
+    mode = policy.get("mode")
+    maximum = policy.get("maximum_model")
+    if mode not in MODEL_POLICY_MODES:
+        raise RunnerError(f"unsupported {location}.mode: {mode!r}")
+    if mode == "adaptive":
+        if maximum is not None:
+            raise RunnerError(f"{location}.maximum_model must be null in adaptive mode")
+    elif maximum not in BY_ID:
+        raise RunnerError(f"{location}.maximum_model must be one of {', '.join(BY_ID)} in {mode} mode")
+    return policy
+
+
+def ceiling_policy(ceiling: str | None) -> dict:
+    if not ceiling:
+        return dict(ADAPTIVE)
+    return validate_policy({"mode": "explicit_ceiling", "maximum_model": model_id(ceiling)})
+
+
+def cap(requested: str, policy: dict) -> tuple[str, str | None]:
+    """Apply the ceiling of `policy` to a job's model: `(model, what limited it)`.
+    A capped job keeps its vendor and takes that vendor's strongest model under the ceiling."""
+    model = get(requested)
+    if policy["mode"] == "adaptive":
+        return requested, None
+    ceiling = get(policy["maximum_model"])
+    ceiling_tier = ceiling.permits or ceiling.tier
+    if model.tier <= ceiling_tier:
+        return requested, None
+    allowed = [
+        own for own in vendor_models(model.vendor)
+        if own.tier <= ceiling_tier and (own.serves or own.id == ceiling.id)
+    ]
+    return max(allowed, key=lambda own: own.tier).id, policy["mode"]
+
+
+def tier_label(model: str, effort: str = "", *, role: str | None = None) -> str | None:
+    """The tier a person sees in tables and reports. Display only: ceilings use `Model.tier`."""
+    if model == "gemini-4-neon":
+        return "T4" if effort == "xhigh" else "T3"
+    if model == "gemini-4-hydrogen":
+        return "T1" if role == "project-check" else "T2"
+    return f"T{BY_ID[model].tier}" if model in BY_ID else None
+
+
+def format_tier(model: str, effort: str = "", *, role: str | None = None) -> str:
+    """`<tier> <effort> (<model>)`, the way tables and reports name a model."""
+    tier = tier_label(model, effort, role=role)
+    if not tier:
+        return f"{model} {effort}".strip()
+    return f"{tier} {effort} ({model})" if effort else f"{tier} ({model})"

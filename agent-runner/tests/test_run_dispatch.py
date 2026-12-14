@@ -16,6 +16,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import agent_models
+import agent_vendors
 import run_dispatch
 import run_manifest
 
@@ -58,7 +60,7 @@ print(result)
 
 class RouteTests(unittest.TestCase):
     def setUp(self) -> None:
-        clean = {key: "" for key in run_manifest.VENDOR_SESSION_VARS}
+        clean = {key: "" for key in agent_vendors.SESSION_VARS}
         env = patch.dict(os.environ, clean)
         env.start()
         self.addCleanup(env.stop)
@@ -92,7 +94,7 @@ class RouteTests(unittest.TestCase):
         for retired in ("preflight-review", "postflight-review", "diff-review", "draft-review",
                         "repo-practice-review", "best-practice-review", "developer-stand-in",
                         "first-read-check", "visual-review"):
-            with self.assertRaises(run_manifest.ManifestError):
+            with self.assertRaises(agent_models.RunnerError):
                 run_dispatch.route(retired, "standard")
 
     def test_slices_lookup_and_gates(self) -> None:
@@ -107,9 +109,9 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(route("diagnosis-review", "exceptional")[:2], ("claude-fable-5-2", "high"))
         self.assertEqual(route("diagnosis-review", "deep")[:2], ("claude-opus-5-5", "high"))
         for bad in ({"lookup": "medium"}, {"gate": "review"}):
-            with self.assertRaises(run_manifest.ManifestError):
+            with self.assertRaises(agent_models.RunnerError):
                 route("implementation-worker", "fast", **bad)
-        with self.assertRaises(run_manifest.ManifestError):
+        with self.assertRaises(agent_models.RunnerError):
             route("finding-verifier", "standard", gate="review")
         self.assertEqual(route("code-simplicity-review", "fast", gate="review")[:2],
                          ("claude-sonnet-5-5", "medium"))
@@ -122,22 +124,20 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(route("code-simplicity-review", "critical", gate="review")[:2],
                          ("claude-opus-5-5", "xhigh"))
         for bad in ({"slice_kind": "visual"}, {"slice_kind": "critical-combined"}):
-            with self.assertRaises(run_manifest.ManifestError):
+            with self.assertRaises(agent_models.RunnerError):
                 route("implementation-worker", "standard", **bad)
-        with self.assertRaises(run_manifest.ManifestError):
+        with self.assertRaises(agent_models.RunnerError):
             route("approach-planner", "deep", slice_kind="visual")
 
     def test_route_command(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}), patch("builtins.print") as printed:
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}), patch("builtins.print") as printed:
             code = run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard",
                                       "--vendor", "cross"])
             self.assertEqual(code, 0)
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
-            run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard", "--vendor", "codex"])
-            self.assertEqual(printed.call_args[0][0], "gpt-6.2-sol medium (standard finding verification; codex vendor)")
             # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it;
             # Carbon only when the ceiling names it.
-            for ceiling, capped in (("Sonnet", "gemini-4-hydrogen"), ("Luna", "gemini-4-hydrogen"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
+            for ceiling, capped in (("Sonnet", "gemini-4-hydrogen"), ("Haiku", "gemini-4-hydrogen"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
                 run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard",
                                    "--vendor", "gemini", "--ceiling", ceiling])
                 self.assertEqual(printed.call_args[0][0], f"{capped} medium (standard finding verification; gemini vendor)")
@@ -150,24 +150,23 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep technical approach plan; claude vendor)")
             run_manifest.main(["route", "--role", "approach-planner", "--profile", "deep", "--ceiling", "Hydrogen"])
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep technical approach plan; claude vendor)")
-            self.assertEqual(run_manifest._model_id("T2"), "claude-sonnet-5-5")
-            self.assertEqual(run_manifest._model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
+            self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-5")
+            self.assertEqual(agent_models.model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
 
     def test_claude_takes_fable_for_opus_xhigh_within_the_ceiling(self) -> None:
-        adaptive = run_dispatch.ceiling_policy(None)
+        adaptive = agent_models.ceiling_policy(None)
         critical = run_dispatch.route("approach-planner", "critical")
         self.assertEqual(run_dispatch.resolve(*critical, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
-        self.assertEqual(run_dispatch.resolve(*critical, "codex", adaptive)[:2], ("gpt-6.2-sol", "xhigh"))
         self.assertEqual(run_dispatch.resolve(*critical, "gemini", adaptive)[:2], ("gemini-4-neon", "xhigh"))
-        for ceiling in ("Opus", "Sol", "Terra"):
-            model, effort, _ = run_dispatch.resolve(*critical, "claude", run_dispatch.ceiling_policy(ceiling))
+        for ceiling in ("Opus", "Neon", "Sonnet"):
+            model, effort, _ = run_dispatch.resolve(*critical, "claude", agent_models.ceiling_policy(ceiling))
             self.assertEqual((run_dispatch.capped(model, ceiling), effort),
                              (run_dispatch.capped("claude-opus-5-5", ceiling), "xhigh"))
         deep = run_dispatch.route("approach-planner", "deep")
         self.assertEqual(run_dispatch.resolve(*deep, "claude", adaptive)[:2], ("claude-opus-5-5", "high"))
         exceptional = run_dispatch.route("approach-planner", "exceptional")
         self.assertEqual(run_dispatch.resolve(*exceptional, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": ""}), patch("builtins.print") as printed:
+        with patch.dict(os.environ, {"CLAUDECODE": "1"}), patch("builtins.print") as printed:
             run_manifest.main(["route", "--role", "approach-planner", "--profile", "critical"])
             self.assertEqual(printed.call_args[0][0], "claude-fable-5-2 high "
                              "(critical technical approach plan; Fable in place of Opus xhigh; claude vendor)")
@@ -175,59 +174,54 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 xhigh (critical technical approach plan; claude vendor)")
 
     def test_vendor(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
             self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "claude")
             self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "review", "auto"), "claude")
             self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
             self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "review", "cross"), "gemini")
             self.assertEqual(run_dispatch.target_vendor("code-simplicity-review", "postflight", "cross"), "gemini")
             self.assertEqual(run_dispatch.target_vendor("approach-planner", "preflight", "cross"), "claude")
-            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "preflight", "codex"), "codex")
             self.assertEqual(run_dispatch.target_vendor("implementation-worker", "preflight", "gemini"), "gemini")
-            # One variable sends cross review back to Codex.
-            with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "codex")
+            with self.assertRaisesRegex(agent_models.RunnerError, "Codex is not implemented"):
+                run_dispatch.target_vendor("implementation-worker", "preflight", "codex")
+            # One variable names the vendor of cross review; it cannot be Claude's own.
             with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "antigravity"}):
                 self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
             with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "claude"}):
-                with self.assertRaisesRegex(run_manifest.ManifestError, "codex or gemini"):
+                with self.assertRaisesRegex(agent_models.RunnerError, "must be one of: gemini"):
                     run_dispatch.target_vendor("finding-verifier", "preflight", "cross")
+            # Outside any chat the runner is at home on Claude.
             with patch.dict(os.environ, {"CLAUDECODE": ""}):
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "codex")
-                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "claude")
+                self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "gemini")
                 self.assertEqual(run_dispatch.target_vendor("approach-planner", "preflight", "claude"), "claude")
             # A runner that the Antigravity CLI started is at home there, and its cross review is Claude's.
             with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
                 self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "auto"), "gemini")
                 self.assertEqual(run_dispatch.target_vendor("finding-verifier", "preflight", "cross"), "claude")
 
-    def test_vendor_model_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
+    def test_peer_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
         tiers = (
-            ("claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"),
-            ("claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon"),
+            ("claude-haiku-5-5", "gemini-4-hydrogen"),
+            ("claude-opus-5-5", "gemini-4-neon"),
         )
         for tier in tiers:
             for named in tier:
-                self.assertEqual(tuple(run_dispatch.vendor_model(named, vendor)
-                                       for vendor in ("claude", "codex", "gemini")), tier, named)
+                self.assertEqual(tuple(agent_models.peer(named, vendor) for vendor in ("claude", "gemini")), tier, named)
         # Sonnet's peer on Antigravity is Hydrogen; Carbon runs only when it is named.
-        for named in ("claude-sonnet-5-5", "gpt-6.1-terra"):
-            self.assertEqual(tuple(run_dispatch.vendor_model(named, vendor) for vendor in ("claude", "codex", "gemini")),
-                             ("claude-sonnet-5-5", "gpt-6.1-terra", "gemini-4-hydrogen"))
-        self.assertEqual(run_dispatch.vendor_model("gemini-4-carbon", "gemini"), "gemini-4-carbon")
-        # Antigravity has no fourth tier: Fable and Astra take Opus's peer there.
-        self.assertEqual(run_dispatch.vendor_model("claude-fable-5-2", "gemini"), "gemini-4-neon")
-        self.assertEqual(run_dispatch.vendor_model("gpt-6.2-astra", "gemini"), "gemini-4-neon")
-        self.assertEqual(run_dispatch.vendor_model("gpt-6.2-astra", "claude"), "claude-fable-5-2")
-        self.assertEqual(run_dispatch.vendor_model("claude-fable-5-2", "codex"), "gpt-6.2-astra")
-        self.assertEqual(run_dispatch.vendor_model("gpt-6-sol", "codex"), "gpt-6-sol")
-        self.assertEqual(run_manifest._model_id("Neon"), "gemini-4-neon")
+        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-4-hydrogen")
+        self.assertEqual(agent_models.peer("gemini-4-carbon", "gemini"), "gemini-4-carbon")
+        # Antigravity has no fourth tier: Fable takes Opus's peer there.
+        self.assertEqual(agent_models.peer("claude-fable-5-2", "gemini"), "gemini-4-neon")
+        # A name no row has stays as named, for the caller to refuse.
+        self.assertEqual(agent_models.peer("gpt-6.2-sol", "claude"), "gpt-6.2-sol")
+        self.assertEqual(agent_models.model_id("Neon"), "gemini-4-neon")
 
     def test_gemini_takes_the_effort_in_the_model_name(self) -> None:
-        self.assertEqual(run_manifest.gemini_slug("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh")
-        self.assertEqual(run_manifest.gemini_slug("gemini-4-hydrogen", "low"), "gemini-4-hydrogen-low")
-        self.assertEqual(run_manifest.gemini_slug("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
-        self.assertEqual(run_manifest.gemini_slug("gemini-4-carbon", "medium"), "gemini-4-carbon-medium")
+        self.assertEqual(agent_models.slug("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(agent_models.slug("gemini-4-hydrogen", "low"), "gemini-4-hydrogen-low")
+        self.assertEqual(agent_models.slug("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
+        self.assertEqual(agent_models.slug("gemini-4-carbon", "medium"), "gemini-4-carbon-medium")
 
 
 class DispatchTests(unittest.TestCase):
@@ -243,27 +237,19 @@ class DispatchTests(unittest.TestCase):
             (codex_home / "agents" / f"{role}.toml").write_text(
                 f'name = "{role}"\ndeveloper_instructions = """\nYou are {role}.\n"""\n'
             )
-        rollout = codex_home / "sessions" / "rollout-thread-1.jsonl"
-        rollout.parent.mkdir()
-        items = [
-            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
-            {"type": "turn_context", "payload": {"turn_id": "t1", "model": "gpt-6.2-sol"}},
-            {"type": "response_item", "payload": {
-                "type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": "$develop-task E Terra fix it"}],
-                "internal_chat_message_metadata_passthrough": {"turn_id": "t1"},
-            }},
-            {"type": "event_msg", "timestamp": "2026-11-09T10:00:00Z", "payload": {
-                "type": "token_count", "info": {"total_token_usage": {
-                    "input_tokens": 500, "cached_input_tokens": 400, "output_tokens": 9,
-                    "reasoning_output_tokens": 3,
-                }},
-            }},
-        ]
-        rollout.write_text("".join(json.dumps(item) + "\n" for item in items))
+        claude_home = self.root / "claude-home"
+        transcript = claude_home / "projects" / "repo" / "session-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps({"type": "assistant", "message": {
+            "id": "message-1", "stop_reason": "end_turn", "usage": {
+                "input_tokens": 100, "cache_read_input_tokens": 400, "cache_creation_input_tokens": 0,
+                "output_tokens": 9, "output_tokens_details": {"thinking_tokens": 3},
+            },
+        }}) + "\n")
         environment = patch.dict(os.environ, {
-            **{key: "" for key in run_manifest.VENDOR_SESSION_VARS},
-            "CODEX_THREAD_ID": "thread-1", "CODEX_HOME": str(codex_home), "CLAUDECODE": "",
+            **{key: "" for key in agent_vendors.SESSION_VARS},
+            "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "session-1", "CLAUDE_CONFIG_DIR": str(claude_home),
+            "CODEX_HOME": str(codex_home), "AGENT_RUNNER_CROSS_VENDOR": "",
             "CODEX_AGENT_RUNNER": "", "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
         })
         environment.start()
@@ -273,7 +259,7 @@ class DispatchTests(unittest.TestCase):
         self.runner.chmod(0o755)
         self.prompt = self.root / "packet.md"
         self.prompt.write_text("Goal: fix it.\n")
-        self.run_path = run_manifest.init_manifest(str(self.workspace))
+        self.run_path = run_manifest.init_manifest(str(self.workspace), maximum_model="Sonnet")
         self.addCleanup(shutil.rmtree, self.run_path.parent)
 
     def dispatch(self, **kwargs: object) -> tuple[int, dict[str, object]]:
@@ -289,15 +275,15 @@ class DispatchTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(summary["job"], "001-approach")
-        self.assertEqual(summary["requested_model"], "gpt-6.2-sol")
-        self.assertEqual(summary["model"], "gpt-6.1-terra")
+        self.assertEqual(summary["requested_model"], "claude-opus-5-5")
+        self.assertEqual(summary["model"], "claude-sonnet-5-5")
         self.assertEqual(summary["report"], "Decision: proceed")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
         self.assertEqual(task["supervision"]["max_attempts"], 3)
         self.assertIn("You are approach-planner.", task["agent"]["developer_instructions"])
         self.assertIn("universal structured output", task["agent"]["developer_instructions"])
-        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, approach-planner, gpt-6.1-terra"))
+        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, approach-planner, claude-sonnet-5-5"))
         job = yaml.safe_load(self.run_path.read_text())["jobs"][0]
         self.assertEqual((job["status"], job["limited_by"]), ("completed", "explicit_ceiling"))
 
@@ -315,7 +301,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("universal `completed`", task["agent"]["developer_instructions"])
 
         table = run_dispatch.usage_table(str(self.run_path))
-        self.assertIn("| 001-approach | T2 medium (gpt-6.1-terra), capped from T3 (gpt-6.2-sol) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
+        self.assertIn("| 001-approach | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
 
@@ -363,7 +349,7 @@ class DispatchTests(unittest.TestCase):
         self.assertNotIn("resumed_from", fifth)
         self.assertIn("210,000 >= 200,000", fifth["resume_fallback_reason"])
 
-        with self.assertRaisesRegex(run_manifest.ManifestError, "--resume-job applies only to implementation-worker"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "--resume-job applies only to implementation-worker"):
             self.dispatch(role="approach-planner", profile="standard", run_manifest=str(self.run_path),
                           contract_revision=2, resume_job="001-implementation")
 
@@ -401,16 +387,16 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("You are finding-verifier.", task["agent"]["developer_instructions"])
         self.assertNotIn("universal `completed`", task["agent"]["developer_instructions"])
 
-        with self.assertRaisesRegex(run_manifest.ManifestError, "disposable copy"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "disposable copy"):
             self.dispatch(role="finding-verifier", profile="standard",
                           run_manifest=str(self.run_path), contract_revision=1)
-        with self.assertRaisesRegex(run_manifest.ManifestError, "disposable copy"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "disposable copy"):
             self.dispatch(role="finding-verifier", profile="standard")
         for inside in (copy, copy / "front"):
             with patch("run_dispatch.Path.cwd", return_value=inside):
-                with self.assertRaisesRegex(run_manifest.ManifestError, "not the checkout you are in"):
+                with self.assertRaisesRegex(agent_models.RunnerError, "not the checkout you are in"):
                     self.dispatch(role="finding-verifier", profile="standard", workspace=str(copy))
-        with self.assertRaisesRegex(run_manifest.ManifestError, "only to implementation-worker"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "only to implementation-worker"):
             self.dispatch(role="finding-verifier", profile="standard", workspace=str(copy),
                           unrestricted=True)
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
@@ -421,7 +407,7 @@ class DispatchTests(unittest.TestCase):
             code, summary = self.dispatch(role="project-check", profile="fast", workspace=str(self.workspace))
         self.assertEqual(code, 0)
         self.assertEqual((summary["job"], summary["requested_model"], summary["effort"]),
-                         ("check", "gpt-6-luna", "low"))
+                         ("check", "claude-haiku-5-5", "low"))
         self.assertEqual(summary["check_outcome"], "review_feedback")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
@@ -435,10 +421,10 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(summary["requested_model"], "claude-haiku-5-5")
         self.assertIsNone(summary["check_outcome"])
         code, summary = self.dispatch(
-            role="project-check", profile="fast", workspace=str(self.workspace), vendor="codex",
+            role="project-check", profile="fast", workspace=str(self.workspace), vendor="gemini",
             model="sonnet", effort="medium", reason="trigger my progress",
         )
-        self.assertEqual(summary["requested_model"], "gpt-6.1-terra")
+        self.assertEqual(summary["requested_model"], "gemini-4-hydrogen")
 
     def test_check_outcome_reads_the_outcome_line(self) -> None:
         self.assertEqual(run_dispatch.check_outcome("outcome: noise\nreason: a bot wrote it"), "noise")
@@ -448,39 +434,39 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(run_dispatch.check_outcome(None))
 
     def test_dispatch_rejects_bad_override_and_missing_args(self) -> None:
-        with self.assertRaisesRegex(run_manifest.ManifestError, "reason"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "reason"):
             self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path),
-                          contract_revision=1, model="gpt-6.2-astra", effort="high")
-        with self.assertRaisesRegex(run_manifest.ManifestError, "contract-revision"):
+                          contract_revision=1, model="claude-fable-5-2", effort="high")
+        with self.assertRaisesRegex(agent_models.RunnerError, "contract-revision"):
             self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path))
-        with self.assertRaisesRegex(run_manifest.ManifestError, "ceiling"):
+        with self.assertRaisesRegex(agent_models.RunnerError, "ceiling"):
             self.dispatch(role="approach-planner", profile="fast", run_manifest=str(self.run_path),
-                          contract_revision=1, ceiling="Luna")
-        with self.assertRaisesRegex(run_manifest.ManifestError, "executable agent-runner"):
+                          contract_revision=1, ceiling="Haiku")
+        with self.assertRaisesRegex(agent_models.RunnerError, "executable agent-runner"):
             run_dispatch.dispatch(prompt_file=str(self.prompt), runner="/nonexistent",
                                   role="approach-planner", profile="fast",
                                   run_manifest=str(self.run_path), contract_revision=1)
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
 
     def test_dispatch_without_manifest_applies_ceiling_and_vendor(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
             code, summary = self.dispatch(
                 role="code-simplicity-review", profile="deep", gate="review", workspace=str(self.workspace),
-                ceiling="Terra", vendor="cross",
+                ceiling="Sonnet", vendor="cross",
             )
             self.assertEqual(code, 0)
             self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-hydrogen"))
             code, summary = self.dispatch(
                 role="code-simplicity-review", profile="critical", gate="review", workspace=str(self.workspace),
-                ceiling="Terra", vendor="codex",
+                ceiling="Sonnet", vendor="gemini",
             )
         self.assertEqual(code, 0)
-        self.assertEqual(summary["vendor"], "codex")
-        self.assertEqual(summary["model"], "gpt-6.1-terra")
+        self.assertEqual(summary["vendor"], "gemini")
+        self.assertEqual(summary["model"], "gemini-4-hydrogen")
         self.assertEqual(Path(summary["task"]).parent.stat().st_mode & 0o777, 0o700)
 
     def test_refused_fable_job_reruns_on_opus_xhigh(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "FAKE_REFUSE": "1"}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_REFUSE": "1"}):
             code, summary = self.dispatch(
                 role="approach-planner", profile="critical", workspace=str(self.workspace),
             )
@@ -493,7 +479,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("Goal: fix it.", task["job"]["prompt"])
 
     def test_fable_job_stopped_by_its_usage_limit_reruns_on_opus_xhigh(self) -> None:
-        with patch.dict(os.environ, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "", "FAKE_FABLE_LIMIT": "1"}):
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_FABLE_LIMIT": "1"}):
             code, summary = self.dispatch(
                 role="approach-planner", profile="critical", workspace=str(self.workspace),
             )
@@ -563,7 +549,7 @@ class DispatchTests(unittest.TestCase):
         import usage_limits
         low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0, "window": "seven_day",
                     "resets": None, "reserve": 15}
-        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "CODEX_THREAD_ID": ""}), \
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", return_value=low_info):
             code, summary = self.dispatch(
                 role="code-simplicity-review", profile="standard", gate="review", workspace=str(self.workspace),
@@ -612,7 +598,7 @@ class DispatchTests(unittest.TestCase):
                         "window_model": "Fable", "resets": None, "reserve": 15}
             return None
 
-        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1", "CODEX_THREAD_ID": ""}), \
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", side_effect=fake_below):
             code, summary = self.dispatch(
                 role="code-simplicity-review", profile="critical", gate="review", workspace=str(self.workspace),
@@ -739,7 +725,7 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((copy_dir / "front" / "node_modules" / "karma" / "index.js").read_text(encoding="utf-8"), "ok\n")
             self.assertTrue((copy_dir / "front" / "version.json").is_file())
 
-    def test_usage_table_prefers_recorded_manifest_thread_id_and_route_accepts_overrides(self) -> None:
+    def test_usage_table_prefers_the_recorded_main_chat_and_route_accepts_overrides(self) -> None:
         agy_dir = self.root / "agy-app"
         owner_cid = "owner-conv-1111"
         caller_cid = "caller-conv-2222"
@@ -751,7 +737,7 @@ class DispatchTests(unittest.TestCase):
                 encoding="utf-8",
             )
         doc = yaml.safe_load(self.run_path.read_text(encoding="utf-8"))
-        doc["run"]["model_policy_source"]["thread_id"] = owner_cid
+        doc["run"]["main_chat"] = {"vendor": "gemini", "session_id": owner_cid}
         self.run_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
         with patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(agy_dir), "ANTIGRAVITY_CONVERSATION_ID": caller_cid}):
@@ -772,30 +758,26 @@ class DispatchTests(unittest.TestCase):
             "gemini-4-neon high (override: review-task verifier at review model; gemini vendor)",
         )
 
-    def test_format_model_tier_maps_all_vendors_and_falls_back(self) -> None:
-        self.assertEqual(run_dispatch.format_model_tier("claude-haiku-5-5", "low"), "T1 low (claude-haiku-5-5)")
-        self.assertEqual(run_dispatch.format_model_tier("claude-sonnet-5-5", "high"), "T2 high (claude-sonnet-5-5)")
-        self.assertEqual(run_dispatch.format_model_tier("claude-opus-5-5", "high"), "T3 high (claude-opus-5-5)")
-        self.assertEqual(run_dispatch.format_model_tier("claude-fable-5-2", "high"), "T4 high (claude-fable-5-2)")
+    def test_format_tier_maps_all_vendors_and_falls_back(self) -> None:
+        self.assertEqual(agent_models.format_tier("claude-haiku-5-5", "low"), "T1 low (claude-haiku-5-5)")
+        self.assertEqual(agent_models.format_tier("claude-sonnet-5-5", "high"), "T2 high (claude-sonnet-5-5)")
+        self.assertEqual(agent_models.format_tier("claude-opus-5-5", "high"), "T3 high (claude-opus-5-5)")
+        self.assertEqual(agent_models.format_tier("claude-fable-5-2", "high"), "T4 high (claude-fable-5-2)")
         self.assertEqual(
-            run_dispatch.format_model_tier("gemini-4-hydrogen", "low", role="project-check"),
+            agent_models.format_tier("gemini-4-hydrogen", "low", role="project-check"),
             "T1 low (gemini-4-hydrogen)",
         )
         self.assertEqual(
-            run_dispatch.format_model_tier("gemini-4-hydrogen", "high", role="implementation-worker"),
+            agent_models.format_tier("gemini-4-hydrogen", "high", role="implementation-worker"),
             "T2 high (gemini-4-hydrogen)",
         )
-        self.assertEqual(run_dispatch.format_model_tier("gemini-4-neon", "high"), "T3 high (gemini-4-neon)")
-        self.assertEqual(run_dispatch.format_model_tier("gemini-4-neon", "xhigh"), "T4 xhigh (gemini-4-neon)")
-        self.assertEqual(run_dispatch.format_model_tier("gpt-6-luna", "low"), "T1 low (gpt-6-luna)")
-        self.assertEqual(run_dispatch.format_model_tier("gpt-6.1-terra", "high"), "T2 high (gpt-6.1-terra)")
-        self.assertEqual(run_dispatch.format_model_tier("gpt-6.2-sol", "high"), "T3 high (gpt-6.2-sol)")
-        self.assertEqual(run_dispatch.format_model_tier("gpt-6.2-astra", "high"), "T4 high (gpt-6.2-astra)")
-        self.assertEqual(run_dispatch.format_model_tier("custom-model", "medium"), "custom-model medium")
+        self.assertEqual(agent_models.format_tier("gemini-4-neon", "high"), "T3 high (gemini-4-neon)")
+        self.assertEqual(agent_models.format_tier("gemini-4-neon", "xhigh"), "T4 xhigh (gemini-4-neon)")
+        self.assertEqual(agent_models.format_tier("custom-model", "medium"), "custom-model medium")
 
     def test_home_vendor_recognizes_antigravity_conversation_id_and_dispatch_returns_usage(self) -> None:
-        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-child-1", "ANTIGRAVITY_AGENT": "", "CODEX_THREAD_ID": "", "CLAUDECODE": ""}):
-            self.assertEqual(run_dispatch.home_vendor(), "gemini")
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-child-1", "ANTIGRAVITY_AGENT": "", "CLAUDECODE": ""}):
+            self.assertEqual(agent_vendors.home_vendor(), "gemini")
 
         prompt_file = self.root / "p-usage.md"
         prompt_file.write_text("hello\n", encoding="utf-8")

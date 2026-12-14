@@ -23,6 +23,8 @@ from typing import Any, Iterator
 
 import yaml
 
+import agent_vendors
+
 HOME_VARIABLE = "AGENT_PROJECTS_HOME"
 # The event whose run a chat is: the watching script sets it, and a report filed there names it.
 EVENT_VARIABLE = "AGENT_PROJECTS_EVENT"
@@ -109,11 +111,9 @@ def _now() -> str:
 
 
 def _chat(chat_id: str | None = None) -> dict[str, str]:
-    """The calling chat: Codex, Claude Code, and Antigravity each export their own session variable."""
-    codex, claude = os.environ.get("CODEX_THREAD_ID"), os.environ.get("CLAUDE_CODE_SESSION_ID")
-    antigravity = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    host = "codex" if codex else "claude" if claude else "gemini" if antigravity else "unknown"
-    return {"id": chat_id or codex or claude or antigravity or "unknown", "host": host}
+    """The calling chat: each vendor exports its own session variable."""
+    host, session = agent_vendors.session_id() or ("unknown", "unknown")
+    return {"id": chat_id or session, "host": host}
 
 
 def _project_name(value: str) -> str:
@@ -318,16 +318,10 @@ STALE_TRANSCRIPT_IDLE_SECONDS = 6 * 3600
 def _session_recently_active(session_id: str, now_ts: float) -> bool:
     if not session_id:
         return False
-    home_dir = Path.home()
-    candidates = [
-        *home_dir.glob(f".claude/projects/*/{session_id}.jsonl"),
-        home_dir / ".gemini" / "antigravity" / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl",
-        home_dir / ".gemini" / "antigravity-cli" / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl",
-        *home_dir.glob(f".codex/sessions/*{session_id}*.jsonl"),
-    ]
-    for path in candidates:
+    for vendor in agent_vendors.VENDORS.values():
+        path = vendor.transcript(session_id)
         with contextlib.suppress(OSError):
-            if path.is_file() and (now_ts - path.stat().st_mtime) < STALE_TRANSCRIPT_IDLE_SECONDS:
+            if path and (now_ts - path.stat().st_mtime) < STALE_TRANSCRIPT_IDLE_SECONDS:
                 return True
     return False
 
@@ -847,7 +841,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     mcheck.add_argument("--depth", help="optional workflow depth, e.g. architectural")
     mcheck.add_argument("--policy-mode", help="optional develop-task model policy mode, e.g. main_ceiling")
     mcheck.add_argument("--model", help="override detected model id (mainly for testing)")
-    mcheck.add_argument("--vendor", help="override vendor hint (gemini|claude|codex)")
+    mcheck.add_argument("--vendor", help="override vendor hint (gemini|claude)")
 
     import project_stands
     import project_watch

@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -23,17 +22,16 @@ from typing import Any
 
 import yaml
 
+import agent_models
+import agent_vendors
 import run_dispatch
 import run_manifest as manifest
 import usage_limits
+import vendor_gemini
 
-EFFORTS = ("low", "medium", "high", "xhigh")
 # Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
 # goes on Opus one effort higher.
 OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
-BINARIES = {"claude": "AGENT_RUNNER_CLAUDE_BIN", "codex": "AGENT_RUNNER_CODEX_BIN",
-            "gemini": "AGENT_RUNNER_ANTIGRAVITY_BIN"}
-VENDOR_NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Antigravity"}
 DEFAULT_TIMEOUT_MINUTES = 180.0
 # A chat's turns get the context budget of a job of this profile, from run_dispatch.BUDGETS.
 DEFAULT_PROFILE = "deep"
@@ -51,43 +49,24 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _binary(vendor: str) -> str:
-    if vendor == "gemini":
-        found, program = manifest.antigravity_binary(), "agy"
-    else:
-        found, program = os.environ.get(BINARIES[vendor]) or shutil.which(vendor), vendor
-    if not found:
-        raise manifest.ManifestError(f"cannot find `{program}`; add it to PATH or set {BINARIES[vendor]}")
-    return found
-
-
-def _in_agent_session() -> bool:
-    return bool(
-        os.environ.get("ANTIGRAVITY_AGENT") == "1"
-        or os.environ.get("CLAUDECODE") == "1"
-        or os.environ.get("CODEX_THREAD_ID")
-    )
-
-
 def chat_route(model: str, vendor: str) -> tuple[str, str]:
     """Return the vendor and its model id for a model named any accepted way.
 
     Unlike a job, a chat does not follow the vendor of the caller: the model's own name
     decides, so that a trigger file means the same thing whoever starts it.
     """
-    raw_norm = (model or "").strip().lower()
-    model_id = manifest._model_id(model)
-    vendor = manifest.vendor_name(vendor)
+    named_tier = (model or "").strip().lower() in agent_models.TIER_MODELS
+    model_id = agent_models.model_id(model)
+    vendor = agent_vendors.vendor_name(vendor)
     if vendor == "home":
-        vendor = run_dispatch.home_vendor()
+        vendor = agent_vendors.home_vendor()
     elif vendor == "cross":
-        vendor = run_dispatch.cross_vendor() if run_dispatch.home_vendor() == "claude" else "claude"
+        vendor = agent_vendors.cross_vendor()
     elif vendor == "auto":
-        if raw_norm in manifest.TIER_MODELS and _in_agent_session():
-            vendor = run_dispatch.home_vendor()
-        else:
-            vendor = "claude" if model_id.startswith("claude-") else "gemini" if model_id.startswith("gemini-") else "codex"
-    return vendor, run_dispatch.vendor_model(model_id, vendor)
+        # A tier such as `t3` names no vendor, so inside a chat it means the chat's own.
+        in_chat = named_tier and agent_vendors.session_vendor() is not None
+        vendor = agent_vendors.home_vendor() if in_chat else agent_models.vendor_of(model_id)
+    return vendor, agent_models.peer(model_id, vendor)
 
 
 # How much a chat may do. Nobody approves a tool call in a chat that runs by itself, so
@@ -99,8 +78,7 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 #   worktree and the project files: Bash runs in Claude's sandbox, and the tools that
 #   change files are not there;
 # - message: send one message to another chat, and nothing else.
-# Codex and Antigravity have no deny rules, so there only `full` and `no_writes` run, both
-# unlimited.
+# Antigravity has no deny rules, so there only `full` and `no_writes` run, both unlimited.
 ACCESS = ("full", "no_writes", "notes", "message")
 LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
 LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
@@ -156,71 +134,23 @@ def _command(record: dict[str, Any], binary: str, first: bool) -> list[str]:
         if access == "message":
             command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
         return command
-    if record["vendor"] == "gemini":
-        # Antigravity works in the folder it starts in and has no name for a chat. Without
-        # the last flag a run that nobody approves is denied its tools and still exits 0.
-        command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
-                   "--model", manifest.gemini_slug(model, effort)]
-        if not first:
-            command += ["--conversation", session]
-        return [*command, "--dangerously-skip-permissions"]
-    command = [binary, "exec"] if first else [binary, "exec", "resume", session]
-    command += ["--json", "--skip-git-repo-check", "-m", model, "-c", f'model_reasoning_effort="{effort}"']
-    if first:
-        command += ["-C", record["cwd"]]
-        if record["worktree"]:
-            command.append("--worktree")
-    if access_of(record) != "default":
-        command.append("--dangerously-bypass-approvals-and-sandbox")
-    # Every application reads the prompt from standard input, so its length and quoting do not matter.
-    return [*command, "-"] if record["vendor"] == "codex" else command
+    # Antigravity works in the folder it starts in and has no name for a chat. Without
+    # the last flag a run that nobody approves is denied its tools and still exits 0.
+    command = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
+               "--model", agent_models.slug(model, effort)]
+    if not first:
+        command += ["--conversation", session]
+    return [*command, "--dangerously-skip-permissions"]
 
 
 def _child_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-    env = manifest.scrub_vendor_env(os.environ)
+    env = agent_vendors.scrub_env(os.environ)
     env["AGENT_RUNNER_HEADLESS_CHAT"] = "1"
     if extra_env:
         for key, value in extra_env.items():
-            if key not in manifest.VENDOR_SESSION_VARS and value is not None:
+            if key not in agent_vendors.SESSION_VARS and value is not None:
                 env[str(key)] = str(value)
     return env
-
-
-def _run(
-    command: list[str], cwd: str, prompt: str, stdout: Path, stderr: Path, timeout: float,
-    *, extra_env: dict[str, str] | None = None,
-) -> int | None:
-    """Run one turn; return its exit code, or None when it was stopped for running too long."""
-    environment = _child_env(extra_env)
-    with stdout.open("wb") as out, stderr.open("wb") as err:
-        process = subprocess.Popen(
-            command, cwd=cwd, env=environment, stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True,
-        )
-        try:
-            process.communicate(prompt.encode("utf-8"), timeout=timeout)
-            return process.returncode
-        except subprocess.TimeoutExpired:
-            # The chat starts its own children, so stop the whole process group.
-            for sign, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, sign)
-                try:
-                    process.wait(timeout=wait)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            return None
-
-
-def _worktree_paths(workspace: str) -> set[str]:
-    """Return the worktrees Git knows for the repository, or nothing outside Git."""
-    listing = subprocess.run(
-        ["git", "-C", workspace, "worktree", "list", "--porcelain"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-    )
-    if listing.returncode != 0:
-        return set()
-    return {line.split(" ", 1)[1] for line in listing.stdout.splitlines() if line.startswith("worktree ")}
 
 
 def _supervised(
@@ -300,7 +230,7 @@ def _make_worktree(workspace: str, name: str, ref: str | None = None, *, link_de
         cmd.append(ref)
     made = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if made.returncode != 0:
-        raise manifest.ManifestError(
+        raise agent_models.RunnerError(
             f"cannot make the worktree {copy}: {(made.stdout.strip().splitlines() or ['git failed'])[-1]}")
     if link_deps:
         run_dispatch.populate_worktree_dependencies(Path(workspace), copy, hardlink=True)
@@ -372,33 +302,11 @@ def _parse_claude(text: str) -> dict[str, Any]:
     }
 
 
-def _parse_codex(text: str) -> dict[str, Any]:
-    session, result, error = None, "", None
-    usage = dict.fromkeys(
-        ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"), 0)
-    events = _json_lines(text)
-    for event in events:
-        kind, item = event.get("type"), event.get("item") or {}
-        if kind == "thread.started":
-            session = event.get("thread_id")
-        elif kind == "item.completed" and item.get("type") == "agent_message":
-            result = item.get("text") or ""
-        elif kind == "turn.completed":
-            for key in usage:
-                usage[key] += (event.get("usage") or {}).get(key, 0)
-        elif kind in ("turn.failed", "error"):
-            detail = event.get("error") or event.get("message") or kind
-            error = str(detail.get("message") if isinstance(detail, dict) else detail)[:500]
-    if not events:
-        error = "the Codex run printed no events"
-    return {"session": session, "result": result, "error": error, "usage": usage, "cost_usd": None}
-
-
 def _parse_gemini(text: str) -> dict[str, Any]:
-    last = manifest.gemini_result(text)
+    last = vendor_gemini.result(text)
     if last is None:
         return {"error": "the Antigravity run printed no result"}
-    usage = manifest.gemini_usage(last.get("usage"))
+    usage = vendor_gemini.usage(last.get("usage"))
     error = None
     if last.get("status") != "SUCCESS":
         # The application's own words, such as "authentication failed or timed out".
@@ -413,7 +321,7 @@ def _parse_gemini(text: str) -> dict[str, Any]:
     }
 
 
-PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "gemini": _parse_gemini}
+PARSERS = {"claude": _parse_claude, "gemini": _parse_gemini}
 
 
 def _save(path: Path, record: dict[str, Any]) -> None:
@@ -449,12 +357,12 @@ def _gemini_main_answer(session: str, last: str) -> str:
     """Extract the final report of an Antigravity turn without glued reactive-wakeup blurbs.
     `agy --output-format stream-json` concatenates every assistant reply of a multi-wakeup turn
     into `result.response` (e.g. 'Waiting for diff-review passes...\\n### Verdict...')."""
-    path = manifest._antigravity_transcript(session)
+    path = vendor_gemini.transcript(session)
     if path is None:
         return last
     replies: list[str] = []
-    with contextlib.suppress(manifest.ManifestError, OSError):
-        for entry in manifest._antigravity_entries(path):
+    with contextlib.suppress(agent_models.RunnerError, OSError):
+        for entry in vendor_gemini.entries(path):
             etype = entry.get("type")
             if etype == "USER_INPUT" and entry.get("source") in (None, "USER_EXPLICIT"):
                 replies.clear()
@@ -477,12 +385,12 @@ def _turn(
     *, print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     record_path = run_dir / "chat.yaml"
-    record["vendor"] = manifest.vendor_name(record["vendor"])
+    record["vendor"] = agent_vendors.vendor_name(record["vendor"])
     with (run_dir / "chat.lock").open("a+", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise manifest.ManifestError(f"a turn of this chat is still running: {run_dir}") from exc
+            raise agent_models.RunnerError(f"a turn of this chat is still running: {run_dir}") from exc
         number = len(record["turns"]) + 1
         first = record["session"] is None
         files = {name: run_dir / f"{name}-{number}.{suffix}" for name, suffix in (
@@ -494,29 +402,10 @@ def _turn(
         record["status"] = "running"
         _save(record_path, record)
 
-        binary = _binary(record["vendor"])
-        ended, rotated, step_usage = None, [], None
-        if record["vendor"] == "codex":
-            precreated = Path(record["cwd"]) != Path(record["workspace"])
-            managed = first and bool(record["worktree"]) and not precreated
-            before = _worktree_paths(record["workspace"]) if managed else set()
-            # A first turn starts in the repository folder, or in the worktree made for it.
-            cmd_record = {**record, "worktree": None} if precreated else record
-            code = _run(_command(cmd_record, binary, first), record["cwd"], prompt,
-                        files["output"], files["stderr"], timeout_minutes * 60, extra_env=extra_env)
-            if managed:
-                # Codex names its managed worktree itself and does not print the path, so
-                # it is the one that appeared during the turn. With none or several, later
-                # turns stay in the repository folder.
-                made = sorted(_worktree_paths(record["workspace"]) - before)
-                if len(made) == 1 and Path(made[0]).is_dir():
-                    record["cwd"] = made[0]
-            text, session = files["output"].read_text(encoding="utf-8", errors="replace"), None
-            ended = "timed_out" if code is None else None
-        else:
-            code, text, session, rotated, ended, step_usage = _supervised(
-                record, binary, first, prompt, files, timeout_minutes * 60, extra_env=extra_env
-            )
+        code, text, session, rotated, ended, step_usage = _supervised(
+            record, agent_vendors.binary(record["vendor"]), first, prompt, files, timeout_minutes * 60,
+            extra_env=extra_env,
+        )
         parsed = PARSERS[record["vendor"]](text)
         if not parsed.get("usage") and step_usage is not None:
             parsed["usage"] = {
@@ -605,41 +494,43 @@ def start(
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     access = access or ("full" if unrestricted else "default")
     if access not in (*ACCESS, "default"):
-        raise manifest.ManifestError(f"unsupported access: {access!r}; use one of {', '.join(ACCESS)}")
+        raise agent_models.RunnerError(f"unsupported access: {access!r}; use one of {', '.join(ACCESS)}")
     if ephemeral_worktree and not worktree:
-        raise manifest.ManifestError("--ephemeral-worktree requires --worktree")
+        raise agent_models.RunnerError("--ephemeral-worktree requires --worktree")
     if ref and not worktree:
-        raise manifest.ManifestError("--ref requires --worktree")
+        raise agent_models.RunnerError("--ref requires --worktree")
     if not prompt.strip():
-        raise manifest.ManifestError("the prompt is empty")
-    if effort not in EFFORTS:
-        raise manifest.ManifestError(f"unsupported effort: {effort!r}; use one of {', '.join(EFFORTS)}")
+        raise agent_models.RunnerError("the prompt is empty")
+    if effort not in agent_models.EFFORTS:
+        raise agent_models.RunnerError(
+            f"unsupported effort: {effort!r}; use one of {', '.join(agent_models.EFFORTS)}")
     if profile not in run_dispatch.BUDGETS:
-        raise manifest.ManifestError(f"unsupported profile: {profile!r}; use one of {', '.join(run_dispatch.BUDGETS)}")
+        raise agent_models.RunnerError(f"unsupported profile: {profile!r}; use one of {', '.join(run_dispatch.BUDGETS)}")
     folder = Path(workspace).expanduser().resolve()
     if not folder.is_dir():
-        raise manifest.ManifestError(f"workspace is not a folder: {folder}")
-    normalized_vendor = manifest.vendor_name(vendor)
+        raise agent_models.RunnerError(f"workspace is not a folder: {folder}")
+    normalized_vendor = agent_vendors.vendor_name(vendor)
     chosen_vendor, chosen_model = chat_route(model, normalized_vendor)
     if chosen_vendor != "claude" and access in ("notes", "message"):
-        raise manifest.ManifestError(
-            f"access {access} needs a Claude model: {VENDOR_NAMES[chosen_vendor]} cannot hold a chat to it")
+        raise agent_models.RunnerError(
+            f"access {access} needs a Claude model: {agent_vendors.label(chosen_vendor)} cannot hold a chat to it")
     target = Path(run_dir).expanduser().resolve() if run_dir else Path(tempfile.mkdtemp(prefix="agent-chat-"))
     target.mkdir(parents=True, exist_ok=True)
     if (target / "chat.yaml").exists():
-        raise manifest.ManifestError(f"{target} already holds a chat; continue it with chat-resume")
-    home = run_dispatch.home_vendor()
-    cross_from_auto = _in_agent_session() and normalized_vendor == "auto" and chosen_vendor != home and access not in ("notes", "message")
+        raise agent_models.RunnerError(f"{target} already holds a chat; continue it with chat-resume")
+    home = agent_vendors.home_vendor()
+    cross_from_auto = (agent_vendors.session_vendor() is not None and normalized_vendor == "auto"
+                       and chosen_vendor != home and access not in ("notes", "message"))
     check_reserve = (normalized_vendor == "cross" or respect_reserve or cross_from_auto) and not ignore_reserve
     if check_reserve:
         low = usage_limits.below_reserve(chosen_vendor, chosen_model)
         if low is not None:
             if cross_from_auto and not respect_reserve:
                 chosen_vendor = home
-                chosen_model = run_dispatch.vendor_model(manifest._model_id(model), home)
+                chosen_model = agent_models.peer(agent_models.model_id(model), home)
             else:
                 note = (
-                    f"skipped: {VENDOR_NAMES.get(chosen_vendor, chosen_vendor)} has {low['left']:.0f}% "
+                    f"skipped: {agent_vendors.label(chosen_vendor)} has {low['left']:.0f}% "
                     f"of its {low['window']} limit left, below the {low['reserve']}% reserve"
                 )
                 record = {
@@ -684,17 +575,17 @@ def resume(
 ) -> tuple[int, str]:
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     if not prompt.strip():
-        raise manifest.ManifestError("the prompt is empty")
+        raise agent_models.RunnerError("the prompt is empty")
     target = Path(run_dir).expanduser().resolve()
     record = manifest._load_yaml(target / "chat.yaml", "chat record")
     if record.get("kind") != "agent-chat":
-        raise manifest.ManifestError(f"{target / 'chat.yaml'} is not a chat record")
+        raise agent_models.RunnerError(f"{target / 'chat.yaml'} is not a chat record")
     if access_of(record) == "message":
-        raise manifest.ManifestError("cannot resume a message-only chat: it runs with --no-session-persistence")
+        raise agent_models.RunnerError("cannot resume a message-only chat: it runs with --no-session-persistence")
     if record.get("ephemeral_worktree"):
-        raise manifest.ManifestError("cannot resume a chat whose ephemeral worktree was removed on exit")
+        raise agent_models.RunnerError("cannot resume a chat whose ephemeral worktree was removed on exit")
     if not record.get("session"):
-        raise manifest.ManifestError("this chat has no session to continue: its first turn did not start one")
+        raise agent_models.RunnerError("this chat has no session to continue: its first turn did not start one")
     return _turn_on_opus_past_fable_limit(
         target, record, prompt, timeout_minutes, print_report=print_report, extra_env=extra_env
     )

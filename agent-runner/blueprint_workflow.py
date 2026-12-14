@@ -22,7 +22,10 @@ from typing import Any
 
 import yaml
 
+import agent_models
 import agent_projects as projects
+import agent_vendors
+import main_chat
 import run_chat
 import run_dispatch
 import run_manifest as manifest
@@ -98,10 +101,6 @@ def _save_state(run_dir: Path, state: dict[str, Any]) -> None:
     wctx.save_yaml_atomic(_state_path(run_dir), state)
 
 
-def _skill_sigil(vendor: str) -> str:
-    return "$" if manifest.vendor_name(vendor) == "codex" else "/"
-
-
 def _project_env_passthrough() -> dict[str, str]:
     env: dict[str, str] = {INNER_ENV_VAR: "1"}
     for key in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, "AGENT_PROJECTS_PROJECT"):
@@ -159,7 +158,7 @@ def _dispatch_model_label(parsed: dict[str, Any], role: str) -> str:
     effort = str(parsed.get("effort") or "").strip()
     if not model:
         return ""
-    return run_dispatch.format_model_tier(model, effort, role=role)
+    return agent_models.format_tier(model, effort, role=role)
 
 
 def _extract_verdict(report_text: str) -> str | None:
@@ -845,9 +844,8 @@ def _review_prompt(
     has_original_request: bool = False,
     reduction_pass_ran: bool | None = None,
 ) -> str:
-    sigil = _skill_sigil(vendor)
     lines = [
-        f"{sigil}review-task {target_label}",
+        f"/review-task {target_label}",
         "",
         f"Review depth: {depth}",
         f"Pre-fetched context bundle (read this first instead of repeating Linear/GitHub fetches): {bundle_path}",
@@ -1350,10 +1348,10 @@ def run_review(
             an_prompt = an_dir / "analysis-prompt.md"
             an_sel = vendor_routing.select_vendor("t2", preferred=primary_vendor, order=vendors)
             an_vendor = an_sel["vendor"] or primary_vendor
-            an_model = an_sel["model"] or run_dispatch.vendor_model("claude-sonnet-5-5", an_vendor)
+            an_model = an_sel["model"] or agent_models.peer("claude-sonnet-5-5", an_vendor)
             an_prompt.write_text(
                 "\n".join([
-                    f"{_skill_sigil(an_vendor)}cross-review analyze {target_label}",
+                    f"/cross-review analyze {target_label}",
                     "",
                     "The two independent review reports:",
                     f"- {completed_reviews[0]['vendor']} ({completed_reviews[0]['model']}, {completed_reviews[0]['effort']}): {completed_reviews[0]['result_path']}",
@@ -1919,9 +1917,8 @@ def run_brainstorm(
         synth_dir = folder / "synthesis"
         synth_dir.mkdir(parents=True, exist_ok=True)
         synth_prompt = synth_dir / "brainstorm-prompt.md"
-        sigil = _skill_sigil(primary_vendor)
         prompt_lines = [
-            f"{sigil}brainstorm-task {ticket or target_info['raw']}",
+            f"/brainstorm-task {ticket or target_info['raw']}",
             "",
             f"Mode: {mode} (headless — do not wait for replies; put open decisions in `Needs from you`).",
             f"Pre-fetched discovery bundle (read first, do not repeat Linear fetches): {bundle_info['bundle_path']}",
@@ -2074,7 +2071,6 @@ def dev_bootstrap(
     effort: str | None = None,
     mode: str | None = None,
     maximum_model: str | None = None,
-    invocation_file: str | None = None,
     main_model: str | None = None,
     notes_file: str | None = None,
     original_request_file: str | None = None,
@@ -2116,17 +2112,7 @@ def dev_bootstrap(
         _save_state(folder, state)
         return 1, wctx.format_for_chat(f"Bootstrap blocked: {sel['reason']}", [f"state: {folder / 'state.yaml'}"]), state
 
-    # Initialize run.yaml safely: honors live session transcript ceilings (zero bypass!),
-    # falls back to verifiable stated blueprint invocation only outside develop-task transcripts.
-    manifest_path = manifest.init_manifest(
-        snap["repo_root"],
-        mode=mode,
-        maximum_model=maximum_model,
-        invocation_file=invocation_file,
-        main_model=main_model,
-        blueprint_run_id=run_id,
-        blueprint_main_model=sel["model"],
-    )
+    manifest_path = manifest.init_manifest(snap["repo_root"], mode=mode, maximum_model=maximum_model, main_model=main_model)
 
     verbatim_parts: list[str] = []
     if original_request_file and Path(original_request_file).expanduser().is_file():
@@ -2134,8 +2120,7 @@ def dev_bootstrap(
         if explicit_req:
             verbatim_parts.append(explicit_req)
     else:
-        run_doc = manifest._load_yaml(manifest_path, "run manifest")
-        inv_verbatim = manifest.resolve_verbatim_request((run_doc.get("run") or {}).get("model_policy_source"))
+        inv_verbatim = main_chat.verbatim_request()
         if inv_verbatim:
             verbatim_parts.append(inv_verbatim)
     if notes_file and Path(notes_file).expanduser().is_file():
@@ -2943,7 +2928,6 @@ def dev_run_headless(
     chosen_vendor = state["vendor"]
     chosen_model = state["model"]
     chosen_effort = state.get("effort") or effort or "high"
-    sigil = _skill_sigil(chosen_vendor)
     chat_dir = folder / "orchestrator-chat"
     chat_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = chat_dir / "develop-prompt.md"
@@ -2953,7 +2937,7 @@ def dev_run_headless(
         else ""
     )
     prompt_lines = [
-        f"{sigil}develop-task {state.get('ticket') or target}",
+        f"/develop-task {state.get('ticket') or target}",
         "",
         "Headless Blueprint run: the developer is not in this chat. Do not wait for replies; put open decisions in `Needs from you`.",
         f"Pre-fetched discovery bundle (read first): {state['bundle_path']}",
@@ -3125,10 +3109,10 @@ def _review_parser() -> argparse.ArgumentParser:
         p.add_argument("--depth", default="standard", choices=("standard", "deep", "audit"))
         p.add_argument("--cross", action="store_true", help="run paired independent cross-vendor reviews")
         p.add_argument("--pair-role", choices=("primary", "secondary"), help="role when orchestrated externally as part of a pair")
-        p.add_argument("--vendor", default="auto", help="auto | home | gemini | claude | codex")
-        p.add_argument("--vendors", help="comma-separated vendor priority order, e.g. gemini,claude,codex")
+        p.add_argument("--vendor", default="auto", help="auto | home | gemini | claude")
+        p.add_argument("--vendors", help="comma-separated vendor priority order, e.g. gemini,claude")
         p.add_argument("--model", help="override model or tier (t1-t4)")
-        p.add_argument("--effort", choices=run_chat.EFFORTS)
+        p.add_argument("--effort", choices=agent_models.EFFORTS)
         p.add_argument("--for-develop-task", action="store_true")
         p.add_argument("--profile", choices=run_dispatch.PROFILES)
         p.add_argument("--decisions-file", help="file of settled decisions to pass to reviewer")
@@ -3171,7 +3155,7 @@ def _record_early_failure(
         folder.mkdir(parents=True, exist_ok=True)
         resolved_vendor = None
         if vendor and vendor not in ("auto", "home"):
-            resolved_vendor = manifest.vendor_name(vendor)
+            resolved_vendor = agent_vendors.vendor_name(vendor)
         _save_state(
             folder,
             {
@@ -3216,7 +3200,7 @@ def main_review(argv: list[str] | None = None) -> int:
         )
         print(output, end="")
         return code
-    except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+    except (BlueprintError, ValueError, agent_models.RunnerError, OSError) as exc:
         if args.subcommand == "run":
             _record_early_failure(args.run_dir, workflow="review", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-review: {exc}", file=sys.stderr)
@@ -3241,7 +3225,7 @@ def _brainstorm_parser() -> argparse.ArgumentParser:
         p.add_argument("--vendor", default="auto")
         p.add_argument("--vendors", help="comma-separated vendor priority order")
         p.add_argument("--model", help="override model or tier (t1-t4)")
-        p.add_argument("--effort", choices=run_chat.EFFORTS)
+        p.add_argument("--effort", choices=agent_models.EFFORTS)
         p.add_argument("--notes-file", help="optional developer notes file")
         p.add_argument("--cross", action="store_true", help="run approach-planner on cross vendor")
         p.add_argument("--base", help="base git ref")
@@ -3296,7 +3280,7 @@ def main_brainstorm(argv: list[str] | None = None) -> int:
         )
         print(output, end="")
         return code
-    except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+    except (BlueprintError, ValueError, agent_models.RunnerError, OSError) as exc:
         if args.subcommand in ("run", "prefetch"):
             _record_early_failure(args.run_dir, workflow="brainstorm", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-brainstorm: {exc}", file=sys.stderr)
@@ -3313,9 +3297,8 @@ def _dev_parser() -> argparse.ArgumentParser:
     boot.add_argument("--base")
     boot.add_argument("--vendor", default="auto")
     boot.add_argument("--vendors")
-    boot.add_argument("--mode", choices=sorted(manifest.MODEL_POLICY_MODES))
+    boot.add_argument("--mode", choices=sorted(agent_models.MODEL_POLICY_MODES))
     boot.add_argument("--maximum-model")
-    boot.add_argument("--invocation-file", help="Antigravity fallback: verbatim user develop-task message")
     boot.add_argument("--main-model", help="Antigravity fallback: model id of main chat")
     boot.add_argument("--notes-file", help="optional verbatim developer notes file")
     boot.add_argument("--original-request-file", help="explicit verbatim user request file")
@@ -3371,10 +3354,10 @@ def _dev_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--vendor", default="auto")
     run_p.add_argument("--vendors")
     run_p.add_argument("--model")
-    run_p.add_argument("--effort", choices=run_chat.EFFORTS)
+    run_p.add_argument("--effort", choices=agent_models.EFFORTS)
     run_p.add_argument("--notes-file")
     run_p.add_argument("--access", default="full", choices=("full", "no_writes"))
-    run_p.add_argument("--mode", choices=sorted(manifest.MODEL_POLICY_MODES))
+    run_p.add_argument("--mode", choices=sorted(agent_models.MODEL_POLICY_MODES))
     run_p.add_argument("--maximum-model")
     run_p.add_argument("--run-dir")
     run_p.add_argument("--project")
@@ -3401,7 +3384,7 @@ def main_dev(argv: list[str] | None = None) -> int:
             code, output, _ = dev_bootstrap(
                 target=args.target, workspace=args.workspace, base=args.base,
                 vendor=args.vendor, vendors=args.vendors, mode=args.mode,
-                maximum_model=args.maximum_model, invocation_file=args.invocation_file,
+                maximum_model=args.maximum_model,
                 main_model=args.main_model, notes_file=args.notes_file,
                 original_request_file=args.original_request_file, plan=args.plan, no_plan=args.no_plan, profile=args.profile,
                 run_dir=args.run_dir, project=args.project, strict_reserve=args.strict_reserve,
@@ -3454,7 +3437,7 @@ def main_dev(argv: list[str] | None = None) -> int:
             print(output, end="")
             return code
         raise BlueprintError(f"unknown subcommand: {args.subcommand}")
-    except (BlueprintError, ValueError, manifest.ManifestError, OSError) as exc:
+    except (BlueprintError, ValueError, agent_models.RunnerError, OSError) as exc:
         if args.subcommand == "run":
             _record_early_failure(args.run_dir, workflow="develop", target=args.target, vendor=args.vendor, error=exc)
         print(f"agent-dev: {exc}", file=sys.stderr)

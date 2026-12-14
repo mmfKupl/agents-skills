@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import findings
+import scheme
+import steps_common as common
+import steps_review
+
+SKILLS = Path(__file__).resolve().parents[2] / "skills"
+FIX = "write the latest value under the row lock"
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout
+
+
+def claim(title: str, kind: str = "defect", severity: str = "P1") -> dict[str, str]:
+    return {"kind": kind, "title": title, "severity": severity, "where": "app.py:2",
+            "what_happens": "a second save keeps the first value", "why_it_matters": "edits are lost",
+            "how_to_check": "save twice and read back", "fix_direction": FIX}
+
+
+def done(name: str, output: Any, status: str = "completed") -> dict[str, Any]:
+    return {"code": 0 if status == "completed" else 3, "job": name, "role": "reader", "execution_status": status,
+            "output": output}
+
+
+class ReviewRunCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(tempfile.mkdtemp(prefix="review-test-"))
+        self.repo = self.temp / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@example.com")
+        git(self.repo, "config", "user.name", "T")
+        (self.repo / "app.py").write_text("def save(value):\n    return value\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "base")
+        git(self.repo, "checkout", "-qb", "feature")
+        (self.repo / "app.py").write_text("def save(value):\n    return value or 'first'\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "change")
+        (self.repo / "app_test.py").write_text("assert True\n", encoding="utf-8")
+        git(self.repo, "add", "app_test.py")
+        self.prompts: dict[str, str] = {}
+        self.answers: dict[str, dict[str, Any]] = {
+            "review": done("review", {"claims": [claim("Second save is lost"),
+                                                 claim("The fallback value is never used", "simpler", "P3")]}),
+            "approach": done("approach", {"approach": "Return the value unchanged."}),
+            "approach-compare": done("approach-compare", {"claims": []}),
+            "verify-F1": done("verify-F1", {"verdict": "confirmed", "evidence": "a test failed on the head",
+                                            "on_base": False, "check": "pytest app_test.py"}),
+            "verify-F2": done("verify-F2", {"verdict": "maybe"}),
+        }
+        for patcher in (
+            mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
+            mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
+            mock.patch.object(common, "dispatch", side_effect=self.dispatch),
+            mock.patch.object(common, "below_reserve", return_value=None),
+            mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
+            mock.patch.object(steps_review.agent_vendors, "home_vendor", return_value="claude"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        self.prompts[name] = prompt
+        return self.answers[name]
+
+    def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", **options: Any) -> Path:
+        return scheme.create("review-task", target=None, workspace=str(self.repo), size=size, vendor=vendor,
+                             ceiling=None, headless=False, run_dir=str(self.temp / "runs" / name), project=None,
+                             options={"request_file": None, "notes_file": None, "checks_file": None,
+                                      "decisions_file": None, "pair_role": None, "for_develop": False, **options})
+
+    def drive(self, folder: Path) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.drive(scheme.open_run(folder))
+        return code, out.getvalue()
+
+
+class ReviewFlowTest(ReviewRunCase):
+    def test_the_jobs_run_and_the_report_waits_for_the_chat(self) -> None:
+        folder = self.create()
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("# Write the review report", printed)
+        self.assertIn("return value or 'first'", (folder / "diff.patch").read_text())
+        self.assertIn("app_test.py", (folder / "diff.patch").read_text())
+        self.assertTrue((folder / steps_review.CHECKOUT_DIR / "app_test.py").is_file())
+        self.assertEqual(sorted(self.prompts), ["approach", "approach-compare", "review", "verify-F1", "verify-F2"])
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        self.assertEqual([item["result"]["verdict"] for item in result["claims"]], ["confirmed", "could_not_check"])
+        self.assertIn("#### P1 — Second save is lost", (folder / steps_review.BLOCKS_FILE).read_text())
+
+    def test_every_claim_gets_a_verifier_packet_without_severity_or_fix(self) -> None:
+        self.drive(self.create())
+        for name in ("verify-F1", "verify-F2"):
+            packet = self.prompts[name].split("## Claim", 1)[1]
+            self.assertNotIn("P1", packet)
+            self.assertNotIn("P3", packet)
+            self.assertNotIn(FIX, packet)
+        self.assertIn("apply the cut in your copy", self.prompts["verify-F2"])
+        self.assertNotIn("apply the cut", self.prompts["verify-F1"])
+
+    def test_the_approach_job_does_not_see_the_diff(self) -> None:
+        self.drive(self.create())
+        self.assertNotIn("diff.patch", self.prompts["approach"])
+        self.assertIn("Return the value unchanged.", self.prompts["approach-compare"])
+
+    def test_the_report_must_keep_every_verified_claim(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        (folder / scheme.REPORT_FILE).write_text("### Verdict\n\nready: fine\n\n### Findings\n\nnone\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("The last attempt was refused", printed)
+        self.assertIn("card `#### P1 — Second save is lost` is missing", printed)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        (folder / scheme.REPORT_FILE).write_text(
+            "### Verdict\n\nnot ready: a save is lost\n\n" + blocks.replace("### For ", "### Details "), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
+        self.assertFalse((folder / steps_review.CHECKOUT_DIR).exists())
+
+    def test_a_report_is_refused_while_a_claim_has_no_verdict(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        del result["claims"][1]["result"]
+        findings.save(folder / steps_review.FINDINGS_FILE, result)
+        (folder / scheme.REPORT_FILE).write_text("### Verdict\n\nnot ready\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            steps_review._check_report(scheme.open_run(folder))
+        self.assertIn("no verdict yet for F2", str(caught.exception))
+
+    def test_a_stopped_verifier_ends_the_run_with_a_question(self) -> None:
+        self.answers["verify-F1"] = done("verify-F1", None, "blocked")
+        folder = self.create()
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        report = (folder / scheme.REPORT_FILE).read_text()
+        self.assertIn("### Needs from you\n\nthe verifier stopped on verify-F1: blocked", report)
+        self.assertIn("cannot tell", report)
+        self.assertTrue((folder / steps_review.CHECKOUT_DIR).is_dir())
+
+    def test_a_malformed_review_fails_the_run(self) -> None:
+        self.answers["review"] = done("review", {"claims": [{"title": "half a claim"}]})
+        code, _ = self.drive(self.create())
+        self.assertEqual(code, scheme.EXIT_FAILED)
+
+    def test_small_runs_no_approach(self) -> None:
+        self.drive(self.create(size="small"))
+        self.assertNotIn("approach", self.prompts)
+
+    def test_the_same_diff_is_not_reviewed_twice(self) -> None:
+        first = self.create("a")
+        self.drive(first)
+        blocks = (first / steps_review.BLOCKS_FILE).read_text()
+        (first / scheme.REPORT_FILE).write_text("### Verdict\n\nnot ready\n\n" + blocks, encoding="utf-8")
+        self.drive(first)
+        self.prompts.clear()
+        second = self.create("b")
+        code, _ = self.drive(second)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.prompts, {})
+        run = scheme.open_run(second)
+        self.assertEqual(run.data["status"], "completed")
+        self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
+
+
+class ReserveTest(ReviewRunCase):
+    def low(self, vendor: str, model: str) -> dict[str, Any]:
+        return {"vendor": vendor, "left": 9.0, "reserve": 15}
+
+    def test_the_second_run_of_a_pair_stays_on_the_first_vendor_on_a_lower_model(self) -> None:
+        first = scheme.open_run(self.create("first"))
+        first_model = first.job(steps_review._review_step(first)).model
+        folder = self.create("second", vendor="gemini", pair_role="secondary")
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            run = scheme.open_run(folder)
+            steps_review._reserve(run)
+        job = run.job(steps_review._review_step(run))
+        self.assertEqual(job.vendor, "claude")
+        self.assertNotEqual(job.model, first_model)
+        self.assertLess(common.agent_models.get(job.model).tier, common.agent_models.get(first_model).tier)
+        self.assertIn("Second review of the pair on Claude with a lower model", run.data["marks"][0])
+
+    def test_a_single_review_below_reserve_moves_to_the_main_vendor(self) -> None:
+        folder = self.create(vendor="gemini")
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            run = scheme.open_run(folder)
+            steps_review._reserve(run)
+        self.assertEqual(run.vendor(), "claude")
+        self.assertFalse(run.data.get("lower_models"))
+        self.assertIn("clean session", run.data["marks"][0])
+
+    def test_the_mark_reaches_the_report(self) -> None:
+        folder = self.create(vendor="gemini", pair_role="secondary")
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            self.drive(folder)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        (folder / scheme.REPORT_FILE).write_text("### Verdict\n\nnot ready\n\n" + blocks, encoding="utf-8")
+        self.drive(folder)
+        self.assertTrue((folder / scheme.REPORT_FILE).read_text().startswith("> Second review of the pair"))
+
+
+class PairTest(ReviewRunCase):
+    def test_a_cross_review_runs_two_full_runs_and_joins_their_reports(self) -> None:
+        def finished(run: scheme.Run) -> int:
+            run.data.update(status="completed", report_path=str(run.dir / scheme.REPORT_FILE))
+            (run.dir / scheme.REPORT_FILE).write_text(f"report on {run.vendor()}\n", encoding="utf-8")
+            run.save()
+            return scheme.EXIT_DONE
+
+        args = argparse.Namespace(target=None, workspace=str(self.repo), size="standard", vendor=None, tier_ceiling=None,
+                                  run_dir=str(self.temp / "pair"), project=None, request_file=None, notes_file=None,
+                                  checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=False,
+                                  for_develop=False)
+        with mock.patch.object(steps_review.scheme, "drive", side_effect=finished), \
+                mock.patch.object(steps_review, "_compare", return_value="## Comparison\n\nThey agree.") as compare, \
+                mock.patch.object(steps_review, "default_vendor", return_value="claude"):
+            code, report = steps_review.run_pair(args)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        roles = [yaml.safe_load((self.temp / "pair" / name / scheme.RUN_FILE).read_text())
+                 for name, _role in steps_review.PAIR_DIRS]
+        self.assertEqual([(data["vendor"], data["options"]["pair_role"]) for data in roles],
+                         [("claude", "primary"), ("gemini", "secondary")])
+        text = report.read_text()
+        self.assertTrue(text.startswith("## Comparison"))
+        self.assertIn("## Independent Review: Claude (completed)\n\nreport on claude", text)
+        self.assertIn("report on gemini", text)
+        compare.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

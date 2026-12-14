@@ -1,0 +1,652 @@
+"""The interpreter of skill schemes: `skills/<skill>/scheme.yaml` read as an ordered list of
+steps, run step by step into a run folder, with a chat for the decisions.
+
+`start` makes the run folder, `next` runs every python, agent and nested step up to the
+next chat step, a stop or the end, and `status` prints where the run stands. In the
+interactive mode a chat called the command and gets the packet of the chat steps; in the
+headless mode the interpreter starts one chat itself and continues it at later chat steps.
+See SCHEMES.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Callable
+
+import yaml
+
+import agent_models
+import agent_vendors
+import run_chat
+import run_dispatch
+import steps_common as common
+import workflow_context as wctx
+
+SCHEME_FILE = "scheme.yaml"
+RUN_FILE = "run.yaml"
+STEPS_DIR = "steps"
+CHAT_DIR = "chat"
+REPORT_FILE = "report.md"
+QUESTION_FILE = "question.md"
+RUN_KIND = "scheme-run"
+REGISTRY = {"review-task": "steps_review"}
+TOP_KEYS = ("skill", "sizes", "steps")
+STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run")
+SCHEME_TIERS = ("T2", "T3")
+EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
+CHAT_TURNS = 3
+CHAT_TIMEOUT_MINUTES = 90.0
+SKILLS_ENV = "AGENT_SCHEME_SKILLS"
+RUN_ENV = "AGENT_SCHEME_RUN"
+
+
+class SchemeError(ValueError):
+    """A scheme file that does not load; the message names the file and the step."""
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    kind: str
+    spec: dict[str, Any]
+
+    def runs_on(self, size: str) -> bool:
+        sizes = self.spec.get("sizes")
+        return sizes is None or size in sizes
+
+    def tier(self, size: str) -> dict[str, Any]:
+        return dict((self.spec.get("sizes") or {}).get(size) or {})
+
+
+@dataclass(frozen=True)
+class Scheme:
+    skill: str
+    sizes: tuple[str, ...]
+    steps: tuple[Step, ...]
+    root: Path
+
+    def text(self, step: Step) -> Path:
+        return self.root / "steps" / f"{step.name}.md"
+
+
+@dataclass
+class Run:
+    dir: Path
+    data: dict[str, Any]
+    scheme: Scheme
+    module: ModuleType = field(repr=False)
+
+    def save(self) -> None:
+        wctx.save_yaml_atomic(self.dir / RUN_FILE, self.data)
+
+    def path(self, name: str) -> Path:
+        return self.dir / name
+
+    def option(self, name: str, default: Any = None) -> Any:
+        return (self.data.get("options") or {}).get(name, default)
+
+    def mark(self, text: str) -> None:
+        marks = self.data.setdefault("marks", [])
+        if text not in marks:
+            marks.append(text)
+        self.save()
+
+    def warn(self, lines: list[str]) -> None:
+        known = self.data.setdefault("warnings", [])
+        known.extend(line for line in lines if line not in known)
+        self.save()
+
+    @property
+    def size(self) -> str:
+        return self.data["size"]
+
+    @property
+    def workspace(self) -> str:
+        return self.data["workspace"]
+
+    def vendor(self, which: str = "main") -> str:
+        main = self.data["vendor"]
+        return main if which == "main" else common.other_vendor(main)
+
+    def job(self, step: Step) -> common.Job:
+        tier = step.tier(self.size)
+        vendor = self.vendor(step.spec.get("vendor", "main"))
+        model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
+        if self.data.get("lower_models"):
+            model = common.lower_model(model) or model
+        profile = common.SIZE_PROFILES.get(self.size, "standard")
+        return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step))
+
+
+def skills_root() -> list[Path]:
+    roots = [os.environ.get(SKILLS_ENV), Path(__file__).resolve().parent.parent / "skills",
+             Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "skills", Path.home() / ".claude" / "skills"]
+    return [Path(root) for root in roots if root]
+
+
+def module_of(skill: str) -> ModuleType:
+    if skill not in REGISTRY:
+        raise SchemeError(f"no steps are registered for {skill}")
+    return importlib.import_module(REGISTRY[skill])
+
+
+def load(skill: str, root: Path | None = None) -> Scheme:
+    folder = root or next((base / skill for base in skills_root() if (base / skill / SCHEME_FILE).is_file()), None)
+    if folder is None:
+        raise SchemeError(f"{skill}: no {SCHEME_FILE} under {', '.join(map(str, skills_root()))}")
+    return validate(folder / SCHEME_FILE, module_of(skill))
+
+
+def _step_kind(file: Path, spec: dict[str, Any]) -> str:
+    kinds = [kind for kind, key in (("agent", "agent"), ("chat", "chat"), ("run", "run")) if spec.get(key)]
+    if len(kinds) > 1:
+        raise SchemeError(f"{file}: step {spec['name']}: one of agent, chat or run, not {', '.join(kinds)}")
+    return kinds[0] if kinds else "python"
+
+
+def _check_sizes(file: Path, step: Step, sizes: tuple[str, ...]) -> None:
+    where = f"{file}: step {step.name}"
+    value = step.spec.get("sizes")
+    if value is None:
+        if step.kind in ("agent", "run"):
+            raise SchemeError(f"{where}: an {step.kind} step needs sizes")
+        return
+    if step.kind in ("agent", "run") and not isinstance(value, dict):
+        raise SchemeError(f"{where}: sizes must map each size to its settings")
+    if step.kind in ("python", "chat") and not isinstance(value, list):
+        raise SchemeError(f"{where}: sizes must be a list of sizes")
+    unknown = [size for size in value if size not in sizes]
+    if unknown:
+        raise SchemeError(f"{where}: unknown size {', '.join(map(str, unknown))}")
+    for size, setting in (value.items() if isinstance(value, dict) else ()):
+        if step.kind == "run":
+            if not isinstance(setting, dict) or set(setting) != {"size"}:
+                raise SchemeError(f"{where}: size {size} of a nested run takes only `size`")
+            continue
+        if not isinstance(setting, dict) or set(setting) != {"tier", "effort"}:
+            raise SchemeError(f"{where}: size {size} needs exactly tier and effort")
+        if setting["tier"] not in SCHEME_TIERS:
+            raise SchemeError(f"{where}: tier {setting['tier']} is not one of {', '.join(SCHEME_TIERS)}; "
+                              "a stronger tier comes from --tier-ceiling, never from a scheme")
+        if setting["effort"] not in agent_models.EFFORTS:
+            raise SchemeError(f"{where}: effort {setting['effort']} is not one of {', '.join(agent_models.EFFORTS)}")
+
+
+def _check_step(file: Path, step: Step, module: ModuleType, names: list[str], sizes: tuple[str, ...]) -> None:
+    where = f"{file}: step {step.name}"
+    unknown = sorted(set(step.spec) - set(STEP_KEYS))
+    if unknown:
+        raise SchemeError(f"{where}: unknown key {', '.join(unknown)}")
+    _check_sizes(file, step, sizes)
+    for key in ("when", "unless"):
+        if key in step.spec and step.spec[key] not in getattr(module, "CONDITIONS", {}):
+            raise SchemeError(f"{where}: unknown condition {step.spec[key]}")
+    if step.spec.get("vendor", "main") not in ("main", "second"):
+        raise SchemeError(f"{where}: vendor is main or second")
+    partner = step.spec.get("parallel_with")
+    if partner is not None:
+        index = names.index(step.name)
+        if partner not in names or abs(names.index(partner) - index) != 1:
+            raise SchemeError(f"{where}: parallel_with must name a neighbouring step, not {partner}")
+    if step.kind == "python" and step.name not in getattr(module, "STEPS", {}):
+        raise SchemeError(f"{where}: no python step function {step.name} in {module.__name__}")
+    if step.kind == "agent":
+        if step.spec["agent"] not in run_dispatch.ROLES:
+            raise SchemeError(f"{where}: unknown role {step.spec['agent']}")
+        if step.name not in getattr(module, "AGENTS", {}):
+            raise SchemeError(f"{where}: no agent step function {step.name} in {module.__name__}")
+    if step.kind == "chat" and not isinstance(step.spec.get("artifact"), str):
+        raise SchemeError(f"{where}: a chat step needs its artifact")
+    if step.kind == "run" and step.spec["run"] not in REGISTRY:
+        raise SchemeError(f"{where}: no scheme {step.spec['run']}")
+    if step.kind in ("agent", "chat") and not (file.parent / "steps" / f"{step.name}.md").is_file():
+        raise SchemeError(f"{where}: no text steps/{step.name}.md")
+
+
+def validate(file: Path, module: ModuleType) -> Scheme:
+    try:
+        data = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as error:
+        raise SchemeError(f"{file}: {error}") from error
+    if not isinstance(data, dict):
+        raise SchemeError(f"{file}: not a mapping")
+    unknown = sorted(set(data) - set(TOP_KEYS))
+    if unknown:
+        raise SchemeError(f"{file}: unknown key {', '.join(unknown)}")
+    sizes, raw = data.get("sizes"), data.get("steps")
+    if not isinstance(sizes, list) or not sizes or not isinstance(raw, list) or not raw:
+        raise SchemeError(f"{file}: needs a list of sizes and a list of steps")
+    specs = [spec for spec in raw if isinstance(spec, dict) and isinstance(spec.get("name"), str)]
+    if len(specs) != len(raw):
+        raise SchemeError(f"{file}: every step is a mapping with a name")
+    names = [spec["name"] for spec in specs]
+    if len(set(names)) != len(names):
+        raise SchemeError(f"{file}: step names repeat")
+    steps = tuple(Step(spec["name"], _step_kind(file, spec), spec) for spec in specs)
+    for step in steps:
+        _check_step(file, step, module, names, tuple(sizes))
+    return Scheme(str(data.get("skill") or file.parent.name), tuple(sizes), steps, file.parent)
+
+
+def _record_path(run: Run, index: int, step: Step) -> Path:
+    return run.dir / STEPS_DIR / f"{index + 1:02d}-{step.name}.yaml"
+
+
+def record_of(run: Run, index: int, step: Step) -> dict[str, Any]:
+    path = _record_path(run, index, step)
+    return wctx.load_yaml_mapping(path) if path.is_file() else {}
+
+
+def _write_record(run: Run, index: int, step: Step, record: dict[str, Any]) -> None:
+    path = _record_path(run, index, step)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wctx.save_yaml_atomic(path, record)
+
+
+def _input_hash(run: Run, step: Step, previous: str) -> str:
+    text = run.scheme.text(step)
+    body = text.read_text(encoding="utf-8") if text.is_file() else ""
+    payload = json.dumps([step.spec, body, run.size, previous], sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _head_sha(workspace: str) -> str:
+    done = subprocess.run(["git", "-C", workspace, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _active(run: Run, step: Step) -> bool:
+    if not step.runs_on(run.size):
+        return False
+    conditions = getattr(run.module, "CONDITIONS", {})
+    if "when" in step.spec and not conditions[step.spec["when"]](run):
+        return False
+    return not ("unless" in step.spec and conditions[step.spec["unless"]](run))
+
+
+def _run_one(run: Run, step: Step) -> dict[str, Any]:
+    if step.kind == "python":
+        return run.module.STEPS[step.name](run, step) or {}
+    if step.kind == "agent":
+        return run.module.AGENTS[step.name](run, step, run.job(step)) or {}
+    return _run_nested(run, step)
+
+
+def _run_nested(run: Run, step: Step) -> dict[str, Any]:
+    child_dir = run.dir / step.name
+    if not (child_dir / RUN_FILE).is_file():
+        options = getattr(run.module, "nested_options", lambda _run, _step: {})(run, step)
+        create(step.spec["run"], target=run.data.get("target"), workspace=run.workspace,
+               size=step.tier(run.size)["size"], vendor=run.vendor(step.spec.get("vendor", "main")),
+               ceiling=run.data.get("ceiling"), headless=True, run_dir=str(child_dir),
+               project=run.data.get("project"), options=options)
+    code = drive(open_run(child_dir))
+    child = wctx.load_yaml_mapping(child_dir / RUN_FILE)
+    if code == EXIT_STOP:
+        raise common.Stop(child.get("question") or f"the nested {step.spec['run']} run stopped")
+    if code != EXIT_DONE:
+        raise common.StepFailed(child.get("error") or f"the nested {step.spec['run']} run failed")
+    return {"child": str(child_dir), "report": child.get("report_path")}
+
+
+def _chat_errors(run: Run, steps: list[Step]) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    validators: dict[str, Callable[[Run], None]] = getattr(run.module, "VALIDATORS", {})
+    for step in steps:
+        artifact = run.dir / step.spec["artifact"]
+        if not artifact.is_file():
+            errors[step.name] = f"{artifact} is not written yet"
+            continue
+        try:
+            if step.name in validators:
+                validators[step.name](run)
+        except ValueError as error:
+            errors[step.name] = str(error)
+    return errors
+
+
+def _continue_command(run: Run) -> str:
+    prog = getattr(run.module, "PROG", "agent-scheme")
+    called = Path(sys.argv[0])
+    return f"{called if called.name == prog else prog} next {run.dir}"
+
+
+def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) -> str:
+    files: dict[str, Callable[[Run], list[Path]]] = getattr(run.module, "CHAT_FILES", {})
+    parts = [f"# {run.scheme.skill}: {', '.join(step.name for step in steps)}",
+             f"Run folder: {run.dir}. Write the artifacts there."]
+    for step in steps:
+        parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
+        readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
+        if readable:
+            parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
+        parts.append(f"Write: {run.dir / step.spec['artifact']}")
+        if step.name in errors and (run.dir / step.spec["artifact"]).is_file():
+            parts.append(f"The last attempt was refused: {errors[step.name]}")
+    ending = "End your turn when the artifacts are written." if headless else (
+        f"When the artifacts are written, run `{_continue_command(run)}`.")
+    parts.append(f"If the run cannot go on without the developer, write the question to "
+                 f"{run.dir / QUESTION_FILE} instead and stop. {ending}")
+    return "\n\n".join(parts) + "\n"
+
+
+def _question(run: Run) -> str | None:
+    path = run.dir / QUESTION_FILE
+    text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    return text or None
+
+
+def _chat_turn(run: Run, text: str) -> dict[str, Any]:
+    prompt = Path(tempfile.mkstemp(prefix="scheme-chat-", suffix=".md", dir=run.dir)[1])
+    prompt.write_text(text, encoding="utf-8")
+    chat_dir = run.dir / CHAT_DIR
+    env = {RUN_ENV: str(run.dir)}
+    try:
+        if (chat_dir / "chat.yaml").is_file():
+            _code, output = run_chat.resume(run_dir=str(chat_dir), prompt_file=str(prompt),
+                                            timeout_minutes=CHAT_TIMEOUT_MINUTES, extra_env=env)
+        else:
+            vendor = run.vendor()
+            model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high",
+                                             run.data.get("ceiling"))
+            if run.data.get("lower_models"):
+                model = common.lower_model(model) or model
+            _code, output = run_chat.start(
+                workspace=run.workspace, model=model, effort=effort, prompt_file=str(prompt), vendor=vendor,
+                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access="no_writes",
+                timeout_minutes=CHAT_TIMEOUT_MINUTES, profile=common.SIZE_PROFILES.get(run.size, "standard"),
+                ignore_reserve=True, extra_env=env)
+    except agent_models.RunnerError as error:
+        raise common.StepFailed(f"the chat did not start: {error}") from error
+    finally:
+        prompt.unlink(missing_ok=True)
+    summary = yaml.safe_load(output) or {}
+    if summary.get("status") in ("timed_out", "context_exhausted"):
+        raise common.Stop(f"the run's chat ended with {summary['status']}; continue the run with `next`")
+    if summary.get("status") != "completed":
+        raise common.StepFailed(f"the run's chat failed: {summary.get('error') or summary.get('status')}")
+    return {key: summary[key] for key in ("vendor", "model", "effort", "turn", "usage", "cost_usd") if key in summary}
+
+
+def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] | None:
+    """Returns the turns when the artifacts are valid; None when the interactive chat has work."""
+    turns: list[dict[str, Any]] = []
+    errors = _chat_errors(run, steps)
+    while errors:
+        question = _question(run)
+        if question:
+            raise common.Stop(question)
+        if not headless:
+            print(packet(run, steps, errors, headless=False))
+            return None
+        if len(turns) >= CHAT_TURNS:
+            raise common.StepFailed("; ".join(f"{name}: {text}" for name, text in errors.items()))
+        turns.append(_chat_turn(run, packet(run, steps, errors, headless=True)))
+        errors = _chat_errors(run, steps)
+    return {"turns": turns}
+
+
+def _group(run: Run, start: int) -> list[int]:
+    step = run.scheme.steps[start]
+    if step.kind == "chat":
+        end = start
+        while end + 1 < len(run.scheme.steps) and run.scheme.steps[end + 1].kind == "chat":
+            end += 1
+        return list(range(start, end + 1))
+    partner = step.spec.get("parallel_with")
+    following = run.scheme.steps[start + 1] if start + 1 < len(run.scheme.steps) else None
+    if following and (partner == following.name or following.spec.get("parallel_with") == step.name):
+        return [start, start + 1]
+    return [start]
+
+
+def _execute(run: Run, indexes: list[int], headless: bool) -> list[dict[str, Any]] | None:
+    steps = [run.scheme.steps[index] for index in indexes]
+    if steps[0].kind == "chat":
+        result = _chat_group(run, steps, headless)
+        return None if result is None else [result] * len(steps)
+    if len(steps) == 1:
+        return [_run_one(run, steps[0])]
+    outcomes = common.dispatch_many([lambda step=step: _guarded(run, step) for step in steps])
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    return outcomes
+
+
+def _guarded(run: Run, step: Step) -> Any:
+    try:
+        return _run_one(run, step)
+    except Exception as error:
+        return error
+
+
+def advance(run: Run, headless: bool) -> str:
+    """Run steps from the first one not done; returns `waiting` or `completed`."""
+    index, previous = 0, ""
+    while index < len(run.scheme.steps):
+        group = _group(run, index)
+        pending: list[int] = []
+        for position in group:
+            step = run.scheme.steps[position]
+            digest = _input_hash(run, step, previous)
+            record = record_of(run, position, step)
+            if record.get("status") in ("done", "skipped") and record.get("input_hash") == digest:
+                continue
+            if not _active(run, step):
+                _write_record(run, position, step, {"status": "skipped", "input_hash": digest, "finished": wctx.utc_now()})
+                continue
+            pending.append(position)
+        if pending:
+            started = wctx.utc_now()
+            for position in pending:
+                step = run.scheme.steps[position]
+                _write_record(run, position, step, {"status": "running", "started": started})
+            try:
+                results = _execute(run, pending, headless)
+            except common.Stop as stop:
+                _end_records(run, pending, started, "needs_user_input", question=stop.question)
+                raise
+            except Exception as error:
+                _end_records(run, pending, started, "failed", error=str(error))
+                raise
+            if results is None:
+                _end_records(run, pending, started, "waiting")
+                return "waiting"
+            for position, result in zip(pending, results):
+                step = run.scheme.steps[position]
+                _write_record(run, position, step, {
+                    "status": "done", "started": started, "finished": wctx.utc_now(),
+                    "head_sha": _head_sha(run.workspace), "input_hash": _input_hash(run, step, previous), **result,
+                })
+        for position in group:
+            previous = _input_hash(run, run.scheme.steps[position], previous)
+        index = group[-1] + 1
+    return "completed"
+
+
+def _end_records(run: Run, indexes: list[int], started: str, status: str, **extra: Any) -> None:
+    for position in indexes:
+        step = run.scheme.steps[position]
+        _write_record(run, position, step, {"status": status, "started": started, "finished": wctx.utc_now(),
+                                            **{key: value for key, value in extra.items() if value}})
+
+
+def _add_to_section(report: str, name: str, lines: list[str]) -> str:
+    heading = f"### {name}"
+    if heading not in report:
+        return report.rstrip() + f"\n\n{heading}\n\n" + "\n".join(lines) + "\n"
+    head, _, rest = report.partition(heading)
+    body, separator, tail = rest.partition("\n### ")
+    kept = "\n".join(line for line in body.strip().splitlines() if line.strip().lower() != "none")
+    merged = "\n".join(part for part in (kept, *lines) if part)
+    return f"{head}{heading}\n\n{merged}\n" + (f"\n### {tail}" if separator else "")
+
+
+def _complete_report(run: Run, status: str, text: str) -> Path:
+    path = run.dir / REPORT_FILE
+    if not path.is_file():
+        writer = getattr(run.module, "stop_report", None)
+        body = writer(run, status, text) if writer else f"## {run.scheme.skill}: {status}\n\n{text}\n"
+        path.write_text(body, encoding="utf-8")
+    report = path.read_text(encoding="utf-8")
+    needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+    if run.data.get("question") and run.data["question"] not in needs:
+        report = _add_to_section(report, "Needs from you", [run.data["question"]])
+    warnings = [line for line in run.data.get("warnings") or [] if line not in report]
+    if warnings:
+        report = _add_to_section(report, "Suggestions", [f"- The harness: {line}" for line in warnings])
+    marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
+    if marks:
+        report = "\n".join(marks) + "\n\n" + report
+    path.write_text(report, encoding="utf-8")
+    return path
+
+
+def finish(run: Run, status: str, text: str = "") -> None:
+    run.data.update(status=status, finished=wctx.utc_now())
+    if status in ("completed", "failed", "needs_user_input"):
+        report = _complete_report(run, status, text)
+        run.data["report_path"] = str(report)
+        common.report_add(run.data.get("project"), run.data.get("ticket"), getattr(run.module, "REPORT_KIND", run.scheme.skill), report)
+        common.release_stands(list(run.data.get("stand_dirs") or []))
+        hook = getattr(run.module, "finish", None)
+        if hook:
+            hook(run, status)
+    run.save()
+
+
+def drive(run: Run) -> int:
+    headless = run.data.get("mode") == "headless"
+    if run.data.get("status") == "needs_user_input" and (run.dir / QUESTION_FILE).is_file():
+        answered = common.unique_path(run.dir, "question-answered")
+        (run.dir / QUESTION_FILE).rename(answered)
+    run.data.update(status="running", question=None, error=None)
+    run.save()
+    try:
+        state = advance(run, headless)
+    except common.Stop as stop:
+        run.data["question"] = stop.question
+        finish(run, "needs_user_input", stop.question)
+        return EXIT_STOP
+    except Exception as error:
+        run.data["error"] = f"{type(error).__name__}: {error}" if not isinstance(error, common.StepFailed) else str(error)
+        finish(run, "failed", run.data["error"])
+        return EXIT_FAILED
+    finish(run, state)
+    if state == "completed" and not headless:
+        print(f"{run.scheme.skill} finished: {run.data['report_path']}")
+    return EXIT_DONE
+
+
+def create(skill: str, *, target: str | None, workspace: str, size: str, vendor: str | None,
+           ceiling: str | None, headless: bool, run_dir: str | None, project: str | None,
+           options: dict[str, Any]) -> Path:
+    scheme = load(skill)
+    if size not in scheme.sizes:
+        raise SchemeError(f"{skill} has no size {size}; sizes: {', '.join(scheme.sizes)}")
+    module = module_of(skill)
+    slug = target or Path(workspace).name
+    folder = common.make_run_dir(skill, slug, run_dir)
+    if (folder / RUN_FILE).is_file():
+        raise SchemeError(f"{folder} already holds a run; continue it with next")
+    data = {
+        "kind": RUN_KIND, "skill": skill, "size": size, "target": target,
+        "workspace": str(Path(workspace).expanduser().resolve()),
+        "vendor": agent_vendors.vendor_name(vendor) if vendor else getattr(module, "default_vendor", agent_vendors.home_vendor)(),
+        "mode": "headless" if headless else "interactive", "ceiling": ceiling, "project": project,
+        "status": "created", "created": wctx.utc_now(), "options": options, "marks": [], "warnings": [],
+    }
+    wctx.save_yaml_atomic(folder / RUN_FILE, data)
+    return folder
+
+
+def open_run(folder: Path) -> Run:
+    data = wctx.load_yaml_mapping(folder / RUN_FILE)
+    if data.get("kind") != RUN_KIND:
+        raise SchemeError(f"{folder} holds no scheme run")
+    return Run(folder.resolve(), data, load(data["skill"]), module_of(data["skill"]))
+
+
+def status_text(run: Run) -> str:
+    lines = [f"{run.scheme.skill} {run.size} on {run.data['vendor']}: {run.data.get('status')}  {run.dir}"]
+    for index, step in enumerate(run.scheme.steps):
+        record = record_of(run, index, step)
+        tier = step.tier(run.size) if step.kind in ("agent", "run") else {}
+        setting = " ".join(str(value) for value in tier.values())
+        usage = record.get("usage") or ""
+        lines.append(f"  {index + 1:02d} {step.name:<16} {step.kind:<6} {record.get('status', 'pending'):<16} {setting} {usage}".rstrip())
+    if run.data.get("question"):
+        lines.append(f"Question: {run.data['question']}")
+    if run.data.get("report_path"):
+        lines.append(f"Report: {run.data['report_path']}")
+    return "\n".join(lines)
+
+
+def run_tree(folder: Path) -> list[Path]:
+    """The run and every run nested in its folder: a pair's runs, a nested review."""
+    return sorted(path.parent for path in Path(folder).rglob(RUN_FILE)
+                  if wctx.load_yaml_mapping(path).get("kind") == RUN_KIND)
+
+
+def chat_dirs(folder: Path) -> list[Path]:
+    """Every chat a run tree holds; project-master ends their processes on release."""
+    return [run / CHAT_DIR for run in run_tree(folder) if (run / CHAT_DIR / "chat.yaml").is_file()]
+
+
+def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=getattr(module, "PROG", skill), description=f"Run the {skill} scheme.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    start = commands.add_parser("start", help="make the run folder and run up to the first chat step")
+    start.add_argument("target", nargs="?")
+    start.add_argument("--workspace", default=os.getcwd())
+    start.add_argument("--size", default="standard")
+    start.add_argument("--vendor", choices=agent_vendors.NAMES)
+    start.add_argument("--tier-ceiling", choices=("T2", "T3", "T4"))
+    start.add_argument("--headless", action="store_true")
+    start.add_argument("--run-dir")
+    start.add_argument("--project")
+    for flag, settings in getattr(module, "OPTIONS", ()):
+        start.add_argument(flag, **settings)
+    following = commands.add_parser("next", help="continue a run")
+    following.add_argument("run_dir")
+    status = commands.add_parser("status", help="print a run's steps")
+    status.add_argument("run_dir")
+    return parser
+
+
+def main(skill: str, argv: list[str] | None = None) -> int:
+    module = module_of(skill)
+    args = _parser(skill, module).parse_args(argv)
+    try:
+        if args.command == "status":
+            print(status_text(open_run(Path(args.run_dir).expanduser())))
+            return EXIT_DONE
+        if args.command == "next":
+            return drive(open_run(Path(args.run_dir).expanduser().resolve()))
+        launched = getattr(module, "launch", lambda _args: None)(args)
+        if launched is not None:
+            return launched
+        names = [flag.lstrip("-").replace("-", "_") for flag, _settings in getattr(module, "OPTIONS", ())]
+        folder = create(skill, target=args.target, workspace=args.workspace, size=args.size, vendor=args.vendor,
+                        ceiling=args.tier_ceiling, headless=args.headless, run_dir=args.run_dir,
+                        project=args.project, options={name: getattr(args, name) for name in names})
+        print(f"run: {folder}")
+        return drive(open_run(folder))
+    except (SchemeError, agent_models.RunnerError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+def main_review(argv: list[str] | None = None) -> int:
+    return main("review-task", sys.argv[1:] if argv is None else argv)

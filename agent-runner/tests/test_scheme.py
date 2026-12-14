@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import scheme
+import steps_common as common
+
+SKILL = "fake-task"
+MODULE = "fake_scheme_steps"
+
+
+def scheme_text(steps: list[dict[str, Any]], sizes: list[str] | None = None) -> str:
+    return yaml.safe_dump({"skill": SKILL, "sizes": sizes or ["small", "standard"], "steps": steps})
+
+
+class SchemeCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(tempfile.mkdtemp(prefix="scheme-test-"))
+        self.skills = self.temp / "skills"
+        (self.skills / SKILL / "steps").mkdir(parents=True)
+        for name in ("look", "write", "polish", "read"):
+            (self.skills / SKILL / "steps" / f"{name}.md").write_text(f"Do {name}.\n", encoding="utf-8")
+        self.calls: list[str] = []
+        self.module = types.ModuleType(MODULE)
+        self.module.CONDITIONS = {"never": lambda run: False}
+        self.module.STEPS = {"prepare": self.prepare, "between": self.between, "ask": self.ask}
+        self.module.AGENTS = {"look": self.look}
+        self.module.PROG = "agent-fake"
+        sys.modules[MODULE] = self.module
+        for patcher in (
+            mock.patch.dict(scheme.REGISTRY, {SKILL: MODULE}),
+            mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(self.skills)}),
+            mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(sys.modules.pop, MODULE, None)
+
+    def prepare(self, run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+        self.calls.append("prepare")
+        return {"prepared": True}
+
+    def between(self, run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+        self.calls.append("between")
+        return {}
+
+    def ask(self, run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+        raise common.Stop("Which datasource should the report use?")
+
+    def look(self, run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+        self.calls.append(f"look:{job.model}")
+        return {}
+
+    def write_scheme(self, steps: list[dict[str, Any]]) -> Path:
+        path = self.skills / SKILL / scheme.SCHEME_FILE
+        path.write_text(scheme_text(steps), encoding="utf-8")
+        return path
+
+    def start(self, steps: list[dict[str, Any]], *, size: str = "standard", headless: bool = False) -> Path:
+        self.write_scheme(steps)
+        return scheme.create(SKILL, target=None, workspace=str(self.temp), size=size, vendor="claude", ceiling=None,
+                             headless=headless, run_dir=str(self.temp / "run"), project=None, options={})
+
+    def drive(self, folder: Path) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.drive(scheme.open_run(folder))
+        return code, out.getvalue()
+
+    def records(self, folder: Path) -> dict[str, str]:
+        return {path.stem.split("-", 1)[1]: yaml.safe_load(path.read_text())["status"]
+                for path in sorted((folder / scheme.STEPS_DIR).glob("*.yaml"))}
+
+
+class ValidationTest(SchemeCase):
+    def refused(self, steps: list[dict[str, Any]], words: str) -> None:
+        path = self.write_scheme(steps)
+        with self.assertRaises(scheme.SchemeError) as caught:
+            scheme.validate(path, self.module)
+        self.assertIn(words, str(caught.exception))
+
+    def test_a_valid_scheme_loads(self) -> None:
+        self.write_scheme([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"}])
+        loaded = scheme.load(SKILL)
+        self.assertEqual([step.kind for step in loaded.steps], ["python", "chat"])
+
+    def test_errors_name_the_step_and_the_problem(self) -> None:
+        tier = {"standard": {"tier": "T3", "effort": "high"}}
+        self.refused([{"name": "prepare", "colour": "red"}], "step prepare: unknown key colour")
+        self.refused([{"name": "look", "agent": "reader"}], "an agent step needs sizes")
+        self.refused([{"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T4", "effort": "high"}}}],
+                     "a stronger tier comes from --tier-ceiling")
+        self.refused([{"name": "look", "agent": "reader", "sizes": {"huge": {"tier": "T3", "effort": "high"}}}],
+                     "unknown size huge")
+        self.refused([{"name": "look", "agent": "nobody", "sizes": tier}], "unknown role nobody")
+        self.refused([{"name": "write", "chat": True}], "a chat step needs its artifact")
+        self.refused([{"name": "prepare", "when": "sometimes"}], "unknown condition sometimes")
+        self.refused([{"name": "missing"}], "no python step function missing")
+        self.refused([{"name": "prepare", "parallel_with": "write"}, {"name": "between"},
+                      {"name": "write", "chat": True, "artifact": "out.md"}], "parallel_with must name a neighbouring step")
+        self.refused([{"name": "absent", "chat": True, "artifact": "out.md"}], "no text steps/absent.md")
+        self.refused([{"name": "prepare"}, {"name": "prepare"}], "step names repeat")
+
+
+class LoopTest(SchemeCase):
+    def test_a_size_turns_steps_off(self) -> None:
+        folder = self.start([{"name": "prepare", "sizes": ["standard"]}, {"name": "between", "unless": "never"},
+                            {"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T3", "effort": "high"}}}],
+                           size="small")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.records(folder), {"prepare": "skipped", "between": "done", "look": "skipped"})
+        self.assertEqual(self.calls, ["between"])
+
+    def test_the_tier_picks_the_model_of_the_run_vendor(self) -> None:
+        folder = self.start([{"name": "look", "agent": "reader", "sizes": {"small": {"tier": "T2", "effort": "high"},
+                                                                          "standard": {"tier": "T3", "effort": "high"}}}])
+        self.drive(folder)
+        self.assertEqual(self.calls, ["look:claude-opus-5-5"])
+
+    def test_a_chat_step_is_done_only_when_its_artifact_exists(self) -> None:
+        folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},
+                            {"name": "between"}])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Do write.", printed)
+        self.assertIn(f"Write: {(folder / 'out.md').resolve()}", printed)
+        self.assertIn("agent-fake next", printed)
+        self.assertEqual(self.records(folder), {"prepare": "done", "write": "waiting"})
+        self.assertEqual(wctx_status(folder), "waiting")
+        (folder / "out.md").write_text("written\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.records(folder), {"prepare": "done", "write": "done", "between": "done"})
+        self.assertEqual(wctx_status(folder), "completed")
+
+    def test_a_run_resumes_from_its_step_records(self) -> None:
+        folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},
+                            {"name": "between"}])
+        self.drive(folder)
+        (folder / "out.md").write_text("written\n", encoding="utf-8")
+        self.drive(folder)
+        self.assertEqual(self.calls, ["prepare", "between"])
+
+    def test_a_changed_step_text_runs_the_step_again(self) -> None:
+        folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},
+                            {"name": "between"}])
+        (folder / "out.md").write_text("written\n", encoding="utf-8")
+        self.drive(folder)
+        self.write_scheme([{"name": "prepare", "sizes": ["small", "standard"]},
+                           {"name": "write", "chat": True, "artifact": "out.md"}, {"name": "between"}])
+        self.drive(folder)
+        self.assertEqual(self.calls, ["prepare", "between", "prepare", "between"])
+
+    def test_a_stop_files_a_report_with_the_question(self) -> None:
+        folder = self.start([{"name": "prepare"}, {"name": "ask"}, {"name": "between"}])
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        data = yaml.safe_load((folder / scheme.RUN_FILE).read_text())
+        self.assertEqual(data["status"], "needs_user_input")
+        report = (folder / scheme.REPORT_FILE).read_text()
+        self.assertIn("### Needs from you\n\nWhich datasource should the report use?", report)
+        self.assertEqual(self.records(folder)["ask"], "needs_user_input")
+
+    def test_a_question_from_the_chat_stops_the_run(self) -> None:
+        folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])
+        self.drive(folder)
+        (folder / scheme.QUESTION_FILE).write_text("Keep the old endpoint?\n", encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("Keep the old endpoint?", (folder / scheme.REPORT_FILE).read_text())
+
+    def test_a_failed_step_fails_the_run_with_its_reason(self) -> None:
+        self.module.STEPS["between"] = lambda run, step: (_ for _ in ()).throw(common.StepFailed("no diff"))
+        folder = self.start([{"name": "between"}])
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertIn("no diff", (folder / scheme.REPORT_FILE).read_text())
+
+    def test_parallel_steps_run_together(self) -> None:
+        folder = self.start([{"name": "prepare", "parallel_with": "between"}, {"name": "between"}])
+        self.drive(folder)
+        self.assertEqual(sorted(self.calls), ["between", "prepare"])
+        self.assertEqual(self.records(folder), {"prepare": "done", "between": "done"})
+
+
+class HeadlessTest(SchemeCase):
+    def test_headless_starts_one_chat_and_resumes_it(self) -> None:
+        turns: list[str] = []
+
+        def start(**kwargs: Any) -> tuple[int, str]:
+            Path(kwargs["run_dir"]).mkdir(parents=True)
+            (Path(kwargs["run_dir"]) / "chat.yaml").write_text("session: s1\n", encoding="utf-8")
+            turns.append("start")
+            (self.temp / "run" / "out.md").write_text("one\n", encoding="utf-8")
+            return 0, "status: completed\nvendor: claude\n"
+
+        def resume(**kwargs: Any) -> tuple[int, str]:
+            turns.append("resume")
+            (self.temp / "run" / "polish.md").write_text("two\n", encoding="utf-8")
+            return 0, "status: completed\n"
+
+        folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}, {"name": "between"},
+                            {"name": "polish", "chat": True, "artifact": "polish.md"}], headless=True)
+        with mock.patch.object(scheme.run_chat, "start", side_effect=start), \
+                mock.patch.object(scheme.run_chat, "resume", side_effect=resume):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(turns, ["start", "resume"])
+        self.assertEqual(wctx_status(folder), "completed")
+
+    def test_headless_gives_up_after_the_chat_keeps_failing_validation(self) -> None:
+        self.module.VALIDATORS = {"write": lambda run: (_ for _ in ()).throw(ValueError("Findings block missing"))}
+        prompts: list[str] = []
+
+        def turn(**kwargs: Any) -> tuple[int, str]:
+            Path(kwargs["run_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["run_dir"]) / "chat.yaml").write_text("session: s1\n", encoding="utf-8")
+            prompts.append(Path(kwargs["prompt_file"]).read_text())
+            (self.temp / "run" / "out.md").write_text("draft\n", encoding="utf-8")
+            return 0, "status: completed\n"
+
+        folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}], headless=True)
+        with mock.patch.object(scheme.run_chat, "start", side_effect=turn), \
+                mock.patch.object(scheme.run_chat, "resume", side_effect=turn):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertEqual(len(prompts), scheme.CHAT_TURNS)
+        self.assertIn("The last attempt was refused: Findings block missing", prompts[1])
+
+
+class TreeTest(SchemeCase):
+    def test_run_tree_and_chat_dirs_find_nested_runs(self) -> None:
+        folder = self.start([{"name": "between"}])
+        child = folder / "second"
+        child.mkdir()
+        (child / scheme.RUN_FILE).write_text(yaml.safe_dump({"kind": scheme.RUN_KIND}), encoding="utf-8")
+        (child / scheme.CHAT_DIR).mkdir()
+        (child / scheme.CHAT_DIR / "chat.yaml").write_text("session: s2\n", encoding="utf-8")
+        self.assertEqual(scheme.run_tree(folder), [folder.resolve(), child.resolve()])
+        self.assertEqual(scheme.chat_dirs(folder), [child.resolve() / scheme.CHAT_DIR])
+
+
+def wctx_status(folder: Path) -> str:
+    return yaml.safe_load((folder / scheme.RUN_FILE).read_text())["status"]
+
+
+if __name__ == "__main__":
+    unittest.main()

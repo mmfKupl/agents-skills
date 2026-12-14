@@ -1,0 +1,192 @@
+"""What the steps of every skill share: models by tier, agent jobs, reserve, ticket and stands."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import os
+import secrets
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+import agent_models
+import agent_projects as projects
+import agent_vendors
+import project_stands
+import run_dispatch
+import usage_limits
+import workflow_context as wctx
+
+TIERS = {"T2": 2, "T3": 3, "T4": 4}
+SIZE_PROFILES = {"small": "fast", "standard": "standard", "hard": "deep", "draft": "fast"}
+STOP_STATUSES = ("blocked", "needs_approval", "interrupted", "context_exhausted")
+RUNS_FOLDER = "scheme-runs"
+
+
+class StepFailed(RuntimeError):
+    """A step that cannot go on; the run ends as failed."""
+
+
+class Stop(RuntimeError):
+    """A step that needs the developer; the run ends with this question."""
+
+    def __init__(self, question: str) -> None:
+        super().__init__(question)
+        self.question = question
+
+
+@dataclass(frozen=True)
+class Job:
+    role: str
+    vendor: str
+    model: str
+    effort: str
+    profile: str
+    text: Path
+
+
+def other_vendor(vendor: str) -> str:
+    return next(name for name in agent_vendors.NAMES if name != vendor)
+
+
+def model_for(vendor: str, tier: str, effort: str, ceiling: str | None) -> tuple[str, str]:
+    """The model of `vendor` for a scheme tier. A T4 ceiling lifts the strongest steps
+    (T3 xhigh) to T4; a lower ceiling caps every step under it."""
+    rank = TIERS[tier]
+    limit = TIERS.get((ceiling or "").upper())
+    if limit == 4 and rank == 3 and effort == "xhigh":
+        rank = 4
+    if limit and rank > limit:
+        rank = limit
+    model = next(own.id for own in agent_models.vendor_models(vendor) if rank in own.serves)
+    return model, effort
+
+
+def lower_model(model: str) -> str | None:
+    """A different model of the same vendor, of the highest tier under `model`'s: the second
+    run of a pair that has to stay on the first run's vendor."""
+    own = agent_models.get(model)
+    below = [other for other in agent_models.vendor_models(own.vendor)
+             if other.serves and other.tier < own.tier and other.id != model]
+    return max(below, key=lambda other: other.tier).id if below else None
+
+
+def below_reserve(vendor: str, model: str) -> dict[str, Any] | None:
+    with contextlib.suppress(Exception):
+        return usage_limits.below_reserve(vendor, model)
+    return None
+
+
+def reserve_words(low: dict[str, Any]) -> str:
+    name = agent_vendors.label(low["vendor"])
+    return f"{name} had {low['left']:.0f}% of its usage limit left, under the reserve of {low['reserve']}%"
+
+
+def make_run_dir(skill: str, slug: str, explicit: str | None) -> Path:
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    name = f"{wctx.utc_now()[:10]}-{skill}-{wctx.safe_slug(slug, skill, 28)}-{secrets.token_hex(3)}"
+    root = projects.home()
+    if root.is_dir():
+        path = (root / RUNS_FOLDER / name).resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    return Path(tempfile.mkdtemp(prefix=f"{skill}-")).resolve()
+
+
+def project_env() -> dict[str, str]:
+    keys = (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, "AGENT_PROJECTS_PROJECT")
+    return {key: os.environ[key] for key in keys if os.environ.get(key)}
+
+
+def ticket_take(ticket: str | None, skill: str, project: str | None, cwd: str, chat_id: str) -> None:
+    if ticket and projects.home().is_dir():
+        with contextlib.suppress(Exception):
+            projects.ticket_take(ticket, skill, project, None, cwd, chat_id)
+
+
+def ticket_release(ticket: str | None, result: str, chat_id: str) -> None:
+    if ticket and projects.home().is_dir():
+        with contextlib.suppress(Exception):
+            projects.ticket_release(ticket, result, None, chat_id)
+
+
+def report_add(project: str | None, ticket: str | None, kind: str, path: Path) -> None:
+    project = project or os.environ.get("AGENT_PROJECTS_PROJECT")
+    if project and ticket and path.is_file() and projects.home().is_dir():
+        with contextlib.suppress(Exception):
+            projects.report_add(project, ticket, kind, str(path))
+
+
+def unique_path(directory: Path, stem: str, suffix: str = ".md") -> Path:
+    candidate, index = directory / f"{stem}{suffix}", 2
+    while candidate.exists():
+        candidate, index = directory / f"{stem}-{index}{suffix}", index + 1
+    return candidate
+
+
+def release_stands(folders: list[str]) -> None:
+    """`stand done` for every folder the run worked in; a run never leaves a stand behind."""
+    for folder in folders:
+        if Path(folder).is_dir():
+            with contextlib.suppress(Exception):
+                project_stands.stand_done(False, folder)
+
+
+def dispatch(
+    jobs_dir: Path, job: Job, name: str, prompt: str, *, workspace: str, ephemeral_copy: bool = False,
+    ref: str | None = None, output_schema: dict[str, Any] | None = None, read_dirs: list[str] | None = None,
+) -> dict[str, Any]:
+    """One console job; returns the runner's summary with `code`. Never raises for a job
+    that ran and failed: the caller reads `job_problem`."""
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    prompt_file = jobs_dir / f"{name}.md"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    try:
+        code, output = run_dispatch.dispatch(
+            role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
+            vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
+            ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
+        )
+    except agent_models.RunnerError as error:
+        return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+    summary = yaml.safe_load(output) or {}
+    summary["code"] = code
+    (jobs_dir / f"{name}.yaml").write_text(output, encoding="utf-8")
+    return summary
+
+
+def dispatch_many(calls: list[Callable[[], dict[str, Any]]]) -> list[dict[str, Any]]:
+    if len(calls) <= 1:
+        return [call() for call in calls]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
+        return list(pool.map(lambda call: call(), calls))
+
+
+def job_problem(summary: dict[str, Any]) -> str | None:
+    """Why a job gave no usable output, or None when it did."""
+    if summary.get("code") == 0 and summary.get("execution_status") == "completed" and "output" in summary:
+        return None
+    error = summary.get("error") or {}
+    message = error.get("message") if isinstance(error, dict) else str(error)
+    status = summary.get("execution_status") or "not run"
+    return f"{summary.get('job')}: {status}" + (f": {message}" if message else "")
+
+
+def stops_run(summary: dict[str, Any]) -> bool:
+    return summary.get("execution_status") in STOP_STATUSES
+
+
+def job_record(summary: dict[str, Any]) -> dict[str, Any]:
+    keys = ("job", "role", "vendor", "model", "effort", "execution_status", "usage", "cost_usd", "result")
+    return {key: summary[key] for key in keys if key in summary}
+
+
+def warnings_of(summaries: list[dict[str, Any]]) -> list[str]:
+    return [f"{summary.get('job')}: {text}" for summary in summaries for text in summary.get("warnings") or []]

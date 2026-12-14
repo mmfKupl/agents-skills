@@ -15,8 +15,9 @@ import yaml
 
 SEVERITIES = ("P0", "P1", "P2", "P3")
 VERDICTS = ("confirmed", "did_not_hold_up", "needs_a_decision", "could_not_check")
+KINDS = ("defect", "simpler")
 CLAIM_FIELDS = (
-    "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
+    "kind", "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
 )
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
@@ -35,6 +36,7 @@ CLAIMS_SCHEMA: dict[str, Any] = {
                 "required": list(CLAIM_FIELDS),
                 "properties": {
                     **{name: _TEXT for name in CLAIM_FIELDS},
+                    "kind": {"type": "string", "enum": list(KINDS)},
                     "severity": {"type": "string", "enum": list(SEVERITIES)},
                 },
             },
@@ -82,6 +84,8 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
         missing = [name for name in CLAIM_FIELDS if not isinstance(claim.get(name), str)]
         if missing:
             raise FindingsError(f"claim {number} lacks {', '.join(missing)}")
+        if claim["kind"] not in KINDS:
+            raise FindingsError(f"claim {number} has kind {claim['kind']!r}")
         if claim["severity"] not in SEVERITIES:
             raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
         checked.append({name: claim[name].strip() for name in CLAIM_FIELDS})
@@ -103,6 +107,8 @@ def verifier_packet(claim: dict[str, Any]) -> str:
              if key in CLAIM_FIELDS and key not in HIDDEN_FROM_VERIFIER}
     return "\n".join([
         f"## Claim {claim['id']}: {shown['title']}",
+        *(["- Kind: the change can be smaller; apply the cut in your copy and run the tests"]
+          if shown["kind"] == "simpler" else []),
         f"- Where: {shown['where']}",
         f"- What happens: {shown['what_happens']}",
         f"- What it would break: {shown['why_it_matters']}",
@@ -139,8 +145,12 @@ def _verdict(claim: dict[str, Any]) -> str:
 
 
 def _new_defects(findings: dict[str, Any]) -> list[dict[str, Any]]:
-    return [claim for claim in findings["claims"]
-            if _verdict(claim) == "confirmed" and not claim["result"]["on_base"]]
+    return [claim for claim in findings["claims"] if claim["kind"] == "defect"
+            and _verdict(claim) == "confirmed" and not claim["result"]["on_base"]]
+
+
+def _cuts(findings: dict[str, Any]) -> list[dict[str, Any]]:
+    return [claim for claim in findings["claims"] if claim["kind"] == "simpler" and _verdict(claim) == "confirmed"]
 
 
 def heading(claim: dict[str, Any]) -> str:
@@ -164,6 +174,10 @@ def _line(claim: dict[str, Any]) -> str:
     return f"- {claim['id']} {claim['severity']} {claim['title']}: {claim['result']['evidence']}"
 
 
+def _cut_line(claim: dict[str, Any]) -> str:
+    return f"- {claim['id']} {claim['where']}: {claim['title']}. {claim['fix_direction']} ({claim['result']['evidence']})"
+
+
 def ready_word(findings: dict[str, Any]) -> str:
     severities = {claim["severity"] for claim in _new_defects(findings)}
     if severities & {"P0", "P1"}:
@@ -180,12 +194,15 @@ def render(findings: dict[str, Any]) -> str:
 
     def where(verdict: str, *, on_base: bool | None = None) -> list[dict[str, Any]]:
         return [claim for claim in claims if _verdict(claim) == verdict
+                and not (claim["kind"] == "simpler" and verdict == "confirmed")
                 and (on_base is None or claim["result"]["on_base"] == on_base)]
 
     blocks = [
         f"Verdict from the verified claims: {ready_word(findings)}",
         "### Findings",
         "\n\n".join(_card(claim) for claim in _new_defects(findings)) or "none",
+        "### For Simpler code and tests (confirmed cuts)",
+        "\n".join(_cut_line(claim) for claim in _cuts(findings)) or "none",
         "### For Needs from you (needs_a_decision)",
         "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
         "### For Details, Older problems (confirmed, already on the base)",
@@ -213,11 +230,12 @@ def check_report(findings: dict[str, Any], report: str) -> None:
     require_complete(findings)
     problems: list[str] = []
     findings_block = _section(report, "Findings")
-    for claim in _new_defects(findings):
+    defects = _new_defects(findings)
+    for claim in defects:
         if heading(claim) not in findings_block:
             problems.append(f"{claim['id']} is a confirmed new defect; its card `{heading(claim)}` is missing under ### Findings")
     for claim in findings["claims"]:
-        if _verdict(claim) != "confirmed" or claim["result"]["on_base"]:
+        if claim not in defects:
             if claim["title"] not in report:
                 problems.append(f"{claim['id']} ({_verdict(claim)}) is missing from the report: `{claim['title']}`")
     written = _written_verdict(report)

@@ -1,0 +1,494 @@
+"""The steps of review-task: the change and its context, a disposable checkout, the tests,
+one reviewer and an independent approach, a verifier per claim, then the report chat.
+
+A pair is two full runs of this scheme, one per vendor, and a comparing chat; see `launch`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+import agent_vendors
+import findings as F
+import run_chat
+import run_dispatch
+import scheme
+import steps_common as common
+import vendor_routing
+import workflow_context as wctx
+
+PROG = "agent-review"
+REPORT_KIND = "review"
+CHECKOUT_DIR = "checkout"
+JOBS_DIR = "jobs"
+PAIR_DIRS = (("first", "primary"), ("second", "secondary"))
+COMPARE_DIR = "compare"
+PAIR_FILE = "pair.yaml"
+FINDINGS_FILE = "findings.yaml"
+BLOCKS_FILE = "findings-blocks.md"
+REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
+CRITERIA = ("simplicity.md", "tests.md")
+CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"))
+TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", re.I)
+CHECK_TIMEOUT_SECONDS = 1800
+OUTPUT_TAIL = 4000
+APPROACH_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["approach"],
+    "properties": {"approach": {"type": "string"}},
+}
+FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file")
+OPTIONS: list[tuple[str, dict[str, Any]]] = [
+    ("--request-file", {"help": "the requirement the change answers"}),
+    ("--notes-file", {"help": "notes from whoever started the review"}),
+    ("--checks-file", {"help": "YAML list of {name, cwd, argv}: the commands that test the change"}),
+    ("--decisions-file", {"help": "decisions already taken, which the review does not reopen"}),
+    ("--pair-role", {"choices": ("primary", "secondary")}),
+    ("--cross", {"action": "store_true", "help": "two runs, one per vendor, and a comparing chat"}),
+    ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),
+    ("--for-develop", {"action": "store_true", "help": "the report is for develop-task"}),
+]
+CONDITIONS = {"reused": lambda run: bool(run.data.get("reused"))}
+
+
+def default_vendor() -> str:
+    return vendor_routing.normalize_order()[0]
+
+
+def _git(cwd: str | Path, *args: str, check: bool = True) -> str:
+    done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+    if check and done.returncode != 0:
+        raise common.StepFailed(f"git {' '.join(args)}: {(done.stderr or done.stdout).strip()[:300]}")
+    return done.stdout
+
+
+def _read(path: str | None) -> str:
+    return Path(path).read_text(encoding="utf-8").strip() if path and Path(path).is_file() else ""
+
+
+def _ticket_pr(repo: str, ticket: str) -> int | None:
+    done = subprocess.run(["gh", "pr", "list", "--search", ticket, "--state", "open", "--json", "number", "--limit", "5"],
+                          cwd=repo, capture_output=True, text=True, check=False)
+    with contextlib.suppress(ValueError, TypeError):
+        numbers = [int(item["number"]) for item in json.loads(done.stdout or "[]")]
+        return numbers[0] if len(numbers) == 1 else None
+    return None
+
+
+def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
+    repo = snap["repo_root"]
+    pr = target.get("pr") or (_ticket_pr(repo, target["ticket"]) if target["kind"] == "ticket" else None)
+    if pr:
+        info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=repo).get("pr") or {}
+        head = wctx.fetch_pr_head_ref(repo, pr, pr_repo=target.get("repo"))
+        if not head:
+            raise common.StepFailed(f"cannot fetch the head of pull request #{pr}")
+        base_ref = snap["base_ref"]
+        if info.get("baseRefName"):
+            _git(repo, "fetch", "--quiet", "origin", info["baseRefName"], check=False)
+            base_ref = f"origin/{info['baseRefName']}"
+        base = _git(repo, "merge-base", base_ref, head).strip()
+        return {"pr": pr, "pr_info": info, "head": head, "base": base, "local": False,
+                "diff": _git(repo, "diff", base, head)}
+    if target["kind"] == "ref":
+        head = _git(repo, "rev-parse", f"{target['ref']}^{{commit}}").strip()
+        base = _git(repo, "merge-base", snap["base_ref"], head).strip()
+        return {"pr": None, "pr_info": {}, "head": head, "base": base, "local": False, "diff": _git(repo, "diff", base, head)}
+    base = _git(repo, "merge-base", snap["base_ref"], "HEAD").strip()
+    return {"pr": None, "pr_info": {}, "head": snap["head_sha"], "base": base, "local": True, "diff": _git(repo, "diff", base)}
+
+
+def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) -> str:
+    parts = ["# The request"]
+    for title, name in (("Request", "request_file"), ("Notes", "notes_file"), ("Decisions already taken", "decisions_file")):
+        text = _read(run.option(name))
+        if text:
+            parts.append(f"## {title}\n\n{text}")
+    info = change["pr_info"]
+    if info:
+        parts.append(f"## Pull request #{change['pr']}: {info.get('title', '')}\n\n"
+                     + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
+    if ticket:
+        record = wctx.ticket_record_context(ticket)
+        parts.append(f"## Ticket {ticket}\n\nRead its description and comments in the tracker when your tools reach it.")
+        if record.get("available") and record.get("content"):
+            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+    return "\n\n".join(parts) + "\n"
+
+
+def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
+    span = [change["base"]] if change["local"] else [change["base"], change["head"]]
+    names = _git(run.workspace, "diff", "--name-only", *span, check=False).split()
+    lines = [
+        "# The launch", "",
+        f"- Size: {run.size}; vendor: {agent_vendors.label(run.vendor())}",
+        f"- Pair role: {run.option('pair_role') or 'none, a single review'}",
+        f"- For: {'develop-task' if run.option('for_develop') else 'the developer'}",
+        f"- Base {change['base']}, head {change['head']}" + (" with the uncommitted changes" if change["local"] else ""),
+        f"- The diff: {run.dir / 'diff.patch'}; the change checked out: {run.dir / CHECKOUT_DIR}",
+        "", "## Changed files", "", *(f"- {name}" for name in names),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _review_step(run: scheme.Run) -> scheme.Step:
+    return next(step for step in run.scheme.steps if step.name == "review")
+
+
+def _reserve(run: scheme.Run) -> None:
+    job = run.job(_review_step(run))
+    low = common.below_reserve(job.vendor, job.model)
+    if not low:
+        return
+    if run.option("pair_role") == "secondary":
+        run.data.update(vendor=common.other_vendor(job.vendor), lower_models=True)
+        run.mark(f"Second review of the pair on {agent_vendors.label(run.vendor())} with a lower model, "
+                 f"not on {agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
+    elif not run.option("pair_role") and job.vendor != agent_vendors.home_vendor():
+        run.data["vendor"] = agent_vendors.home_vendor()
+        run.mark(f"Review on {agent_vendors.label(run.vendor())} in a clean session, not on "
+                 f"{agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
+    run.save()
+
+
+def _key(run: scheme.Run, change: dict[str, Any]) -> str:
+    texts = [_read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file")]
+    payload = json.dumps([change["diff"], texts, run.size, run.vendor(), bool(run.data.get("lower_models")),
+                          bool(run.option("for_develop"))])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
+
+
+def _earlier(run: scheme.Run, key: str) -> Path | None:
+    for path in sorted(run.dir.parent.glob(f"*/{scheme.RUN_FILE}"), reverse=True):
+        if path.parent == run.dir:
+            continue
+        data = wctx.load_yaml_mapping(path)
+        if (data.get("kind") == scheme.RUN_KIND and data.get("status") == "completed"
+                and (data.get("review") or {}).get("key") == key
+                and all((path.parent / name).is_file() for name in REUSED_FILES)):
+            return path.parent
+    return None
+
+
+def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    target = wctx.parse_target(run.data.get("target"))
+    try:
+        snap = wctx.git_snapshot(run.workspace)
+    except ValueError as error:
+        raise common.StepFailed(str(error)) from error
+    change = _change(run, target, snap)
+    if not change["diff"].strip():
+        raise common.StepFailed(f"nothing to review: no difference between {change['base']} and {change['head']}")
+    _reserve(run)
+    (run.dir / "diff.patch").write_text(change["diff"], encoding="utf-8")
+    ticket = target.get("ticket")
+    (run.dir / "ticket.md").write_text(_ticket_text(run, ticket, change), encoding="utf-8")
+    (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
+    key = _key(run, change)
+    run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
+        "repo": snap["repo_root"], "base": change["base"], "head": change["head"], "pr": change["pr"],
+        "local": change["local"], "key": key})
+    earlier = _earlier(run, key)
+    if earlier:
+        for name in REUSED_FILES:
+            (run.dir / name).write_text((earlier / name).read_text(encoding="utf-8"), encoding="utf-8")
+        run.data["reused"] = str(earlier)
+        run.mark(f"The same diff was reviewed already; this is that review: {earlier}")
+    run.save()
+    common.ticket_take(ticket, "review", run.data.get("project"), snap["repo_root"], run.data["chat_id"])
+    return {"base": change["base"], "head": change["head"], "key": key}
+
+
+def checkout(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    review, folder = run.data["review"], run.dir / CHECKOUT_DIR
+    if not (folder / ".git").exists():
+        _git(review["repo"], "worktree", "add", "--detach", str(folder), review["head"])
+        if review["local"]:
+            patch = subprocess.run(["git", "-C", review["repo"], "diff", "HEAD", "--binary"], capture_output=True, check=False)
+            if patch.stdout:
+                applied = subprocess.run(["git", "-C", str(folder), "apply", "--binary"], input=patch.stdout,
+                                         capture_output=True, check=False)
+                if applied.returncode != 0:
+                    raise common.StepFailed(f"cannot apply the uncommitted changes: {applied.stderr.decode(errors='replace')[:300]}")
+        with contextlib.suppress(Exception):
+            run_dispatch.populate_worktree_dependencies(Path(review["repo"]), folder, hardlink=True)
+    stands = run.data.setdefault("stand_dirs", [])
+    if str(folder) not in stands:
+        stands.append(str(folder))
+    run.save()
+    return {"checkout": str(folder)}
+
+
+def _checks(path: str) -> list[dict[str, Any]]:
+    value = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or []
+    if not isinstance(value, list) or not all(isinstance(item, dict) and isinstance(item.get("argv"), list) for item in value):
+        raise common.StepFailed(f"{path}: a list of {{name, cwd, argv}} is expected")
+    return value
+
+
+def _run_check(folder: Path, check: dict[str, Any]) -> str:
+    cwd = folder / str(check.get("cwd") or ".")
+    argv = [str(item) for item in check["argv"]]
+    try:
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=CHECK_TIMEOUT_SECONDS, check=False)
+        code, output = str(done.returncode), done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as error:
+        code, output = "not run", str(error)
+    return f"## {check.get('name') or argv[0]}: exit {code}\n\n`{shlex.join(argv)}` in `{cwd}`\n\n```\n{output[-OUTPUT_TAIL:]}\n```"
+
+
+def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    folder, review = run.dir / CHECKOUT_DIR, run.data["review"]
+    parts = ["# Tests of the change"]
+    if run.option("checks_file"):
+        parts += [_run_check(folder, check) for check in _checks(run.option("checks_file"))]
+    else:
+        parts.append("No commands were given to the run; the report step runs the tests the change needs.")
+        if review["pr"]:
+            done = subprocess.run(["gh", "pr", "checks", str(review["pr"]), "--json", "name,state,link"],
+                                  cwd=review["repo"], capture_output=True, text=True, check=False)
+            parts.append("## Checks of the pull request\n\n```\n" + (done.stdout or done.stderr).strip()[:OUTPUT_TAIL] + "\n```")
+    names = _git(folder, "diff", "--name-only", review["base"], check=False).split()
+    changed = [name for name in names if TEST_NAME.search(name)]
+    parts.append("## Test files the change touches\n\n" + ("\n".join(f"- {name}" for name in changed) or "none"))
+    (run.dir / "tests.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    return {"test_files": len(changed)}
+
+
+def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = ()) -> str:
+    parts = [text.read_text(encoding="utf-8").strip(), (run.dir / "ticket.md").read_text(encoding="utf-8").strip()]
+    if criteria:
+        parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
+    if diff:
+        parts.append(f"The diff is {run.dir / 'diff.patch'}; the launch, with the changed files, is {run.dir / 'launch.md'}; "
+                     f"the test output is {run.dir / 'tests.md'}.")
+    return "\n\n".join([*parts, *extra]) + "\n"
+
+
+def _output(run: scheme.Run, summary: dict[str, Any]) -> Any:
+    run.warn(common.warnings_of([summary]))
+    problem = common.job_problem(summary)
+    if problem and common.stops_run(summary):
+        raise common.Stop(f"the {summary.get('job')} job stopped: {problem}")
+    if problem:
+        raise common.StepFailed(problem)
+    return summary["output"]
+
+
+def _claims(run: scheme.Run, summary: dict[str, Any], file: str) -> int:
+    try:
+        claims = F.validate_claims(_output(run, summary))
+    except F.FindingsError as error:
+        raise common.StepFailed(f"{summary.get('job')}: {error}") from error
+    (run.dir / file).write_text(yaml.safe_dump({"claims": claims}, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return len(claims)
+
+
+def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True),
+                              workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
+    return {"jobs": [common.job_record(summary)], "claims": _claims(run, summary, CLAIM_FILES[0][1])}
+
+
+def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    review_data = run.data["review"]
+    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach", _prompt(run, job.text, diff=False, criteria=False),
+                            workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"],
+                            output_schema=APPROACH_SCHEMA)
+    try:
+        text = str(_output(run, blind)["approach"])
+    except common.StepFailed as error:
+        run.warn([f"the independent approach gave nothing: {error}"])
+        return {"jobs": [common.job_record(blind)], "skipped": str(error)}
+    (run.dir / "approach.md").write_text(text.strip() + "\n", encoding="utf-8")
+    compare_job = common.Job(job.role, job.vendor, job.model, job.effort, job.profile,
+                             run.scheme.root / "steps" / "approach-compare.md")
+    prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"])
+    compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
+                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
+    return {"jobs": [common.job_record(blind), common.job_record(compared)],
+            "claims": _claims(run, compared, CLAIM_FILES[1][1])}
+
+
+def _merged(run: scheme.Run) -> dict[str, Any]:
+    sources = {source: F.load(run.dir / file) for source, file in CLAIM_FILES if (run.dir / file).is_file()}
+    digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    path = run.dir / FINDINGS_FILE
+    findings = F.load(path)
+    if findings.get("from") != digest:
+        findings = {"from": digest, "claims": []}
+        for source, value in sources.items():
+            F.add_claims(findings, value["claims"], source)
+        F.save(path, findings)
+    return findings
+
+
+def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any]) -> str:
+    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim)])
+
+
+def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    findings = _merged(run)
+    pending = [claim for claim in findings["claims"] if claim["id"] in F.unverified(findings)]
+    summaries = common.dispatch_many([
+        lambda claim=claim: common.dispatch(
+            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim),
+            workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
+            read_dirs=[str(run.dir)])
+        for claim in pending])
+    stopped: list[str] = []
+    run.warn(common.warnings_of(summaries))
+    for claim, summary in zip(pending, summaries):
+        problem = common.job_problem(summary)
+        if problem and common.stops_run(summary):
+            stopped.append(problem)
+            continue
+        try:
+            if problem:
+                raise F.FindingsError(problem)
+            F.record_verdict(findings, claim["id"], summary["output"])
+        except F.FindingsError as error:
+            F.record_verdict(findings, claim["id"], {"verdict": "could_not_check", "on_base": False, "check": "",
+                                                     "evidence": f"the verifier gave no usable verdict: {error}"})
+    F.save(run.dir / FINDINGS_FILE, findings)
+    if stopped:
+        raise common.Stop("the verifier stopped on " + "; ".join(stopped))
+    (run.dir / BLOCKS_FILE).write_text(F.render(findings), encoding="utf-8")
+    return {"jobs": [common.job_record(summary) for summary in summaries], "claims": len(findings["claims"])}
+
+
+def _check_report(run: scheme.Run) -> None:
+    findings = F.load(run.dir / FINDINGS_FILE)
+    F.check_report(findings, (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8"))
+
+
+STEPS = {"context": context, "checkout": checkout, "tests": tests}
+AGENTS = {"review": review, "approach": approach, "verify-findings": verify_findings}
+VALIDATORS = {"report": _check_report}
+CHAT_FILES = {"report": lambda run: [
+    run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch", run.dir / "tests.md", run.dir / "approach.md",
+    run.dir / BLOCKS_FILE, *(run.scheme.root / "criteria" / name for name in CRITERIA), run.scheme.root / "SKILL.md",
+]}
+
+
+def stop_report(run: scheme.Run, status: str, text: str) -> str:
+    question = text if status == "needs_user_input" else "none"
+    reason = "" if status == "needs_user_input" else text
+    return "\n".join([
+        "### Verdict", "", f"cannot tell: the review run ended as {status} before its report.", "",
+        "### Needs from you", "", question, "",
+        "### Findings", "", "none", "",
+        "### Checked and not checked", "", f"**Not checked:** the review did not finish. {reason}".rstrip(), "",
+        "### Details", "", f"**How the review ran:** {scheme.status_text(run)}", "",
+    ])
+
+
+def finish(run: scheme.Run, status: str) -> None:
+    common.ticket_release(run.data.get("ticket"), f"review {status}", run.data.get("chat_id") or "")
+    folder = run.dir / CHECKOUT_DIR
+    if status != "needs_user_input" and (folder / ".git").exists():
+        _git(run.data["review"]["repo"], "worktree", "remove", "--force", str(folder), check=False)
+
+
+def _absolute(args: argparse.Namespace) -> None:
+    for name in FILE_OPTIONS:
+        value = getattr(args, name, None)
+        if value:
+            setattr(args, name, str(Path(value).expanduser().resolve()))
+
+
+def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
+    parent = common.make_run_dir("review-task", args.target or Path(args.workspace).name, args.run_dir)
+    first = agent_vendors.vendor_name(args.vendor) if args.vendor else default_vendor()
+    options = {name: getattr(args, name) for name in FILE_OPTIONS}
+    children = []
+    for (name, role), vendor in zip(PAIR_DIRS, (first, common.other_vendor(first))):
+        children.append(scheme.create("review-task", target=args.target, workspace=args.workspace, size=args.size,
+                                      vendor=vendor, ceiling=args.tier_ceiling, headless=True,
+                                      run_dir=str(parent / name), project=None,
+                                      options={**options, "pair_role": role, "for_develop": args.for_develop}))
+    return parent, children
+
+
+def _compare(parent: Path, target: str, runs: list[scheme.Run]) -> str | None:
+    folder = parent / COMPARE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    prompt = folder / "prompt.md"
+    prompt.write_text("\n".join([f"/cross-review analyze {target}", "", "The two independent review reports:",
+                                 *(f"- {agent_vendors.label(run.vendor())}: {run.data['report_path']}" for run in runs)]) + "\n",
+                      encoding="utf-8")
+    vendor = runs[0].vendor()
+    model, effort = common.model_for(vendor, "T2", "medium", None)
+    with contextlib.suppress(Exception):
+        _code, output = run_chat.start(workspace=runs[0].workspace, model=model, effort=effort, prompt_file=str(prompt),
+                                       vendor=vendor, run_dir=str(folder), name=f"cross-analysis:{target}",
+                                       access="no_writes", timeout_minutes=30.0, profile="standard",
+                                       ignore_reserve=True, extra_env={})
+        result = (yaml.safe_load(output) or {}).get("result")
+        if result and Path(result).is_file():
+            return Path(result).read_text(encoding="utf-8").strip()
+    return None
+
+
+def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
+    parent, folders = _pair(args)
+    codes = common.dispatch_many([lambda folder=folder: scheme.drive(scheme.open_run(folder)) for folder in folders])
+    runs = [scheme.open_run(folder) for folder in folders]
+    done = [run for run in runs if run.data.get("status") == "completed"]
+    analysis = _compare(parent, args.target or "local", done) if len(done) == 2 and not args.no_analysis else None
+    parts = [analysis] if analysis else []
+    for run in runs:
+        body = Path(run.data["report_path"]).read_text(encoding="utf-8").strip() if run.data.get("report_path") else ""
+        parts.append(f"## Independent Review: {agent_vendors.label(run.vendor())} ({run.data.get('status')})\n\n{body}")
+    report = parent / scheme.REPORT_FILE
+    report.write_text("\n\n---\n\n".join(parts) + "\n", encoding="utf-8")
+    code = scheme.EXIT_STOP if scheme.EXIT_STOP in codes else scheme.EXIT_DONE if done else scheme.EXIT_FAILED
+    wctx.save_yaml_atomic(parent / PAIR_FILE, {"runs": [str(folder) for folder in folders], "codes": codes,
+                                               "report_path": str(report), "analysis": bool(analysis)})
+    target = wctx.parse_target(args.target)
+    common.report_add(args.project, target.get("ticket"), "analysis" if analysis else REPORT_KIND, report)
+    return code, report
+
+
+def launch(args: argparse.Namespace) -> int | None:
+    _absolute(args)
+    if not args.cross:
+        return None
+    code, report = run_pair(args)
+    print(f"review pair finished: {report}")
+    return code
+
+
+def review_for_develop(*, target: str, workspace: str, size: str, vendor: str | None, pair: bool,
+                       request_file: str | None, decisions_file: str | None, run_dir: str) -> tuple[int, str, dict[str, Any]]:
+    """The review develop-task runs before it hands a change over: a headless run, or a pair."""
+    args = argparse.Namespace(target=target, workspace=workspace, size=size, vendor=vendor, tier_ceiling=None,
+                              run_dir=run_dir, project=None, request_file=request_file, notes_file=None,
+                              checks_file=None, decisions_file=decisions_file, pair_role=None, cross=pair,
+                              no_analysis=True, for_develop=True, headless=True)
+    _absolute(args)
+    if pair:
+        code, report = run_pair(args)
+        runs = [scheme.open_run(Path(folder)) for folder in wctx.load_yaml_mapping(report.parent / PAIR_FILE)["runs"]]
+    else:
+        folder = scheme.create("review-task", target=target, workspace=workspace, size=size, vendor=vendor, ceiling=None,
+                               headless=True, run_dir=run_dir, project=None,
+                               options={**{name: getattr(args, name) for name in FILE_OPTIONS}, "pair_role": None,
+                                        "cross": False, "no_analysis": True, "for_develop": True})
+        code = scheme.drive(scheme.open_run(folder))
+        runs = [scheme.open_run(folder)]
+        report = Path(runs[0].data.get("report_path") or folder / scheme.REPORT_FILE)
+    reviews = [{"vendor": run.vendor(), "status": run.data.get("status"), "report_path": run.data.get("report_path"),
+                "marks": run.data.get("marks") or []} for run in runs]
+    status = "completed" if code == scheme.EXIT_DONE else "needs_user_input" if code == scheme.EXIT_STOP else "failed"
+    message = wctx.format_for_chat(f"Review {status}: {report}", [f"read {report} and act on its findings"])
+    return code, message, {"status": status, "report_path": str(report), "reviews": reviews}

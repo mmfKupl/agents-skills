@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import findings
 
 
-def claim(title: str, severity: str = "P2") -> dict[str, str]:
+def claim(title: str, severity: str = "P2", kind: str = "defect") -> dict[str, str]:
     return {
-        "title": title, "severity": severity, "where": "app/save.py:12",
+        "kind": kind, "title": title, "severity": severity, "where": "app/save.py:12",
         "what_happens": "saving twice keeps the first value", "why_it_matters": "users lose edits",
         "how_to_check": "save twice and read back", "fix_direction": "write the latest value",
     }
@@ -120,6 +120,24 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(findings.FindingsError, "F2 .* missing"):
             findings.check_report(result, report("ready after fixes", "#### P2 — Lost save\n- text"))
         findings.check_report(result, report("ready after fixes", "#### P2 — Lost save\n- text\n\nGhost: dropped"))
+
+    def test_a_confirmed_cut_goes_to_simpler_code_and_not_to_the_verdict(self) -> None:
+        result = verified((claim("Inline the one-use helper", "P2", "simpler"), verdict("confirmed")))
+        text = findings.render(result)
+        self.assertIn("Verdict from the verified claims: ready", text)
+        cards = text.split("### Findings", 1)[1].split("### For", 1)[0]
+        self.assertNotIn("Inline the one-use helper", cards)
+        self.assertIn("app/save.py:12: Inline the one-use helper", text.split("### For Simpler code and tests", 1)[1])
+        with self.assertRaisesRegex(findings.FindingsError, "F1 .* missing"):
+            findings.check_report(result, report("ready", "none"))
+        findings.check_report(result, report("ready", "none") + "\n### Simpler code and tests\n- Inline the one-use helper\n")
+
+    def test_a_simplification_claim_tells_the_verifier_to_apply_the_cut(self) -> None:
+        result: dict[str, object] = {"claims": []}
+        item = findings.add_claims(result, [claim("Inline it", kind="simpler")], "review")[0]
+        self.assertIn("apply the cut", findings.verifier_packet(item))
+        with self.assertRaisesRegex(findings.FindingsError, "kind 'style'"):
+            findings.validate_claims({"claims": [claim("a", kind="style")]})
 
     def test_check_report_refuses_a_milder_verdict(self) -> None:
         result = verified((claim("Lost save", "P1"), verdict("confirmed")))

@@ -1038,6 +1038,7 @@ def dispatch(
             report=shown_report,
             **({"report_truncated": True} if truncated else {}),
             **({"output": outcome["result"]} if "result" in outcome else {}),
+            **({"warnings": outcome["warnings"]} if outcome.get("warnings") else {}),
         )
         if role == "project-check":
             # The watching script branches on this, so it does not parse the report.

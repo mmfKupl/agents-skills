@@ -18,6 +18,8 @@ first; in Antigravity (`ANTIGRAVITY_AGENT=1`) read
 [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md).
 At entry follow [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with the type
 `review`. `D` means the report is written, not that the change has no findings.
+When this skill's `references/` holds a file named after the repository, read it before
+`start`: it lists that repository's exceptions.
 
 ## How a review runs
 
@@ -29,13 +31,21 @@ Start it from this chat:
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR|ref> \
   --workspace /absolute/repo --size <small|standard|hard> [--vendor claude|gemini] \
-  [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross]
+  [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
+  [--pr <PR URL>]
 ```
 
 - Size: `standard` by default; `small` for a short low-risk change (no independent
   approach, a lower tier); `hard` when the user asks for a very detailed review or the
   change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
 - Without a target the current local diff is reviewed against the base branch.
+- With a ticket as the target the run reviews the ticket's open pull request: it looks
+  for the ticket id in the branch names, then in the titles. The repository says where
+  its tickets' pull requests are (its own skill or this skill's reference for it). When
+  the run cannot find the pull request, or finds several, pass its full URL with
+  `--pr <URL>`; the ticket stays the run's target. When the pull request lives in
+  another repository than the workspace, find a local clone of that repository and pass
+  it as `--workspace`; ask the developer only when no clone is found.
 - `--decisions-file` holds what the developer already decided or accepted as a risk;
   the review names those as decided and does not reopen them. A finding that an
   earlier post-findings comment lists as not posted, with the reason, is such a line.

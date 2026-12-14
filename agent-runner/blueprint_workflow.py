@@ -9,7 +9,6 @@ framing, contract authoring, triage, recovery, and developer-facing prose synthe
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import contextlib
 from datetime import datetime, timezone
 import os
@@ -29,12 +28,12 @@ import main_chat
 import run_chat
 import run_dispatch
 import run_manifest as manifest
+import steps_review
 import vendor_routing
 import verify_diff
 import workflow_context as wctx
 
 INNER_ENV_VAR = "AGENT_WORKFLOW_INNER"
-DEFAULT_REVIEW_TIMEOUT_MINUTES = 90.0
 DEFAULT_BRAINSTORM_TIMEOUT_MINUTES = 90.0
 DEFAULT_DEV_TIMEOUT_MINUTES = 180.0
 
@@ -159,21 +158,6 @@ def _dispatch_model_label(parsed: dict[str, Any], role: str) -> str:
     if not model:
         return ""
     return agent_models.format_tier(model, effort, role=role)
-
-
-def _extract_verdict(report_text: str) -> str | None:
-    match = re.search(r"(?im)^###\s+Verdict\s*\n+([^\n]+)", report_text or "")
-    if not match:
-        return None
-    return match.group(1).strip()
-
-
-def _extract_findings_summary(report_text: str) -> list[str]:
-    return [
-        line.strip().lstrip("#").strip()
-        for line in (report_text or "").splitlines()
-        if re.match(r"^#{2,6}\s*[*_`\[\(]*(P[0-3])\b", line.strip())
-    ]
 
 
 def _host_model_warning(
@@ -696,67 +680,6 @@ def _select_pr_for_workspace(
     )
 
 
-def _rewrite_ephemeral_worktree_links(
-    text: str,
-    *,
-    workspace_root: str,
-    worktree_names: list[str],
-    commit_sha: str | None,
-) -> str:
-    """Rewrite dead `.claude/worktrees/<ephemeral>/...` paths in saved reports to clickable
-    GitHub blob URLs at `commit_sha` (for links) and repo-root-relative paths (for plain paths)."""
-    if not text or not worktree_names:
-        return text
-    names = [name for name in worktree_names if name]
-    if not names:
-        return text
-
-    gh_blob: str | None = None
-    if commit_sha and wctx.SHA_RE.fullmatch(commit_sha.strip()):
-        try:
-            owner, repo = projects._infer_github_repo(None, workspace_root)
-            gh_blob = f"https://github.com/{owner}/{repo}/blob/{commit_sha.strip()}"
-        except projects.ProjectsError:
-            gh_blob = None
-
-    resolved_root = str(Path(workspace_root).resolve()).rstrip("/")
-    raw_root = str(workspace_root).rstrip("/")
-    roots = list(dict.fromkeys(r for r in (resolved_root, raw_root) if r))
-    names_alt = "|".join(re.escape(n) for n in names)
-    roots_alt = "|".join(re.escape(r) for r in roots)
-
-    def _link_target(rel_path: str, fragment: str) -> str:
-        clean_rel = rel_path.lstrip("/")
-        if gh_blob:
-            return f"{gh_blob}/{clean_rel}{fragment}"
-        return f"file://{resolved_root}/{clean_rel}{fragment}"
-
-    # 1. `file://<root>/.claude/worktrees/<name>/<rel>(#L...)?`
-    file_uri_re = re.compile(
-        rf"file://(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?"
-    )
-    out = file_uri_re.sub(lambda m: _link_target(m.group(1), m.group(2) or ""), text)
-
-    # 2. Markdown links with relative `.claude/worktrees/<name>/<rel>(#L...)?`
-    rel_md_re = re.compile(
-        rf"(\]\()(?:\./)?\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?(\))"
-    )
-    out = rel_md_re.sub(lambda m: f"{m.group(1)}{_link_target(m.group(2), m.group(3) or '')}{m.group(4)}", out)
-
-    # 3. Markdown links with bare absolute `<root>/.claude/worktrees/<name>/<rel>(#L...)?`
-    abs_md_re = re.compile(
-        rf"(\]\()(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/([^\s)\]>\"'`#]+)(#[^\s)\]>\"'`]+)?(\))"
-    )
-    out = abs_md_re.sub(lambda m: f"{m.group(1)}{_link_target(m.group(2), m.group(3) or '')}{m.group(4)}", out)
-
-    # 4. Remaining plain/backticked absolute or relative ephemeral worktree prefixes -> repo-root relative path
-    plain_abs_re = re.compile(rf"(?:{roots_alt})/\.claude/worktrees/(?:{names_alt})/")
-    out = plain_abs_re.sub("", out)
-    plain_rel_re = re.compile(rf"(?<![A-Za-z0-9_/-])(?:\./)?\.claude/worktrees/(?:{names_alt})/")
-    out = plain_rel_re.sub("", out)
-    return out
-
-
 def _collect_shared_context(
     *,
     target_info: dict[str, Any],
@@ -829,733 +752,6 @@ def _collect_shared_context(
 # ---------------------------------------------------------------------------
 # 1. agent-review
 # ---------------------------------------------------------------------------
-
-
-def _review_prompt(
-    *,
-    vendor: str,
-    target_label: str,
-    bundle_path: str,
-    depth: str,
-    for_develop_task: bool,
-    pair_role: str | None,
-    decisions_text: str | None,
-    notes_text: str | None = None,
-    has_original_request: bool = False,
-    reduction_pass_ran: bool | None = None,
-) -> str:
-    lines = [
-        f"/review-task {target_label}",
-        "",
-        f"Review depth: {depth}",
-        f"Pre-fetched context bundle (read this first instead of repeating Linear/GitHub fetches): {bundle_path}",
-        "Strictly read-only audit: do NOT edit tracked repository files, commit, push, modify PRs, or mutate Linear.",
-    ]
-    if has_original_request:
-        lines.append(
-            "Verify the diff directly against `Original User Request (Verbatim)` in the context bundle: "
-            "flag any silent workaround, dropped constraint, or behavior/UI mismatch against the developer's literal words."
-        )
-    if for_develop_task:
-        lines.append("For: develop-task")
-        if reduction_pass_ran is not None:
-            lines.append(f"Reduction Pass ran: {'yes' if reduction_pass_ran else 'no'}")
-    if pair_role:
-        lines.extend([
-            f"Paired review: {pair_role}",
-            "Another independent review runs concurrently. Do NOT read its report, chat, or run files.",
-        ])
-    if notes_text:
-        lines.extend(["", "Developer notes:", notes_text.strip()])
-    if decisions_text:
-        lines.extend(["", "Decisions:", decisions_text.strip()])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _run_one_review_chat(
-    *,
-    label: str,
-    vendor: str,
-    model: str,
-    effort: str,
-    workspace: str,
-    target_label: str,
-    bundle_path: str,
-    depth: str,
-    for_develop_task: bool,
-    pair_role: str | None,
-    decisions_text: str | None,
-    notes_text: str | None,
-    sub_run_dir: Path,
-    worktree_name: str | None,
-    checkout_ref: str | None,
-    ephemeral_worktree: bool,
-    timeout_minutes: float,
-    extra_env: dict[str, str],
-    has_original_request: bool = False,
-    reduction_pass_ran: bool | None = None,
-) -> dict[str, Any]:
-    sub_run_dir.mkdir(parents=True, exist_ok=True)
-    prompt_file = sub_run_dir / "review-prompt.md"
-    prompt_file.write_text(
-        _review_prompt(
-            vendor=vendor,
-            target_label=target_label,
-            bundle_path=bundle_path,
-            depth=depth,
-            for_develop_task=for_develop_task,
-            pair_role=pair_role,
-            decisions_text=decisions_text,
-            notes_text=notes_text,
-            has_original_request=has_original_request,
-            reduction_pass_ran=reduction_pass_ran,
-        ),
-        encoding="utf-8",
-    )
-    code, out_yaml = run_chat.start(
-        workspace=workspace,
-        model=model,
-        effort=effort,
-        prompt_file=str(prompt_file),
-        vendor=vendor,
-        run_dir=str(sub_run_dir),
-        name=f"review:{label}",
-        worktree=worktree_name,
-        ref=checkout_ref,
-        access="no_writes",
-        timeout_minutes=timeout_minutes,
-        profile="deep",
-        ephemeral_worktree=ephemeral_worktree,
-        ignore_reserve=True,  # Reserve was already evaluated by vendor_routing.
-        extra_env=extra_env,
-    )
-    parsed = yaml.safe_load(out_yaml) or {}
-    result_path = parsed.get("result")
-    report_text = ""
-    if result_path and Path(str(result_path)).is_file():
-        report_text = Path(str(result_path)).read_text(encoding="utf-8", errors="replace")
-    return {
-        "label": label,
-        "vendor": parsed.get("vendor") or vendor,
-        "model": parsed.get("model") or model,
-        "effort": parsed.get("effort") or effort,
-        "status": parsed.get("status") or ("completed" if code == 0 else "failed"),
-        "exit_code": code,
-        "run_dir": str(sub_run_dir),
-        "result_path": result_path,
-        "usage": parsed.get("usage"),
-        "cost_usd": parsed.get("cost_usd"),
-        "error": parsed.get("error"),
-        "verdict": _extract_verdict(report_text),
-        "findings": _extract_findings_summary(report_text),
-        "report_text": report_text,
-    }
-
-
-def run_review(
-    *,
-    target: str | None = None,
-    workspace: str | None = None,
-    depth: str = "standard",
-    cross: bool = False,
-    pair_role: str | None = None,
-    vendor: str = "auto",
-    vendors: str | list[str] | None = None,
-    model: str | None = None,
-    effort: str | None = None,
-    for_develop_task: bool = False,
-    profile: str | None = None,
-    decisions_file: str | None = None,
-    notes_file: str | None = None,
-    original_request_file: str | None = None,
-    run_dir: str | None = None,
-    project: str | None = None,
-    timeout_minutes: float = DEFAULT_REVIEW_TIMEOUT_MINUTES,
-    no_analysis: bool = False,
-    no_sanity_check: bool = False,
-    strict_reserve: bool = False,
-    reduction_pass_ran: bool | None = None,
-) -> tuple[int, str, dict[str, Any]]:
-    target_info = wctx.parse_target(target)
-    work_path = Path(workspace or os.getcwd()).expanduser().resolve()
-    ctx = _collect_shared_context(
-        target_info=target_info, workspace=work_path, base=None, include_siblings=False
-    )
-    snap = ctx["git"]
-    ticket = ctx["ticket"]
-    pr_num = ctx["pr_number"]
-    slug = ticket or (f"pr-{pr_num}" if pr_num else wctx.safe_slug(target_info["raw"], "local"))
-    run_id, folder = _make_run_dir("review", slug, explicit=run_dir)
-    chat_id = f"blueprint-{run_id}"
-
-    # Determine target model & effort
-    if for_develop_task and profile:
-        base_model, base_effort = DEVELOP_REVIEW_PROFILE_MODELS.get(profile, ("t3", "high"))
-    else:
-        base_model, base_effort = REVIEW_DEPTH_MODELS.get(depth, ("t2", "high"))
-    req_model = model or base_model
-    req_effort = effort or base_effort
-
-    # Select primary (and optional cross) vendor via quota-aware router
-    primary_sel = vendor_routing.select_vendor(
-        req_model, preferred=vendor, order=vendors, strict_reserve=strict_reserve
-    )
-    if not primary_sel["vendor"]:
-        state = {
-            "kind": "agent-blueprint",
-            "schema_version": 1,
-            "workflow": "review",
-            "run_id": run_id,
-            "status": "blocked",
-            "phase": "vendor_select",
-            "target": target_info["raw"],
-            "ticket": ticket,
-            "workspace": snap["repo_root"],
-            "error": primary_sel["reason"],
-            "created": wctx.utc_now(),
-            "finished": wctx.utc_now(),
-            "turns": [],
-        }
-        _save_state(folder, state)
-        msg = wctx.format_for_chat(
-            f"Review blocked: no eligible vendor ({primary_sel['reason']}).",
-            [f"state: {folder / 'state.yaml'}"],
-        )
-        return 1, msg, state
-
-    primary_vendor = primary_sel["vendor"]
-    primary_model = primary_sel["model"]
-    secondary_sel: dict[str, Any] | None = None
-    if cross:
-        secondary_sel = vendor_routing.select_cross_vendor(primary_vendor, req_model, order=vendors)
-
-    # Build bounded, nonce-fenced context bundle
-    sections: list[tuple[str, str, bool]] = [
-        (
-            "Git Workspace Snapshot",
-            "\n".join([
-                f"- **Repo:** `{snap['repo_root']}`",
-                f"- **Branch:** `{snap['branch']}` (`{snap['head_sha'][:12]}`)",
-                f"- **Base:** `{snap['base_ref']}` (`{snap['base_sha'][:12]}`, behind={snap['base_behind']} by {snap['base_behind_count']})",
-                f"- **Dirty working tree:** {snap['dirty']} ({snap['dirty_count']} entries)",
-            ]),
-            False,
-        )
-    ]
-    raw_artifacts: dict[str, Any] = {"git-snapshot.json": snap}
-    original_request_text = ""
-    original_request_resolved: str | None = None
-    if original_request_file:
-        orig_candidate = Path(original_request_file).expanduser()
-        if orig_candidate.is_file():
-            original_request_text = orig_candidate.read_text(encoding="utf-8", errors="replace").strip()
-            if original_request_text:
-                original_request_resolved = str(orig_candidate.resolve())
-                sections.append(("Original User Request (Verbatim)", original_request_text, True))
-                raw_artifacts["original-request.md"] = original_request_text
-    lin_secs, lin_raw = _build_linear_sections(ctx["linear"])
-    sections.extend(lin_secs)
-    raw_artifacts.update(lin_raw)
-    pr_secs, pr_raw = _build_pr_sections(ctx["pr"])
-    sections.extend(pr_secs)
-    raw_artifacts.update(pr_raw)
-
-    bundle_info = wctx.write_context_bundle(
-        folder,
-        "review-bundle.md",
-        f"Review Context Bundle: {slug}",
-        sections,
-        raw_artifacts,
-    )
-
-    # Resolve checkout strategy: PR -> fetch PR head into unique ref & ephemeral worktree (fail closed
-    # on explicit PR/ref fetch failure so we never silently review the wrong branch/repo); dirty local
-    # diff -> read-only directly in workspace so uncommitted edits are preserved.
-    checkout_ref: str | None = None
-    use_ephemeral = False
-    if pr_num is not None:
-        fetched = wctx.fetch_pr_head_ref(snap["repo_root"], pr_num, pr_repo=ctx["pr_repo"])
-        if fetched:
-            checkout_ref = fetched
-            use_ephemeral = True
-        elif target_info["kind"] == "pr" or (target_info["kind"] == "ticket" and not snap["dirty"]):
-            raise BlueprintError(
-                f"cannot fetch PR #{pr_num} from origin"
-                + (f" (expected repo {ctx['pr_repo']})" if ctx["pr_repo"] else "")
-                + "; refusing to silently review local workspace HEAD"
-            )
-    elif target_info["kind"] == "ref":
-        resolved = wctx._git(Path(snap["repo_root"]), "rev-parse", "--verify", f"{target_info['ref']}^{{commit}}")
-        if resolved.returncode != 0 or not resolved.stdout.strip():
-            raise BlueprintError(
-                f"cannot resolve git ref {target_info['ref']!r}; refusing to silently review local workspace HEAD"
-            )
-        checkout_ref = resolved.stdout.strip()
-        use_ephemeral = True
-    elif not snap["dirty"]:
-        checkout_ref = snap["head_sha"] or None
-        use_ephemeral = bool(checkout_ref)
-
-    decisions_text = None
-    if decisions_file and Path(decisions_file).expanduser().is_file():
-        decisions_text = Path(decisions_file).expanduser().read_text(encoding="utf-8")
-    notes_text = None
-    if notes_file and Path(notes_file).expanduser().is_file():
-        notes_text = Path(notes_file).expanduser().read_text(encoding="utf-8")
-
-    footprint = _compute_ref_diff_footprint(
-        snap["repo_root"],
-        snap["base_ref"],
-        head_ref=checkout_ref,
-        pr_ctx=ctx["pr"],
-    )
-    run_arch_sanity = (
-        not for_develop_task
-        and not no_sanity_check
-        and footprint["bloat_warning"]
-        and bool(ticket or pr_num is not None)
-    )
-    blind_bundle_path: str | None = None
-    if run_arch_sanity:
-        blind_bundle_path = _write_blind_goal_bundle(
-            folder,
-            slug,
-            ctx,
-            raw_input=notes_text or "",
-            original_request_text=original_request_text,
-        )
-
-    state: dict[str, Any] = {
-        "kind": "agent-blueprint",
-        "schema_version": 1,
-        "workflow": "review",
-        "run_id": run_id,
-        "chat_id": chat_id,
-        "status": "running",
-        "phase": "reviewing",
-        "target": target_info["raw"],
-        "ticket": ticket,
-        "pr_number": pr_num,
-        "workspace": snap["repo_root"],
-        "worktree": None,
-        "depth": depth,
-        "for_develop_task": for_develop_task,
-        "vendor": primary_vendor,
-        "model": primary_model,
-        "effort": req_effort,
-        "secondary_vendor": secondary_sel["vendor"] if secondary_sel else None,
-        "secondary_model": secondary_sel["model"] if secondary_sel else None,
-        "secondary_skipped_reason": (
-            secondary_sel["reason"] if (secondary_sel and not secondary_sel["vendor"]) else None
-        ),
-        "bundle_path": bundle_info["bundle_path"],
-        "original_request_path": original_request_resolved,
-        "diff_footprint": footprint,
-        "architecture_sanity_path": None,
-        "architecture_sanity_model": None,
-        "report_path": None,
-        "analysis_path": None,
-        "created": wctx.utc_now(),
-        "finished": None,
-        "turns": [],
-        "reviews": [],
-        "error": None,
-    }
-    _save_state(folder, state)
-
-    title_hint = (ctx["linear"].get("issue") or {}).get("title") if ctx["linear"].get("available") else None
-    _safe_ticket_take(ticket, "review", project, title_hint, snap["repo_root"], chat_id)
-
-    target_label = (
-        f"PR #{pr_num}" if pr_num is not None else (ticket or target_info["raw"])
-    )
-    pair_active = bool(cross and secondary_sel and secondary_sel["vendor"])
-    pair_token = os.environ.get(projects.PAIR_VARIABLE) or (
-        str(secrets.randbelow(900_000_000) + 100_000_000) if pair_active else ""
-    )
-    base_extra_env = _project_env_passthrough()
-    if pair_token:
-        base_extra_env[projects.PAIR_VARIABLE] = pair_token
-
-    effective_primary_role = pair_role or ("primary" if pair_active else None)
-    jobs: list[dict[str, Any]] = [
-        {
-            "label": "primary",
-            "vendor": primary_vendor,
-            "model": primary_model,
-            "effort": req_effort,
-            "pair_role": effective_primary_role,
-            "sub_run_dir": folder / "primary",
-            "worktree_name": f"{wctx.safe_slug(slug, 'rev', 18)}-p-{secrets.token_hex(3)}" if use_ephemeral else None,
-        }
-    ]
-    if pair_active and secondary_sel:
-        jobs.append({
-            "label": "secondary",
-            "vendor": secondary_sel["vendor"],
-            "model": secondary_sel["model"],
-            "effort": req_effort,
-            "pair_role": "secondary",
-            "sub_run_dir": folder / "secondary",
-            "worktree_name": f"{wctx.safe_slug(slug, 'rev', 18)}-s-{secrets.token_hex(3)}" if use_ephemeral else None,
-        })
-
-    def _run_arch_sanity_job() -> dict[str, Any]:
-        blind_dir = Path(str(blind_bundle_path)).parent
-        sanity_prompt = blind_dir / "architecture-sanity-prompt.md"
-        sanity_prompt.write_text(
-            "\n".join([
-                "Mode: fresh",
-                f"Read the blind goal-only context at: {blind_bundle_path}",
-                "You are running a clean-room Architecture & Scope Sanity baseline for a large PR (you intentionally do NOT see the PR diff or Scope).",
-                "From the Goal and repository code alone, identify the closest existing repo analog, the cleanest minimal technical approach, every UI/API surface affected, the right test layer (unit vs E2E), and a lean prod/test line budget.",
-            ]) + "\n",
-            encoding="utf-8",
-        )
-        sanity_model = "t2" if depth == "standard" else "t3"
-        isolate_base = bool(
-            snap.get("base_sha") and (snap.get("head_sha") != snap.get("base_sha") or snap.get("dirty"))
-        )
-        s_code, s_yaml = run_dispatch.dispatch(
-            role="approach-planner",
-            profile="deep",
-            prompt_file=str(sanity_prompt),
-            workspace=snap["repo_root"],
-            vendor=primary_vendor,
-            model=sanity_model,
-            effort="high",
-            reason="blind architecture sanity baseline for large PR",
-            read_dirs=[str(blind_dir)],
-            ephemeral_copy=isolate_base,
-            ref=snap["base_sha"] if isolate_base else None,
-        )
-        s_parsed = yaml.safe_load(s_yaml) or {}
-        s_status = s_parsed.get("execution_status") or ("completed" if s_code == 0 else "failed")
-        ok_sanity = s_code == 0 and s_status == "completed"
-        s_rep = s_parsed.get("report_path")
-        s_text = ""
-        saved_path = folder / "architecture-sanity.md"
-        if ok_sanity:
-            s_text = (
-                Path(str(s_rep)).read_text(encoding="utf-8", errors="replace")
-                if (s_rep and Path(str(s_rep)).is_file())
-                else str(s_parsed.get("report") or "")
-            ).strip()
-            if s_text:
-                saved_path.write_text(s_text + "\n", encoding="utf-8")
-        return {
-            "status": s_status,
-            "model": s_parsed.get("model") or s_parsed.get("requested_model"),
-            "effort": s_parsed.get("effort") or "high",
-            "model_label": _dispatch_model_label(s_parsed, "approach-planner"),
-            "result_path": str(saved_path) if (ok_sanity and saved_path.is_file()) else None,
-            "usage": s_parsed.get("usage"),
-            "cost_usd": s_parsed.get("cost_usd"),
-            "report_text": s_text if ok_sanity else "",
-            "error": (s_parsed.get("error") or {}).get("message") if isinstance(s_parsed.get("error"), dict) else None,
-        }
-
-    results: list[dict[str, Any]] = []
-    sanity_result: dict[str, Any] | None = None
-    try:
-        if len(jobs) == 1 and not run_arch_sanity:
-            j = jobs[0]
-            try:
-                results.append(
-                    _run_one_review_chat(
-                        label=j["label"], vendor=j["vendor"], model=j["model"], effort=j["effort"],
-                        workspace=snap["repo_root"], target_label=target_label,
-                        bundle_path=bundle_info["bundle_path"], depth=depth,
-                        for_develop_task=for_develop_task, pair_role=j["pair_role"],
-                        decisions_text=decisions_text, notes_text=notes_text,
-                        sub_run_dir=j["sub_run_dir"],
-                        worktree_name=j["worktree_name"], checkout_ref=checkout_ref,
-                        ephemeral_worktree=use_ephemeral, timeout_minutes=timeout_minutes,
-                        extra_env=dict(base_extra_env),
-                        has_original_request=bool(original_request_text),
-                        reduction_pass_ran=reduction_pass_ran,
-                    )
-                )
-            except Exception as exc:  # noqa: BLE001
-                results.append({
-                    "label": j["label"], "vendor": j["vendor"], "model": j["model"], "effort": j["effort"],
-                    "status": "failed", "exit_code": 1, "run_dir": str(j["sub_run_dir"]),
-                    "result_path": None, "usage": None, "cost_usd": None, "error": str(exc),
-                    "verdict": None, "findings": [], "report_text": "",
-                })
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs) + (1 if run_arch_sanity else 0)) as pool:
-                future_map = {
-                    pool.submit(
-                        _run_one_review_chat,
-                        label=j["label"], vendor=j["vendor"], model=j["model"], effort=j["effort"],
-                        workspace=snap["repo_root"], target_label=target_label,
-                        bundle_path=bundle_info["bundle_path"], depth=depth,
-                        for_develop_task=for_develop_task, pair_role=j["pair_role"],
-                        decisions_text=decisions_text, notes_text=notes_text,
-                        sub_run_dir=j["sub_run_dir"],
-                        worktree_name=j["worktree_name"], checkout_ref=checkout_ref,
-                        ephemeral_worktree=use_ephemeral, timeout_minutes=timeout_minutes,
-                        extra_env=dict(base_extra_env),
-                        has_original_request=bool(original_request_text),
-                        reduction_pass_ran=reduction_pass_ran,
-                    ): j
-                    for j in jobs
-                }
-                sanity_future = pool.submit(_run_arch_sanity_job) if run_arch_sanity else None
-                for fut, j in future_map.items():
-                    try:
-                        results.append(fut.result())
-                    except Exception as exc:  # noqa: BLE001
-                        results.append({
-                            "label": j["label"], "vendor": j["vendor"], "model": j["model"], "effort": j["effort"],
-                            "status": "failed", "exit_code": 1, "run_dir": str(j["sub_run_dir"]),
-                            "result_path": None, "usage": None, "cost_usd": None, "error": str(exc),
-                            "verdict": None, "findings": [], "report_text": "",
-                        })
-                if sanity_future is not None:
-                    try:
-                        sanity_result = sanity_future.result()
-                    except Exception as exc:  # noqa: BLE001
-                        sanity_result = {"status": "failed", "error": str(exc), "report_text": ""}
-
-        # Rewrite dead ephemeral worktree paths in saved reports before cross-analysis and persistence.
-        ephemeral_names = [str(j["worktree_name"]) for j in jobs if use_ephemeral and j.get("worktree_name")]
-        report_commit_sha = checkout_ref or snap.get("head_sha") or None
-        if ephemeral_names:
-            for rev in results:
-                if rev.get("report_text"):
-                    cleaned = _rewrite_ephemeral_worktree_links(
-                        rev["report_text"],
-                        workspace_root=snap["repo_root"],
-                        worktree_names=ephemeral_names,
-                        commit_sha=report_commit_sha,
-                    )
-                    if cleaned != rev["report_text"]:
-                        rev["report_text"] = cleaned
-                        rev["verdict"] = _extract_verdict(cleaned)
-                        rev["findings"] = _extract_findings_summary(cleaned)
-                        if rev.get("result_path") and Path(str(rev["result_path"])).is_file():
-                            with contextlib.suppress(OSError):
-                                Path(str(rev["result_path"])).write_text(cleaned, encoding="utf-8")
-
-        # Optional cross-review synthesis turn when paired standalone review completed both sides.
-        analysis_result: dict[str, Any] | None = None
-        completed_reviews = [r for r in results if r["status"] == "completed" and r.get("result_path")]
-        if pair_active and len(completed_reviews) == 2 and not no_analysis and not for_develop_task:
-            an_dir = folder / "analysis"
-            an_dir.mkdir(parents=True, exist_ok=True)
-            an_prompt = an_dir / "analysis-prompt.md"
-            an_sel = vendor_routing.select_vendor("t2", preferred=primary_vendor, order=vendors)
-            an_vendor = an_sel["vendor"] or primary_vendor
-            an_model = an_sel["model"] or agent_models.peer("claude-sonnet-5-5", an_vendor)
-            an_prompt.write_text(
-                "\n".join([
-                    f"/cross-review analyze {target_label}",
-                    "",
-                    "The two independent review reports:",
-                    f"- {completed_reviews[0]['vendor']} ({completed_reviews[0]['model']}, {completed_reviews[0]['effort']}): {completed_reviews[0]['result_path']}",
-                    f"- {completed_reviews[1]['vendor']} ({completed_reviews[1]['model']}, {completed_reviews[1]['effort']}): {completed_reviews[1]['result_path']}",
-                ]) + "\n",
-                encoding="utf-8",
-            )
-            an_worktree_name = (
-                f"{wctx.safe_slug(slug, 'rev', 18)}-an-{secrets.token_hex(3)}" if use_ephemeral else None
-            )
-            acode, ayaml = run_chat.start(
-                workspace=snap["repo_root"],
-                model=an_model,
-                effort="medium",
-                prompt_file=str(an_prompt),
-                vendor=an_vendor,
-                run_dir=str(an_dir),
-                name=f"cross-analysis:{slug}",
-                worktree=an_worktree_name,
-                ref=checkout_ref if use_ephemeral else None,
-                ephemeral_worktree=use_ephemeral,
-                access="no_writes",
-                timeout_minutes=30.0,
-                profile="standard",
-                ignore_reserve=True,
-                extra_env=dict(base_extra_env),
-            )
-            aparsed = yaml.safe_load(ayaml) or {}
-            an_result_path = aparsed.get("result")
-            if an_worktree_name and an_result_path and Path(str(an_result_path)).is_file():
-                with contextlib.suppress(OSError):
-                    raw_an = Path(str(an_result_path)).read_text(encoding="utf-8", errors="replace")
-                    cleaned_an = _rewrite_ephemeral_worktree_links(
-                        raw_an,
-                        workspace_root=snap["repo_root"],
-                        worktree_names=[an_worktree_name],
-                        commit_sha=report_commit_sha,
-                    )
-                    if cleaned_an != raw_an:
-                        Path(str(an_result_path)).write_text(cleaned_an, encoding="utf-8")
-            analysis_result = {
-                "vendor": aparsed.get("vendor") or an_vendor,
-                "model": aparsed.get("model") or an_model,
-                "status": aparsed.get("status") or ("completed" if acode == 0 else "failed"),
-                "result_path": an_result_path,
-                "usage": aparsed.get("usage"),
-                "cost_usd": aparsed.get("cost_usd"),
-                "error": aparsed.get("error"),
-            }
-
-        # Persist authoritative report inside run_dir (never collides across parallel runs) AND
-        # write a deduplicated copy into .agent-reports/.
-        run_report_path: Path | None = None
-        report_dest: Path | None = None
-        if completed_reviews:
-            if len(completed_reviews) == 1:
-                body = completed_reviews[0]["report_text"]
-                if state["secondary_skipped_reason"]:
-                    body = f"> Note: paired cross-vendor review skipped ({state['secondary_skipped_reason']}).\n\n" + body
-            else:
-                parts = []
-                if analysis_result and analysis_result.get("result_path") and Path(str(analysis_result["result_path"])).is_file():
-                    parts.append(Path(str(analysis_result["result_path"])).read_text(encoding="utf-8", errors="replace").strip())
-                for rev in completed_reviews:
-                    parts.append(
-                        f"## Independent Review: {rev['vendor']} ({rev['model']}, {rev['effort']})\n\n"
-                        + rev["report_text"].strip()
-                    )
-                body = "\n\n---\n\n".join(parts)
-            if sanity_result and sanity_result.get("status") == "completed" and sanity_result.get("report_text"):
-                sanity_meta = (
-                    f"- **Actual PR/diff footprint:** prod `{footprint['prod_changed']}` lines "
-                    f"({footprint['prod_files_count']} files), test `{footprint['test_changed']}` lines "
-                    f"({footprint['test_files_count']} files), total `{footprint['total_changed']}` lines "
-                    f"across `{footprint['files_total']}` files\n"
-                    f"- **Triggered by:** {'; '.join(footprint['bloat_reasons'])}\n"
-                    + (f"- **Challenger model:** `{sanity_result['model_label']}`\n" if sanity_result.get("model_label") else "")
-                )
-                body = (
-                    body.rstrip()
-                    + "\n\n---\n\n### Architecture & Scope Sanity (Blind Goal-First Baseline)\n\n"
-                    + sanity_meta
-                    + "\n"
-                    + sanity_result["report_text"]
-                )
-            rendered_body = _rewrite_ephemeral_worktree_links(
-                body.rstrip() + "\n",
-                workspace_root=snap["repo_root"],
-                worktree_names=ephemeral_names,
-                commit_sha=report_commit_sha,
-            )
-            run_report_path = folder / "report.md"
-            run_report_path.write_text(rendered_body, encoding="utf-8")
-            rep_dir = wctx.ensure_reports_dir(snap["repo_root"], prefer_main_checkout=False)
-            report_dest = _unique_report_path(rep_dir, f"{wctx.utc_now()[:10]}-{wctx.safe_slug(slug, 'review')}-review")
-            report_dest.write_text(rendered_body, encoding="utf-8")
-
-        any_ok = bool(completed_reviews)
-        state["status"] = "completed" if any_ok else "failed"
-        state["phase"] = "done"
-        state["finished"] = wctx.utc_now()
-        state["report_path"] = str(report_dest) if report_dest else (str(run_report_path) if run_report_path else None)
-        state["run_report_path"] = str(run_report_path) if run_report_path else None
-        state["analysis_path"] = analysis_result.get("result_path") if analysis_result else None
-        if sanity_result and sanity_result.get("status") == "completed" and sanity_result.get("result_path"):
-            state["architecture_sanity_path"] = sanity_result.get("result_path")
-            state["architecture_sanity_model"] = sanity_result.get("model_label")
-        state["reviews"] = [
-            {k: v for k, v in r.items() if k != "report_text"} for r in results
-        ]
-        state["turns"] = [
-            {
-                "number": idx,
-                "phase": f"review:{r['label']}",
-                "status": r["status"],
-                "result": r.get("result_path"),
-                "usage": r.get("usage"),
-                "cost_usd": r.get("cost_usd"),
-                "error": r.get("error"),
-            }
-            for idx, r in enumerate(results, start=1)
-        ]
-        if sanity_result:
-            state["turns"].append({
-                "number": len(state["turns"]) + 1,
-                "phase": "architecture-sanity",
-                "status": sanity_result.get("status"),
-                "model": sanity_result.get("model"),
-                "effort": sanity_result.get("effort"),
-                "model_label": sanity_result.get("model_label"),
-                "result": sanity_result.get("result_path"),
-                "usage": sanity_result.get("usage"),
-                "cost_usd": sanity_result.get("cost_usd"),
-                "error": sanity_result.get("error"),
-            })
-        if analysis_result:
-            state["turns"].append({
-                "number": len(state["turns"]) + 1,
-                "phase": "analysis",
-                "status": analysis_result["status"],
-                "result": analysis_result.get("result_path"),
-                "usage": analysis_result.get("usage"),
-                "cost_usd": analysis_result.get("cost_usd"),
-                "error": analysis_result.get("error"),
-            })
-        if not any_ok:
-            state["error"] = "; ".join(str(r.get("error") or r["status"]) for r in results)
-        _save_state(folder, state)
-
-        # Never file internal develop-task Final Reviews as top-level project review reports!
-        if run_report_path and not for_develop_task:
-            _safe_report_add(project, ticket, "review", run_report_path)
-    except Exception as exc:  # noqa: BLE001
-        state["status"] = "failed"
-        state["phase"] = "failed"
-        state["finished"] = wctx.utc_now()
-        state["error"] = str(exc)
-        _save_state(folder, state)
-        raise
-    finally:
-        _safe_ticket_release(
-            ticket,
-            f"review {state['status']}" if state.get("status") else "review ended",
-            (ctx["pr"].get("pr") or {}).get("url") if ctx["pr"].get("available") else None,
-            chat_id,
-        )
-
-    visible_lines = [f"### Review completed ({slug})" if state["status"] == "completed" else f"### Review failed ({slug})"]
-    model_warn = None if for_develop_task else _host_model_warning("review-task")
-    if model_warn:
-        visible_lines.insert(0, f"> ⚠️ {model_warn}")
-    for r in state["reviews"]:
-        verdict = r.get("verdict") or r["status"]
-        visible_lines.append(
-            f"- **{r['label']}** ({r['vendor']}, `{r['model']}`, {r['effort']}): {verdict}"
-            + (f" ({len(r.get('findings') or [])} findings)" if r.get("findings") else "")
-        )
-    if state["secondary_skipped_reason"]:
-        visible_lines.append(f"- **secondary skipped:** {state['secondary_skipped_reason']}")
-    if state.get("architecture_sanity_path"):
-        m_tag = f" (`{state['architecture_sanity_model']}`)" if state.get("architecture_sanity_model") else ""
-        visible_lines.append(
-            f"- **Architecture & Scope Sanity (blind baseline):** `{state['architecture_sanity_path']}`{m_tag} "
-            f"[{'; '.join(footprint['bloat_reasons'])}]"
-        )
-    if state["report_path"]:
-        visible_lines.append(f"- **Report:** `{state['report_path']}`")
-    if state.get("error"):
-        visible_lines.append(f"- **Error:** {state['error']}")
-
-    directives = [
-        f"run_dir: {folder}",
-        f"state: {folder / 'state.yaml'}",
-        f"bundle: {bundle_info['bundle_path']}",
-    ]
-    if model_warn:
-        directives.append(f"show the one-line model recommendation above to the developer once: {model_warn}")
-    if state.get("architecture_sanity_path"):
-        directives.append(
-            "highlight the appended `Architecture & Scope Sanity` comparison against the PR's actual footprint in your reply to the developer"
-        )
-    if state["report_path"]:
-        directives.append(f"read full report from {state['report_path']} and present it to the developer per review-task format")
-    return (0 if state["status"] == "completed" else 1), wctx.format_for_chat("\n".join(visible_lines), directives), state
 
 
 # ---------------------------------------------------------------------------
@@ -2773,9 +1969,7 @@ def dev_review_cycle(
     profile: str,
     paired: bool | None = None,
     vendor: str | None = None,
-    vendors: str | list[str] | None = None,
     decisions_file: str | None = None,
-    timeout_minutes: float = DEFAULT_REVIEW_TIMEOUT_MINUTES,
 ) -> tuple[int, str, dict[str, Any]]:
     folder, state = _load_state(run_dir)
     if state.get("workflow") != "develop":
@@ -2798,28 +1992,21 @@ def dev_review_cycle(
 
     round_num = len(state.get("final_reviews") or []) + 1
     review_dir = folder / f"final-review-{round_num}"
-    code, msg, rev_state = run_review(
+    code, msg, rev_state = steps_review.review_for_develop(
         target=target,
         workspace=str(state["workspace"]),
-        depth="deep" if effective_profile in ("deep", "critical", "exceptional") else "standard",
-        cross=paired,
-        vendor=vendor or state.get("vendor") or "auto",
-        vendors=vendors,
-        for_develop_task=True,
-        profile=effective_profile,
+        size="hard" if effective_profile in ("deep", "critical", "exceptional") else "standard",
+        vendor=None if vendor in (None, "auto") else vendor,
+        pair=paired,
+        request_file=state.get("original_request_path"),
         decisions_file=decisions_file,
-        original_request_file=state.get("original_request_path"),
         run_dir=str(review_dir),
-        timeout_minutes=timeout_minutes,
-        no_analysis=True,
-        reduction_pass_ran=bool((state.get("last_reduction") or {}).get("ran")),
     )
     state.setdefault("final_reviews", []).append({
         "round": round_num,
         "status": rev_state.get("status"),
         "report_path": rev_state.get("report_path"),
         "reviews": rev_state.get("reviews"),
-        "secondary_skipped_reason": rev_state.get("secondary_skipped_reason"),
     })
     state["phase"] = "reviewed"
     _save_state(folder, state)
@@ -3099,41 +2286,6 @@ def format_attach(run_dir: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _review_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-review", description="Vendor-agnostic Blueprint CLI for read-only code review")
-    sub = parser.add_subparsers(dest="subcommand")
-
-    def add_run_flags(p: argparse.ArgumentParser) -> None:
-        p.add_argument("target", nargs="?", default="local", help="ticket ID, PR number/URL, git ref, or 'local'")
-        p.add_argument("--workspace", help="repository checkout path (default: cwd)")
-        p.add_argument("--depth", default="standard", choices=("standard", "deep", "audit"))
-        p.add_argument("--cross", action="store_true", help="run paired independent cross-vendor reviews")
-        p.add_argument("--pair-role", choices=("primary", "secondary"), help="role when orchestrated externally as part of a pair")
-        p.add_argument("--vendor", default="auto", help="auto | home | gemini | claude")
-        p.add_argument("--vendors", help="comma-separated vendor priority order, e.g. gemini,claude")
-        p.add_argument("--model", help="override model or tier (t1-t4)")
-        p.add_argument("--effort", choices=agent_models.EFFORTS)
-        p.add_argument("--for-develop-task", action="store_true")
-        p.add_argument("--profile", choices=run_dispatch.PROFILES)
-        p.add_argument("--decisions-file", help="file of settled decisions to pass to reviewer")
-        p.add_argument("--notes-file", help="optional developer notes file")
-        p.add_argument("--original-request-file", help="verbatim user request file for requirement fidelity checks")
-        p.add_argument("--run-dir", help="explicit output directory")
-        p.add_argument("--project", help="project name for report filing")
-        p.add_argument("--timeout-minutes", type=float, default=DEFAULT_REVIEW_TIMEOUT_MINUTES)
-        p.add_argument("--no-analysis", action="store_true", help="skip cross-review comparison turn")
-        p.add_argument("--no-sanity-check", action="store_true", help="skip parallel blind architecture sanity baseline on large PRs")
-        p.add_argument("--strict-reserve", action="store_true", help="fail if no vendor has reserve left")
-
-    run_p = sub.add_parser("run", help="run a review (default)")
-    add_run_flags(run_p)
-    st_p = sub.add_parser("status", help="show review state")
-    st_p.add_argument("run_dir")
-    at_p = sub.add_parser("attach", help="print vendor-agnostic context & resume instructions")
-    at_p.add_argument("run_dir")
-    return parser
-
-
 def _record_early_failure(
     run_dir: str | None,
     *,
@@ -3173,38 +2325,6 @@ def _record_early_failure(
                 "turns": [],
             },
         )
-
-
-def main_review(argv: list[str] | None = None) -> int:
-    raw = list(sys.argv[1:] if argv is None else argv)
-    if not raw or (raw[0] not in ("run", "status", "attach", "-h", "--help")):
-        raw = ["run", *raw]
-    args = _review_parser().parse_args(raw)
-    try:
-        if args.subcommand == "status":
-            print(format_status(args.run_dir), end="")
-            return 0
-        if args.subcommand == "attach":
-            print(format_attach(args.run_dir), end="")
-            return 0
-        code, output, _ = run_review(
-            target=args.target, workspace=args.workspace, depth=args.depth, cross=args.cross,
-            pair_role=args.pair_role, vendor=args.vendor, vendors=args.vendors,
-            model=args.model, effort=args.effort,
-            for_develop_task=args.for_develop_task, profile=args.profile,
-            decisions_file=args.decisions_file, notes_file=args.notes_file,
-            original_request_file=args.original_request_file,
-            run_dir=args.run_dir, project=args.project,
-            timeout_minutes=args.timeout_minutes, no_analysis=args.no_analysis,
-            no_sanity_check=args.no_sanity_check, strict_reserve=args.strict_reserve,
-        )
-        print(output, end="")
-        return code
-    except (BlueprintError, ValueError, agent_models.RunnerError, OSError) as exc:
-        if args.subcommand == "run":
-            _record_early_failure(args.run_dir, workflow="review", target=args.target, vendor=args.vendor, error=exc)
-        print(f"agent-review: {exc}", file=sys.stderr)
-        return 2
 
 
 def _brainstorm_parser() -> argparse.ArgumentParser:
@@ -3335,9 +2455,7 @@ def _dev_parser() -> argparse.ArgumentParser:
     rev.add_argument("--paired", action="store_true", default=None)
     rev.add_argument("--single", action="store_true")
     rev.add_argument("--vendor")
-    rev.add_argument("--vendors")
     rev.add_argument("--decisions-file")
-    rev.add_argument("--timeout-minutes", type=float, default=DEFAULT_REVIEW_TIMEOUT_MINUTES)
 
     cl = sub.add_parser("closeout", help="finish run.yaml, release ticket, file report, and print Agent Usage table")
     cl.add_argument("run_dir")
@@ -3408,8 +2526,7 @@ def main_dev(argv: list[str] | None = None) -> int:
             paired_opt = False if args.single else args.paired
             code, output, _ = dev_review_cycle(
                 run_dir=args.run_dir, target=args.target, profile=args.profile,
-                paired=paired_opt, vendor=args.vendor, vendors=args.vendors,
-                decisions_file=args.decisions_file, timeout_minutes=args.timeout_minutes,
+                paired=paired_opt, vendor=args.vendor, decisions_file=args.decisions_file,
             )
             print(output, end="")
             return code

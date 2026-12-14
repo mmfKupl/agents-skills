@@ -99,56 +99,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         for leaked in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_SOURCE_METADATA", "ANTIGRAVITY_VSCODE_HOST", "ANTIGRAVITY_AGENTAPI_EXE", "CLAUDECODE"):
             self.assertNotIn(leaked, child)
 
-    def test_agent_review_paired_cross_runs_parallel_with_inner_env_and_reserve_degradation(self) -> None:
-        seen_envs: list[dict[str, str]] = []
-
-        def fake_chat_start(**kwargs):
-            seen_envs.append(dict(kwargs.get("extra_env") or {}))
-            rdir = Path(kwargs["run_dir"])
-            rdir.mkdir(parents=True, exist_ok=True)
-            res = rdir / "result-1.md"
-            res.write_text("### Verdict\nready: looks clean\n\n### Findings\nnone\n", encoding="utf-8")
-            summary = {
-                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "session": "s1", "turn": 1, "status": "completed",
-                "result": str(res), "usage": {"input_tokens": 100, "output_tokens": 20}, "cost_usd": 0.01, "error": None,
-            }
-            return 0, yaml.safe_dump(summary)
-
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
-            patch("vendor_routing.select_cross_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
-            patch("run_chat.start", side_effect=fake_chat_start),
-        ):
-            code, out, state = bw.run_review(
-                target="local", workspace=str(self.repo), depth="deep", cross=True, no_analysis=True
-            )
-        self.assertEqual(code, 0)
-        self.assertEqual(state["status"], "completed")
-        self.assertEqual(len(state["reviews"]), 2)
-        self.assertTrue(Path(state["report_path"]).is_file())
-        self.assertEqual(len(seen_envs), 2)
-        for e in seen_envs:
-            self.assertEqual(e.get("AGENT_WORKFLOW_INNER"), "1")
-            self.assertTrue(e.get("AGENT_PROJECTS_PAIR"))
-
-        # Reserve degradation: when cross vendor is skipped_reserve, runs single primary review cleanly.
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
-            patch("vendor_routing.select_cross_vendor", return_value={"vendor": None, "model": None, "status": "skipped_reserve", "reason": "claude < 15%"}),
-            patch("run_chat.start", side_effect=fake_chat_start),
-        ):
-            code2, out2, state2 = bw.run_review(
-                target="local", workspace=str(self.repo), depth="deep", cross=True, no_analysis=True
-            )
-        self.assertEqual(code2, 0)
-        self.assertEqual(len(state2["reviews"]), 1)
-        self.assertEqual(state2["secondary_skipped_reason"], "claude < 15%")
-        self.assertIn("secondary skipped", out2)
-
     def test_agent_brainstorm_writes_main_checkout_scope_path_from_linked_worktree(self) -> None:
         wt = self.root / "wt-brainstorm"
         self.git("worktree", "add", "-q", "-b", "feat/bs", str(wt))
@@ -348,37 +298,15 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(len(captured_red_req_files), 1)
         self.assertIn(verbatim_phrase, captured_red_req_files[0])
 
-        # Final Review via dev_review_cycle receives verbatim request inside review-bundle.md and prompt directive
-        captured_review_prompts: list[str] = []
-        captured_review_bundles: list[str] = []
-
-        def fake_review_start(**kwargs):
-            prompt_text = Path(kwargs["prompt_file"]).read_text(encoding="utf-8")
-            captured_review_prompts.append(prompt_text)
-            rdir = Path(kwargs["run_dir"])
-            bundle_path = rdir.parent / "review-bundle.md"
-            captured_review_bundles.append(bundle_path.read_text(encoding="utf-8"))
-            res = rdir / "result-1.md"
-            res.write_text("### Verdict\nready\n\n### Findings\nnone\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
-                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 10}, "cost_usd": 0.01, "error": None,
-            })
-
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
-            patch("run_chat.start", side_effect=fake_review_start),
-        ):
-            r_code, _, _ = bw.dev_review_cycle(
-                run_dir=run_dir, target="local", profile="standard", paired=False
-            )
+        # Final Review via dev_review_cycle runs the review scheme with the verbatim request.
+        reviewed = {"status": "completed", "report_path": "r.md", "reviews": []}
+        with patch("steps_review.review_for_develop", return_value=(0, "done", reviewed)) as review:
+            r_code, _, r_state = bw.dev_review_cycle(run_dir=run_dir, target="local", profile="standard", paired=False)
         self.assertEqual(r_code, 0)
-        self.assertEqual(len(captured_review_prompts), 1)
-        self.assertIn("Original User Request (Verbatim)", captured_review_prompts[0])
-        self.assertIn("Original User Request (Verbatim)", captured_review_bundles[0])
-        self.assertIn(verbatim_phrase, captured_review_bundles[0])
+        request = review.call_args.kwargs["request_file"]
+        self.assertIn(verbatim_phrase, Path(request).read_text(encoding="utf-8"))
+        self.assertEqual((review.call_args.kwargs["size"], review.call_args.kwargs["pair"]), ("standard", False))
+        self.assertEqual(r_state["final_reviews"][0]["report_path"], "r.md")
 
     def test_agent_dev_fast_profile_auto_upgrades_on_ui_diff_and_incomplete_verify_skips_autofix(self) -> None:
         env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
@@ -411,23 +339,11 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertIn("Profile auto-upgraded", e_out)
 
         # Even if caller still passes profile="fast", review_cycle runs standard Final Review!
-        reviewed = []
-
-        def fake_review_start(**kwargs):
-            reviewed.append(kwargs["model"])
-            rdir = Path(kwargs["run_dir"])
-            res = rdir / "result-1.md"
-            res.write_text("### Verdict\nready\n\n### Findings\nnone\n", encoding="utf-8")
-            return 0, yaml.safe_dump({"chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"], "effort": kwargs["effort"], "session": "s1", "turn": 1, "status": "completed", "result": str(res)})
-
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
-            patch("run_chat.start", side_effect=fake_review_start),
-        ):
+        reviewed = {"status": "completed", "report_path": "r.md", "reviews": []}
+        with patch("steps_review.review_for_develop", return_value=(0, "done", reviewed)) as review:
             r_code, _, _ = bw.dev_review_cycle(run_dir=run_dir, target="local", profile="fast", paired=False)
         self.assertEqual(r_code, 0)
-        self.assertEqual(reviewed, ["claude-opus-5-5"])
+        self.assertEqual(review.call_args.kwargs["size"], "standard")
 
         # Missing front/node_modules returns incomplete -> exec_cycle does NOT burn autofix worker rounds
         (self.repo / "front").mkdir()
@@ -791,75 +707,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             )
             self.assertEqual((pr_num3, pr_repo3), (2, "uibakery/docs-next"))
 
-    def test_rewrite_ephemeral_worktree_links_to_github_blob_and_clean_paths(self) -> None:
-        wt_name = "uib-6867-p-5108ca"
-        sha = "efc3a70b92deadbeef1234567890abcdef123456"
-        root = str(self.repo.resolve())
-        sample = "\n".join([
-            f"- Finding at [foo.ts:12](file://{root}/.claude/worktrees/{wt_name}/front/src/foo.ts#L12-L18)",
-            f"- Relative link [.claude/worktrees/{wt_name}/front/src/bar.ts](.claude/worktrees/{wt_name}/front/src/bar.ts#L5)",
-            f"- Bare abs `{root}/.claude/worktrees/{wt_name}/back/App.java:9`",
-            f"- Bare rel `.claude/worktrees/{wt_name}/back/Other.java`",
-        ])
-
-        with patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")):
-            rewritten = bw._rewrite_ephemeral_worktree_links(
-                sample,
-                workspace_root=root,
-                worktree_names=[wt_name],
-                commit_sha=sha,
-            )
-        self.assertNotIn(".claude/worktrees/", rewritten)
-        self.assertIn(f"[foo.ts:12](https://github.com/uibakery/uibakery/blob/{sha}/front/src/foo.ts#L12-L18)", rewritten)
-        self.assertIn(f"[front/src/bar.ts](https://github.com/uibakery/uibakery/blob/{sha}/front/src/bar.ts#L5)", rewritten)
-        self.assertIn("`back/App.java:9`", rewritten)
-        self.assertIn("`back/Other.java`", rewritten)
-
-        # Fallback when origin is not GitHub -> points file:// links to repo root instead of deleted ephemeral dir.
-        with patch.object(agent_projects, "_infer_github_repo", side_effect=agent_projects.ProjectsError("no origin")):
-            fallback = bw._rewrite_ephemeral_worktree_links(
-                sample,
-                workspace_root=root,
-                worktree_names=[wt_name],
-                commit_sha=sha,
-            )
-        self.assertNotIn(".claude/worktrees/", fallback)
-        self.assertIn(f"[foo.ts:12](file://{root}/front/src/foo.ts#L12-L18)", fallback)
-
-    def test_agent_review_rewrites_ephemeral_links_in_saved_report(self) -> None:
-        captured_wt_name: dict[str, str] = {}
-
-        def fake_chat_start(**kwargs):
-            wt_name = kwargs["worktree"]
-            captured_wt_name["name"] = wt_name
-            rdir = Path(kwargs["run_dir"])
-            rdir.mkdir(parents=True, exist_ok=True)
-            res = rdir / "result-1.md"
-            res.write_text(
-                f"### Verdict\nready\n\n### Findings\n- [foo.ts](file://{self.repo.resolve()}/.claude/worktrees/{wt_name}/src/foo.ts#L4)\n",
-                encoding="utf-8",
-            )
-            return 0, yaml.safe_dump({
-                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
-                "result": str(res), "usage": {"input_tokens": 20, "output_tokens": 10}, "cost_usd": 0.0, "error": None,
-            })
-
-        head_sha = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "claude", "model": "claude-opus-5-5", "status": "selected", "reason": "ok"}),
-            patch("run_chat.start", side_effect=fake_chat_start),
-        ):
-            code, _out, state = bw.run_review(target="local", workspace=str(self.repo), cross=False)
-        self.assertEqual(code, 0)
-        self.assertIn("name", captured_wt_name)
-        saved = Path(state["report_path"]).read_text(encoding="utf-8")
-        self.assertNotIn(".claude/worktrees/", saved)
-        self.assertIn(f"https://github.com/uibakery/uibakery/blob/{head_sha}/src/foo.ts#L4", saved)
-
     def test_blind_goal_bundle_isolates_scope_and_pr_and_deduplicates_discovery_scope(self) -> None:
         fake_linear = {
             "available": True,
@@ -905,71 +752,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertNotIn("$develop-please:", blind_text)
         self.assertIn("Prevent spam signups.", blind_text)
         self.assertIn("Keep UX simple.", blind_text)
-
-    def test_run_review_bloat_triggers_parallel_blind_sanity_rewrites_verdict_and_parses_bracket_findings(self) -> None:
-        # Make a >400-line commit on a feature branch so bloat_warning fires
-        self.git("checkout", "-q", "-b", "feat/big-pr")
-        (self.repo / "big.py").write_text("".join(f"x{i} = {i}\n" for i in range(450)), encoding="utf-8")
-        self.git("add", "big.py")
-        self.git("commit", "-q", "-m", "feat: huge change")
-
-        def fake_chat_start(**kwargs):
-            wt_name = kwargs["worktree"]
-            rdir = Path(kwargs["run_dir"])
-            rdir.mkdir(parents=True, exist_ok=True)
-            res = rdir / "result-1.md"
-            res.write_text(
-                f"### Verdict\nready after fixes — see [big.py](file://{self.repo.resolve()}/.claude/worktrees/{wt_name}/big.py#L10)\n\n"
-                "### Findings\n#### [P2] Unbounded buffer\n- detail\n",
-                encoding="utf-8",
-            )
-            return 0, yaml.safe_dump({
-                "chat": str(rdir), "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "session": "s-rev", "turn": 1, "status": "completed",
-                "result": str(res), "usage": {"input_tokens": 50, "output_tokens": 20}, "cost_usd": 0.0, "error": None,
-            })
-
-        sanity_calls: list[dict] = []
-
-        def fake_dispatch(**kwargs):
-            sanity_calls.append(kwargs)
-            rep = self.root / "sanity.md"
-            rep.write_text("Closest existing analog in repo:\n- app.py:1\nMinimal alternative:\n- 20 lines instead of 450.\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "job": "001-sanity", "execution_status": "completed",
-                "model": "gemini-4-hydrogen", "effort": "high",
-                "report_path": str(rep), "usage": {"input_tokens": 40, "output_tokens": 15},
-            })
-
-        head_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch.object(agent_projects, "_infer_github_repo", return_value=("uibakery", "uibakery")),
-            patch.object(wctx, "fetch_pr_head_ref", return_value=head_sha),
-            patch.object(wctx, "fetch_github_pr_context", return_value={"available": True, "pr": {"number": 777, "state": "OPEN", "headRefOid": head_sha, "additions": 450, "deletions": 0, "changedFiles": 1}}),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-            patch("run_chat.start", side_effect=fake_chat_start),
-            patch("run_dispatch.dispatch", side_effect=fake_dispatch),
-        ):
-            code, out, state = bw.run_review(target="777", workspace=str(self.repo), cross=False)
-        self.assertEqual(code, 0)
-        # 1. Bracket finding `[P2]` parsed!
-        self.assertEqual(len(state["reviews"][0]["findings"]), 1)
-        self.assertIn("[P2]", state["reviews"][0]["findings"][0])
-        # 2. Ephemeral worktree link rewritten INSIDE state verdict too!
-        self.assertNotIn(".claude/worktrees/", state["reviews"][0]["verdict"])
-        self.assertIn(f"https://github.com/uibakery/uibakery/blob/{head_sha}/big.py#L10", state["reviews"][0]["verdict"])
-        # 3. Parallel blind Architecture & Scope Sanity ran isolated in blind/ dir & base_sha copy!
-        self.assertEqual(len(sanity_calls), 1)
-        self.assertEqual(sanity_calls[0]["role"], "approach-planner")
-        self.assertTrue(sanity_calls[0]["read_dirs"][0].endswith("/blind"))
-        self.assertTrue(sanity_calls[0]["ephemeral_copy"])
-        self.assertIn("blind-goal-bundle.md", Path(sanity_calls[0]["prompt_file"]).read_text(encoding="utf-8"))
-        saved = Path(state["report_path"]).read_text(encoding="utf-8")
-        self.assertIn("### Architecture & Scope Sanity (Blind Goal-First Baseline)", saved)
-        self.assertIn("20 lines instead of 450", saved)
-        self.assertIn("Architecture & Scope Sanity", out)
 
     def test_brainstorm_duplicate_guard_and_force_and_host_model_warning(self) -> None:
         def fake_synth(**kwargs):
@@ -1071,57 +853,6 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             self.assertEqual(code2, 0)
             self.assertEqual(calls, [])
             self.assertIsNone(state2["planner_report_path"])
-
-    def test_cross_analysis_uses_ephemeral_worktree_and_reduction_pass_prompt_flag(self) -> None:
-        p_yes = bw._review_prompt(
-            vendor="gemini", target_label="UIB-88", bundle_path="/tmp/b.md",
-            depth="standard", for_develop_task=True, pair_role=None,
-            decisions_text=None, reduction_pass_ran=True,
-        )
-        p_no = bw._review_prompt(
-            vendor="gemini", target_label="UIB-88", bundle_path="/tmp/b.md",
-            depth="standard", for_develop_task=True, pair_role=None,
-            decisions_text=None, reduction_pass_ran=False,
-        )
-        self.assertIn("Reduction Pass ran: yes", p_yes)
-        self.assertIn("Reduction Pass ran: no", p_no)
-
-        start_calls: list[dict] = []
-
-        def fake_start(**kwargs):
-            start_calls.append(kwargs)
-            rdir = Path(kwargs["run_dir"])
-            rdir.mkdir(parents=True, exist_ok=True)
-            rep = rdir / "result.md"
-            wt = kwargs.get("worktree") or ""
-            rep.write_text(f"### Verdict\nready\n\nSee .claude/worktrees/{wt}/src/a.ts\n", encoding="utf-8")
-            return 0, yaml.safe_dump({
-                "status": "completed", "vendor": kwargs["vendor"], "model": kwargs["model"],
-                "effort": kwargs["effort"], "result": str(rep),
-            })
-
-        def fake_select(tier, preferred="auto", order=None, **kwargs):
-            v = preferred if preferred in ("claude", "gemini") else "claude"
-            return {"vendor": v, "model": "claude-sonnet-5-5" if v == "claude" else "gemini-4-hydrogen", "status": "selected", "reason": "ok"}
-
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", side_effect=fake_select),
-            patch("vendor_routing.select_cross_vendor", return_value={"vendor": "gemini", "model": "gemini-4-hydrogen", "status": "selected", "reason": "ok"}),
-            patch("vendor_routing.check_main_model_for_skill", return_value=None),
-            patch("run_chat.start", side_effect=fake_start),
-        ):
-            code, _, state = bw.run_review(
-                target="HEAD", workspace=str(self.repo), depth="standard",
-                cross=True, vendors=["claude", "gemini"], no_analysis=False, no_sanity_check=True,
-            )
-            self.assertEqual(code, 0)
-            analysis_calls = [c for c in start_calls if str(c.get("name", "")).startswith("cross-analysis:")]
-            self.assertEqual(len(analysis_calls), 1)
-            self.assertTrue(analysis_calls[0]["ephemeral_worktree"])
-            self.assertTrue(analysis_calls[0]["worktree"])
-            self.assertTrue(analysis_calls[0]["ref"])
 
     def test_interactive_brainstorm_preserves_ticket_lease_while_headless_releases(self) -> None:
         released: list[tuple] = []

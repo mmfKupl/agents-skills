@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
@@ -252,6 +253,20 @@ def _write_record(run: Run, index: int, step: Step, record: dict[str, Any]) -> N
     path = _record_path(run, index, step)
     path.parent.mkdir(parents=True, exist_ok=True)
     wctx.save_yaml_atomic(path, record)
+    if record["status"] not in ("skipped", "waiting"):
+        _log(f"{path.stem.replace('-', ' ', 1)}: {record['status']}{_took(record)}")
+
+
+def _log(line: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {line}", flush=True)
+
+
+def _took(record: dict[str, Any]) -> str:
+    if not record.get("started") or not record.get("finished"):
+        return ""
+    seconds = int((datetime.fromisoformat(str(record["finished"]).replace("Z", "+00:00"))
+                   - datetime.fromisoformat(str(record["started"]).replace("Z", "+00:00"))).total_seconds())
+    return f" in {seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f" in {seconds}s"
 
 
 def _input_hash(run: Run, step: Step, previous: str) -> str:

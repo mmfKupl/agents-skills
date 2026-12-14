@@ -27,9 +27,11 @@ import agent_models
 import agent_projects
 import project_messages
 import project_watch
+import scheme
 import usage_limits
 from test_run_chat import FAKE_AGY, FAKE_CLAUDE
 
+RUNNER_DIR = Path(__file__).resolve().parents[1]
 SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
 # The tests are about one run for an event, so they read the ready triggers without the
 # second review that `my review` asks for, and with a move to In Review that starts the
@@ -116,6 +118,42 @@ class FakeCheck:
         return SimpleNamespace(pid=990_000 + len(self.commands), poll=lambda: 0)
 
 
+# Claude as a scheme run meets it: a job with an output schema returns an empty result of
+# that shape, and a chat that is asked to write a report writes a short one where it is told.
+SCHEME_PART = """
+if mode == "ok" and "--json-schema" in sys.argv:
+    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["properties"]
+    result = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
+    output = {{"status": "completed", "summary": "done", "report": "done", "completed": [], "remaining": [],
+              "changed_files": [], "artifacts": [], "validation": [], "warnings": [], "questions": [], "result": result}}
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                      "structured_output": output, "session_id": "claude-job-1", "usage": {{}}}}))
+    sys.exit(0)
+if mode == "ok":
+    for written in [line[len("Write: "):].strip() for line in prompt.splitlines() if line.startswith("Write: ")]:
+        with open(written, "w") as handle:
+            handle.write(os.environ.get("FAKE_REPORT", "### Verdict\\n\\nready\\n\\n### Findings\\n\\nnone\\n"))
+"""
+FAKE_SCHEME_CLAUDE = FAKE_CLAUDE.replace("# As Claude Code ends a turn", SCHEME_PART.lstrip("\n") + "# As Claude Code ends a turn", 1)
+assert FAKE_SCHEME_CLAUDE != FAKE_CLAUDE
+AGY_PART = """
+mode = os.environ.get("FAKE_MODE", "ok")
+content = json.loads(prompt)["message"]["content"]
+if mode == "ok" and "--json-schema" in sys.argv:
+    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["properties"]
+    value = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
+    result["structured_output"] = {{"status": "completed", "summary": "done", "report": "done", "completed": [],
+                                   "remaining": [], "changed_files": [], "artifacts": [], "validation": [],
+                                   "warnings": [], "questions": [], "result": value}}
+if mode == "ok":
+    for written in [line[len("Write: "):].strip() for line in content.splitlines() if line.startswith("Write: ")]:
+        with open(written, "w") as handle:
+            handle.write(os.environ.get("FAKE_REPORT", "### Verdict\\n\\nready\\n\\n### Findings\\n\\nnone\\n"))
+"""
+FAKE_SCHEME_AGY = FAKE_AGY.replace("if os.environ.get(\"FAKE_MODE\") == \"error\":", AGY_PART.lstrip("\n") + "if os.environ.get(\"FAKE_MODE\") == \"error\":", 1)
+assert FAKE_SCHEME_AGY != FAKE_AGY
+
+
 class ProjectWatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -124,10 +162,19 @@ class ProjectWatchTests(unittest.TestCase):
         self.home = self.root / "agent-projects"
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "init", "-q", "-b", "main"], check=True, capture_output=True)
         subprocess.run(
             ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
              "commit", "-q", "--allow-empty", "-m", "init"],
+            check=True, capture_output=True,
+        )
+        # A review needs a change to read: the branch holds one commit over main.
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "-q", "-b", "change"], check=True, capture_output=True)
+        (self.repo / "change.txt").write_text("a change\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "change.txt"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "commit", "-q", "-m", "change"],
             check=True, capture_output=True,
         )
         # A chat's working directory: `board` and `news` copy a report into it.
@@ -139,10 +186,10 @@ class ProjectWatchTests(unittest.TestCase):
         self.key.write_text("lin_api_test\n")
         self.log = self.root / "calls.jsonl"
         fake = self.root / "fake-claude"
-        fake.write_text(FAKE_CLAUDE.format(python=sys.executable))
+        fake.write_text(FAKE_SCHEME_CLAUDE.format(python=sys.executable))
         fake.chmod(0o755)
         fake_agy = self.root / "fake-agy"
-        fake_agy.write_text(FAKE_AGY.format(python=sys.executable))
+        fake_agy.write_text(FAKE_SCHEME_AGY.format(python=sys.executable))
         fake_agy.chmod(0o755)
         environment = {key: value for key, value in os.environ.items()
                        if key not in ("CLAUDE_CODE_SESSION_ID", "FAKE_MODE")}
@@ -156,7 +203,16 @@ class ProjectWatchTests(unittest.TestCase):
             project_messages.MESSAGES_VARIABLE: "",
             # Never the settings of the Claude Code that runs these tests.
             "CLAUDE_CONFIG_DIR": str(self.root / "claude"),
+            "CODEX_HOME": str(self.root / "codex"),
+            "CODEX_AGENT_RUNNER": str(self.root / "agent-runner"),
         })
+        # The roles and the runner of this checkout, never the ones installed on the machine.
+        (self.root / "codex").mkdir()
+        (self.root / "codex" / "agents").symlink_to(RUNNER_DIR.parent / "agents")
+        runner = self.root / "agent-runner"
+        runner.write_text(f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(RUNNER_DIR)!r})\n"
+                          "import agent_runner\nraise SystemExit(agent_runner.main())\n")
+        runner.chmod(0o755)
         patcher = patch.dict(os.environ, environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -235,6 +291,10 @@ class ProjectWatchTests(unittest.TestCase):
         statuses = variables["filter"]["state"]["name"]["in"]
         nodes = [item for item in self.issues if item["state"]["name"] in statuses]
         return {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+
+    def reviewer_call(self) -> dict:
+        return next(item for item in map(json.loads, self.log.read_text().splitlines())
+                    if "--json-schema" in item["argv"] and "claims" in item["argv"][item["argv"].index("--json-schema") + 1])
 
     def wait_for_runs(self) -> None:
         for child in list(project_watch._children.values()):
@@ -564,12 +624,10 @@ class ProjectWatchTests(unittest.TestCase):
                           for event in events.values()],
                          [(1, "started", "Claude", 1, None), (2, "started", "Antigravity", 1, "neon")])
         self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
-        # Each is told to leave the other's report alone: the later one would find it on the ticket.
+        # Each run knows its place in the pair: the second leaves the first's report alone.
         self.wait_for_runs()
-        prompts = [item["prompt"] for item in map(json.loads, self.log.read_text().splitlines())
-                   if "/review-task UIB-1" in str(item.get("prompt"))]
-        self.assertTrue(prompts)
-        self.assertTrue(all("Another independent review runs concurrently" in prompt for prompt in prompts))
+        roles = [project_watch._load_run_record(Path(event["run_dir"]))["options"]["pair_role"] for event in events.values()]
+        self.assertEqual(roles, ["primary", "secondary"])
         with project_watch._state() as state:
             first, second = state["events"]
             self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "neon"])
@@ -648,21 +706,10 @@ class ProjectWatchTests(unittest.TestCase):
             ("UIB-2", "started", "review_deep", "Claude", "fable", "high", "no_writes"),
             ("UIB-2", "started", "review_deep", "Antigravity", "neon", "high", "no_writes")])
         self.wait_for_runs()
-        def _unwrap_prompt(item: dict) -> str:
-            raw = str(item.get("prompt", ""))
-            if raw.startswith("{"):
-                try:
-                    return str(json.loads(raw).get("message", {}).get("content", raw))
-                except json.JSONDecodeError:
-                    return raw
-            return raw
-
-        calls = [(_unwrap_prompt(item), item) for item in map(json.loads, self.log.read_text().splitlines())]
-        review_prompts = [p for p, _ in calls if p.startswith("/review-task ")]
-        self.assertEqual(sorted(p.splitlines()[0] for p in review_prompts),
-                         ["/review-task UIB-1", "/review-task UIB-2", "/review-task UIB-2"])
-        deep_prompts = [p for p in review_prompts if p.startswith("/review-task UIB-2")]
-        self.assertTrue(all("Review depth: deep" in p for p in deep_prompts))
+        with project_watch._state() as state:
+            runs = [project_watch._load_run_record(Path(event["run_dir"])) for event in state["events"]]
+        self.assertEqual([(run["target"], run["size"]) for run in runs],
+                         [("UIB-1", "small"), ("UIB-2", "hard"), ("UIB-2", "hard")])
         # A step asked for in the project chat gets what the ordinary review has, not the small one.
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
             asked = self.ok("watch", "add", "billing", "UIB-7")["events"][0]["asked"]
@@ -762,6 +809,29 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertRegex(self.news()[0], rf"^`UIB-7` — no second review: the Antigravity limit is reached until "
                                          rf"\d\d\.\d\d \d\d:\d\d, \[review Claude \(claude-opus-5-5, high\): nothing found\]"
                                          rf"\(\.agent-reports/{day}-UIB-7-review\.md\) — _Limits_$")
+
+    def test_only_the_second_review_of_a_scheme_pair_falls_back_by_itself(self) -> None:
+        self.started_pair()
+        triggers, _ = project_watch.load_triggers()
+        first, second = self.by_id().values()
+        self.assertEqual([project_watch._second_falls_back(event, triggers) for event in (first, second)], [False, True])
+        second["limited"] = {"vendor": "gemini", "until": "2026-12-14T00:00:00Z"}
+        self.assertFalse(project_watch._second_falls_back(second, triggers))
+
+    def test_a_run_that_stops_with_a_question_is_shown_as_a_question_with_its_marks(self) -> None:
+        self.started_pair()
+        event = self.by_id()[1]
+        Path(event["run_dir"], scheme.RUN_FILE).write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "status": "needs_user_input", "question": "Which  base\nbranch?",
+            "marks": ["(second run on claude-sonnet-5-5: Antigravity was below the reserve)"]}))
+        patch.object(project_watch, "_alive", return_value=False).start()
+
+        line = project_watch._finish(event, self.home, quiet=False)
+
+        self.assertEqual((event["state"], event["note"]), ("finished", "the run stopped with a question"))
+        self.assertTrue(line.startswith("UIB-7: the review-task run, asked for by the developer, asks: Which base branch? "
+                                        "(second run on claude-sonnet-5-5: Antigravity was below the reserve)"), line)
+        self.assertIn(f"`agent-projects watch start {event['id']}` starts it again once it is answered.", line)
 
     def test_a_pair_does_not_start_a_failed_second_review_again_and_tells_the_first_alone(self) -> None:
         self.started_pair()
@@ -864,9 +934,17 @@ class ProjectWatchTests(unittest.TestCase):
 
         lines = project_watch.cycle(read_tracker=False) + project_watch.cycle(read_tracker=False)
 
+        # The second review's run reads the limits of its agent itself, so the watcher does not.
         self.assertEqual([event["state"] for event in self.by_id().values()], ["started", "started"])
-        self.assertIn("problem: the usage limits of gemini cannot be read, so runs start whatever is left of them: "
-                      "agy is not signed in", lines)
+        self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
+        self.usage["claude"] = usage_limits.LimitsError("claude is not signed in")
+        with project_watch._state() as state:
+            state["usage"].clear()
+        self.checked_move("UIB-2", "review_small")
+        lines = project_watch.cycle(read_tracker=False)
+        self.assertEqual(self.states()["UIB-2"], "started")
+        self.assertIn("problem: the usage limits of claude cannot be read, so runs start whatever is left of them: "
+                      "claude is not signed in", lines)
         self.assertEqual(yaml.safe_load((self.home / "watch.yaml").read_text())["problems"].count(lines[-1][9:]), 1)
 
     def test_the_developers_word_starts_a_run_whatever_is_left_of_the_limit(self) -> None:
@@ -920,7 +998,7 @@ class ProjectWatchTests(unittest.TestCase):
         project_watch.cycle(read_tracker=False)
         self.assertEqual(self.states()["UIB-3"], "started")
 
-    def test_with_little_of_geminis_limit_left_the_first_review_of_a_pair_runs_alone(self) -> None:
+    def test_with_little_of_geminis_limit_left_the_second_review_of_a_pair_still_starts(self) -> None:
         self.shipped_project()
         self.usage["gemini"] = [{"name": "five_hour", "left": 0.0, "resets": "2026-12-13T06:00:00Z"},
                                      {"name": "seven_day", "left": 74.5, "resets": "2026-12-15T06:00:00Z"}]
@@ -928,11 +1006,10 @@ class ProjectWatchTests(unittest.TestCase):
 
         project_watch.cycle(read_tracker=False)
 
+        # Its run sees the low reserve and moves to the first agent on a lower model by itself.
         first, second = self.by_id().values()
-        self.assertEqual((first["state"], first.get("pair"), second["state"]), ("started", None, "skipped"))
-        until = datetime(2026, 12, 13, 6, tzinfo=timezone.utc).astimezone().strftime("%d.%m %H:%M")
-        self.assertEqual(first["alone"], f"no second review: the Antigravity limit is reached until {until}")
-        self.assertIn("gemini has 0% of its five-hour limit left", second["note"])
+        self.assertEqual((first["state"], first.get("pair"), second["state"]), ("started", 1, "started"))
+        self.assertNotIn("alone", first)
 
     PLENTY = [{"name": "seven_day", "left": 70.0, "resets": None}]
     LITTLE = [{"name": "seven_day", "left": 5.0, "resets": "2026-12-13T06:00:00Z"}]
@@ -953,20 +1030,19 @@ class ProjectWatchTests(unittest.TestCase):
                                                 (2, "started", "Claude", "claude-opus-5-5", "high")])
         self.assertEqual(self.by_id()[1]["pair"], 1)
 
-    def test_with_little_of_claudes_limit_left_the_review_runs_alone_on_neon_and_says_why(self) -> None:
+    def test_with_little_of_claudes_limit_left_the_pair_still_goes_and_its_second_run_moves_by_itself(self) -> None:
         self.vendor_project()
         self.usage.update(gemini=self.PLENTY, claude=self.LITTLE)
         self.checked_move("UIB-1", "review_deep")
 
         lines = project_watch.cycle(read_tracker=False)
 
-        self.assertEqual(self.vendor_events(), [(1, "started", None, "gemini-4-neon", "high")])
-        self.assertIsNone(self.by_id()[1].get("pair"))
-        self.assertEqual(self.by_id()[1]["alone"], "no second review: less than 15% of the limit is left on Claude, "
-                                                   "or it cannot be read")
-        self.assertIn("UIB-1: no second review, claude has 5% of its weekly limit left, less than the reserve of 15%", lines)
+        self.assertEqual(self.vendor_events(), [(1, "started", "Antigravity", "gemini-4-neon", "high"),
+                                                (2, "started", "Claude", "claude-fable-5-2", "high")])
+        self.assertNotIn("alone", self.by_id()[1])
+        self.assertFalse([line for line in lines if "no second review" in line])
 
-    def test_with_little_of_geminis_limit_left_the_review_runs_alone_on_claude(self) -> None:
+    def test_with_little_of_geminis_limit_left_the_pair_starts_on_claude_first(self) -> None:
         self.vendor_project()
         self.usage.update(gemini=self.LITTLE, claude=self.PLENTY)
         self.checked_move("UIB-1", "review_deep")
@@ -974,8 +1050,9 @@ class ProjectWatchTests(unittest.TestCase):
         project_watch.cycle(read_tracker=False)
 
         # Fable is Claude's own model, so it stays Fable there.
-        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-fable-5-2", "high")])
-        self.assertIn("Antigravity", self.by_id()[1]["alone"])
+        self.assertEqual(self.vendor_events(), [(1, "started", "Claude", "claude-fable-5-2", "high"),
+                                                (2, "started", "Antigravity", "gemini-4-neon", "high")])
+        self.assertNotIn("alone", self.by_id()[1])
 
     def test_with_little_left_on_both_vendors_the_event_is_held_and_the_developers_word_takes_the_first(self) -> None:
         self.vendor_project()
@@ -991,7 +1068,8 @@ class ProjectWatchTests(unittest.TestCase):
         self.ok("watch", "start", "1")
         project_watch.cycle(read_tracker=False)
         # The reserve does not hold what the developer sent on, but the order still decides where it goes.
-        self.assertEqual([item[:4] for item in self.vendor_events()], [(1, "started", None, "gemini-4-neon")])
+        self.assertEqual([item[:4] for item in self.vendor_events()],
+                         [(1, "started", "Antigravity", "gemini-4-neon"), (2, "started", "Claude", "claude-opus-5-5")])
 
     def test_a_vendor_whose_limits_cannot_be_read_is_skipped_not_taken_for_full(self) -> None:
         self.vendor_project()
@@ -1060,7 +1138,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual((row["trigger"], row["order"], row["reserve"], row["left"]),
                          ("my review", ["gemini", "claude"], "15%", {"gemini": "70%", "claude": "5%"}))
-        self.assertEqual(row["goes"]["review"], "alone on gemini neon high")
+        self.assertEqual(row["goes"]["review"], "gemini neon high, twice: the second on a lower model")
         self.assertEqual(row["goes"]["review_small"], "gemini neon medium")
         self.assertEqual(row["goes"]["own_request"], "claude sonnet medium")
         self.usage["claude"] = self.PLENTY
@@ -1429,8 +1507,8 @@ class ProjectWatchTests(unittest.TestCase):
             project_watch.cycle()
 
         self.assertEqual(self.states(), {"UIB-1": "finished", "UIB-2": "finished"})
-        prompts = [json.loads(line)["prompt"] for line in self.log.read_text().splitlines()]
-        self.assertEqual(sum("UIB-2" in prompt for prompt in prompts), 1)        # started once, not once a round
+        runs = list((self.home / "project-billing" / "runs").glob("*-uib-2-*/run.yaml"))
+        self.assertEqual(len(runs), 1)                                           # started once, not once a round
         self.issues = [issue("UIB-1", minutes_ago=20, move_id="again")]
         again = project_watch.poll(NOW)
         self.assertEqual([event["ticket"] for event in again["new"]], ["UIB-1"])
@@ -1455,7 +1533,9 @@ class ProjectWatchTests(unittest.TestCase):
         os.environ["FAKE_MODE"] = "error"
         project_watch.cycle()
         self.wait_for_runs()
-        self.ok("ticket", "take", "UIB-1", "--workflow", "review", "--chat", "claude-session-1")
+        # As if the run died before it gave the ticket back: its record names the run.
+        run_dir = Path(project_watch.events(None, True)["events"][0]["run_dir"])
+        self.ok("ticket", "take", "UIB-1", "--workflow", "review", "--chat", f"scheme-{run_dir.name}")
 
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle()
@@ -1922,12 +2002,9 @@ run:
         self.assertEqual(self.states(), {"UIB-1": "started"})
         self.assertIn("UIB-1: review run started", lines)
         self.wait_for_runs()
-        # The Blueprint review run, and the small chat that told the project chat of its start.
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines())
-                    if str(item.get("prompt", "")).startswith("/review-task UIB-1"))
-        self.assertIn("Pre-fetched context bundle", call["prompt"])
-        self.assertNotIn("Paired review:", call["prompt"])
-        self.assertIn("bypassPermissions", call["argv"])
+        # The review run's reviewer: a job with its own output, on the model the trigger gives.
+        call = self.reviewer_call()
+        self.assertIn("claims", call["argv"][call["argv"].index("--json-schema") + 1])
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-5")
 
         with patch.object(project_watch, "_tell", return_value=None) as tell:
@@ -1938,7 +2015,7 @@ run:
             "billing", f'UIB-1: review report ready, started by the trigger "my review". {report}'))
         event = project_watch.events(None, True)["events"][0]
         self.assertEqual(event["state"], "finished")
-        self.assertTrue(Path(event["run_dir"], "state.yaml").is_file())
+        self.assertEqual(yaml.safe_load(Path(event["run_dir"], "run.yaml").read_text())["status"], "completed")
         self.assertEqual(self.ok("status", "--project", "billing")["trigger_events"], [])
 
     def test_step_the_developer_asked_for_runs_out_of_the_sidebar_like_a_trigger_run(self) -> None:
@@ -1973,9 +2050,9 @@ run:
                 f"{project_watch.CHAT_PART}\n- show UIB-7 while it goes, unless this chat does already: run "
                 "`agent-projects watch wait 1` in the background"))
             self.wait_for_runs()
-            call = next(item for item in map(json.loads, self.log.read_text().splitlines())
-                        if str(item.get("prompt", "")).startswith("/review-task UIB-7"))
-            self.assertIn("look at the limits first", call["prompt"])
+            call = self.reviewer_call()
+            run_dir = Path(project_watch.events(None, True)["events"][0]["run_dir"])
+            self.assertIn("look at the limits first", (run_dir / "ticket.md").read_text())
             self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-5")
             project_watch.cycle(read_tracker=False)
 
@@ -2228,9 +2305,9 @@ run:
         # Each ticket once, with all that happened to it since the last reading.
         day = project_watch._stamp()[:10]
         self.assertEqual(set(left[:3]), {
-            f"[`UIB-1`](https://linear.app/x/UIB-1) — [review done](.agent-reports/{day}-UIB-1-review.md), closed, Done — _Title of UIB-1_",
-            f"[`UIB-2`](https://linear.app/x/UIB-2) — [review done](.agent-reports/{day}-UIB-2-review.md) — _Title of UIB-2_",
-            f"[`UIB-3`](https://linear.app/x/UIB-3) — [review done](.agent-reports/{day}-UIB-3-review.md), moved to In Progress, Other — _Title of UIB-3_",
+            f"[`UIB-1`](https://linear.app/x/UIB-1) — [review: nothing found](.agent-reports/{day}-UIB-1-review.md), closed, Done — _Title of UIB-1_",
+            f"[`UIB-2`](https://linear.app/x/UIB-2) — [review: nothing found](.agent-reports/{day}-UIB-2-review.md) — _Title of UIB-2_",
+            f"[`UIB-3`](https://linear.app/x/UIB-3) — [review: nothing found](.agent-reports/{day}-UIB-3-review.md), moved to In Progress, Other — _Title of UIB-3_",
         })
         self.assertIn("- notify: Trigger my review: 1 closed, 1 left", left)
         self.assertEqual(self.news()[:1], ["[`UIB-2`](https://linear.app/x/UIB-2) — closed, Done — _Title of UIB-2_"])
@@ -2689,7 +2766,7 @@ run:
         self.assertIn(f'Environment="{agent_projects.HOME_VARIABLE}={self.home}"\n', unit)
         self.assertNotIn("lin_api_test", unit)
 
-    def test_watch_add_pair_skips_second_vendor_when_below_reserve(self) -> None:
+    def test_watch_add_pair_makes_both_reviews_when_a_vendor_is_below_reserve(self) -> None:
         self.project()
         project_watch.cycle(read_tracker=False)
         self.usage.update(
@@ -2698,10 +2775,9 @@ run:
         )
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-77\n")):
             added = self.ok("watch", "add", "billing", "UIB-77", "--pair", "--title", "Low Claude quota")
-        self.assertEqual(len(added["events"]), 1)
-        self.assertEqual(added["events"][0]["asked"]["model"], "gemini-4-neon")
-        self.assertIn("no second review", added["say"])
-        self.assertIn("Claude", added["say"])
+        # The pair is made whatever is left: the second run moves to the first agent by itself.
+        self.assertEqual([event["asked"]["model"] for event in added["events"]], ["claude-opus-5-5", "gemini-4-neon"])
+        self.assertNotIn("no second review", added["say"])
 
     def test_condensed_brainstorm_report_parses_verdict_and_skips_plus_n_false_alarm(self) -> None:
         report = (

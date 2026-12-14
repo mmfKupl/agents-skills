@@ -253,6 +253,18 @@ class TreeTest(SchemeCase):
         self.assertEqual(scheme.run_tree(folder), [folder.resolve(), child.resolve()])
         self.assertEqual(scheme.chat_dirs(folder), [child.resolve() / scheme.CHAT_DIR])
 
+    def test_cost_adds_the_jobs_and_turns_of_every_run_in_the_tree(self) -> None:
+        folder = self.start([{"name": "between"}])
+        child = folder / "second"
+        (child / scheme.STEPS_DIR).mkdir(parents=True)
+        (child / scheme.RUN_FILE).write_text(yaml.safe_dump({"kind": scheme.RUN_KIND}), encoding="utf-8")
+        (folder / scheme.STEPS_DIR).mkdir(exist_ok=True)
+        (folder / scheme.STEPS_DIR / "90-review.yaml").write_text(
+            yaml.safe_dump({"jobs": [{"cost_usd": 1.25}, {"cost_usd": None}]}), encoding="utf-8")
+        (child / scheme.STEPS_DIR / "01-report.yaml").write_text(
+            yaml.safe_dump({"turns": [{"cost_usd": 0.5}]}), encoding="utf-8")
+        self.assertAlmostEqual(scheme.cost(folder), 1.75)
+
 
 def wctx_status(folder: Path) -> str:
     return yaml.safe_load((folder / scheme.RUN_FILE).read_text())["status"]

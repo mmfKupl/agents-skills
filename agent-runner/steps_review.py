@@ -76,8 +76,11 @@ def _read(path: str | None) -> str:
 
 
 def _ticket_pr(repo: str, ticket: str) -> int | None:
-    done = subprocess.run(["gh", "pr", "list", "--search", ticket, "--state", "open", "--json", "number", "--limit", "5"],
-                          cwd=repo, capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(["gh", "pr", "list", "--search", ticket, "--state", "open", "--json", "number", "--limit", "5"],
+                              cwd=repo, capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
     with contextlib.suppress(ValueError, TypeError):
         numbers = [int(item["number"]) for item in json.loads(done.stdout or "[]")]
         return numbers[0] if len(numbers) == 1 else None

@@ -670,34 +670,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         # 3. agent-dev run without --headless fails closed (exit 2)
         self.assertEqual(bw.main_dev(["run", "UIB-1"]), 2)
 
-        # 4. run_review fails closed on nonexistent git ref AND on ticket with unfetchable PR
-        env = {"AGENT_PROJECTS_HOME": str(self.projects_home), "AGENT_PROJECTS_LINEAR_KEY_FILE": str(self.root / "missing")}
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
-        ):
-            with self.assertRaises(bw.BlueprintError):
-                bw.run_review(target="refs/heads/does-not-exist", workspace=str(self.repo))
-
-        fake_lin = {
-            "available": True,
-            "issue": {"identifier": "UIB-77", "title": "t"},
-            "documents": [],
-            "scope_document": None,
-            "siblings": [],
-            "pr_urls": ["https://github.com/org/repo/pull/999"],
-        }
-        with (
-            patch.dict(os.environ, env, clear=True),
-            patch("vendor_routing.select_vendor", return_value={"vendor": "gemini", "model": "gemini-4-neon", "status": "selected", "reason": "ok"}),
-            patch("workflow_context.fetch_linear_context", return_value=fake_lin),
-            patch("workflow_context.fetch_github_pr_context", return_value={"available": False}),
-            patch("workflow_context.fetch_pr_head_ref", return_value=None),
-        ):
-            with self.assertRaises(bw.BlueprintError):
-                bw.run_review(target="UIB-77", workspace=str(self.repo))
-
-        # 5. _spawn_blueprint invokes _sync_project_repo(Path(repository)) cleanly and passes pair-role & env
+        # 4. _spawn_blueprint invokes _sync_project_repo(Path(repository)) cleanly and passes pair-role & env
         spawned: dict = {}
         real_popen = subprocess.Popen
 
@@ -713,7 +686,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
 
         run_dir = self.root / "bp-spawn"
         ev = {"id": 12, "ticket": "UIB-12", "trigger": "t1", "run": "review_deep", "words": "check auth edge case"}
-        run_cfg = {"command": "/review-task {ticket} deep\nfocus on ACL", "model": "neon", "effort": "high"}
+        run_cfg = {"command": "/review-task {ticket} hard\nfocus on ACL", "model": "neon", "effort": "high"}
         self.addCleanup(project_watch._children.pop, 43210, None)
         with patch("subprocess.Popen", side_effect=fake_popen):
             pid = project_watch._spawn_blueprint("demo", str(self.repo), run_cfg, ev, run_dir, pair_id=12, triggers={})
@@ -721,8 +694,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         self.assertEqual(pid, 43210)
         self.assertIn("--pair-role", spawned["cmd"])
         self.assertIn("primary", spawned["cmd"])
-        self.assertIn("--depth", spawned["cmd"])
-        self.assertIn("deep", spawned["cmd"])
+        self.assertEqual(spawned["cmd"][spawned["cmd"].index("--size") + 1], "hard")
         self.assertIn("--notes-file", spawned["cmd"])
         self.assertEqual(spawned["env"][agent_projects.EVENT_VARIABLE], "12")
         self.assertEqual(spawned["env"][agent_projects.PAIR_VARIABLE], "12")

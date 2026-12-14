@@ -593,6 +593,16 @@ def status_text(run: Run) -> str:
     return "\n".join(lines)
 
 
+def cost(folder: Path) -> float:
+    """What the agents of the run and of every run nested in it cost, in dollars."""
+    total = 0.0
+    for run_dir in run_tree(folder):
+        for path in sorted((run_dir / STEPS_DIR).glob("*.yaml")):
+            record = wctx.load_yaml_mapping(path)
+            total += sum(float(item.get("cost_usd") or 0) for item in [*(record.get("jobs") or []), *(record.get("turns") or [])])
+    return total
+
+
 def run_tree(folder: Path) -> list[Path]:
     """The run and every run nested in its folder: a pair's runs, a nested review."""
     return sorted(path.parent for path in Path(folder).rglob(RUN_FILE)

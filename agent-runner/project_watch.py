@@ -34,6 +34,8 @@ import agent_vendors
 import project_messages as messages
 import project_stands
 import run_chat
+import scheme
+import steps_common as common
 import usage_limits
 from agent_projects import ProjectsError
 from project_messages import say
@@ -1433,8 +1435,8 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
 
 
 def _load_run_record(run_dir: Path) -> dict[str, Any]:
-    """Load either a Blueprint `state.yaml` or a headless chat `chat.yaml` record."""
-    for name in ("state.yaml", "chat.yaml"):
+    """Load a scheme run's `run.yaml`, a Blueprint `state.yaml`, or a headless chat `chat.yaml`."""
+    for name in (scheme.RUN_FILE, "state.yaml", "chat.yaml"):
         candidate = run_dir / name
         if candidate.is_file():
             try:
@@ -1468,14 +1470,9 @@ def _parse_blueprint_command(run: dict[str, Any], event: dict[str, Any]) -> tupl
     note_parts: list[str] = []
 
     if skill == "review-task":
-        if any(tok in ("audit", "--audit") for tok in rest_tokens):
-            options["depth"] = "audit"
-        elif any(tok in ("deep", "--deep") for tok in rest_tokens) or event.get("run") == "review_deep":
-            options["depth"] = "deep"
-        elif "--depth" in rest_tokens:
-            idx = rest_tokens.index("--depth")
-            if idx + 1 < len(rest_tokens) and rest_tokens[idx + 1] in ("standard", "deep", "audit"):
-                options["depth"] = rest_tokens[idx + 1]
+        sizes = [tok for tok in rest_tokens if tok in scheme.load(skill).sizes]
+        if sizes:
+            options["size"] = sizes[-1]
     elif skill == "brainstorm-task":
         for tok in rest_tokens:
             if tok in ("spike", "bounded", "architectural"):
@@ -1518,18 +1515,17 @@ def _spawn_blueprint(
         notes_path = run_dir / "notes.md"
         notes_path.write_text(notes_text + "\n", encoding="utf-8")
 
+    entry = "blueprint_workflow"
     if skill == "review-task":
-        entry_fn = "main_review"
+        entry, entry_fn = "scheme", "main_review"
         cli_args = [
-            "run", event["ticket"], "--workspace", repository, "--run-dir", str(run_dir),
-            "--project", project_name, "--vendor", vendor, "--model", resolved_model,
-            "--effort", effort, "--no-analysis",
+            "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
+            "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
         ]
-        if options.get("depth"):
-            cli_args += ["--depth", options["depth"]]
+        if agent_models.get(agent_models.peer(resolved_model, "claude")).tier >= 4:
+            cli_args += ["--tier-ceiling", "T4"]
         if pair_id:
-            role_in_pair = "primary" if event["id"] == pair_id else "secondary"
-            cli_args += ["--pair-role", role_in_pair]
+            cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
     elif skill == "brainstorm-task":
         entry_fn = "main_brainstorm"
         cli_args = [
@@ -1550,7 +1546,7 @@ def _spawn_blueprint(
         ]
     if notes_path is not None:
         cli_args += ["--notes-file", str(notes_path)]
-    if vendors_list:
+    if vendors_list and entry == "blueprint_workflow":
         cli_args += ["--vendors", ",".join(str(v) for v in vendors_list)]
 
     modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
@@ -1566,7 +1562,7 @@ def _spawn_blueprint(
     }
     command = [
         sys.executable, "-c",
-        f"import blueprint_workflow, sys; raise SystemExit(blueprint_workflow.{entry_fn}(sys.argv[1:]))",
+        f"import {entry}, sys; raise SystemExit({entry}.{entry_fn}(sys.argv[1:]))",
         *cli_args,
     ]
     with (run_dir / "blueprint.log").open("ab") as log:
@@ -1619,7 +1615,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
                               name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
                               event=event["id"], pair=pair_id)
-    except (ProjectsError, agent_models.RunnerError, OSError, KeyError) as error:
+    except (ProjectsError, agent_models.RunnerError, OSError, KeyError, scheme.SchemeError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
     if event.get("run_dir"):
@@ -1655,8 +1651,8 @@ def _release_run(event: dict[str, Any], root: Path, record: dict[str, Any], why:
     taken = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]["taken"]
     own_ids = {str(val) for val in (record.get("session"), record.get("chat_id")) if val}
     run_folder = Path(event["run_dir"])
-    for sub_name in ("primary", "secondary", "synthesis", "orchestrator-chat"):
-        sub_chat = run_folder / sub_name / "chat.yaml"
+    chats = [*scheme.chat_dirs(run_folder), run_folder / "synthesis", run_folder / "orchestrator-chat"]
+    for sub_chat in (folder / "chat.yaml" for folder in chats):
         if sub_chat.is_file():
             with contextlib.suppress(ProjectsError, OSError):
                 sub_rec = projects._load_mapping(sub_chat)
@@ -1677,7 +1673,8 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     last = (record.get("turns") or [{}])[-1]
     event["finished"] = _stamp()
     event.pop("pid", None)
-    completed = record.get("status") == "completed"
+    asking = record.get("status") == "needs_user_input"
+    completed = record.get("status") == "completed" or asking
     path = projects._ticket_path(root, event["ticket"])
     try:
         # A run that died still holds the ticket, and the next move would be skipped for it.
@@ -1692,8 +1689,14 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
         event["state"] = "finished"
         if quiet:
             return None
+        marks = "".join(f" {mark}" for mark in record.get("marks") or [])
+        if asking:
+            event["note"] = "the run stopped with a question"
+            where = f" {reports[-1].get('path')}" if reports else ""
+            return (f"{label} asks: {' '.join(str(record.get('question')).split())}{marks}{where} "
+                    f"`agent-projects watch start {event['id']}` starts it again once it is answered.")
         if reports:
-            return f"{event['ticket']}: {reports[-1].get('kind')} report ready, {_by(event)}. {reports[-1].get('path')}"
+            return f"{event['ticket']}: {reports[-1].get('kind')} report ready, {_by(event)}.{marks} {reports[-1].get('path')}"
         event["note"] = "the run ended without filing a report"
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
     known = record.get("status") in ("failed", "timed_out", "blocked")
@@ -1784,6 +1787,8 @@ def _summary(state: dict[str, Any], project_name: str, since: str, triggers: dic
     for event in ended:
         try:
             record = _load_run_record(Path(event.get("run_dir", "")))
+            if record.get("kind") == scheme.RUN_KIND:
+                cost += scheme.cost(Path(event["run_dir"]))
             cost += sum(float(turn.get("cost_usd") or 0) for turn in record.get("turns") or [])
         except (ProjectsError, OSError, TypeError, ValueError):
             continue
@@ -2360,6 +2365,20 @@ def _vendors_of(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> l
     return order if order and isinstance(run, dict) and run.get("access") != "notes" else None
 
 
+def _falls_back_itself(run: Any) -> bool:
+    """A run whose scheme moves the second run of a pair below the reserve to the first
+    vendor with a lower model, so that the pair never goes alone."""
+    return _blueprint_skill(run) in SCHEME_CLI_NAMES
+
+
+def _second_falls_back(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
+    """The second review of a pair that starts whatever is left on its agent: its run moves
+    to the first agent by itself, so neither the reserve nor a reached limit holds it. One
+    that a limit stopped after it started is over, as any second review that failed."""
+    return (bool(event.get("pair")) and event["pair"] != event["id"] and not event.get("analysis")
+            and not event.get("limited") and _falls_back_itself(_run(event, triggers)))
+
+
 def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
               free: bool) -> tuple[list[tuple[str, str, str]], list[str], list[dict[str, Any]]]:
     """Go through a trigger's vendor order for a run named as the Claude `model`: the routes
@@ -2416,6 +2435,11 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
             continue
         if len(routes) > 1:
             event["pair_with"] = dict(zip(("vendor", "model", "effort"), routes[1]))
+        elif _falls_back_itself(run):
+            # The second run sees the low reserve itself and runs on the first vendor with a lower model.
+            other = next((name for name in order if name != vendor), None) or common.other_vendor(vendor)
+            claude = agent_models.peer(agent_models.model_id(str(run["model"])), "claude")
+            event["pair_with"] = {"vendor": other, "model": agent_models.peer(claude, other), "effort": effort}
         else:
             skipped = [_vendor_name(other) for other in order if other not in (route[0] for route in routes)]
             event["alone"] = say("second_reserve", vendors=", ".join(skipped), reserve=int(state.get("reserve", RESERVE_PERCENT)))
@@ -2430,7 +2454,7 @@ def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[
     vendor order, when no vendor of it has the reserve left."""
     reserve = int(state.get("reserve", RESERVE_PERCENT))
     run = _run(event, triggers)
-    if not reserve or _by_developer(event) or not isinstance(run, dict):
+    if not reserve or _by_developer(event) or not isinstance(run, dict) or _second_falls_back(event, triggers):
         return None
     order = _vendors_of(event, triggers)
     if order:
@@ -2463,6 +2487,8 @@ def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[st
     and the words for the developer. A pair never waits for such a review and never
     starts it again: the other agent's limit or sign-in is not the ticket's to wait for."""
     if not event.get("pair") or event.get("analysis"):
+        return None
+    if _second_falls_back(event, triggers) and event["state"] == "waiting":
         return None
     first = next((other for other in state["events"] if other["id"] == event["pair"]
                   and other["project"] == event["project"]), None)
@@ -3007,7 +3033,8 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 if before == "checking" and event.get("check_pid"):
                     _check(event, root, triggers, state)
                     checking -= not event.get("check_pid")
-                elif before in ("checking", "waiting") and _vendor(event, triggers) in state["limited"]:
+                elif (before in ("checking", "waiting") and _vendor(event, triggers) in state["limited"]
+                      and not _second_falls_back(event, triggers)):
                     pass  # held by a usage limit
                 elif before == "checking" and checking < limit and not paused():
                     _check(event, root, triggers, state)
@@ -3547,7 +3574,10 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
                 routes = _by_order(state, trigger["vendors"], run["model"], run["effort"], False)[0]
                 text = " + ".join(f"{vendor} {model.split('-')[1] if model.startswith('claude-') else model.rsplit('-', 1)[-1]} {effort}"
                                   for vendor, model, effort in routes[:2 if run.get("second") else 1])
-                goes[key] = ("alone on " if run.get("second") and len(routes) == 1 else "") + text if routes else "held"
+                one = run.get("second") and len(routes) == 1
+                if one and _falls_back_itself(run):
+                    text += ", twice: the second on a lower model"
+                goes[key] = ("alone on " if one and not _falls_back_itself(run) else "") + text if routes else "held"
             rows.append({"trigger": name, "order": trigger["vendors"], "reserve": f"{reserve}%", "left": left, "goes": goes})
     return rows
 
@@ -3709,7 +3739,7 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                 scored.append((float(win["left"]) if (readable and win is not None) else -1.0, (each, level, who)))
             else:
                 eligible.append((each, level, who))
-        if len(eligible) < 2:
+        if len(eligible) < 2 and skill.group(1) not in SCHEME_CLI_NAMES:
             chosen_single = eligible[0] if eligible else max(scored, key=lambda item: item[0])[1]
             alone_note = say(
                 "second_reserve",
@@ -3785,7 +3815,8 @@ def wait(number: int) -> str:
 
 
 LOOPBACK_LS_ADDRESS = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$")
-BLUEPRINT_CLI_NAMES = {"develop": "agent-dev", "review": "agent-review", "brainstorm": "agent-brainstorm"}
+BLUEPRINT_CLI_NAMES = {"develop": "agent-dev", "brainstorm": "agent-brainstorm"}
+SCHEME_CLI_NAMES = {"review-task": "agent-review"}
 
 
 def _create_antigravity_conversation(prompt: str, *, title: str | None = None) -> dict[str, Any]:
@@ -3842,7 +3873,9 @@ def attach_run(number: int, *, open_antigravity: bool = False, title: str | None
     effort = str(record.get("effort") or "")
     report_path = record.get("report_path") or (record.get("turns") or [{}])[-1].get("result")
     resume_cmd: str | None = None
-    if record.get("kind") == "agent-blueprint":
+    if record.get("kind") == scheme.RUN_KIND:
+        resume_cmd = f"{SCHEME_CLI_NAMES.get(str(record.get('skill')), 'agent-scheme')} next {run_dir}"
+    elif record.get("kind") == "agent-blueprint":
         wf = str(record.get("workflow") or "develop")
         cli_bin = BLUEPRINT_CLI_NAMES.get(wf, f"agent-{wf}")
         resume_cmd = f"{cli_bin} attach {run_dir}"

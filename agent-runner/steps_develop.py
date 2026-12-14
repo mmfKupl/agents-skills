@@ -261,15 +261,26 @@ def verify(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     return {"jobs": _verify_until_green(run, "verify")}
 
 
+def _stage_owned(work: Path, owned: tuple[str, ...]) -> bool:
+    """Stages the changes under the contract's owned paths only, so that what the checks
+    leave behind, such as `__pycache__`, stays out of the commit. True when something is staged."""
+    for path in owned:
+        _git(work, "add", "-A", "--", path, check=False)
+    return subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet"], check=False).returncode != 0
+
+
 def _git_commit(work: Path, message: str) -> subprocess.CompletedProcess[str]:
-    _git(work, "add", "-A")
     return subprocess.run(["git", "-C", str(work), "commit", "-m", message], capture_output=True, text=True, check=False)
 
 
 def _commit(run: scheme.Run, label: str) -> dict[str, Any]:
     """Commits with the repository's hooks; a hook that refuses gets one round of the worker."""
     work, agreed, state = _work(run), _contract(run), _state(run)
-    if not _git(work, "status", "--porcelain").strip():
+    staged = _stage_owned(work, agreed.owned_paths)
+    left = [line for line in _git(work, "status", "--porcelain").splitlines() if line[1:2] != " "]
+    if left:
+        run.mark(f"Left uncommitted, outside owned_paths, in {work}:\n" + "\n".join(left))
+    if not staged:
         return {"commit": None}
     jobs: list[dict[str, Any]] = []
     done = _git_commit(work, agreed.commit_message)
@@ -277,6 +288,7 @@ def _commit(run: scheme.Run, label: str) -> dict[str, Any]:
         output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
         jobs.append(_worker(run, f"{label}-hooks", "git commit failed in the repository's hooks. Fix what they "
                                                    f"report; never skip a hook.\n\n```\n{output}\n```\n"))
+        _stage_owned(work, agreed.owned_paths)
         done = _git_commit(work, agreed.commit_message)
         if done.returncode != 0:
             raise common.Stop("git commit failed in the repository's hooks after one fix round:\n\n"

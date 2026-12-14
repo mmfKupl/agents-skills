@@ -179,6 +179,15 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(self.status(folder), "completed")
         self.assertFalse((folder / steps_develop.WORK_DIR).exists())
 
+    def test_the_commit_holds_only_the_owned_paths(self) -> None:
+        litter = [sys.executable, "-c", "import pathlib; pathlib.Path('__pycache__').mkdir(exist_ok=True); "
+                                        "pathlib.Path('__pycache__/app.pyc').write_bytes(b'x')"]
+        folder = self.to_closeout(verify=[{"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
+                                          {"name": "litter", "cwd": ".", "argv": litter}])
+        files = git(self.temp / "origin.git", "diff", "--name-only", "main", "fix/latest").split()
+        self.assertEqual(files, ["value.txt"])
+        self.assertTrue(any("__pycache__/" in mark for mark in scheme.open_run(folder).data["marks"]))
+
     def test_the_report_keeps_every_section(self) -> None:
         folder = self.to_closeout()
         (folder / scheme.REPORT_FILE).write_text("### What changed\n\nthe value\n", encoding="utf-8")

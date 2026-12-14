@@ -487,17 +487,16 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
         for forbidden in ("LINEAR_API_KEY", "ANTHROPIC_API_KEY", "ANTIGRAVITY_CSRF_TOKEN", "CLAUDECODE", "ANTIGRAVITY_AGENT"):
             self.assertNotIn(forbidden, unit)
 
-        # 4. _deliver() for non-Claude (gemini) project chat skips Claude takeover & undelivered leak
+        # 4. A project chat on Antigravity gets its lines the same way as one on Claude Code
         with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):
             agent_projects.project_create("demo", str(self.repo), "linear", ["linear_project=Demo"], [])
             with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-chat-1"}):
                 agent_projects.project_chat("demo", "R project: demo", None)
-            state = {"undelivered": {}, "takeover": {}, "messages": [], "unsent": {}}
-            with patch("project_watch._takeover") as takeover_mock:
-                err = project_watch._deliver(self.projects_home, state, "demo", "hello", live={})
-            self.assertIsNone(err)
-            takeover_mock.assert_not_called()
-            self.assertEqual(state["undelivered"], {})
+            with project_watch._state() as state:
+                project_watch._tell(state, "demo", "hello")
+            self.assertIn(" hello\nNews for demo:", project_watch.news_wait("demo", 0))
+            with project_watch._state() as state:
+                state["undelivered"].clear()
 
         # 5. Blueprint skills validate automatically without legacy `engine:` field & _load_run_record() reads state.yaml
         trig_file = self.projects_home / "triggers" / "bp.yaml"
@@ -542,8 +541,8 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
                 "id": 7, "project": "demo", "ticket": "UIB-7", "state": "finished",
                 "run_dir": str(bp_dir), "run": "rev", "trigger": None, "found": "2026-12-10T00:00:00Z",
             }],
-            "board": {}, "links": {}, "undelivered": {}, "takeover": {}, "unsent": {}, "messages": [],
-            "limited": {}, "usage": {}, "problems": [], "woken": {}, "ask_places": {},
+            "board": {}, "links": {}, "undelivered": {},
+            "limited": {}, "usage": {}, "problems": [], "ask_places": {},
         }
         (self.projects_home / "watch.yaml").write_text(yaml.safe_dump(watch_state), encoding="utf-8")
         with patch.dict(os.environ, {"AGENT_PROJECTS_HOME": str(self.projects_home)}, clear=True):

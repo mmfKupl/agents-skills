@@ -549,6 +549,12 @@ def news_add(root: Path, project: str, item: dict[str, Any]) -> None:
         _atomic_write(path, _dump({"items": [*items, {**item, "at": _now()}][-NEWS_KEPT:]}))
 
 
+def news_waiting(root: Path, project: str) -> bool:
+    """Whether the project has news that its chat has not read yet."""
+    path = _project_dir(root, project) / "news.yaml"
+    return path.is_file() and bool(_load_mapping(path).get("items"))
+
+
 def news_take(root: Path, project: str) -> list[dict[str, Any]]:
     """The news that the project's chat has not read yet. Taking it empties the list."""
     path = _project_dir(root, project) / "news.yaml"

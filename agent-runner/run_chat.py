@@ -72,11 +72,10 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 #   and no git push or commit (deny rules hold in bypassPermissions, checked 2026-11-30);
 # - notes: read the code, the tracker, and the pull request, and write only in its own
 #   worktree and the project files: Bash runs in Claude's sandbox, and the tools that
-#   change files are not there;
-# - message: send one message to another chat, and nothing else.
+#   change files are not there.
 # Antigravity has no deny rules, so there only `full` and `no_writes` run, both unlimited.
 # A vendor's `CHAT_ACCESS` names the levels it runs, and its `chat_command` enforces them.
-ACCESS = ("full", "no_writes", "notes", "message")
+ACCESS = ("full", "no_writes", "notes")
 def access_of(record: dict[str, Any]) -> str:
     """The level of a chat; a record from before levels says only whether it was unlimited."""
     return str(record.get("access") or ("full" if record.get("unrestricted") else "default"))
@@ -248,11 +247,11 @@ def _turn(
             status, error = "completed", None
         # A session the runner stopped printed no result, but a later turn continues it.
         parsed["session"] = parsed.get("session") or session
-        if parsed.get("session") and access_of(record) != "message":
+        if parsed.get("session"):
             parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
         full_report = parsed.get("result") or ""
         files["result"].write_text(full_report, encoding="utf-8")
-        if parsed.get("session") and access_of(record) != "message":
+        if parsed.get("session"):
             record["session"] = parsed["session"]
         if rotated:
             turn["rotated"] = rotated
@@ -342,7 +341,7 @@ def start(
         raise agent_models.RunnerError(f"{target} already holds a chat; continue it with chat-resume")
     home = agent_vendors.home_vendor()
     cross_from_auto = (agent_vendors.session_vendor() is not None and normalized_vendor == "auto"
-                       and chosen_vendor != home and access not in ("notes", "message"))
+                       and chosen_vendor != home and access != "notes")
     check_reserve = (normalized_vendor == "cross" or respect_reserve or cross_from_auto) and not ignore_reserve
     if check_reserve:
         low = usage_limits.below_reserve(chosen_vendor, chosen_model)
@@ -403,8 +402,6 @@ def resume(
     record = manifest._load_yaml(target / "chat.yaml", "chat record")
     if record.get("kind") != "agent-chat":
         raise agent_models.RunnerError(f"{target / 'chat.yaml'} is not a chat record")
-    if access_of(record) == "message":
-        raise agent_models.RunnerError("cannot resume a message-only chat: it runs with --no-session-persistence")
     if record.get("ephemeral_worktree"):
         raise agent_models.RunnerError("cannot resume a chat whose ephemeral worktree was removed on exit")
     if not record.get("session"):

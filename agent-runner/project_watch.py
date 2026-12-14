@@ -58,8 +58,6 @@ DEFAULT_RUN = ("opus", "high")
 # An event that is over, with its folders, is forgotten after this many days.
 KEEP_DAYS = 30
 # When the project chat is closed, a new one is started at most this often.
-RESEND_HOURS = 1
-TAKEOVER_HOURS = 6
 # A chat that died never releases its record of a ticket. One taken longer ago than this
 # no longer keeps a trigger from the ticket.
 TAKEN_HOURS = 12
@@ -809,10 +807,10 @@ def paused() -> str | None:
 def _read_state(root: Path) -> dict[str, Any]:
     path = root / "watch.yaml"
     state = projects._load_mapping(path) if path.is_file() else {}
-    for key in ("events", "problems", "messages"):
+    for key in ("events", "problems"):
         state.setdefault(key, [])
-    for key in ("baseline", "since", "read_until", "closed_tickets", "seen", "undelivered", "takeover", "digest",
-                "unsent", "board", "woken", "links", "limited", "usage"):
+    for key in ("baseline", "since", "read_until", "closed_tickets", "seen", "undelivered", "digest",
+                "board", "links", "limited", "usage"):
         # `baseline` and `closed_tickets` were lists in the first version of this file.
         if not isinstance(state.get(key), dict):
             state[key] = {}
@@ -1717,54 +1715,17 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     return f"{label} failed: {event['note']}. `agent-projects watch start {event['id']}` starts it again."
 
 
-def _tell(root: Path, project_name: str, project: dict[str, Any], text: str) -> dict[str, Any]:
-    """Pass a line to the project chat. Only a chat can message a chat, so a small one
-    does it. Return what `_unsent` needs to read afterwards whether it did."""
-    prompt = (
-        "Send one message to another chat on this machine, then stop.\n\n"
-        "1. The tool is SendMessage. If it is not loaded, load it with ToolSearch: `select:SendMessage,ListAgents`.\n"
-        f"2. Send the text between the two lines of dashes, unchanged, to the chat named \"{project['chat']['title']}\".\n"
-        "3. If the tool refuses or finds no such chat, run ListAgents once. Try nothing else.\n"
-        "4. Answer with one line: `sent` when the tool accepted the message, otherwise `not sent:` and what the "
-        "tool and ListAgents said.\n\n"
-        f"---\n{text}\n(For the project chat: run `agent-projects news {project_name}` and show the developer "
-        f"what it prints.)\n---\n"
-    )
-    run_dir = _fresh(projects._project_dir(root, project_name) / "runs" / f"{_stamp()[:10]}-message")
-    # The same permission mode as the project chat, or the message is held, but no other tool.
-    return {"pid": _spawn_chat(project["repository"], "haiku", "low", prompt, run_dir, access="message"),
-            "run_dir": str(run_dir)}
+# A project chat that nobody opens for weeks must not make the record grow.
+UNDELIVERED_KEPT = 50
 
 
-def _send(root: Path, state: dict[str, Any], project_name: str, project: dict[str, Any], name: str | None,
-          lines: list[dict[str, Any]], text: str) -> None:
-    """Tell the project chat under the name it has now, and remember the small chat that
-    does it. The name on record goes stale when the application gives the chat a title."""
-    chat = {**project["chat"], "title": name or project["chat"]["title"]}
-    message = _tell(root, project_name, {**project, "chat": chat}, text)
-    if message:
-        state["messages"].append({**message, "project": project_name, "lines": lines})
-
-
-def _unsent(state: dict[str, Any]) -> list[str]:
-    """Take back the lines whose small chat ended without sending them, so that they are
-    tried again later, and return a problem line for each."""
-    problems, running = [], []
-    for message in state["messages"]:
-        if _alive(message["pid"], message["run_dir"]):
-            running.append(message)
-            continue
-        try:
-            turns = projects._load_mapping(Path(message["run_dir"]) / "chat.yaml").get("turns") or [{}]
-            answer = " ".join(Path(str(turns[-1].get("result"))).read_text(encoding="utf-8").split())
-        except (ProjectsError, OSError):
-            answer = "the small chat gave no answer"
-        if not answer.lower().startswith("sent"):
-            state["undelivered"].setdefault(message["project"], []).extend(message["lines"])
-            state["unsent"][message["project"]] = _stamp()
-            problems.append(f"a line did not reach the project chat of {message['project']} and is kept: {answer[:200]}")
-    state["messages"] = running
-    return problems
+def _tell(state: dict[str, Any], project_name: str, text: str) -> None:
+    """Keep a line for the project chat. That chat runs `agent-projects news <project> --wait`
+    in the background, on any host: the command ends on the line and prints it, and a
+    background command that ends starts a turn in the chat that runs it."""
+    lines = state["undelivered"].setdefault(project_name, [])
+    lines.append({"at": _stamp(), "text": text})
+    del lines[:-UNDELIVERED_KEPT]
 
 
 def _agents() -> list[dict[str, Any]] | None:
@@ -1788,60 +1749,6 @@ def _live_chats() -> dict[str, str] | None:
     id; None when they cannot be listed."""
     rows = _agents()
     return None if rows is None else {str(row.get("sessionId")): str(row.get("name") or "") for row in rows if _runs(row)}
-
-
-def _has_claude_chat(root: Path, project_names: list[str] | None = None, *, require_explicit: bool = False) -> bool:
-    """Return True if any inspected non-stopped project uses a Claude Code chat."""
-    names = projects._project_names(root) if project_names is None else project_names
-    for name in names:
-        try:
-            doc = projects._load_project(root, name)[1]
-        except ProjectsError:
-            continue
-        if doc.get("stopped"):
-            continue
-        host = (doc.get("chat") or {}).get("host")
-        if require_explicit:
-            if host == "claude":
-                return True
-        elif host in (None, "", "claude"):
-            return True
-    return False
-
-
-def _wake_chats(root: Path, state: dict[str, Any]) -> list[str]:
-    """Wake the project chats that Claude Code has stopped. It retires a chat started from
-    the shell after hours of sitting idle; the developer then sees the chat as
-    disconnected and cannot write to it, and no line reaches it. A woken chat keeps its
-    title and its place in the sidebar, and calls no model until a message arrives."""
-    if not _has_claude_chat(root, require_explicit=True):
-        return []
-    stopped = {str(row.get("sessionId")): row for row in _agents() or [] if not _runs(row)}
-    lines = []
-    recently = _stamp(datetime.now(timezone.utc) - timedelta(hours=RESEND_HOURS))
-    for name in projects._project_names(root) if stopped else []:
-        try:
-            document = projects._load_project(root, name)[1]
-        except ProjectsError:
-            continue
-        if document.get("stopped"):
-            continue  # `project stop` stopped its chat on purpose
-        chat = document.get("chat") or {}
-        row = stopped.get(str(chat.get("id")))
-        if row is None or chat.get("host") != "claude" or state["woken"].get(name, "") > recently:
-            continue
-        # One try an hour: a chat that does not wake must not be tried every minute.
-        state["woken"][name] = _stamp()
-        try:
-            done = subprocess.run([agent_vendors.binary("claude"), "--bg", "--resume", str(chat["id"])], cwd=str(row.get("cwd")),
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  timeout=120)
-            said = None if done.returncode == 0 else (done.stdout.strip().splitlines() or ["claude failed"])[-1]
-        except (agent_models.RunnerError, OSError, subprocess.TimeoutExpired) as error:
-            said = str(error)
-        lines.append(f"problem: the chat of project {name} was stopped and did not wake: {said}" if said
-                     else f"project {name}: its chat had been stopped and was woken")
-    return lines
 
 
 # The chat that asked to stop its own project still has to write its answer.
@@ -1870,75 +1777,6 @@ def _retire_chat(chat: dict[str, Any], forget: bool) -> str | None:
     else:
         subprocess.run(["sh", "-c", script], timeout=120, **quiet)
     return f"{row.get('name') or short} stops in {RETIRE_SECONDS} seconds" + (" and leaves the list of chats" if forget else "")
-
-
-def _takeover(root: Path, project_name: str, project: dict[str, Any]) -> None:
-    """Start a visible chat that becomes the project's chat, because the one on record
-    is closed and nothing can be told to it. The text is fixed: news is not put into it."""
-    title = f"R project: {project_name}"
-    prompt = (
-        f"/project-master {project_name}\n\n"
-        "Started by the watching script, not by the developer: the chat on record for this project is closed. "
-        "Take the project over: record this chat as the project's chat, as Setting up says, and answer in one line. "
-        "News that reached nobody will arrive here as a message in a few minutes."
-    )
-    folder = _fresh(projects._project_dir(root, project_name) / "runs" / f"{_stamp()[:10]}-new-project-chat")
-    folder.mkdir(parents=True)
-    with (folder / "claude.log").open("ab") as log:
-        subprocess.run([agent_vendors.binary("claude"), "--bg", "--remote-control", title, "--name", title, prompt],
-                       cwd=project["repository"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=120)
-
-
-def _deliver(root: Path, state: dict[str, Any], project_name: str, text: str,
-             live: dict[str, str] | None) -> str | None:
-    """Send a line to the project chat. When that chat is closed, keep the line and
-    start a chat that takes the project over; the line follows once that chat is up.
-    Return a problem to report, if any."""
-    try:
-        _, project = projects._load_project(root, project_name)
-        chat = project.get("chat") or {}
-        line = {"at": _stamp(), "text": text}
-        if chat.get("host") == "claude" and chat.get("title") and (live is None or chat.get("id") in live):
-            _send(root, state, project_name, project, (live or {}).get(chat.get("id")), [line], text)
-            return None
-        if chat.get("host") and chat.get("host") != "claude":
-            # Other hosts, such as Antigravity, read news via `agent-projects news <project>`
-            # directly and must never trigger a Claude Remote Control takeover or leak undelivered lines.
-            state["undelivered"].pop(project_name, None)
-            return None
-        state["undelivered"].setdefault(project_name, []).append(line)
-        recently = _stamp(datetime.now(timezone.utc) - timedelta(hours=TAKEOVER_HOURS))
-        if live is not None and state["takeover"].get(project_name, "") < recently:
-            state["takeover"][project_name] = _stamp()
-            _takeover(root, project_name, project)
-        return None
-    except (ProjectsError, agent_models.RunnerError, OSError, KeyError, subprocess.TimeoutExpired) as error:
-        return f"could not tell the project chat of {project_name}: {error}"
-
-
-def _flush(root: Path, state: dict[str, Any], live: dict[str, str] | None) -> None:
-    """Send the lines that waited for a project chat, once its chat runs again. A chat
-    that has just been started gets five minutes first: until then it cannot notify.
-    After a send that failed, the next try waits, so that a chat that cannot be reached
-    is not tried every minute."""
-    settled = _stamp(datetime.now(timezone.utc) - timedelta(minutes=5))
-    retried = _stamp(datetime.now(timezone.utc) - timedelta(hours=RESEND_HOURS))
-    for project_name, waiting in list(state["undelivered"].items()):
-        try:
-            _, project = projects._load_project(root, project_name)
-        except ProjectsError:
-            continue
-        chat = project.get("chat") or {}
-        if chat.get("host") and chat.get("host") != "claude":
-            del state["undelivered"][project_name]
-            continue
-        if (not waiting or live is None or chat.get("id") not in live
-                or state["takeover"].get(project_name, "") > settled or state["unsent"].get(project_name, "") > retried):
-            continue
-        lines = "\n".join(f"- {item['at']} {item['text']}" for item in waiting)
-        _send(root, state, project_name, project, live[chat["id"]], waiting,
-              f"{len(waiting)} lines did not reach the project chat earlier:\n{lines}")
-        del state["undelivered"][project_name]
 
 
 def _summary(state: dict[str, Any], project_name: str, since: str, triggers: dict[str, dict[str, Any]]) -> str | None:
@@ -2071,8 +1909,8 @@ def _where(state: dict[str, Any], root: Path, name: str, ticket: str, triggers: 
 
 
 def _board(state: dict[str, Any], name: str, arrived: set[int], left: list[dict[str, Any]]) -> str:
-    """The line that wakes a project chat when a ticket came under one of its triggers or
-    left it. What the developer reads about it is in the news."""
+    """The line that ends a project chat's wait when a ticket came under one of its triggers
+    or left it. What the developer reads about it is in the news."""
     came = [event["ticket"] for event in state["events"] if event["id"] in arrived and event["project"] == name]
     return " ".join([f"Tickets changed in {name}.",
                      *([f"Left: {', '.join(item['ticket'] for item in left)}."] if left else []),
@@ -2856,7 +2694,8 @@ def news(project: str) -> str:
     projects._load_project(root, project)
     items = projects.news_take(root, project)
     triggers, _ = load_triggers()
-    state = _read_state(root)
+    with _state() as state:
+        state["undelivered"].pop(project, None)       # the lines that only said that this news is here
     by_id = {event["id"]: event for event in state["events"]}
     rows: dict[str, dict[str, Any]] = {}
     extra: list[str] = []
@@ -2990,6 +2829,37 @@ def news(project: str) -> str:
         return say("news_none") + _for_chat(chat)
     stamp = max((str(item.get("at") or "") for item in items), default="") or None
     return _dated(shown, state, stamp) + _for_chat(chat)
+
+
+# Under an hour, so that a wait that ends with no news finds the chat's prompt cache
+# alive, and under the two hours that Claude Code gives a background command.
+NEWS_WAIT_MINUTES = 50.0
+
+
+def news_wait(project: str, minutes: float) -> str:
+    """Last until the project has news that its chat has not read, and say what the chat
+    does then. The project chat runs this in the background, on any host whose chat takes
+    a turn when its background command ends, and starts it again after each end. It reads
+    and empties nothing: `news` does."""
+    root = projects._require_home()
+    again = f"`agent-projects news {project} --wait`"
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        try:
+            stopped = projects._load_project(root, project)[1].get("stopped")
+        except ProjectsError:
+            return f"Project {project} is removed. Do not start this command again."
+        if stopped:
+            return (f"Project {project} is stopped and sends no news. Do not start this command again until "
+                    f"`agent-projects project start {project}`.")
+        lines = _read_state(root)["undelivered"].get(project) or []
+        if lines or projects.news_waiting(root, project):
+            return "\n".join([*(f"- {item['at']} {item['text']}" for item in lines),
+                              f"News for {project}: run `agent-projects news {project}` in this chat's working directory, "
+                              f"show the developer what it prints, and then start {again} in the background again."])
+        if time.monotonic() >= deadline:
+            return f"No news for {project}. Start {again} in the background again and write nothing to the developer."
+        time.sleep(projects.WAIT_SECONDS)
 
 
 def _digests(state: dict[str, Any], now: datetime, triggers: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
@@ -3130,7 +3000,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
     triggers, _ = load_triggers()
     to_tell: list[tuple[str, str]] = []
     # What the developer reads about each of these lines: the project chat takes it with
-    # `agent-projects news`, so that the text does not pass through the small chat.
+    # `agent-projects news`; the line itself only ends the chat's wait.
     fresh_news: list[tuple[str, dict[str, Any]]] = []
     with _state() as state:
         state["loop"] = _stamp()
@@ -3288,20 +3158,14 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 projects.news_add(root, name, item)
             except (ProjectsError, OSError) as error:
                 state["problems"].append(f"news for {name} was not kept: {error}")
-        problems = list(state["problems"]) + _unsent(state)
-        if read_tracker or to_tell or state["undelivered"]:
-            # First, so that a line finds its chat running.
-            lines += _wake_chats(root, state)
-        if to_tell or state["undelivered"]:
-            target_projects = sorted({name for name, _ in to_tell} | set(state["undelivered"]))
-            live = _live_chats() if _has_claude_chat(root, target_projects) else None
-            for project_name, line in to_tell:
-                problem = _deliver(root, state, project_name, line, live)
-                problems += [problem] if problem else []
+        problems = list(state["problems"])
+        for project_name, line in to_tell:
             try:
-                _flush(root, state, live)
-            except (ProjectsError, agent_models.RunnerError, OSError) as error:
-                problems.append(f"lines that waited could not be sent: {error}")
+                # A stopped project tells nothing.
+                if not projects._load_project(root, project_name)[1].get("stopped"):
+                    _tell(state, project_name, line)
+            except ProjectsError as error:
+                problems.append(f"a line for the project chat of {project_name} was not kept: {error}")
     for pid in list(_children):
         _alive(pid)
     return lines + [f"problem: {problem}" for problem in problems]
@@ -3541,7 +3405,8 @@ def this_project() -> str:
 
 def project_stop(name: str, forget: bool = False) -> dict[str, Any]:
     """Turn off every trigger of a project, drop what waits, and stop what runs, its
-    chat included. `project start` turns the triggers back on, and the chat wakes."""
+    chat included. `project start` turns the triggers back on; its chat then starts
+    `agent-projects news <project> --wait` again."""
     root = projects._require_home()
     path, _ = projects._load_project(root, name)
     with projects._locked(path):
@@ -3554,6 +3419,7 @@ def project_stop(name: str, forget: bool = False) -> dict[str, Any]:
         projects._atomic_write(path, projects._dump(document))
     runs, dropped = [], []
     with _state() as state:
+        state["undelivered"].pop(name, None)
         for item in was:
             state["baseline"].pop(f"{name}|{item}", None)
             state["since"].pop(f"{name}|{item}", None)
@@ -3605,13 +3471,9 @@ def project_remove(name: str) -> dict[str, Any]:
                 else:
                     removed += 1
         state["events"] = [event for event in state["events"] if event["project"] != name]
-        for message in state["messages"]:
-            if message.get("project") == name and _alive(message.get("pid"), message.get("run_dir", "")):
-                _stop_tree(message["pid"])
-        state["messages"] = [message for message in state["messages"] if message.get("project") != name]
         for key in ("baseline", "since"):
             state[key] = {pair: value for pair, value in state[key].items() if not pair.startswith(f"{name}|")}
-        for key in ("links", "board", "undelivered", "unsent", "woken", "takeover"):
+        for key in ("links", "board", "undelivered"):
             state[key].pop(name, None)
         (state["digest"].get("last") or {}).pop(name, None)
     tickets_removed, tickets_kept = [], []
@@ -4265,8 +4127,13 @@ def add_commands(commands: Any, project: Any) -> None:
     shown.add_argument("ticket", nargs="?", help="print this ticket in full: where it stands and its last report")
     # A chat that read an earlier version of the skill still passes it.
     shown.add_argument("--first", action="store_true", help=argparse.SUPPRESS)
-    commands.add_parser("news", help="print what happened in a project since its chat last asked, as text to show "
-                                     "the developer as it is; reading empties the list").add_argument("project")
+    told = commands.add_parser("news", help="print what happened in a project since its chat last asked, as text to "
+                                            "show the developer as it is; reading empties the list")
+    told.add_argument("project")
+    told.add_argument("--wait", action="store_true", help="read nothing: last until there is news, for the project "
+                                                          "chat to run in the background")
+    told.add_argument("--minutes", type=float, default=NEWS_WAIT_MINUTES,
+                      help="with --wait: end with no news after this long (default %(default)s)")
     commands.add_parser(HOOK, help="for Claude Code's PreCompact hook: print what the summary of a project chat "
                                    "keeps and drops; reads the hook's input on standard input")
     commands.add_parser("pause", help="stop reading the tracker and starting runs; running ones finish")
@@ -4335,7 +4202,7 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.command == "board":
         return board(args.project, args.ticket)
     if args.command == "news":
-        return news(args.project)
+        return news_wait(args.project, args.minutes) if args.wait else news(args.project)
     if args.command == HOOK:
         try:
             return compact_hint(json.loads(sys.stdin.read() or "{}"))

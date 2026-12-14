@@ -506,7 +506,7 @@ def job_result(run: Any, model: str) -> dict[str, Any]:
 # Chats: a session that takes a message a turn and keeps its history, as `run_chat` starts it.
 
 # The access levels this CLI can hold a chat to; `run_chat.ACCESS` says what each allows.
-CHAT_ACCESS = ("full", "no_writes", "notes", "message")
+CHAT_ACCESS = ("full", "no_writes", "notes")
 # `--worktree` makes the chat's worktree itself, at `<workspace>/.claude/worktrees/<name>`.
 MAKES_WORKTREE = True
 LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
@@ -524,7 +524,6 @@ DENIED = [*(f"Bash({command}:*)" for command in SHELL_WRITES),
           *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *")),
           *(f"{server}__{verb}_*" for server in LINEAR_SERVERS for verb in LINEAR_WRITES)]
 NOTES_TOOLS = "Read,Grep,Glob,Bash,ToolSearch,Skill"
-MESSAGE_TOOLS = "ToolSearch,SendMessage,ListAgents"
 # Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
 # goes on Opus one effort higher.
 OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhigh"}
@@ -560,8 +559,6 @@ def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) 
         command += ["--disallowedTools", *DENIED]
     if access == "notes":
         command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
-    if access == "message":
-        command += ["--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]
     return command
 
 

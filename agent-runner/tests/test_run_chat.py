@@ -61,7 +61,7 @@ limited = ("You've hit your " + ("Fable" if mode == "fable" else "weekly") + " l
 print(json.dumps({{
     "type": "result", "subtype": "error_during_execution" if mode == "error" else "success",
     "is_error": mode in ("error", "limit", "fable"),
-    "result": "it broke" if mode == "error" else limited if mode in ("limit", "fable") else "sent" if mode == "sent" else "answer to: " + prompt,
+    "result": "it broke" if mode == "error" else limited if mode in ("limit", "fable") else "answer to: " + prompt,
     "session_id": "claude-session-1", "total_cost_usd": 0.25,
     "usage": {{"input_tokens": 10, "cache_read_input_tokens": 600, "cache_creation_input_tokens": 90,
               "output_tokens": 40}},
@@ -150,8 +150,6 @@ class RunChatTests(unittest.TestCase):
         self.assertIn("Bash(git push:*)", self.calls()[1]["argv"])     # a later turn keeps the level
         with self.assertRaisesRegex(agent_models.RunnerError, "access notes needs a Claude model"):
             self.start(model="neon", access="notes", run_dir=str(self.root / "other"))
-        with self.assertRaisesRegex(agent_models.RunnerError, "access message needs a Claude model: Antigravity"):
-            self.start(model="neon", access="message", run_dir=str(self.root / "other"))
 
     def test_claude_chat_starts_records_and_continues(self) -> None:
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")

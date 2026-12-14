@@ -51,19 +51,25 @@ analysis. The phone hears of it once, when the analysis is in.
 
 ## In any other chat
 
-Run both reviews and their comparison with one command:
+A pair is two full review-task scheme runs, one per vendor, each with its own reviewer
+and its own verifier, and then a run that compares the two reports. Start all of it with
+one command:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <target> \
   --workspace /absolute/repository --size <small|standard|hard> --cross [--no-analysis]
 ```
 
-It runs the review-task scheme twice, in parallel and independently, once per vendor
-(Claude first, then Antigravity), and then a chat that compares the two reports. Neither
-review sees the other. When the second vendor is below its 15% usage reserve, the second
-review runs on the first vendor with a lower model, and both the run and the report say
-so. The command prints the run folder and the path of the joined report; read it and
-present it in the developer's language. `--no-analysis` skips the comparing chat.
+The two runs go in parallel (Claude first, then Antigravity) and neither sees the other.
+To start the two runs yourself, give each `agent-review start` its own
+`--pair-role primary` or `--pair-role secondary` and `--no-analysis`, and run the
+analysis below once both are in.
+
+When the second vendor is below its 15% usage reserve, the second run goes on the first
+vendor on a different model that is not higher than the first run's (first on Opus,
+second on Sonnet), and the run and the report say so; never silently. The command
+prints the run folder and the path of the joined report; read it and present it in the
+developer's language. `--no-analysis` skips the comparing run.
 
 ## Analysis
 
@@ -72,7 +78,7 @@ When invoked with `analyze` (by `agent-review --cross` once both reviews are in)
 inside its own isolated ephemeral worktree already checked out at the reviewed PR/commit
 (never run `git checkout` inside a shared repository checkout!), writes the analysis with
 the headings below, and — when running under `$project-scope` — files it with the kind
-`analysis`. 
+`analysis`.
 
 The two reports may also come from two models of one agent, when a trigger gave its
 review a `second` model: the analysis is the same, and each review is named by its

@@ -264,6 +264,7 @@ def project_create(name: str, repository: str, tracker: str, scope: list[str], t
         "created": _now(),
     }
     _atomic_write(path, _dump(document))
+    news_heard(root, name)
     return {**document, "folder": str(folder)}
 
 
@@ -293,6 +294,7 @@ def project_chat(name: str, title: str | None, chat_id: str | None) -> dict[str,
         _, document = _load_project(root, name)
         document["chat"] = {**_chat(chat_id), **({"title": title} if title else {}), "since": _now()}
         _atomic_write(path, _dump(document))
+    news_heard(root, name)
     return {"project": name, "chat": document["chat"]}
 
 
@@ -526,8 +528,31 @@ def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict
     return {"ticket": ticket, "project": project, "report": str(target)}
 
 
+# A project chat waits for news with `agent-projects news <project> --wait` and is busy only
+# for its own turns. One that has not asked for this long is closed, and news for a chat
+# that does not exist is not kept: the board still shows where every ticket stands.
+NEWS_LISTEN_MINUTES = 120.0
+
+
+def news_heard(root: Path, project: str) -> None:
+    """Note that the project's chat is there: it made the project, took it over, or asked for news."""
+    (_project_dir(root, project) / "news.listening").touch()
+
+
+def news_listening(root: Path, project: str) -> bool:
+    """Whether the project has a chat that still asks for news."""
+    try:
+        heard = (_project_dir(root, project) / "news.listening").stat().st_mtime
+    except OSError:
+        return False
+    return time.time() - heard < NEWS_LISTEN_MINUTES * 60
+
+
 def news_add(root: Path, project: str, item: dict[str, Any]) -> None:
-    """Keep a piece of news for the project's chat, which reads it with `agent-projects news`."""
+    """Keep a piece of news for the project's chat, which reads it with `agent-projects news`.
+    Nothing is kept when no chat asks for the project's news."""
+    if not news_listening(root, project):
+        return
     path = _project_dir(root, project) / "news.yaml"
     with _locked(path):
         items = (_load_mapping(path).get("items") or []) if path.is_file() else []

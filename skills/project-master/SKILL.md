@@ -407,6 +407,11 @@ how to start it on each host.
   project sends no news until `agent-projects project start <project>`.
 - One command a project. Never start a second one while the first goes.
 
+News is kept only for a chat that is there. A project whose chat has not run the wait
+command or `news` for two hours has no chat: its triggers and runs go on, but no news
+is kept for it, and the next wait command starts from nothing. `board` still shows where
+every ticket stands.
+
 `undelivered` in `agent-projects status` lists the lines that wait for this chat.
 
 ## Results

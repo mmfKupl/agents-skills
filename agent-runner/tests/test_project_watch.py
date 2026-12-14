@@ -1691,6 +1691,21 @@ run:
         agent_projects.news_add(self.home, "billing", {"kind": "report", "ticket": "UIB-1", "at": project_watch._stamp()})
         self.assertTrue(project_watch.news_wait("billing", 0).startswith("News for billing:"))
 
+    def test_no_news_is_kept_for_a_project_whose_chat_is_closed(self) -> None:
+        self.watched_project()
+        listening = agent_projects._project_dir(self.home, "billing") / "news.listening"
+        long_ago = time.time() - agent_projects.NEWS_LISTEN_MINUTES * 60 - 1
+        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "Before the chat closed."})
+        os.utime(listening, (long_ago, long_ago))
+
+        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "While the chat was closed."})
+        self.assertFalse(agent_projects.news_listening(self.home, "billing"))
+        # The chat is back: what was left from before is dropped, and news is kept again.
+        self.assertTrue(project_watch.news_wait("billing", 0).startswith("No news for billing."))
+        self.assertTrue(agent_projects.news_listening(self.home, "billing"))
+        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "After."})
+        self.assertTrue(project_watch.news_wait("billing", 0).startswith("News for billing:"))
+
     def test_stopped_or_removed_project_keeps_no_line_and_ends_the_wait(self) -> None:
         self.watched_project()
         with project_watch._state() as state:

@@ -1715,7 +1715,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
     return f"{label} failed: {event['note']}. `agent-projects watch start {event['id']}` starts it again."
 
 
-# A project chat that nobody opens for weeks must not make the record grow.
+# A project chat in a long turn of its own must not make the record grow.
 UNDELIVERED_KEPT = 50
 
 
@@ -2692,6 +2692,7 @@ def news(project: str) -> str:
     with `agent-projects board <project> <ticket>`."""
     root = projects._require_home()
     projects._load_project(root, project)
+    projects.news_heard(root, project)
     items = projects.news_take(root, project)
     triggers, _ = load_triggers()
     with _state() as state:
@@ -2844,11 +2845,19 @@ def news_wait(project: str, minutes: float) -> str:
     root = projects._require_home()
     again = f"`agent-projects news {project} --wait`"
     deadline = time.monotonic() + minutes * 60
+    first = True
     while True:
         try:
             stopped = projects._load_project(root, project)[1].get("stopped")
         except ProjectsError:
             return f"Project {project} is removed. Do not start this command again."
+        if first and not projects.news_listening(root, project):
+            # The chat was closed for a while: what was left from before is old.
+            projects.news_take(root, project)
+            with _state() as state:
+                state["undelivered"].pop(project, None)
+        first = False
+        projects.news_heard(root, project)
         if stopped:
             return (f"Project {project} is stopped and sends no news. Do not start this command again until "
                     f"`agent-projects project start {project}`.")
@@ -3161,8 +3170,9 @@ def cycle(read_tracker: bool = True) -> list[str]:
         problems = list(state["problems"])
         for project_name, line in to_tell:
             try:
-                # A stopped project tells nothing.
-                if not projects._load_project(root, project_name)[1].get("stopped"):
+                # A stopped project tells nothing, and neither does one whose chat is closed.
+                if (not projects._load_project(root, project_name)[1].get("stopped")
+                        and projects.news_listening(root, project_name)):
                     _tell(state, project_name, line)
             except ProjectsError as error:
                 problems.append(f"a line for the project chat of {project_name} was not kept: {error}")
@@ -3447,6 +3457,7 @@ def project_start(name: str) -> dict[str, Any]:
         document.pop("stopped", None)
         document.pop("stopped_triggers", None)
         projects._atomic_write(path, projects._dump(document))
+    projects.news_heard(root, name)
     return {"project": name, "started": True, "triggers": result["triggers"]}
 
 

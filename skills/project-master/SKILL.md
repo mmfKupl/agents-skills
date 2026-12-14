@@ -54,7 +54,7 @@ agents-skills repository.
 - `watch add`: queue a step the developer asked for; see Starting a step.
 - `watch wait`, `ticket wait`: last while work goes; see Showing work that is going.
 - `watch open`: put the chat of a finished Claude run into the sidebar, or fall back to
-  `watch attach` on Antigravity and Blueprint runs; see Opening the chat
+  `watch attach` on Antigravity and scheme runs; see Opening the chat
   that did the work.
 - `watch attach`: print vendor-agnostic paths, report/scope pointers, and resume commands
   for any finished run (`--open-antigravity` creates a new seeded Antigravity IDE conversation
@@ -359,8 +359,8 @@ UIB-123", and never on your own.
   ```
 
   On Claude Code this resumes a plain chat run's session in the sidebar via Remote Control. On
-  Antigravity or Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs, `watch open` falls back cleanly to
-  `agent-projects watch attach <id>`, printing the report path, discovery bundle, worktree,
+  Antigravity or scheme (`review-task` / `brainstorm-task` / `develop-task`) runs, `watch open` falls back cleanly to
+  `agent-projects watch attach <id>`, printing the report path, Scope path, worktree,
   and continuation command (pass `--open-antigravity` inside Antigravity IDE to seed a new
   conversation pointing to the report). The title follows `chat-title`, with `R` when the
   report needs an answer from the developer and `D` otherwise, such as
@@ -536,7 +536,8 @@ All of the following holds for every run, also one that this chat queued. When t
 developer asks to run a failed run again, the part for the chat in its news gave the
 command: `agent-projects watch start <id>`. To send the developer's answer to a run that asked a question, run
 `agent-projects watch attach <id>` first to get the run's exact continuation command:
-Blueprint runs use their own resume/attach CLI (e.g., `agent-brainstorm resume <run_dir> --answer-file <file>`),
+scheme runs continue with `agent-review`, `agent-dev` or `agent-brainstorm` `next <run folder>` once the answer is
+written where the run's question asks for it (for brainstorm-task, the `answer` of its question in `approve.yaml`),
 while plain prompt-chat runs use `agent-run-manifest chat-resume <run_dir> --prompt-file <file>`.
 Run the continuation in the background when long-running. Not for a run whose chat is
 open, which shows as `chat` in the event: the developer answers in that chat.

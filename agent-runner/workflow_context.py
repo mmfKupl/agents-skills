@@ -1,4 +1,4 @@
-"""Zero-LLM context prefetching, safety fencing, and shared state helpers for Blueprint workflows."""
+"""Zero-LLM context prefetching, safety fencing, and shared state helpers for the scheme workflows."""
 
 from __future__ import annotations
 
@@ -22,50 +22,6 @@ PR_URL_RE = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/([0-9]+)/
 PR_NUM_RE = re.compile(r"^#?([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 FOR_CHAT_MARKER = "=== for the chat, not for the developer ==="
-
-ISSUE_DETAIL_QUERY = """
-query($team: String!, $number: Float!) {
-  issues(filter: {team: {key: {eq: $team}}, number: {eq: $number}}, first: 1) {
-    nodes {
-      id identifier title url priority description createdAt updatedAt
-      state { name type }
-      project { id name url }
-      assignee { id name }
-      labels(first: 20) { nodes { name } }
-      attachments(first: 20) { nodes { title url subtitle } }
-      comments(first: 40) {
-        nodes {
-          id createdAt url body
-          user { id name }
-          botActor { name }
-        }
-      }
-    }
-  }
-}
-"""
-
-ISSUE_DOCUMENTS_QUERY = """
-query($id: String!) {
-  issue(id: $id) {
-    documents(first: 10) {
-      nodes { id title url content updatedAt }
-    }
-  }
-}
-"""
-
-PROJECT_SIBLINGS_QUERY = """
-query($projectId: ID!) {
-  issues(filter: {project: {id: {eq: $projectId}}}, first: 15) {
-    nodes {
-      identifier title url
-      state { name type }
-    }
-  }
-}
-"""
-
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -367,95 +323,6 @@ def find_local_scope_file(workspace: str | Path, ticket: str | None) -> Path | N
     if not candidates:
         return None
     return max(candidates, key=lambda p: p.stat().st_mtime)
-
-
-def detect_uibakery(repo_root: str | Path) -> dict[str, Any]:
-    """Detect the UI Bakery monorepo and resolve the `develop-please` skill directory and scripts."""
-    root = Path(repo_root).resolve()
-    is_uib = (root / "front/projects/bakery").is_dir() and (
-        (root / "front/projects/chat").is_dir() or (root / "back/projects/bakery").is_dir()
-    )
-    if not is_uib:
-        return {"is_uibakery": False, "skill_dir": None, "scripts": {}}
-    candidates = (
-        Path.home() / ".local/share/uibakery-develop-please-override",
-        root / ".agents/skills/develop-please",
-        root / ".codex/skills/develop-please",
-    )
-    skill_dir: Path | None = None
-    for cand in candidates:
-        if (cand / "SKILL.md").is_file():
-            skill_dir = cand
-            break
-    scripts: dict[str, str] = {}
-    if skill_dir is not None and (skill_dir / "scripts").is_dir():
-        for name in ("pr-facts.cjs", "git-branch-sync.js", "pr-open.js", "pr-watch.js", "linear-sync.js"):
-            script_path = skill_dir / "scripts" / name
-            if script_path.is_file():
-                scripts[name] = str(script_path)
-    return {
-        "is_uibakery": True,
-        "skill_dir": str(skill_dir) if skill_dir else None,
-        "scripts": scripts,
-    }
-
-
-def fetch_linear_context(ticket: str, *, include_siblings: bool = False) -> dict[str, Any]:
-    """Fetch a Linear issue, comments, attached Scope documents, and optional sibling issues."""
-    import project_watch
-
-    match = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)-([0-9]+)", ticket.strip())
-    if not match:
-        return {"available": False, "error": f"invalid Linear ticket id: {ticket!r}"}
-    team, num = match.group(1).upper(), int(match.group(2))
-    try:
-        data = project_watch.linear(ISSUE_DETAIL_QUERY, {"team": team, "number": num})
-    except Exception as exc:  # noqa: BLE001
-        return {"available": False, "error": str(exc)}
-    nodes = ((data or {}).get("issues") or {}).get("nodes") or []
-    if not nodes:
-        return {"available": False, "error": f"ticket {team}-{num} not found in Linear"}
-    issue = nodes[0]
-
-    documents: list[dict[str, Any]] = []
-    issue_id = issue.get("id")
-    if issue_id:
-        with contextlib.suppress(Exception):
-            doc_data = project_watch.linear(ISSUE_DOCUMENTS_QUERY, {"id": issue_id})
-            documents = (((doc_data or {}).get("issue") or {}).get("documents") or {}).get("nodes") or []
-
-    siblings: list[dict[str, Any]] = []
-    project_id = (issue.get("project") or {}).get("id")
-    if include_siblings and project_id:
-        with contextlib.suppress(Exception):
-            sib_data = project_watch.linear(PROJECT_SIBLINGS_QUERY, {"projectId": project_id})
-            for node in ((sib_data or {}).get("issues") or {}).get("nodes") or []:
-                if node.get("identifier") != issue.get("identifier"):
-                    siblings.append(node)
-
-    pr_urls: list[str] = []
-    for att in (issue.get("attachments") or {}).get("nodes") or []:
-        url = str(att.get("url") or "").strip()
-        if PR_URL_RE.fullmatch(url) and url not in pr_urls:
-            pr_urls.append(url)
-    for text_blob in (issue.get("description") or "", *(c.get("body") or "" for c in (issue.get("comments") or {}).get("nodes") or [])):
-        for found in re.findall(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+", text_blob):
-            if found not in pr_urls:
-                pr_urls.append(found)
-
-    scope_doc = next(
-        (doc for doc in documents if "scope" in str(doc.get("title") or "").lower()),
-        documents[0] if len(documents) == 1 else None,
-    )
-
-    return {
-        "available": True,
-        "issue": issue,
-        "documents": documents,
-        "scope_document": scope_doc,
-        "siblings": siblings[:12],
-        "pr_urls": pr_urls,
-    }
 
 
 def fetch_github_pr_context(

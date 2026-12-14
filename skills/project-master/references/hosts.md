@@ -119,7 +119,7 @@ step in a chat in the sidebar.
 
 `agent-projects watch open <id> --title "<title>"` continues a plain chat run's session on
 Claude Code, and falls back to `agent-projects watch attach <id>` on Antigravity
-and Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs.
+and scheme (`review-task` / `brainstorm-task` / `develop-task`) runs.
 
 - **A run under Claude Code, on a machine with Remote Control.** Checked on
   2026-11-24 on the VM: the chat appears in the developer's sidebar with the run's
@@ -127,9 +127,9 @@ and Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs.
   command puts the run's worktree back when it is gone, answers that the chat is
   open already instead of starting a second one, and wakes a chat that was opened
   before and then stopped.
-- **A run under Antigravity or Blueprint.** `watch open` / `watch attach`
-  returns the run's report path, scope/bundle paths, worktree, and exact continuation
-  command (`agent-run-manifest chat-resume`, `agent-dev` / `agent-brainstorm` `attach`, or `agent-review next <run folder>`). Passing
+- **A run under Antigravity or a scheme.** `watch open` / `watch attach`
+  returns the run's report path, Scope path, worktree, and exact continuation
+  command (`agent-run-manifest chat-resume`, or `agent-review` / `agent-dev` / `agent-brainstorm` `next <run folder>`). Passing
   `--open-antigravity` inside an active Antigravity IDE session (`ANTIGRAVITY_LS_ADDRESS`
   and `ANTIGRAVITY_CSRF_TOKEN` set) creates a **new** seeded Antigravity conversation via
   `ConversationService/CreateConversation` pointing to the report (it does not replay the
@@ -206,9 +206,9 @@ and say nothing. Do it once per chat.
 
 The project files, the watching service, the triggers, and the runs are shared across both
 hosts. Workflow triggers (`review-task`, `brainstorm-task`, `develop-task`) execute
-through `agent-review` (the review-task scheme, `agent-runner/SCHEMES.md`) and the Blueprint CLIs (`agent-brainstorm`, `agent-dev`),
+through their schemes (`agent-review`, `agent-dev`, `agent-brainstorm`; `agent-runner/SCHEMES.md`),
 honoring `vendors:` and the 15% usage reserve across Antigravity (`gemini`) and Claude Code
 (`claude`). Codex (`codex`) is not implemented: the runner starts nothing there and says
 so. Plain `prompt:` runs execute as headless chats (`agy` or `claude -p`). Use `agent-projects watch attach <id>` to inspect any run's
-report/bundle paths and its exact continuation command (`agent-brainstorm resume`,
-`agent-dev`, `agent-review next`, or `agent-run-manifest chat-resume` for plain prompt chats).
+report path and its exact continuation command (`agent-review`, `agent-dev` or
+`agent-brainstorm` `next <run folder>`, or `agent-run-manifest chat-resume` for plain prompt chats).

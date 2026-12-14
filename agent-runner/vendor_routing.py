@@ -1,4 +1,4 @@
-"""Vendor detection and quota-aware multi-vendor selection for Blueprint workflows.
+"""Vendor detection and quota-aware multi-vendor selection for the scheme workflows.
 
 Kept as a small leaf module (no imports of project_watch or agent_projects)
 so every CLI entry point can route cleanly without circular imports.

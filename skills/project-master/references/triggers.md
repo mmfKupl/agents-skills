@@ -209,12 +209,10 @@ them as they are, so write them in the developer's language:
 - `quiet: true` in a run means that the project chat is not told when the run ends,
   for a run that only records something. A run that fails is always passed on.
 - Runs whose `command` calls `review-task`, `brainstorm-task`, or `develop-task` always
-  execute through `agent-review start --headless` or `agent-dev start --headless` (the
-  review-task and develop-task schemes, which record `run.yaml` and `steps/` in the run
-  folder) or the Blueprint CLI (`agent-brainstorm --headless`, which records `state.yaml`):
-  they perform zero-LLM context prefetching, honor `vendors:` and the 15%
+  execute through `agent-review`, `agent-dev` or `agent-brainstorm start --headless` (their
+  schemes, which record `run.yaml` and `steps/` in the run folder): they perform zero-LLM context prefetching, honor `vendors:` and the 15%
   usage reserve across Antigravity and Claude Code, and file their report into the
-  project automatically. Blueprint runs do not support Claude-only `access: notes`, and a
+  project automatically. Scheme runs do not support Claude-only `access: notes`, and a
   `develop-task` trigger run requires explicit `access: full`. Plain `prompt:` runs and
   paired `$cross-review analyze` runs execute as headless chats.
 - Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is

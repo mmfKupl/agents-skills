@@ -1,6 +1,6 @@
 # Schemes: how develop-task, review-task and brainstorm-task run
 
-This file is the architecture of the flow layer. It replaces `blueprint_workflow.py`.
+This file is the architecture of the flow layer.
 There is one user of this repository, so nothing here keeps compatibility with the old
 commands, flags, state files or run folders.
 
@@ -278,5 +278,4 @@ the posting skills stay plain skills.
 1. review-task end to end: interpreter, findings, board status, pair.
 2. develop-task.
 3. brainstorm-task.
-4. Delete `blueprint_workflow.py`, its tests and the removed roles; rewrite skill and role
-   texts; README.
+4. Delete the removed roles; rewrite skill and role texts; README.

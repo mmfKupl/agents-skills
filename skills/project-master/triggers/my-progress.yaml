@@ -6,7 +6,7 @@ name: my progress
 vendors: [gemini, claude]
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Progress на тебя: дешёвая проверка решает, что запустить (сначала Antigravity, потом Claude при остатке лимита ниже резерва). Крупная новая задача запускает brainstorm через Blueprint; мелкие задачи и новые комментарии разбираются коротким отчётом"
+about: "Тикет перевели в In Progress на тебя: дешёвая проверка решает, что запустить (сначала Antigravity, потом Claude при остатке лимита ниже резерва). Крупная новая задача запускает brainstorm; мелкие задачи и новые комментарии разбираются коротким отчётом"
 on_any:
   - source: linear
     event: status_changed

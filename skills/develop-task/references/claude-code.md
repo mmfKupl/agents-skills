@@ -36,12 +36,11 @@ lifecycle rules stay exactly as the skill describes them.
   under `${CODEX_HOME:-$HOME/.codex}/tools`, so the machine needs
   `scripts/install-skills.sh` as well as `scripts/install-claude.sh`.
 - Start a runner call with Bash `run_in_background: true` and wait for its completion
-  notification instead of polling, when it is a writer (`implementation-worker`), an
-  `approach-planner`, a review chat, or any job you expect to
+  notification instead of polling, when it is a writer (`implementation-worker`), a
+  plan or review `reader`, a review chat, or any job you expect to
   take more than two minutes. The developer can talk to the chat meanwhile.
 - Start the short roles in the foreground, with `timeout: 600000` and no redirect of
-  the output: `code-simplicity-review`, `test-review`, a `--lookup` job,
-  and `project-check`. They take a minute or two, and the report
+  the output: a `finding-verifier` on one finding and `project-check`. They take a minute or two, and the report
   comes back in the same call. A background job costs two more calls, the "waiting"
   one and the reading of its result file, and each carries the whole conversation: in
   one week that was 402 calls. A foreground command that outlives its timeout moves to
@@ -68,8 +67,8 @@ This table applies only to the `subagents` backend.
 
 | Codex mechanic | Claude Code equivalent |
 | --- | --- |
-| `spawn_agent` with a custom role | Agent tool with `subagent_type: "<role name>"` (for example `approach-planner`, `implementation-worker`) |
-| `fork_turns: "none"` or bounded history | A fresh Agent call with a compact, self-contained packet. Never use `subagent_type: "fork"` for a gate, specialist, or worker: it inherits the whole conversation and breaks review independence. |
+| `spawn_agent` with a custom role | Agent tool with `subagent_type: "<role name>"` (for example `reader`, `implementation-worker`) |
+| `fork_turns: "none"` or bounded history | A fresh Agent call with a compact, self-contained packet. Never use `subagent_type: "fork"` for a reader, verifier, or worker: it inherits the whole conversation and breaks review independence. |
 | Explicit model ID | Agent `model` parameter (see the model map below) |
 | Explicit reasoning effort | Agent `effort` parameter. This skill explicitly requires it on every delegated job, so always pass it. |
 | Follow-up turn to the same live writer | `SendMessage` to that Claude subagent's ID (in runner mode, `implementation-worker` supports live `--resume-job` across Claude and Antigravity when inside the same `contract_revision` and `< 200k` context). Always start a fresh call for read-only reviewers. |
@@ -111,7 +110,7 @@ matching Agent alias.
 
 Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `fable`.
 For `M`, the ceiling is the model this chat runs on. A capped job keeps its vendor:
-under `E Sonnet`, an Antigravity Final Review runs on `gemini-4-hydrogen`. You pass the
+under `E Sonnet`, an Antigravity review runs on `gemini-4-hydrogen`. You pass the
 ceiling to the runner; it does not read the chat for it. In `subagents` mode nothing enforces the
 ceiling for you: pass `--ceiling` to `route` before every Agent call and to `dispatch
 --no-manifest` for every job off the home vendor.

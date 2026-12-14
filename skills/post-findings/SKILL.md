@@ -36,9 +36,7 @@ your own and add no finding the report does not have.
   finding left out with no word on it came back in the next review as a new question.
 
 Nothing else goes in: not what the change does, the verdict, `Needs from you`, the
-checks, `Details`, `Architecture & Scope Sanity` (unless the developer explicitly asks to
-include it, in which case fold a brief summary inside `Simpler code and tests`), or
-`Suggestions`. Those are for the developer, not for the author.
+checks, `Details`, or `Suggestions`. Those are for the developer, not for the author.
 
 When the report has no finding and no item, say so and post nothing, unless the
 developer asks for a comment that says the review found nothing.

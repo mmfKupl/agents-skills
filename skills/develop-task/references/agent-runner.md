@@ -1,7 +1,7 @@
 # Agent Runner Backend
 
 Read this completely when the backend is `runner`, and before the first job off the
-home vendor (the Vendor section of the skill). Without the runner backend, read Resolve The Command,
+home vendor (`agent-runner/SCHEMES.md`, Tiers, vendors, limits). Without the runner backend, read Resolve The Command,
 Dispatch A Job (its `--no-manifest` form), Claude And Antigravity Engines, and Wait And Interpret,
 and skip every other `agent-run-manifest` step.
 
@@ -68,8 +68,8 @@ agent-run-manifest dispatch /absolute/run.yaml --role implementation-worker \
   --prompt-file /absolute/packet.md
 ```
 
-To continue the same worker in a live session for a Reduction Pass cut, lint/test fix, or
-Final Review delta-fix inside the same `contract_revision`:
+To continue the same worker in a live session for a lint/test fix or a fix of confirmed
+findings inside the same `contract_revision`:
 
 ```bash
 agent-run-manifest dispatch /absolute/run.yaml --role implementation-worker \
@@ -87,12 +87,9 @@ job on Opus xhigh and prints the rerun, with the refused job under `refused`; Fa
 usage limit reruns it the same way, under `fable_limit`. `agent-run-manifest route` takes the role, profile, and routing
 flags (and `--ceiling`) and prints the route without running anything.
 
-- `--role`: the 7 active roles — `implementation-worker`, `approach-planner` (brainstorm
-  discovery, Two Plans, `Standard+` Rev 1 blind planning without a fresh Scope, and blind
-  PR Architecture & Scope Sanity),
-  `code-simplicity-review` (conditional Reduction Pass and `review-task` / `trim-diff`),
-  `test-review` (`review-task` and validation audits), `finding-verifier`,
-  `diagnosis-review`, and `project-check` (`project-master` triggers).
+- `--role`: one of the 4 roles — `implementation-worker` (the writer), `reader` (any
+  read-only job: plan, approaches, challenge, review, diagnosis; the step's packet says
+  what to read for), `finding-verifier`, and `project-check` (`project-master` triggers).
 - `--resume-job <job_id>` (`implementation-worker` with `run.yaml` only): reuses the prior
   worker's persisted session (`--resume` on Claude, `--conversation` on Antigravity) when it is inside the same `contract_revision`, on the same
   model, and its prior `context_peak_tokens < 200,000`. Otherwise `dispatch` cleanly falls
@@ -101,9 +98,8 @@ flags (and `--ceiling`) and prints the route without running anything.
   and probes to check a review finding. Pass `--role finding-verifier --profile <p>
   --no-manifest --workspace /absolute/repo --ephemeral-copy` (optionally with
   `--ref <sha|branch>` to check out a specific commit or `origin/dev` instead of overlaying
-  uncommitted `HEAD` edits) — **never pass `--for`** to `finding-verifier` (`--for` applies
-  only to specialists, and `finding-verifier` already routes to the review tier and onto
-  the other vendor under `--vendor cross` automatically). `dispatch` creates an isolated
+  uncommitted `HEAD` edits). It routes to the review tier and moves to the other vendor
+  under `--vendor cross`. `dispatch` creates an isolated
   detached git worktree copy (with `node_modules` linked and `front/dist` created as a real
   writable directory with donor outputs linked inside, excluding `test-out`/`out-tsc` so
   Karma writes stay inside the copy), preserves any `probes/` scripts under `probes_dir`,
@@ -127,21 +123,13 @@ flags (and `--ceiling`) and prints the route without running anything.
   scratchpad. Without it the job answers "permission denied" and reviews without the
   file. Name the files by absolute path in the packet, or put them inside the worktree
   instead.
-- `--profile`: the confirmed Execution Profile. For `diagnosis-review`, it is the profile
-  of the unresolved cause, not of the task.
+- `--profile`: the confirmed Execution Profile. For a diagnosis `reader`, it is the
+  profile of the unresolved cause, not of the task.
 - `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
-- `--for review` (legacy alias `--for postflight`) or `--for diagnosis`: applies **only** to
-  the two specialists (`code-simplicity-review` and `test-review`). Never pass `--for` to
-  `finding-verifier`, `diagnosis-review`, `approach-planner`, or `implementation-worker` —
-  `finding-verifier` and `diagnosis-review` already take the review/diagnosis tier (and move
-  to the other vendor under `--vendor cross`) automatically. Specialists route to `T2 high`
-  (`sonnet` / `hydrogen`) on `standard` and `deep` (`T2 medium` on `fast`, review
-  tier on `critical`/`exceptional`, and diagnosis tier under `--for diagnosis`).
-- `--lookup [low|medium|high]`: a specialist's bounded factual lookup on T1 (`haiku` / `hydrogen`).
 - `--vendor auto|home|cross|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI); `codex` is not implemented and fails with that message. `auto`
-  (default) keeps every job on the home vendor, `cross` sends `finding-verifier`, `diagnosis-review`, and `--for review|diagnosis` specialists to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
+  (default) keeps every job on the home vendor, `cross` sends `reader` and `finding-verifier` jobs to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
 - `--model` and `--effort` with `--reason`: a promotion or explicit override; the ceiling still applies.
-- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (pass an `approach-planner` job ID when one ran, or omit when skipped). Increment `--contract-revision` only on a true `replan` or major scope change.
+- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (the job ID of the plan `reader` when one ran, or omit it). Increment `--contract-revision` only on a true `replan` or major scope change.
 - `--runner <path>`: an exact runner path the user supplied.
 - `--unrestricted`: full access and network for a writer, only when the user explicitly
   allowed unrestricted execution. Never broaden a job because it needs network or an
@@ -208,7 +196,7 @@ only main-owned metadata in a new safe action, and do not claim completion. Othe
 
 The `.events.jsonl` file next to the result is the job's own log, for diagnosing why it
 stopped. It may contain file contents; do not copy it into reports. Give later jobs compact
-reports and raw specialist evidence, never a whole prior result. Run independent read-only
+reports and raw reviewer evidence, never a whole prior result. Run independent read-only
 reviews as separate parallel calls when the tool layer allows, otherwise in sequence; never
 use shell `&`, a daemon, or a scheduler, and keep one implementation job per worktree.
 
@@ -221,9 +209,9 @@ outside the worktree, then run one foreground command:
 ```bash
 agent-run-manifest chat --workspace /absolute/repository --model <review model or tier> \
   --effort <review effort> --vendor <home|cross> --access no_writes \
-  --prompt-file /absolute/review-prompt.md --run-dir /absolute/final-review-<n> \
-  --worktree <ticket>-final-review-<n> --ephemeral-worktree \
-  --name "<ticket> final review <n>" --timeout-minutes 90
+  --prompt-file /absolute/review-prompt.md --run-dir /absolute/review-<n> \
+  --worktree <ticket>-review-<n> --ephemeral-worktree \
+  --name "<ticket> review <n>" --timeout-minutes 90
 ```
 
 - Pass `--vendor home` for the primary (home-vendor) review and `--vendor cross` for the
@@ -275,6 +263,6 @@ Once the terminal state is clear and no job is `pending` or `running`, close the
 `reconcile` nor `usage` before it: `dispatch`, `usage`, and `finish` each reconcile by
 themselves, and `dispatch` prints the route, so `route` is only for a job you do not
 start. Every extra runner call carries the whole conversation; in one week 141 calls were
-such bookkeeping. Use `completed` only after Final Review (when required) and all required lifecycle
+such bookkeeping. Use `completed` only after the `review` step (when required) and all required lifecycle
 actions finish. To continue a terminal run after a user reply, call `agent-run-manifest resume`
 first. The helper does not decide whether a failed job was resolved; main and the gates do.

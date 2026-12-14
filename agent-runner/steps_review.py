@@ -333,6 +333,15 @@ def _claims(run: scheme.Run, summary: dict[str, Any], file: str) -> int:
         claims = F.validate_claims(_output(run, summary))
     except F.FindingsError as error:
         raise common.StepFailed(f"{summary.get('job')}: {error}") from error
+    # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
+    seen = {(claim["kind"], claim["where"], claim["title"]) for claim in claims}
+    for output in summary.get("checkpoint_outputs") or []:
+        with contextlib.suppress(F.FindingsError):
+            for claim in F.validate_claims(output):
+                key = (claim["kind"], claim["where"], claim["title"])
+                if key not in seen:
+                    seen.add(key)
+                    claims.append(claim)
     (run.dir / file).write_text(yaml.safe_dump({"claims": claims}, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return len(claims)
 

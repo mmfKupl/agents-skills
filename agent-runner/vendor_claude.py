@@ -279,6 +279,25 @@ def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, boo
     return usage(message.get("usage"))["total_tokens"] or None, text, session, False
 
 
+def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The files a model step read or changed and the commands it ran: kind, target, and line range."""
+    message = _main_step(event)
+    actions: list[tuple[str, str, str]] = []
+    for block in (message or {}).get("content") or []:
+        if not isinstance(block, dict) or block.get("type") != "tool_use" or not isinstance(block.get("input"), dict):
+            continue
+        name, given = block.get("name"), block["input"]
+        if name == "Read" and given.get("file_path"):
+            offset, limit = given.get("offset"), given.get("limit")
+            lines = f"{offset or 1}-{(offset or 1) + limit - 1 if limit else ''}" if offset or limit else ""
+            actions.append(("read", str(given["file_path"]), lines))
+        elif name == "Bash" and given.get("command"):
+            actions.append(("command", str(given["command"]), ""))
+        elif name in ("Edit", "Write", "NotebookEdit") and (given.get("file_path") or given.get("notebook_path")):
+            actions.append(("edit", str(given.get("file_path") or given.get("notebook_path")), ""))
+    return actions
+
+
 def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
     """Record a step's tokens, so that a run stopped at the hard limit does not report zero."""
     message = _main_step(event)
@@ -379,14 +398,14 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
     elif sandbox_mode == "workspace_write":
         sandbox["network"] = {"allowAllUnixSockets": True}
         sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
-    persist_session = bool(task["job"].get("persist_session") or task["job"].get("resume_session"))
     return {
         "tools": permissions["tools"],
         "permission_mode": permissions["permission_mode"],
         "permission_prompts": "none",
         "settings": {"sandbox": sandbox} if sandbox else None,
         "strict_mcp_config": True,
-        "session_persistence": persist_session,
+        # A job that runs out of context is asked for its output in its own session.
+        "session_persistence": True,
         "context_rotation": True,
     }
 
@@ -401,8 +420,11 @@ def job_launch(
     worker_prompt: str,
     scratch: str | None,
     resume_session: str | None,
+    wrapup: bool = False,
 ) -> tuple[list[str], str]:
-    """The command of one attempt of a job and the message that starts it."""
+    """The command of one attempt of a job and the message that starts it. A wrap-up turn
+    resumes the attempt's session with the same tools, all of them denied, which keeps
+    the session's prompt cache."""
     note = BASH_NOTE + (SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
     command = [binary, "-p"]
     if resume_session:
@@ -422,10 +444,11 @@ def job_launch(
         "--strict-mcp-config",
         "--disable-slash-commands",
     ]
-    if not configuration.get("session_persistence"):
-        command.append("--no-session-persistence")
-    if configuration["settings"] is not None:
-        command += ["--settings", json.dumps(configuration["settings"])]
+    settings = configuration["settings"]
+    if wrapup:
+        settings = {**(settings or {}), "permissions": {"deny": configuration["tools"].split(",")}}
+    if settings is not None:
+        command += ["--settings", json.dumps(settings)]
     if scratch:
         command += ["--add-dir", scratch]
     # Without this a read-only job cannot open files outside its worktree, such as
@@ -531,7 +554,7 @@ OPUS_EFFORT = {"low": "medium", "medium": "high", "high": "xhigh", "xhigh": "xhi
 # limit · resets Nov 29, 6am (UTC)". A job stopped by it reruns on the same Opus route.
 FABLE_LIMIT = re.compile(r"hit your Fable limit", re.IGNORECASE)
 _OPUS, _FABLE = agent_models.TIER_MODELS["t3"], agent_models.TIER_MODELS["t4"]
-# Context budget of one job by profile: soft limit, hard limit, grace minutes, attempts.
+# Context budget of one job by profile: soft limit, hard limit, grace seconds, attempts.
 BUDGETS = {
     "fast": (155000, 180000, 20, 2),
     "standard": (155000, 180000, 30, 3),

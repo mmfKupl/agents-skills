@@ -20,7 +20,7 @@ import agent_vendors
 import run_chat
 import run_manifest
 import vendor_gemini
-from test_agent_runner import SCRIPTED_CLI, claude_step
+from test_agent_runner import SCRIPTED_CLI, agy_read, agy_result, agy_step, claude_step
 
 # Each fake records how it was called, then prints what the real application prints.
 FAKE_CLAUDE = """#!{python}
@@ -333,6 +333,33 @@ class RunChatTests(unittest.TestCase):
             run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "next.md"))
         argv = [json.loads(line) for line in calls.read_text().splitlines()][2]["argv"]
         self.assertEqual(argv[argv.index("--resume") + 1], "session-2")
+
+    def test_a_gemini_turn_past_its_budget_hands_over_its_event_log_and_stops_when_it_only_rereads(self) -> None:
+        cli = self.root / "scripted"
+        cli.write_text(SCRIPTED_CLI.format(python=sys.executable))
+        cli.chmod(0o755)
+        script, calls = self.root / "script.json", self.root / "scripted.jsonl"
+        stopped = [agy_read("/w/a.py", 1, 40), agy_step(560000, "a.py:3 drops the value"), "wait"]
+        script.write_text(json.dumps([
+            stopped, [agy_result(None, conversation_id="conversation-2", response="the final review")],
+            [agy_read("/w/b.py", 1, 40), agy_step(560000), "wait"], [agy_read("/w/b.py", 1, 40), agy_step(560000), "wait"],
+        ]))
+        with patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": str(cli), "FAKE_CALLS": str(calls),
+                                     "FAKE_SCRIPT": str(script)}):
+            code, summary = self.start(model="neon")
+            self.assertEqual((code, summary["status"], summary["session"], summary["report"]),
+                             (0, "completed", "conversation-2", "the final review"))
+            made = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertNotIn("--conversation", made[1]["argv"])
+            handoff = made[1]["message"]["message"]["content"]
+            self.assertTrue(handoff.startswith("/review-task UIB-1\n"))
+            self.assertIn("a.py:3 drops the value", handoff)
+            self.assertIn('"path": "/w/a.py", "lines": ["1-40"]', handoff)
+
+            code, output = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "next.md"))
+        summary = yaml.safe_load(output)
+        self.assertEqual(summary["status"], "context_exhausted")
+        self.assertEqual(len(calls.read_text().splitlines()), 4)
 
     def test_a_turn_that_runs_too_long_is_stopped(self) -> None:
         with patch.dict(os.environ, {"FAKE_MODE": "slow"}):

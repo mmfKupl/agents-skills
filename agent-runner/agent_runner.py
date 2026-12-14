@@ -48,9 +48,32 @@ Runner constraints (these override any conflicting task-specific instruction):
 
 CHECKPOINT_STEER = """\
 Stop new work now. Finish any operation that cannot safely be left half-applied, then
-return the required structured output with status "checkpoint". Put durable progress,
-important decisions, and exact continuation guidance in the structured fields.
+return the required structured output. If what you have already done answers the task,
+return status "completed" and list what you did not check in warnings. Otherwise return
+status "checkpoint" with durable progress, every finding so far, important decisions,
+and exact continuation guidance in the structured fields.
 """
+
+# A session stopped for context gets one more turn in its own conversation, every tool
+# denied, to return its output from what it already read.
+WRAPUP_STEER = """\
+This session's context budget is used up and every tool is now disabled: do not call any
+tool. If what you have already read answers the task, return the required structured
+output with status "completed" and list the areas you did not check in warnings.
+Otherwise return status "checkpoint": put every finding so far, with file:line, in the
+structured fields (and in `result`, or null when there is none yet), and list the exact
+remaining work in `remaining` so that a fresh session can continue from it.
+"""
+WRAPUP_LAST_STEER = """\
+This session's context budget is used up, every tool is now disabled, and no fresh
+session follows: do not call any tool. Return the required structured output with status
+"completed" built from what you have already read, listing the areas you did not check
+in warnings, or with status "blocked" and the obstacle when the task cannot be answered
+from it.
+"""
+# The wrap-up turn's room above the context the session reached, and its shortest deadline.
+WRAPUP_EXTRA_TOKENS = 40_000
+WRAPUP_MIN_SECONDS = 90.0
 
 WORKER_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -112,7 +135,7 @@ def worker_schema(output_schema: dict[str, Any] | None) -> dict[str, Any]:
     return {
         **WORKER_OUTPUT_SCHEMA,
         "required": [*WORKER_OUTPUT_SCHEMA["required"], "result"],
-        "properties": {**WORKER_OUTPUT_SCHEMA["properties"], "result": output_schema},
+        "properties": {**WORKER_OUTPUT_SCHEMA["properties"], "result": {"anyOf": [output_schema, {"type": "null"}]}},
     }
 
 
@@ -322,12 +345,12 @@ def validate_worker_output(value: Any, output_schema: dict[str, Any] | None = No
     if output_schema is not None:
         required.add("result")
     output = _require_mapping(value, "worker output", required)
-    if output_schema is not None:
+    if output["status"] not in {"completed", "checkpoint", "blocked"}:
+        raise TaskValidationError("worker output status is invalid")
+    if output_schema is not None and (output["result"] is not None or output["status"] == "completed"):
         expected = {"object": dict, "array": list}.get(output_schema.get("type", ""))
         if expected is not None and not isinstance(output["result"], expected):
             raise TaskValidationError(f"worker output result must be an {output_schema['type']}")
-    if output["status"] not in {"completed", "checkpoint", "blocked"}:
-        raise TaskValidationError("worker output status is invalid")
     for key in ("summary", "report"):
         if not isinstance(output[key], str):
             raise TaskValidationError(f"worker output {key} must be a string")
@@ -533,14 +556,6 @@ def _cli_attempt(result: dict[str, Any], number: int) -> dict[str, Any]:
     return attempt
 
 
-def _fallback_carry(text: str) -> dict[str, Any]:
-    return {
-        "kind": "fallback_partial_agent_output",
-        "text": text.strip(),
-        "note": "The prior turn crossed a context boundary before a valid structured checkpoint.",
-    }
-
-
 def _run_cli(
     command: list[str],
     task: dict[str, Any],
@@ -548,12 +563,14 @@ def _run_cli(
     vendor: ModuleType,
     prompt: str,
     steer: str | None,
+    limits: tuple[int, int, float],
     attempt: dict[str, Any],
     result: dict[str, Any],
     writer: AtomicResultWriter,
     signals: SignalState,
+    deadline: float | None = None,
 ) -> cli_supervisor.CliRun:
-    """Run one attempt of a headless CLI under the job's context budget."""
+    """Run one session of an attempt of a headless CLI under the given context limits."""
     last_heartbeat = time.monotonic()
 
     def heartbeat() -> None:
@@ -562,18 +579,53 @@ def _run_cli(
             _touch(result, writer)
             last_heartbeat = time.monotonic()
 
-    context = task["supervision"]["context"]
     attempt["status"] = "running"
     _touch(result, writer)
     run = cli_supervisor.supervise_cli(
         command, vendor=vendor, cwd=task["workspace"]["cwd"], env=environment, prompt=prompt,
-        limits=(context["soft_limit_tokens"], context["hard_limit_tokens"],
-                float(context["checkpoint_grace_seconds"])),
-        steer=steer, signal_name=lambda: signals.triggered, heartbeat=heartbeat,
+        limits=limits, steer=steer, signal_name=lambda: signals.triggered, heartbeat=heartbeat, deadline=deadline,
     )
-    attempt.update(finished_at=_utc_now(), thread_id=run.session, context_peak_tokens=run.context_peak)
+    attempt.update(
+        finished_at=_utc_now(), thread_id=run.session or attempt["thread_id"],
+        context_peak_tokens=max(attempt["context_peak_tokens"], run.context_peak),
+    )
     _log_event(writer, run.stdout)
     return run
+
+
+def _record_usage(
+    attempt: dict[str, Any], result: dict[str, Any], report: dict[str, Any], run: cli_supervisor.CliRun,
+) -> None:
+    """Add a session's tokens to its attempt: a wrap-up turn adds to the work before it."""
+    usage = report["usage"] if report["usage"] is not None else run.usage
+    if usage is None:
+        return
+    total = usage
+    if attempt.get("wrapup"):
+        total = {key: attempt["token_usage"]["total"].get(key, 0) + value for key, value in usage.items()}
+    attempt["thread_id"] = report["session"] or attempt["thread_id"]
+    attempt["token_usage"] = {
+        "last": usage, "total": total,
+        "model_context_window": report["context_window"] or attempt["token_usage"]["model_context_window"],
+    }
+    _aggregate_usage(result)
+
+
+def _valid_output(structured: Any, output_schema: dict[str, Any] | None) -> bool:
+    try:
+        validate_worker_output(structured, output_schema)
+    except TaskValidationError:
+        return False
+    return True
+
+
+def _git_status(cwd: str) -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", cwd, "status", "--short"], capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git status failed: {exc}"
 
 
 def _execute_cli_attempts(
@@ -605,11 +657,6 @@ def _cli_outcome(
             "interrupted",
             error=_error("signal", f"received {signals.triggered or 'termination signal'}"),
         )
-    if run.stopped == "context":
-        attempt["status"] = "interrupted_for_context"
-        attempt["checkpoint"] = _fallback_carry(run.text)
-        _touch(result, writer)
-        return AttemptResult("rotate", carry=attempt["checkpoint"])
     try:
         output = validate_worker_output(structured, output_schema)
     except TaskValidationError as exc:
@@ -650,8 +697,13 @@ def _execute(
             task["supervision"]["context"]["hard_limit_tokens"], job_model=task["agent"]["model"]
         ),
     }
+    context = task["supervision"]["context"]
+    soft, hard = context["soft_limit_tokens"], context["hard_limit_tokens"]
+    grace = float(context["checkpoint_grace_seconds"])
+    output_schema = task["job"].get("output_schema")
+    model = task["agent"]["model"]
 
-    def run_attempt(attempt_number: int, carry: dict[str, Any] | None) -> AttemptResult:
+    def run_attempt(attempt_number: int, carry: dict[str, Any] | None, scratch: str | None) -> AttemptResult:
         attempt = _cli_attempt(result, attempt_number)
 
         def fail(kind: str, message: str) -> AttemptResult:
@@ -659,52 +711,78 @@ def _execute(
             _touch(result, writer)
             return AttemptResult("failed", error=_error(kind, message))
 
-        with contextlib.ExitStack() as stack:
-            scratch = None
-            if task["permissions"]["sandbox_mode"] == "workspace_write":
-                scratch = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))
-                scratch = str(Path(scratch).resolve())
-            command, prompt = vendor.job_launch(
-                binary, task, configuration,
-                schema=worker_schema(task["job"].get("output_schema")),
-                instructions=_developer_instructions(task),
-                worker_prompt=_worker_prompt(task, attempt_number, carry),
-                scratch=scratch,
-                resume_session=task["job"].get("resume_session") if attempt_number == 1 else None,
+        def launch(worker_prompt: str, resume_session: str | None, wrapup: bool) -> tuple[list[str], str]:
+            return vendor.job_launch(
+                binary, task, configuration, schema=worker_schema(output_schema),
+                instructions=_developer_instructions(task), worker_prompt=worker_prompt, scratch=scratch,
+                resume_session=resume_session, wrapup=wrapup,
             )
+
+        command, prompt = launch(
+            _worker_prompt(task, attempt_number, carry),
+            task["job"].get("resume_session") if attempt_number == 1 else None, False,
+        )
+        # A CLI that takes no message while it runs is stopped at the soft limit, so that
+        # its wrap-up turn has room.
+        limits = (soft, hard, grace) if vendor.STEERS else (soft, soft, grace)
+        try:
+            run = _run_cli(
+                command, task, environment, vendor, prompt, CHECKPOINT_STEER if vendor.STEERS else None,
+                limits, attempt, result, writer, signals,
+            )
+        except OSError as exc:
+            return fail(type(exc).__name__, str(exc))
+        report = vendor.job_result(run, model)
+        _record_usage(attempt, result, report, run)
+        if run.stopped != "context":
+            if report["failure"]:
+                return fail(*report["failure"])
+            return _cli_outcome(attempt, run, report["structured_output"], result, writer, signals, output_schema)
+
+        texts = [run.text]
+        session = report["session"] or run.session
+        if session:
+            last = attempt_number == task["supervision"]["max_attempts"]
+            command, prompt = launch(WRAPUP_LAST_STEER if last else WRAPUP_STEER, session, True)
+            room = max(hard, run.context_peak + WRAPUP_EXTRA_TOKENS)
             try:
-                run = _run_cli(
-                    command, task, environment, vendor, prompt,
-                    CHECKPOINT_STEER if vendor.STEERS else None, attempt, result, writer, signals,
+                wrap = _run_cli(
+                    command, task, environment, vendor, prompt, None, (room, room, grace),
+                    attempt, result, writer, signals, deadline=time.monotonic() + max(grace, WRAPUP_MIN_SECONDS),
                 )
             except OSError as exc:
                 return fail(type(exc).__name__, str(exc))
-        report = vendor.job_result(run, task["agent"]["model"])
-        usage = report["usage"] if report["usage"] is not None else run.usage
-        if usage is not None:
-            attempt["thread_id"] = report["session"] or attempt["thread_id"]
-            attempt["token_usage"] = {"last": usage, "total": usage, "model_context_window": report["context_window"]}
-            _aggregate_usage(result)
-        if (
-            run.stopped == "context" and not vendor.STEERS
-            and task["permissions"]["sandbox_mode"] == "read_only" and not run.text.strip()
-        ):
-            # A CLI that takes no checkpoint request hands over only what it printed, and
-            # a read-only job that printed nothing has nothing for a fresh attempt.
-            attempt["status"] = "interrupted_for_context"
-            attempt["checkpoint"] = _fallback_carry(run.text)
+            attempt["wrapup"] = True
+            wrap_report = vendor.job_result(wrap, model)
+            _record_usage(attempt, result, wrap_report, wrap)
+            structured = wrap_report["structured_output"]
+            if wrap.stopped == "signal" or (
+                wrap.stopped is None and not wrap_report["failure"] and _valid_output(structured, output_schema)
+            ):
+                return _cli_outcome(attempt, wrap, structured, result, writer, signals, output_schema)
+            texts.append(wrap.text)
+
+        handoff = cli_supervisor.handoff(vendor, run.stdout, "\n\n".join(text for text in texts if text.strip()))
+        if task["permissions"]["sandbox_mode"] != "read_only":
+            handoff["git_status"] = _git_status(task["workspace"]["cwd"])
+        attempt["status"] = "interrupted_for_context"
+        if cli_supervisor.looping(carry, handoff):
+            attempt["checkpoint"] = handoff
             _touch(result, writer)
             return AttemptResult("context_exhausted", error=_error(
-                "context_exhausted", f"{vendor.LABEL} read-only job reached hard context limit with no handoff text",
+                "context_exhausted",
+                f"{vendor.LABEL} attempt {attempt_number} read mostly the files the attempt before it read "
+                "and again stopped at its context limit without output; a fresh attempt would repeat it",
             ))
-        if report["failure"]:
-            return fail(*report["failure"])
-        return _cli_outcome(
-            attempt, run, report["structured_output"], result, writer, signals,
-            task["job"].get("output_schema"),
-        )
+        attempt["checkpoint"] = cli_supervisor.merge_handoffs(carry, handoff)
+        _touch(result, writer)
+        return AttemptResult("rotate", carry=attempt["checkpoint"])
 
-    return _execute_cli_attempts(task, run_attempt)
+    with contextlib.ExitStack() as stack:
+        scratch = None
+        if task["permissions"]["sandbox_mode"] == "workspace_write":
+            scratch = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))).resolve())
+        return _execute_cli_attempts(task, lambda number, carry: run_attempt(number, carry, scratch))
 
 
 def _canonical_worktree_root(cwd: str) -> Path:

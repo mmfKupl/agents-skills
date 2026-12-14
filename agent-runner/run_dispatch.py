@@ -42,7 +42,6 @@ REVIEW = {
     "critical": (OPUS, "xhigh"),
     "exceptional": (FABLE, "high"),
 }
-WORKER_RESUME_MAX_CONTEXT = 200_000
 WRITER = {
     "fast": (SONNET, "medium"),
     "standard": (SONNET, "high"),
@@ -672,8 +671,10 @@ def _resolve_worker_resume(
     *,
     contract_revision: int,
     selected_model: str,
+    profile: str,
 ) -> tuple[str | None, int | None, str | None]:
-    """Return `(session_id, prior_context_tokens, fallback_reason)` for `--resume-job`."""
+    """Return `(session_id, prior_context_tokens, fallback_reason)` for `--resume-job`. A session
+    that already reached the soft limit of the new job's budget starts fresh."""
     target = next((j for j in (document.get("jobs") or []) if j.get("id") == resume_job_id), None)
     if target is None:
         return None, None, f"prior job {resume_job_id!r} not found in run manifest"
@@ -698,10 +699,9 @@ def _resolve_worker_resume(
         return None, None, f"prior job {resume_job_id!r} recorded no resumable session id"
     peak = last.get("context_peak_tokens")
     peak_tokens = peak if isinstance(peak, int) and not isinstance(peak, bool) else 0
-    if peak_tokens >= WORKER_RESUME_MAX_CONTEXT:
-        return None, peak_tokens, (
-            f"prior context {peak_tokens:,} >= {WORKER_RESUME_MAX_CONTEXT:,} threshold; started fresh"
-        )
+    threshold = budget_for(profile, selected_model)[0]
+    if peak_tokens >= threshold:
+        return None, peak_tokens, f"prior context {peak_tokens:,} >= {threshold:,} threshold; started fresh"
     return thread_id.strip(), peak_tokens, None
 
 
@@ -849,7 +849,8 @@ def dispatch(
                 resume_fallback_reason = None
                 if resume_job:
                     resume_session, prior_ctx, resume_fallback_reason = _resolve_worker_resume(
-                        document, resume_job, contract_revision=contract_revision, selected_model=selected
+                        document, resume_job, contract_revision=contract_revision, selected_model=selected,
+                        profile=profile,
                     )
                     if resume_session:
                         resumed_from = {
@@ -954,6 +955,12 @@ def dispatch(
         context_peak = last_attempt.get("context_peak_tokens") if isinstance(last_attempt, dict) else None
         usage_data = result.get("usage")
         cost_usd = result.get("cost_usd")
+        # What sessions stopped for context found before the last one, so that no finding is lost.
+        checkpoint_outputs = [
+            attempt["checkpoint"]["result"] for attempt in result.get("attempts") or []
+            if isinstance(attempt.get("checkpoint"), dict) and attempt["checkpoint"].get("status") == "checkpoint"
+            and attempt["checkpoint"].get("result") is not None
+        ]
         summary.update(
             model=(result.get("effective_configuration") or {}).get("agent", {}).get("model"),
             execution_status=result["execution"]["status"],
@@ -971,6 +978,7 @@ def dispatch(
             report=shown_report,
             **({"report_truncated": True} if truncated else {}),
             **({"output": outcome["result"]} if "result" in outcome else {}),
+            **({"checkpoint_outputs": checkpoint_outputs} if checkpoint_outputs else {}),
             **({"warnings": outcome["warnings"]} if outcome.get("warnings") else {}),
         )
         if role == "project-check":

@@ -99,7 +99,8 @@ def _supervised(
     """Run one turn of a chat under its context budget, as a job runs: past the soft limit a
     CLI that takes a message while it runs is asked for a checkpoint, and past the hard limit, or the
     grace after the request, the session stops. A fresh session then goes on from the
-    checkpoint, or from what the stopped one wrote, and becomes the chat's session.
+    checkpoint, or from what the stopped one's event log shows it did, and becomes the chat's
+    session; one that only read the same files again ends the turn.
     Return the last session's exit code, output, and session, the sessions that were
     rotated, `timed_out` or `context_exhausted` when the turn ended so, and fallback step usage."""
     vendor = agent_vendors.get(record["vendor"])
@@ -109,6 +110,7 @@ def _supervised(
     deadline = time.monotonic() + timeout
     message, rotated = prompt, []
     last_usage: dict[str, int] | None = None
+    handoff: dict[str, Any] | None = None
     for number in range(1, attempts + 1):
         # A session after the first one runs in the worktree the first one made.
         made = Path(record["cwd"]) != Path(record["workspace"])
@@ -133,13 +135,13 @@ def _supervised(
             return None, run.stdout, run.session, rotated, "timed_out", last_usage
         carry: dict[str, Any] | None = None
         if run.stopped == "context":
-            # A CLI that takes no checkpoint request hands over only what it printed.
-            if not vendor.STEERS and not run.text.strip() and access_of(record) != "full":
+            # A session stopped before a checkpoint hands over what its event log shows it did.
+            stopped = cli_supervisor.handoff(vendor, run.stdout, run.text)
+            if cli_supervisor.looping(handoff, stopped):
                 rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
                                 "ended": "interrupted_for_context"})
                 return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
-            carry = {"kind": "fallback_partial_agent_output", "text": run.text.strip(),
-                     "note": "The prior session crossed its context limit before a checkpoint."}
+            carry = handoff = cli_supervisor.merge_handoffs(handoff, stopped)
         elif run.steered:
             reply = str(vendor.parse_chat(run.stdout).get("result") or "")
             if reply.lstrip().startswith(CHECKPOINT):

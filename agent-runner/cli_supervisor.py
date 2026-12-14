@@ -1,7 +1,8 @@
 """Run one agent CLI in stream-json and watch its context.
 
 What a vendor's stream looks like is in that vendor's module: this file reads it only
-through the module's `stream_message`, `stream_step`, `step_usage`, and `TEXT_JOIN`.
+through the module's `stream_message`, `stream_step`, `step_usage`, `stream_actions`, and
+`TEXT_JOIN`.
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ from typing import Any
 
 STOP_GRACE_SECONDS = 5.0
 POLL_SECONDS = 0.1
+# A session that gets a handoff and reads no more than this share of files new to it
+# without leaving any output repeats the one before it.
+LOOP_NEW_READS = 0.2
 
 
 @dataclass
@@ -162,3 +166,61 @@ def supervise_cli(
         text=vendor.TEXT_JOIN.join(text), steered=steered_at is not None,
         usage=_sum_step_usage(step_usages),
     )
+
+
+def handoff(vendor: ModuleType, stdout: str, text: str) -> dict[str, Any]:
+    """What a stopped session did, read from its stream for a fresh one: the files it read
+    with their line ranges, the commands it ran, the files it changed, and the text it wrote."""
+    reads: dict[str, list[str]] = {}
+    commands: list[str] = []
+    edits: list[str] = []
+    for line in stdout.splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                continue
+            for kind, target, lines in vendor.stream_actions(event):
+                if kind == "read":
+                    ranges = reads.setdefault(target, [])
+                    if lines and lines not in ranges:
+                        ranges.append(lines)
+                elif kind == "command" and target not in commands:
+                    commands.append(target)
+                elif kind == "edit" and target not in edits:
+                    edits.append(target)
+    return {
+        "kind": "event_log_handoff",
+        "note": "The prior session stopped at its context budget without a structured checkpoint. "
+                "This is what its event log shows it did; its findings are only in `text`.",
+        "files_read": [{"path": path, "lines": ranges} for path, ranges in reads.items()],
+        "commands_run": commands,
+        "files_edited": edits,
+        "text": text.strip(),
+    }
+
+
+def merge_handoffs(earlier: dict[str, Any] | None, later: dict[str, Any]) -> dict[str, Any]:
+    """One handoff of every session so far, so that a third session also knows what the first did."""
+    if earlier is None or earlier.get("kind") != "event_log_handoff":
+        return later
+    reads = {item["path"]: list(item["lines"]) for item in earlier["files_read"]}
+    for item in later["files_read"]:
+        ranges = reads.setdefault(item["path"], [])
+        ranges.extend(lines for lines in item["lines"] if lines not in ranges)
+    return {
+        **later,
+        "files_read": [{"path": path, "lines": ranges} for path, ranges in reads.items()],
+        "commands_run": list(dict.fromkeys([*earlier["commands_run"], *later["commands_run"]])),
+        "files_edited": list(dict.fromkeys([*earlier["files_edited"], *later["files_edited"]])),
+        "text": "\n\n".join(part for part in (earlier["text"], later["text"]) if part),
+    }
+
+
+def looping(earlier: dict[str, Any] | None, later: dict[str, Any]) -> bool:
+    """Whether a session that got `earlier` as its handoff only read the same files again and left nothing new."""
+    if earlier is None or earlier.get("kind") != "event_log_handoff":
+        return False
+    known = {item["path"] for item in earlier["files_read"]}
+    read = {item["path"] for item in later["files_read"]}
+    new_edits = set(later["files_edited"]) - set(earlier["files_edited"])
+    return bool(read) and not later["text"] and not new_edits and len(read - known) <= LOOP_NEW_READS * len(read)

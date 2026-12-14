@@ -122,7 +122,7 @@ class FakeCheck:
 # that shape, and a chat that is asked to write a report writes a short one where it is told.
 SCHEME_PART = """
 if mode == "ok" and "--json-schema" in sys.argv:
-    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["properties"]
+    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["anyOf"][0]["properties"]
     result = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
     output = {{"status": "completed", "summary": "done", "report": "done", "completed": [], "remaining": [],
               "changed_files": [], "artifacts": [], "validation": [], "warnings": [], "questions": [], "result": result}}
@@ -140,7 +140,7 @@ AGY_PART = """
 mode = os.environ.get("FAKE_MODE", "ok")
 content = json.loads(prompt)["message"]["content"]
 if mode == "ok" and "--json-schema" in sys.argv:
-    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["properties"]
+    shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["anyOf"][0]["properties"]
     value = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
     result["structured_output"] = {{"status": "completed", "summary": "done", "report": "done", "completed": [],
                                    "remaining": [], "changed_files": [], "artifacts": [], "validation": [],

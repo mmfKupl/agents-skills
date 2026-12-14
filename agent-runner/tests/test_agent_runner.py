@@ -274,7 +274,7 @@ class ValidationTests(RunnerTestCase):
         own = {"type": "object", "properties": {"verdict": {"type": "string"}}}
         schema = runner.worker_schema(own)
         self.assertIn("result", schema["required"])
-        self.assertEqual(schema["properties"]["result"], own)
+        self.assertEqual(schema["properties"]["result"], {"anyOf": [own, {"type": "null"}]})
         self.assertNotIn("result", runner.WORKER_OUTPUT_SCHEMA["required"])
         with_result = worker_output(result={"verdict": "confirmed"})
         self.assertEqual(runner.validate_worker_output(with_result, own)["result"]["verdict"], "confirmed")
@@ -282,6 +282,16 @@ class ValidationTests(RunnerTestCase):
             runner.validate_worker_output(worker_output(), own)
         with self.assertRaisesRegex(runner.TaskValidationError, "must be an object"):
             runner.validate_worker_output(worker_output(result=[]), own)
+
+    def test_only_a_completed_output_needs_a_result(self) -> None:
+        own = {"type": "object", "properties": {"verdict": {"type": "string"}}}
+        for status in ("checkpoint", "blocked"):
+            with self.subTest(status=status):
+                self.assertIsNone(runner.validate_worker_output(worker_output(status=status, result=None), own)["result"])
+                with self.assertRaisesRegex(runner.TaskValidationError, "must be an object"):
+                    runner.validate_worker_output(worker_output(status=status, result=[]), own)
+        with self.assertRaisesRegex(runner.TaskValidationError, "must be an object"):
+            runner.validate_worker_output(worker_output(result=None), own)
         value = self.task_value()
         value["job"]["output_schema"] = own  # type: ignore[index]
         parsed = runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
@@ -461,7 +471,7 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertIn("Do not create subagents", self.option(argv, "--append-system-prompt"))
         self.assertIn("without `$?`", self.option(argv, "--append-system-prompt"))
         self.assertIn("--strict-mcp-config", argv)
-        self.assertIn("--no-session-persistence", argv)
+        self.assertNotIn("--no-session-persistence", argv)
         self.assertIn("--disable-slash-commands", argv)
         self.assertEqual(call["runner_job"], "1")
         sandbox = json.loads(self.option(argv, "--settings"))["sandbox"]
@@ -725,39 +735,121 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(invocation.status, "completed")
         self.assertLess(writes, 20)
 
-    def test_claude_past_hard_without_a_checkpoint_is_stopped_and_its_progress_carried(self) -> None:
+    def test_claude_past_hard_is_asked_for_its_output_in_its_own_session_without_tools(self) -> None:
         # The grace after the steer is longer than the test, so only the hard limit stops it.
         invocation, result, calls = self.run_script("claude-opus-5-5", [
             [claude_step(55, "partial durable work"), claude_step(75), "wait"],
+            [claude_response(worker_output(warnings=["b.py not checked"]))],
+        ], grace=60)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertTrue(result["attempts"][0]["wrapup"])
+        self.assertEqual(result["outcome"]["warnings"], ["b.py not checked"])
+        wrap = calls[1]["argv"]
+        self.assertEqual(wrap[wrap.index("--resume") + 1], "session-1")
+        self.assertEqual(wrap[wrap.index("--tools") + 1], "Read,Grep,Glob,Bash")
+        settings = json.loads(wrap[wrap.index("--settings") + 1])
+        self.assertEqual(settings["permissions"]["deny"], ["Read", "Grep", "Glob", "Bash"])
+        self.assertIn("sandbox", settings)
+        self.assertNotIn("--no-session-persistence", calls[0]["argv"])
+        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
+
+    def test_claude_wrapup_without_output_hands_over_what_the_event_log_shows(self) -> None:
+        read = {"type": "assistant", "session_id": "session-1", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "/w/a.py", "offset": 10, "limit": 20}},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "git diff --stat"}}],
+            "usage": {"input_tokens": 1, "cache_read_input_tokens": 54}}}
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [read, claude_step(55, "partial durable work"), claude_step(75), "wait"],
+            [],
             [claude_response()],
         ], grace=60)
         self.assertEqual(invocation.status, "completed")
-        self.assertEqual(result["attempts"][0]["status"], "interrupted_for_context")
-        self.assertEqual(result["attempts"][0]["checkpoint"]["kind"], "fallback_partial_agent_output")
-        self.assertGreater(result["attempts"][0]["token_usage"]["total"]["input_tokens"], 0)
-        self.assertIn("partial durable work", calls[1]["message"]["message"]["content"])
+        first = result["attempts"][0]
+        self.assertEqual(first["status"], "interrupted_for_context")
+        self.assertEqual(first["checkpoint"]["kind"], "event_log_handoff")
+        self.assertEqual(first["checkpoint"]["files_read"], [{"path": "/w/a.py", "lines": ["10-29"]}])
+        self.assertEqual(first["checkpoint"]["commands_run"], ["git diff --stat"])
+        self.assertGreater(first["token_usage"]["total"]["input_tokens"], 0)
+        handed = calls[2]["message"]["message"]["content"]
+        self.assertIn("partial durable work", handed)
+        self.assertIn("/w/a.py", handed)
+        self.assertNotIn("--resume", calls[2]["argv"])
 
-    def test_gemini_readonly_past_hard_with_empty_output_stops_without_blind_retries(self) -> None:
+    def test_gemini_is_stopped_at_soft_and_its_wrapup_turn_ends_the_job(self) -> None:
         invocation, result, calls = self.run_script("gemini-4-carbon", [
-            [agy_step(75, ""), "wait"],
-            [agy_step(75, "should not run"), "wait"],
+            [agy_step(65, "first half"), "wait"],
+            [agy_result(worker_output(warnings=["b.py not checked"]))],
         ])
-        self.assertEqual(invocation.status, "context_exhausted")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(invocation.status, "completed")
         self.assertEqual(len(result["attempts"]), 1)
-        self.assertEqual(result["attempts"][0]["token_usage"]["total"]["input_tokens"], 75)
+        attempt = result["attempts"][0]
+        self.assertEqual((attempt["status"], attempt["wrapup"], attempt["thread_id"]),
+                         ("completed", True, "conversation-1"))
+        self.assertEqual(attempt["context_peak_tokens"], 65)
+        self.assertEqual(attempt["token_usage"]["total"]["input_tokens"], 65 + 400 + 100)
+        self.assertIn("--dangerously-skip-permissions", calls[0]["argv"])
+        wrap = calls[1]["argv"]
+        self.assertNotIn("--dangerously-skip-permissions", wrap)
+        self.assertEqual(wrap[wrap.index("--conversation") + 1], "conversation-1")
+        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
+        self.assertEqual([call["later"] for call in calls], [[], []])
+        events = Path(str(invocation.path)).with_suffix(".events.jsonl").read_text()
+        self.assertIn('"event": "result"', events)
 
-    def test_gemini_gets_no_steer_and_runs_out_of_attempts_past_hard(self) -> None:
+    def test_gemini_wrapup_checkpoint_starts_a_fresh_attempt_with_it(self) -> None:
+        checkpoint = worker_output("checkpoint", summary="bug at a.py:3", remaining=["read b.py"])
         invocation, result, calls = self.run_script("gemini-4-carbon", [
-            [agy_step(65, "first half"), "read", agy_step(75), "wait"],
-            [agy_step(75), "wait"],
+            [agy_step(65), "wait"],
+            [agy_result(checkpoint)],
+            [agy_result(worker_output())],
+        ])
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
+        handed = calls[2]["message"]["message"]["content"]
+        self.assertIn("structured_checkpoint", handed)
+        self.assertIn("bug at a.py:3", handed)
+        self.assertNotIn("--conversation", calls[2]["argv"])
+
+    def test_gemini_wrapup_failure_hands_over_the_event_log(self) -> None:
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_read("/w/a.py", 1, 40), agy_step(65, "first half"), "wait"],
+            [agy_result(None, status="ERROR", error="interrupted")],
+            [agy_result(worker_output())],
+        ])
+        self.assertEqual(invocation.status, "completed")
+        first = result["attempts"][0]
+        self.assertEqual(first["checkpoint"]["kind"], "event_log_handoff")
+        self.assertEqual(first["checkpoint"]["files_read"], [{"path": "/w/a.py", "lines": ["1-40"]}])
+        handed = calls[2]["message"]["message"]["content"]
+        self.assertIn("first half", handed)
+        self.assertIn("/w/a.py", handed)
+
+    def test_an_attempt_that_only_reads_the_same_files_again_stops_the_job(self) -> None:
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_read("/w/a.py", 1, 40), agy_read("/w/b.py", 1, 40), agy_step(65), "wait"],
+            [agy_result(None, status="ERROR", error="interrupted")],
+            [agy_read("/w/a.py", 1, 40), agy_read("/w/b.py", 1, 40), agy_step(65), "wait"],
+            [agy_result(None, status="ERROR", error="interrupted")],
         ])
         self.assertEqual(invocation.status, "context_exhausted")
-        self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context"] * 2)
-        self.assertEqual(result["error"]["type"], "context_exhausted")
-        self.assertEqual([call["later"] for call in calls], [[], []])
-        self.assertIn("first half", calls[1]["message"]["message"]["content"])
-        self.assertEqual(result["attempts"][0]["thread_id"], "conversation-1")
+        self.assertIn("read mostly the files the attempt before it read", result["error"]["message"])
+        self.assertEqual(calls[3]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
+
+
+def agy_read(path: str, start: int, end: int) -> dict[str, object]:
+    return {"event": "step_update", "step_update": {
+        "conversation_id": "conversation-1", "state": "DONE", "step_type": "tool", "tool_name": "read_file",
+        "tool_info": {"name": "read_file", "parameters": {"Path": path, "StartLine": start, "EndLine": end}}}}
+
+
+def agy_result(output: object, **updates: object) -> dict[str, object]:
+    result: dict[str, object] = {
+        "conversation_id": "conversation-1", "status": "SUCCESS", "response": "", "structured_output": output,
+        "usage": {"input_tokens": 400, "output_tokens": 20, "cache_read_tokens": 100, "total_tokens": 420},
+    }
+    result.update(updates)
+    return {"event": "result", "result": result}
 
 
 def gemini_stream(output: object = None, **updates: object) -> str:

@@ -229,7 +229,8 @@ def limits(program: str) -> list[dict[str, Any]]:
 
 # The CLI in stream-json mode, as `cli_supervisor` drives it. A reply's text comes in
 # deltas. The CLI reads a second message only after the turn ends, so a run gets no
-# checkpoint request and is stopped at the hard limit.
+# checkpoint request: the runner stops it at the soft limit and asks for its output in a
+# turn of the same conversation without tools.
 TEXT_JOIN = ""
 STEERS = False
 
@@ -249,6 +250,25 @@ def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, boo
     context = usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
     text = step.get("text_delta") if isinstance(step.get("text_delta"), str) else ""
     return context, text, step.get("conversation_id") or event.get("conversation_id"), False
+
+
+def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The files a finished tool step read or changed and the commands it ran: kind, target, and line range."""
+    step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+    if step.get("step_type") != "tool" or step.get("state") != "DONE":
+        return []
+    info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+    name = str(info.get("name") or step.get("tool_name") or "")
+    parameters = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+    if name in ("read_file", "view_file") and parameters.get("Path"):
+        start, end = parameters.get("StartLine"), parameters.get("EndLine")
+        lines = f"{start or 1}-{end or ''}" if start or end else ""
+        return [("read", str(parameters["Path"]), lines)]
+    if name == "run_command" and parameters.get("CommandLine"):
+        return [("command", str(parameters["CommandLine"]), "")]
+    if name in ("write_file", "edit_file") and parameters.get("Path"):
+        return [("edit", str(parameters["Path"]), "")]
+    return []
 
 
 def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
@@ -275,7 +295,7 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         "sandbox": task["permissions"]["sandbox_mode"] == "read_only",
         "permission_prompts": "skipped",
         # The CLI reads a second message only after the turn ends, so a job gets no
-        # checkpoint request and is stopped at the hard limit.
+        # checkpoint request: it is stopped at the soft limit and asked for its output.
         "context_rotation": True,
         "checkpoint_steer": False,
     }
@@ -291,31 +311,37 @@ def job_launch(
     worker_prompt: str,
     scratch: str | None,
     resume_session: str | None,
+    wrapup: bool = False,
 ) -> tuple[list[str], str]:
-    """The command of one attempt of a job and the message that starts it."""
+    """The command of one attempt of a job and the message that starts it. A wrap-up turn
+    resumes the attempt's conversation with every tool denied and gets only its message."""
     command = [
         binary,
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--json-schema", json.dumps(schema),
         "--model", configuration["model"],
-        # Without it a headless run is denied its tools and still exits 0.
-        "--dangerously-skip-permissions",
-        "--disable-slash-commands",
     ]
+    if not wrapup:
+        # Without it a headless run is denied its tools and still exits 0.
+        command.append("--dangerously-skip-permissions")
+    command.append("--disable-slash-commands")
     if resume_session:
         command += ["--conversation", resume_session]
     if configuration["sandbox"]:
         command.append("--sandbox")
     for directory in task["workspace"].get("read_dirs", []):
         command += ["--add-dir", directory]
+    if wrapup:
+        return command, worker_prompt
     # The CLI has no option for instructions of its own, so they lead its one message.
     # Because headless `agy` receives no mid-turn checkpoint steer, tell it its ceiling upfront.
     ctx_cfg = task["supervision"]["context"]
     budget_note = (
-        f"Context budget: this headless Antigravity run has a hard limit of "
-        f"{ctx_cfg['hard_limit_tokens']:,} context tokens and receives no mid-turn warning — "
-        f"stop opening new files and emit your structured output before ~{ctx_cfg['soft_limit_tokens']:,} tokens. "
+        f"Context budget: this headless Antigravity run gets no mid-turn warning. At about "
+        f"{ctx_cfg['soft_limit_tokens']:,} context tokens the runner pauses it and, with tools disabled, "
+        f"asks for its final structured output or a checkpoint of its progress, so keep your findings "
+        f"precise (file:line) as you go. "
         f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
         f"{task['workspace']['cwd']} with StartLine <= EndLine."
     )

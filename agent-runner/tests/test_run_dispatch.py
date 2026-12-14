@@ -22,7 +22,7 @@ import run_dispatch
 import run_manifest
 
 FAKE_RUNNER = """#!{python}
-import hashlib, os, sys, yaml
+import hashlib, json, os, sys, yaml
 from pathlib import Path
 task_path = Path(sys.argv[1])
 task = yaml.safe_load(task_path.read_text())
@@ -35,7 +35,8 @@ value = {{
     "task": {{"path": str(task_path), "sha256": hashlib.sha256(task_path.read_bytes()).hexdigest(),
               "job_id": task["job"]["id"]}},
     "runner": {{}}, "effective_configuration": {{"agent": {{"model": task["agent"]["model"]}}}},
-    "attempts": [{{"number": 1, "thread_id": os.environ.get("FAKE_THREAD_ID", "sess-worker-1"),
+    "attempts": [*({{"checkpoint": checkpoint}} for checkpoint in json.loads(os.environ.get("FAKE_CHECKPOINTS", "[]"))),
+                 {{"number": 1, "thread_id": os.environ.get("FAKE_THREAD_ID", "sess-worker-1"),
                   "context_peak_tokens": int(os.environ.get("FAKE_CONTEXT_PEAK", "50000"))}}],
     "usage": {{"input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 10,
                "output_tokens": 7, "reasoning_output_tokens": 2, "total_tokens": 107}},
@@ -290,8 +291,18 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(task["job"]["output_schema"], schema)
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
         self.assertEqual(summary["output"], {"echo": ["properties", "type"]})
+        self.assertNotIn("checkpoint_outputs", summary)
 
-    def test_worker_resume_job_reuses_session_under_200k_and_falls_back_over_limit_or_rev_change(self) -> None:
+        checkpoints = [{"status": "checkpoint", "result": {"claims": [1]}}, {"status": "checkpoint", "result": None},
+                       {"kind": "event_log_handoff", "files_read": []}]
+        with patch.dict(os.environ, {"FAKE_CHECKPOINTS": json.dumps(checkpoints)}):
+            code, summary = self.dispatch(
+                role="reader", profile="standard", workspace=str(self.workspace),
+                model="sonnet", effort="high", reason="scheme step", output_schema=schema,
+            )
+        self.assertEqual(summary["checkpoint_outputs"], [{"claims": [1]}])
+
+    def test_worker_resume_job_reuses_session_under_the_soft_limit_and_falls_back_over_it_or_rev_change(self) -> None:
         code1, first = self.dispatch(
             role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
             contract_revision=1,
@@ -299,7 +310,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(code1, 0)
         self.assertEqual(first["job"], "001-implementation")
 
-        # Follow-up in same revision under 200k resumes live session
+        # Follow-up in same revision under the soft limit resumes live session
         code2, second = self.dispatch(
             role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
             contract_revision=1, resume_job="001-implementation",
@@ -320,8 +331,8 @@ class DispatchTests(unittest.TestCase):
         task3 = yaml.safe_load(Path(third["task"]).read_text())
         self.assertNotIn("resume_session", task3["job"])
 
-        # Prior job >= 200k context falls back cleanly to fresh session
-        with patch.dict(os.environ, {"FAKE_CONTEXT_PEAK": "210000", "FAKE_THREAD_ID": "sess-heavy"}):
+        # Prior job at or past the soft limit of its budget falls back cleanly to fresh session
+        with patch.dict(os.environ, {"FAKE_CONTEXT_PEAK": "160000", "FAKE_THREAD_ID": "sess-heavy"}):
             code4, fourth = self.dispatch(
                 role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
                 contract_revision=2,
@@ -333,7 +344,7 @@ class DispatchTests(unittest.TestCase):
         )
         self.assertEqual(code5, 0)
         self.assertNotIn("resumed_from", fifth)
-        self.assertIn("210,000 >= 200,000", fifth["resume_fallback_reason"])
+        self.assertIn("160,000 >= 155,000", fifth["resume_fallback_reason"])
 
         with self.assertRaisesRegex(agent_models.RunnerError, "--resume-job applies only to implementation-worker"):
             self.dispatch(role="reader", profile="standard", run_manifest=str(self.run_path),

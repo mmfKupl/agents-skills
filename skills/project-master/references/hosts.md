@@ -156,9 +156,9 @@ watching script starts no chat and messages none.
 A chat that the host stopped loses its command with it. Claude Code retires a chat
 that was started from the shell (`claude --bg`) after eight idle hours, and when a new
 version replaces the one the chat runs on (seen on 2026-11-25 on the VM, in
-`~/.claude/daemon.log`: `bg retire <id>: idle-prompt, idle 8h`). The lines wait in the
-project folder meanwhile. On the developer's next message there, the chat starts the
-command again, and it ends at once with what waited.
+`~/.claude/daemon.log`: `bg retire <id>: idle-prompt, idle 8h`). News is kept
+for two hours after the chat last asked and then no longer. On the developer's next
+message there, the chat starts the command again, from nothing when it was away longer.
 
 The systemd units that `agent-projects watch install` writes forward the allowlisted
 non-secret settings of every vendor (`AGENT_RUNNER_*_BIN`, `AGENT_RUNNER_CROSS_VENDOR`,

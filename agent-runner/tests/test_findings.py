@@ -150,5 +150,43 @@ class ReportTest(unittest.TestCase):
         findings.check_report(result, report("cannot tell: requirement open", body))
 
 
+class SamePlaceTest(unittest.TestCase):
+    def found(self, *items: tuple[dict[str, str], str]) -> dict[str, object]:
+        result: dict[str, object] = {"claims": []}
+        for item, source in items:
+            added = findings.add_claims(result, [item], source)[0]
+            findings.record_verdict(result, added["id"], verdict("confirmed"))
+        return result
+
+    def at(self, title: str, severity: str, where: str) -> dict[str, str]:
+        return {**claim(title, severity), "where": where}
+
+    def test_review_and_approach_at_the_same_place_share_one_card(self) -> None:
+        result = self.found((self.at("Search stops early", "P2", "app/search.py:40-48"), "review"),
+                            (self.at("Continuation is dropped", "P1", "`app/search.py:44` in continue()"), "approach"),
+                            (self.at("Other bug", "P2", "app/other.py:3"), "approach"))
+        text = findings.render(result)
+        cards = text.split("### Findings", 1)[1].split("### For", 1)[0]
+        self.assertEqual(cards.count("#### "), 2)
+        self.assertIn("#### P1 — Continuation is dropped", cards)
+        self.assertNotIn("#### P2 — Search stops early", cards)
+        self.assertIn("- **Found by both review and approach** — F2 P1 `Continuation is dropped`, "
+                      "F1 P2 `Search stops early`", cards)
+        self.assertIn("#### P2 — Other bug", cards)
+        findings.check_report(result, report("not ready", "#### P1 — Continuation is dropped\n\n#### P2 — Other bug"))
+        with self.assertRaisesRegex(findings.FindingsError, "F2 and F1 are one confirmed new defect"):
+            findings.check_report(result, report("not ready", "#### P2 — Search stops early\n\n#### P2 — Other bug"))
+
+    def test_distinct_places_and_same_source_claims_keep_their_cards(self) -> None:
+        result = self.found((self.at("A", "P2", "app/search.py:10"), "review"),
+                            (self.at("B", "P2", "app/search.py:40"), "approach"),
+                            (self.at("C", "P2", "app/search.py:10"), "review"),
+                            (self.at("D", "P3", "app/search.py"), "approach"))
+        self.assertEqual([len(group) for group in findings.defect_groups(result)], [1, 1, 1, 1])
+        equal = self.found((self.at("E", "P2", "the retry loop in save()"), "review"),
+                           (self.at("F", "P2", "The retry loop  in save()"), "approach"))
+        self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(equal)], [["F1", "F2"]])
+
+
 if __name__ == "__main__":
     unittest.main()

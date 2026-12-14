@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +21,7 @@ import findings
 import scheme
 import steps_common as common
 import steps_review
+import workflow_context as wctx
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
 FIX = "write the latest value under the row lock"
@@ -83,8 +85,9 @@ class ReviewRunCase(unittest.TestCase):
         self.read_dirs[name] = kwargs.get("read_dirs")
         return self.answers[name]
 
-    def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", **options: Any) -> Path:
-        return scheme.create("review-task", target=None, workspace=str(self.repo), size=size, vendor=vendor,
+    def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", target: str | None = None,
+               **options: Any) -> Path:
+        return scheme.create("review-task", target=target, workspace=str(self.repo), size=size, vendor=vendor,
                              ceiling=None, headless=False, run_dir=str(self.temp / "runs" / name), project=None,
                              options={"request_file": None, "notes_file": None, "checks_file": None,
                                       "decisions_file": None, "pair_role": None, "for_develop": False, **options})
@@ -266,7 +269,7 @@ class PairTest(ReviewRunCase):
         args = argparse.Namespace(target=None, workspace=str(self.repo), size="standard", vendor=None, tier_ceiling=None,
                                   run_dir=str(self.temp / "pair"), project=None, request_file=None, notes_file=None,
                                   checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=False,
-                                  for_develop=False, base=None)
+                                  for_develop=False, base=None, pr=None)
         with mock.patch.object(steps_review.scheme, "drive", side_effect=finished), \
                 mock.patch.object(steps_review, "_compare", return_value="## Comparison\n\nThey agree.") as compare, \
                 mock.patch.object(steps_review, "default_vendor", return_value="claude"):
@@ -281,6 +284,149 @@ class PairTest(ReviewRunCase):
         self.assertIn("## Independent Review: Claude (completed)\n\nreport on claude", text)
         self.assertIn("report on gemini", text)
         compare.assert_called_once()
+
+    def test_a_cross_review_gives_both_runs_the_pr(self) -> None:
+        args = argparse.Namespace(target="UIB-6915", workspace=str(self.repo), size="standard", vendor=None,
+                                  tier_ceiling=None, run_dir=str(self.temp / "pair"), project=None, request_file=None,
+                                  notes_file=None, checks_file=None, decisions_file=None, pair_role=None, cross=True,
+                                  no_analysis=True, for_develop=False, base=None, pr=PR_URL)
+        with mock.patch.object(steps_review.scheme, "drive", return_value=scheme.EXIT_FAILED), \
+                mock.patch.object(steps_review, "default_vendor", return_value="claude"):
+            steps_review.launch(args)
+        runs = [yaml.safe_load((self.temp / "pair" / name / scheme.RUN_FILE).read_text())
+                for name, _role in steps_review.PAIR_DIRS]
+        self.assertEqual([(data["target"], data["options"]["pr"]) for data in runs], [("UIB-6915", PR_URL)] * 2)
+
+
+PR_URL = "https://github.com/acme/app/pull/7798"
+
+
+def listed(number: int, branch: str, title: str = "Some change", repo: str = "acme/app") -> dict[str, Any]:
+    return {"number": number, "headRefName": branch, "title": title, "url": f"https://github.com/{repo}/pull/{number}"}
+
+
+class TicketPrTest(ReviewRunCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.open_prs: list[dict[str, Any]] = []
+        self.searched: list[dict[str, Any]] = []
+        self.gh_error = ""
+        self.gh_calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def fake_run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            if argv[:3] != ["gh", "pr", "list"]:
+                return real_run(argv, *args, **kwargs)
+            self.gh_calls.append(argv)
+            if self.gh_error:
+                return subprocess.CompletedProcess(argv, 1, "", self.gh_error)
+            found = self.searched if "--search" in argv else self.open_prs
+            return subprocess.CompletedProcess(argv, 0, json.dumps(found), "")
+
+        patcher = mock.patch.object(steps_review.subprocess, "run", side_effect=fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def failure(self, ticket: str) -> str:
+        with self.assertRaises(common.StepFailed) as caught:
+            steps_review._ticket_pr(str(self.repo), ticket)
+        return str(caught.exception)
+
+    def test_the_ticket_id_in_the_branch_name_finds_the_pr(self) -> None:
+        self.open_prs = [listed(7700, "codex/uib-69150-other"), listed(7701, "fix/xuib-6915"),
+                         listed(7798, "codex/uib-6915-web-search-continuation"), listed(7702, "main-fix", "UIB-6916 x")]
+        self.assertEqual(steps_review._ticket_pr(str(self.repo), "UIB-6915"), (7798, "acme/app"))
+        self.assertEqual(len(self.gh_calls), 1)
+
+    def test_the_title_finds_the_pr_when_no_branch_names_the_ticket(self) -> None:
+        self.open_prs = [listed(7700, "feature-a"), listed(7701, "feature-b", "fix: UIB-6915 keep the search going")]
+        self.assertEqual(steps_review._ticket_pr(str(self.repo), "UIB-6915"), (7701, "acme/app"))
+
+    def test_the_text_search_is_the_last_resort(self) -> None:
+        self.open_prs = [listed(7700, "feature-a")]
+        self.searched = [listed(7799, "feature-c")]
+        self.assertEqual(steps_review._ticket_pr(str(self.repo), "UIB-6915"), (7799, "acme/app"))
+
+    def test_no_open_pr_asks_for_its_url(self) -> None:
+        self.open_prs = [listed(7700, "feature-a")]
+        self.assertEqual(self.failure("UIB-6915"), "no open PR found for UIB-6915: pass --pr <URL>")
+
+    def test_several_prs_are_listed_with_a_request_for_the_url(self) -> None:
+        self.open_prs = [listed(7700, "uib-6915-part-1"), listed(7701, "uib-6915-part-2")]
+        text = self.failure("UIB-6915")
+        self.assertIn("several open PRs match UIB-6915", text)
+        self.assertIn("https://github.com/acme/app/pull/7700 (uib-6915-part-1)", text)
+        self.assertIn("pass --pr <URL>", text)
+
+    def test_a_gh_failure_shows_its_message(self) -> None:
+        self.gh_error = "HTTP 401: Bad credentials"
+        self.assertEqual(self.failure("UIB-6915"), "gh pr list failed: HTTP 401: Bad credentials")
+
+    def test_a_ticket_without_a_pr_never_falls_back_to_the_local_diff(self) -> None:
+        folder = self.create(target="UIB-6915")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertNotIn("review", self.prompts)
+
+    def info(self, state: str = "OPEN", repo: str = "acme/app") -> dict[str, Any]:
+        return {"available": True, "pr": {"number": 7798, "title": "Web search", "state": state, "body": "",
+                                          "url": f"https://github.com/{repo}/pull/7798"}}
+
+    def test_pr_option_reviews_that_pr_and_keeps_the_ticket_as_the_target(self) -> None:
+        head = git(self.repo, "rev-parse", "feature").strip()
+        folder = self.create(target="UIB-6915", pr=PR_URL)
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info()) as context, \
+                mock.patch.object(wctx, "fetch_pr_head_ref", return_value=head) as fetched:
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("# Write the review report", printed)
+        self.assertEqual(self.gh_calls, [])
+        self.assertEqual(context.call_args.kwargs["repo"], "acme/app")
+        self.assertEqual(fetched.call_args.kwargs["pr_repo"], "acme/app")
+        run = scheme.open_run(folder)
+        self.assertEqual((run.data["target"], run.data["ticket"], run.data["review"]["pr"]), ("UIB-6915", "UIB-6915", 7798))
+        self.assertIn("Ticket UIB-6915", (folder / "ticket.md").read_text())
+        self.assertIn("Pull request #7798", (folder / "ticket.md").read_text())
+
+    def change_error(self, name: str = "a", **options: Any) -> str:
+        run = scheme.open_run(self.create(name, target="UIB-6915", **options))
+        snap = wctx.git_snapshot(self.repo)
+        with self.assertRaises(common.StepFailed) as caught:
+            steps_review._change(run, wctx.parse_target("UIB-6915"), snap)
+        return str(caught.exception)
+
+    def test_a_closed_pr_given_by_url_is_refused(self) -> None:
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info("MERGED")):
+            self.assertEqual(self.change_error(pr=PR_URL),
+                             f"pull request {PR_URL} is merged: pass the URL of an open PR")
+
+    def test_a_pr_in_another_repository_names_the_workspace_to_use(self) -> None:
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/app.git")
+        other = "https://github.com/acme/self-hosted/pull/113"
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info(repo="acme/self-hosted")):
+            self.assertEqual(self.change_error(pr=other),
+                             "PR is in acme/self-hosted, workspace is acme/app: "
+                             "start with --workspace <path to a clone of acme/self-hosted>")
+            self.open_prs = [listed(113, "uib-6915-fix", repo="acme/self-hosted")]
+            self.assertIn("PR is in acme/self-hosted, workspace is acme/app", self.change_error("b"))
+
+    def test_a_bare_pr_number_is_checked_against_the_workspace_too(self) -> None:
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/app.git")
+        run = scheme.open_run(self.create(target="113"))
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info(repo="acme/self-hosted")), \
+                self.assertRaises(common.StepFailed) as caught:
+            steps_review._change(run, wctx.parse_target("113"), wctx.git_snapshot(self.repo))
+        self.assertIn("PR is in acme/self-hosted, workspace is acme/app", str(caught.exception))
+
+    def test_pr_option_needs_a_ticket_and_a_full_url(self) -> None:
+        def args(target: str | None, pr: str) -> argparse.Namespace:
+            return argparse.Namespace(target=target, pr=pr, cross=False, request_file=None, notes_file=None,
+                                      checks_file=None, decisions_file=None)
+        with self.assertRaisesRegex(scheme.SchemeError, "full URL"):
+            steps_review.launch(args("UIB-6915", "7798"))
+        with self.assertRaisesRegex(scheme.SchemeError, "goes with a ticket target"):
+            steps_review.launch(args(None, PR_URL))
+        self.assertIsNone(steps_review.launch(args("UIB-6915", PR_URL)))
 
 
 if __name__ == "__main__":

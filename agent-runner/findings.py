@@ -21,6 +21,7 @@ CLAIM_FIELDS = (
 )
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
+PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?")
 
 _TEXT = {"type": "string"}
 CLAIMS_SCHEMA: dict[str, Any] = {
@@ -153,19 +154,66 @@ def _cuts(findings: dict[str, Any]) -> list[dict[str, Any]]:
     return [claim for claim in findings["claims"] if claim["kind"] == "simpler" and _verdict(claim) == "confirmed"]
 
 
+def _place(where: str) -> tuple[str, int, int] | None:
+    match = next((found for found in PLACE.finditer(where) if found.group(2)), None)
+    if not match:
+        return None
+    start = int(match.group(2))
+    return match.group(1).removeprefix("./"), start, int(match.group(3) or start)
+
+
+def same_place(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    if " ".join(first["where"].lower().split()) == " ".join(second["where"].lower().split()):
+        return True
+    one, two = _place(first["where"]), _place(second["where"])
+    return bool(one and two and one[0] == two[0] and one[1] <= two[2] and two[1] <= one[2])
+
+
+def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """The confirmed new defects, one card each; a review claim and an approach claim at the same place share
+    one card, led by the higher severity."""
+    defects = _new_defects(findings)
+    paired: dict[str, dict[str, Any]] = {}
+    for claim in defects:
+        if claim.get("source") != "review":
+            continue
+        twin = next((other for other in defects if other.get("source") == "approach"
+                     and other["id"] not in paired and same_place(claim, other)), None)
+        if twin:
+            paired[claim["id"]], paired[twin["id"]] = twin, claim
+    groups: list[list[dict[str, Any]]] = []
+    placed: set[str] = set()
+    for claim in defects:
+        if claim["id"] in placed:
+            continue
+        group = sorted([claim, *([paired[claim["id"]]] if claim["id"] in paired else [])],
+                       key=lambda item: SEVERITIES.index(item["severity"]))
+        placed.update(item["id"] for item in group)
+        groups.append(group)
+    return groups
+
+
 def heading(claim: dict[str, Any]) -> str:
     return f"#### {claim['severity']} — {claim['title']}"
 
 
-def _card(claim: dict[str, Any]) -> str:
+def _confirmation(claim: dict[str, Any]) -> str:
     result = claim["result"]
+    return result["evidence"] + (f" (`{result['check']}`)" if result["check"] else "")
+
+
+def _card(group: list[dict[str, Any]]) -> str:
+    claim, others = group[0], group[1:]
     return "\n".join([
         heading(claim),
         "",
+        *([f"- **Found by both review and approach** — "
+           + ", ".join(f"{item['id']} {item['severity']} `{item['title']}`" for item in group)] if others else []),
         f"- **What happens** — {claim['what_happens']}",
         f"- **Why it matters** — {claim['why_it_matters']}",
         f"- **Where and since when** — {claim['where']}; new in this change",
-        f"- **How it was confirmed** — {result['evidence']}" + (f" (`{result['check']}`)" if result["check"] else ""),
+        f"- **How it was confirmed** — " + "; ".join(
+            [_confirmation(claim), *(f"{item['id']}: {_confirmation(item)}" for item in others)]),
         f"- **Fix direction** — {claim['fix_direction']}",
     ])
 
@@ -200,7 +248,7 @@ def render(findings: dict[str, Any]) -> str:
     blocks = [
         f"Verdict from the verified claims: {ready_word(findings)}",
         "### Findings",
-        "\n\n".join(_card(claim) for claim in _new_defects(findings)) or "none",
+        "\n\n".join(_card(group) for group in defect_groups(findings)) or "none",
         "### For Simpler code and tests (confirmed cuts)",
         "\n".join(_cut_line(claim) for claim in _cuts(findings)) or "none",
         "### For Needs from you (needs_a_decision)",
@@ -231,9 +279,14 @@ def check_report(findings: dict[str, Any], report: str) -> None:
     problems: list[str] = []
     findings_block = _section(report, "Findings")
     defects = _new_defects(findings)
-    for claim in defects:
-        if heading(claim) not in findings_block:
-            problems.append(f"{claim['id']} is a confirmed new defect; its card `{heading(claim)}` is missing under ### Findings")
+    for group in defect_groups(findings):
+        if heading(group[0]) in findings_block:
+            continue
+        if len(group) == 1:
+            problems.append(f"{group[0]['id']} is a confirmed new defect; its card `{heading(group[0])}` is missing under ### Findings")
+        else:
+            problems.append(f"{' and '.join(item['id'] for item in group)} are one confirmed new defect found by both review "
+                            f"and approach; its card `{heading(group[0])}` is missing under ### Findings")
     for claim in findings["claims"]:
         if claim not in defects:
             if claim["title"] not in report:

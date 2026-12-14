@@ -378,17 +378,24 @@ def fetch_github_pr_context(
     }
 
 
+def check_pr_repo(workspace: str | Path, pr_repo: str) -> None:
+    """Raise ValueError unless the workspace's origin is the GitHub repository the pull request lives in."""
+    try:
+        owner, name = projects._infer_github_repo(None, str(Path(workspace).resolve()))
+    except projects.ProjectsError as exc:
+        raise ValueError(f"PR is in {pr_repo}, and the workspace's origin is not a GitHub repository: "
+                         f"start with --workspace <path to a clone of {pr_repo}>") from exc
+    if f"{owner}/{name}".lower() != pr_repo.strip().lower():
+        raise ValueError(f"PR is in {pr_repo}, workspace is {owner}/{name}: "
+                         f"start with --workspace <path to a clone of {pr_repo}>")
+
+
 def fetch_pr_head_ref(workspace: str | Path, pr_number: int, *, pr_repo: str | None = None) -> str | None:
-    """Fetch `refs/pull/<pr>/head` into a unique private ref (avoiding shared FETCH_HEAD races),
-    verify origin matches `pr_repo` when provided, and return its resolved commit SHA."""
+    """Fetch `refs/pull/<pr>/head` into a unique private ref (avoiding shared FETCH_HEAD races)
+    and return its resolved commit SHA; raise ValueError when origin is not `pr_repo`."""
     repo = Path(workspace).resolve()
     if pr_repo:
-        try:
-            owner, name = projects._infer_github_repo(None, str(repo))
-            if f"{owner}/{name}".lower() != pr_repo.strip().lower():
-                return None
-        except projects.ProjectsError:
-            return None
+        check_pr_repo(repo, pr_repo)
     tmp_ref = f"refs/agent-tmp/pr-{pr_number}-{secrets.token_hex(4)}"
     fetched = _git(repo, "fetch", "--no-tags", "origin", f"+refs/pull/{pr_number}/head:{tmp_ref}", timeout=60)
     if fetched.returncode != 0:

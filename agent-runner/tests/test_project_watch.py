@@ -154,6 +154,26 @@ FAKE_SCHEME_AGY = FAKE_AGY.replace("if os.environ.get(\"FAKE_MODE\") == \"error\
 assert FAKE_SCHEME_AGY != FAKE_AGY
 
 
+FAKE_PR_NUMBERS = {f"{prefix}-{index}": number + index
+                   for prefix, number in (("uib", 0), ("com", 1000)) for index in range(1, 100)}
+FAKE_GH = """#!{python}
+import json, os, sys
+numbers = {numbers}
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    print(json.dumps([dict(number=number, headRefName=name + "-change", title="A change",
+                           url="https://github.com/acme/repo/pull/%d" % number) for name, number in numbers.items()]))
+elif args[:2] == ["pr", "view"]:
+    number = int(args[2])
+    print(json.dumps(dict(number=number, title="A change", url="https://github.com/acme/repo/pull/%d" % number,
+                          state="OPEN", body="", headRefOid="", baseRefName="")))
+elif args[:1] == ["pr"] or any("acme" in arg for arg in args) or not "{real}":
+    sys.exit("fake gh: not available")
+else:
+    os.execv("{real}", ["{real}", *args])
+"""
+
+
 class ProjectWatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -177,6 +197,7 @@ class ProjectWatchTests(unittest.TestCase):
              "commit", "-q", "-m", "change"],
             check=True, capture_output=True,
         )
+        fake_gh = self.pull_requests()
         # A chat's working directory: `board` and `news` copy a report into it.
         self.cwd = self.root / "chat"
         self.cwd.mkdir()
@@ -199,6 +220,7 @@ class ProjectWatchTests(unittest.TestCase):
             "AGENT_RUNNER_CLAUDE_BIN": str(fake),
             "AGENT_RUNNER_ANTIGRAVITY_BIN": str(fake_agy),
             "FAKE_LOG": str(self.log),
+            "PATH": f"{fake_gh}{os.pathsep}{os.environ.get('PATH', '')}",
             # No file with other words, so the texts are the English ones.
             project_messages.MESSAGES_VARIABLE: "",
             # Never the settings of the Claude Code that runs these tests.
@@ -323,6 +345,23 @@ class ProjectWatchTests(unittest.TestCase):
     def fake_message(self, binary: str, chat: dict, text: str) -> list[str]:
         self.messages.append((chat, text))
         return [sys.executable, "-c", "pass"]
+
+    def pull_requests(self) -> Path:
+        """A review of a ticket reads the ticket's pull request: origin holds one per test ticket, `gh` lists them."""
+        origin = self.root / "github.com" / "acme" / "repo.git"
+        origin.parent.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(origin)], check=True, capture_output=True)
+        refs = [f"change:refs/pull/{number}/head" for number in FAKE_PR_NUMBERS.values()]
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin", "main", *refs], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "fetch", "-q", "origin"], check=True, capture_output=True)
+        folder = self.root / "fake-bin"
+        folder.mkdir()
+        gh = folder / "gh"
+        gh.write_text(FAKE_GH.format(python=sys.executable, real=shutil.which("gh") or "",
+                                     numbers=json.dumps(FAKE_PR_NUMBERS)))
+        gh.chmod(0o755)
+        return folder
 
     def watched_project(self) -> None:
         """A project whose first poll is over, so that new matches start by themselves."""

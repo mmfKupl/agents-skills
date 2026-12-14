@@ -59,6 +59,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),
     ("--for-develop", {"action": "store_true", "help": "a step of develop-task: findings only, no report chat"}),
     ("--base", {"help": "the base the change is measured from; by default the repository's main branch"}),
+    ("--pr", {"help": "with a ticket target: the URL of the ticket's pull request, when the run cannot find it"}),
 ]
 CONDITIONS = {"reused": lambda run: bool(run.data.get("reused")), "for_develop": lambda run: bool(run.option("for_develop"))}
 
@@ -78,26 +79,59 @@ def _read(path: str | None) -> str:
     return Path(path).read_text(encoding="utf-8").strip() if path and Path(path).is_file() else ""
 
 
-def _ticket_pr(repo: str, ticket: str) -> int | None:
+def _open_prs(repo: str, *args: str) -> list[dict[str, Any]]:
+    argv = ["gh", "pr", "list", "--state", "open", "--json", "number,headRefName,title,url", *args]
     try:
-        done = subprocess.run(["gh", "pr", "list", "--search", ticket, "--state", "open", "--json", "number", "--limit", "5"],
-                              cwd=repo, capture_output=True, text=True, check=False, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    with contextlib.suppress(ValueError, TypeError):
-        numbers = [int(item["number"]) for item in json.loads(done.stdout or "[]")]
-        return numbers[0] if len(numbers) == 1 else None
-    return None
+        done = subprocess.run(argv, cwd=repo, capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise common.StepFailed(f"gh pr list failed: {error}") from error
+    if done.returncode != 0:
+        raise common.StepFailed(f"gh pr list failed: {(done.stderr or done.stdout).strip()[:300]}")
+    try:
+        listed = json.loads(done.stdout or "[]")
+    except ValueError as error:
+        raise common.StepFailed(f"gh pr list gave no JSON: {error}") from error
+    return [item for item in listed if isinstance(item, dict) and item.get("number")]
+
+
+def _ticket_pr(repo: str, ticket: str) -> tuple[int, str | None]:
+    """The open pull request of the ticket: its id in the branch name, then in the title, then GitHub's search."""
+    listed = _open_prs(repo, "--limit", "500")
+    mention = re.compile(rf"(?<![A-Za-z0-9]){re.escape(ticket)}(?![0-9])", re.I)
+    found: list[dict[str, Any]] = []
+    for field in ("headRefName", "title"):
+        found = found or [item for item in listed if mention.search(str(item.get(field) or ""))]
+    found = found or _open_prs(repo, "--search", ticket, "--limit", "5")
+    if not found:
+        raise common.StepFailed(f"no open PR found for {ticket}: pass --pr <URL>")
+    if len(found) > 1:
+        names = "; ".join(f"{item.get('url') or '#' + str(item['number'])} ({item.get('headRefName')})" for item in found)
+        raise common.StepFailed(f"several open PRs match {ticket}: {names}; pass --pr <URL> of the one to review")
+    return int(found[0]["number"]), wctx.parse_target(str(found[0].get("url") or "")).get("repo")
 
 
 def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
     repo = snap["repo_root"]
-    pr = target.get("pr") or (_ticket_pr(repo, target["ticket"]) if target["kind"] == "ticket" else None)
+    pr, pr_repo, given = target.get("pr"), target.get("repo"), run.option("pr")
+    if given:
+        chosen = wctx.parse_target(given)
+        pr, pr_repo = chosen["pr"], chosen["repo"]
+    elif target["kind"] == "ticket":
+        pr, pr_repo = _ticket_pr(repo, target["ticket"])
     if pr:
-        info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=repo).get("pr") or {}
-        head = wctx.fetch_pr_head_ref(repo, pr, pr_repo=target.get("repo"))
+        fetched = wctx.fetch_github_pr_context(pr, repo=pr_repo, cwd=repo)
+        if not fetched.get("available"):
+            raise common.StepFailed(f"cannot read pull request #{pr}: {str(fetched.get('error'))[:300]}")
+        info = fetched.get("pr") or {}
+        if given and str(info.get("state") or "").upper() != "OPEN":
+            raise common.StepFailed(f"pull request {given} is {str(info.get('state')).lower()}: pass the URL of an open PR")
+        pr_repo = pr_repo or wctx.parse_target(str(info.get("url") or "")).get("repo")
+        try:
+            head = wctx.fetch_pr_head_ref(repo, pr, pr_repo=pr_repo)
+        except ValueError as error:
+            raise common.StepFailed(str(error)) from error
         if not head:
-            raise common.StepFailed(f"cannot fetch the head of pull request #{pr}")
+            raise common.StepFailed(f"cannot fetch the head of pull request #{pr} from origin of {repo}")
         base_ref = snap["base_ref"]
         if info.get("baseRefName"):
             _git(repo, "fetch", "--quiet", "origin", info["baseRefName"], check=False)
@@ -441,7 +475,7 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
                                       vendor=vendor, ceiling=args.tier_ceiling, headless=True,
                                       run_dir=str(parent / name), project=None,
                                       options={**options, "pair_role": role, "for_develop": args.for_develop,
-                                               "base": args.base}))
+                                               "base": args.base, "pr": args.pr}))
     return parent, children
 
 
@@ -485,8 +519,19 @@ def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
     return code, report
 
 
+def _check_pr_option(args: argparse.Namespace) -> None:
+    if not args.pr:
+        return
+    if wctx.parse_target(args.target)["kind"] != "ticket":
+        raise scheme.SchemeError("--pr goes with a ticket target: agent-review start <ticket> --pr <URL>")
+    if not wctx.PR_URL_RE.fullmatch(args.pr.strip()):
+        raise scheme.SchemeError(f"--pr needs the full URL of the pull request, got {args.pr!r}")
+    args.pr = args.pr.strip()
+
+
 def launch(args: argparse.Namespace) -> int | None:
     _absolute(args)
+    _check_pr_option(args)
     if not args.cross:
         return None
     code, report = run_pair(args)

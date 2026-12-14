@@ -57,6 +57,7 @@ class ReviewRunCase(unittest.TestCase):
         (self.repo / "app_test.py").write_text("assert True\n", encoding="utf-8")
         git(self.repo, "add", "app_test.py")
         self.prompts: dict[str, str] = {}
+        self.read_dirs: dict[str, Any] = {}
         self.answers: dict[str, dict[str, Any]] = {
             "review": done("review", {"claims": [claim("Second save is lost"),
                                                  claim("The fallback value is never used", "simpler", "P3")]}),
@@ -79,6 +80,7 @@ class ReviewRunCase(unittest.TestCase):
 
     def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         self.prompts[name] = prompt
+        self.read_dirs[name] = kwargs.get("read_dirs")
         return self.answers[name]
 
     def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", **options: Any) -> Path:
@@ -117,6 +119,14 @@ class ReviewFlowTest(ReviewRunCase):
             self.assertNotIn(FIX, packet)
         self.assertIn("apply the cut in your copy", self.prompts["verify-F2"])
         self.assertNotIn("apply the cut", self.prompts["verify-F1"])
+
+    def test_the_verifier_reads_only_the_inputs_without_severity(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR
+        self.assertEqual(self.read_dirs["verify-F1"], [str(inputs)])
+        self.assertEqual(sorted(path.name for path in inputs.iterdir()), ["diff.patch", "launch.md", "tests.md"])
+        self.assertIn(str(inputs / "diff.patch"), self.prompts["verify-F1"])
 
     def test_the_approach_job_does_not_see_the_diff(self) -> None:
         self.drive(self.create())

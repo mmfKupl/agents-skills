@@ -373,7 +373,7 @@ def _still_there(run: scheme.Run, claims: list[dict[str, Any]]) -> tuple[list[st
                          "The change now holds a fix for this claim. Run the check again on the change as it is "
                          f"now. Answer `confirmed` only when the problem is still there. The earlier check: "
                          f"{(claim.get('result') or {}).get('check', '')}"]) + "\n",
-            workspace=str(work), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA, read_dirs=[str(run.dir)])
+            workspace=str(work), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA)
         for claim in claims])
     run.warn(common.warnings_of(summaries))
     still = []

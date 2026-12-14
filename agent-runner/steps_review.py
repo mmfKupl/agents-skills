@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ import workflow_context as wctx
 PROG = "agent-review"
 REPORT_KIND = "review"
 CHECKOUT_DIR = "checkout"
+VERIFIER_INPUTS_DIR = "verifier-inputs"
 JOBS_DIR = "jobs"
 PAIR_DIRS = (("first", "primary"), ("second", "secondary"))
 COMPARE_DIR = "compare"
@@ -268,13 +270,15 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     return {"test_files": len(changed)}
 
 
-def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = ()) -> str:
+def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
+            inputs: Path | None = None) -> str:
     parts = [text.read_text(encoding="utf-8").strip(), (run.dir / "ticket.md").read_text(encoding="utf-8").strip()]
     if criteria:
         parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
     if diff:
-        parts.append(f"The diff is {run.dir / 'diff.patch'}; the launch, with the changed files, is {run.dir / 'launch.md'}; "
-                     f"the test output is {run.dir / 'tests.md'}.")
+        where = inputs or run.dir
+        parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}; "
+                     f"the test output is {where / 'tests.md'}.")
     return "\n\n".join([*parts, *extra]) + "\n"
 
 
@@ -336,18 +340,29 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     return findings
 
 
-def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any]) -> str:
-    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim)])
+def _verifier_inputs(run: scheme.Run) -> Path:
+    """The verifier reads only these copies: the run folder also holds the claims with their severity."""
+    inputs = run.dir / VERIFIER_INPUTS_DIR
+    inputs.mkdir(exist_ok=True)
+    for name in ("diff.patch", "launch.md", "tests.md"):
+        if (run.dir / name).is_file():
+            shutil.copyfile(run.dir / name, inputs / name)
+    return inputs
+
+
+def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any], inputs: Path) -> str:
+    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim)], inputs=inputs)
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     findings = _merged(run)
     pending = [claim for claim in findings["claims"] if claim["id"] in F.unverified(findings)]
+    inputs = _verifier_inputs(run)
     summaries = common.dispatch_many([
         lambda claim=claim: common.dispatch(
-            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim),
+            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim, inputs),
             workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
-            read_dirs=[str(run.dir)])
+            read_dirs=[str(inputs)])
         for claim in pending])
     stopped: list[str] = []
     run.warn(common.warnings_of(summaries))

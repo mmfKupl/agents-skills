@@ -188,6 +188,40 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(files, ["value.txt"])
         self.assertTrue(any("__pycache__/" in mark for mark in scheme.open_run(folder).data["marks"]))
 
+    def push_elsewhere(self, file: str, branch: str = "fix/latest", start: str = "main") -> None:
+        other = self.temp / f"other-{file}"
+        subprocess.run(["git", "clone", "-q", str(self.temp / "origin.git"), str(other)], check=True, capture_output=True)
+        git(other, "config", "user.email", "o@example.com")
+        git(other, "config", "user.name", "O")
+        has_branch = git(other, "ls-remote", "--heads", "origin", branch).strip()
+        git(other, "checkout", "-q", "-B", branch, f"origin/{branch}" if has_branch else start)
+        (other / file).write_text("from someone else\n", encoding="utf-8")
+        git(other, "add", file)
+        git(other, "commit", "-qm", f"someone adds {file}")
+        git(other, "push", "-q", "origin", branch)
+
+    def test_a_local_branch_behind_origin_is_brought_up_first(self) -> None:
+        git(self.repo, "branch", "fix/latest", "main")
+        self.push_elsewhere("theirs.txt")
+        folder = self.to_closeout()
+        log = git(self.temp / "origin.git", "log", "--format=%s", "fix/latest").splitlines()
+        self.assertEqual(log[:2], ["fix: keep the latest value", "someone adds theirs.txt"])
+        self.assertTrue(any("brought up" in line for line in scheme.open_run(folder).data["warnings"]))
+
+    def test_a_branch_that_moves_on_origin_during_the_run_is_rebased_before_the_push(self) -> None:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement":
+                git(self.repo, "push", "-q", "origin", "main:fix/latest")
+                self.push_elsewhere("theirs.txt")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.to_closeout()
+        files = git(self.temp / "origin.git", "diff", "--name-only", "main", "fix/latest").split()
+        self.assertEqual(sorted(files), ["theirs.txt", "value.txt"])
+
     def test_the_report_keeps_every_section(self) -> None:
         folder = self.to_closeout()
         (folder / scheme.REPORT_FILE).write_text("### What changed\n\nthe value\n", encoding="utf-8")

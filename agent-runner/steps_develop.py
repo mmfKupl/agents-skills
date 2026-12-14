@@ -172,6 +172,7 @@ def _work(run: scheme.Run) -> Path:
         stands.append(str(work))
     state.update(work=str(work), base=agreed.base)
     run.save()
+    _catch_up(run, work, agreed.branch)
     return work
 
 
@@ -435,8 +436,29 @@ def _pr_view(work: Path, branch: str) -> dict[str, Any] | None:
     return info if info.get("state") == "OPEN" else None
 
 
+def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
+    """Brings the branch up to its origin: a fast-forward, or a rebase of the run's own
+    commits when both moved. Only a rebase that conflicts stops the run."""
+    _git(work, "fetch", "--quiet", "origin", branch, check=False)
+    remote = f"refs/remotes/origin/{branch}"
+    if not _git(work, "rev-parse", "--verify", "--quiet", remote, check=False).strip():
+        return
+    if _git(work, "rev-parse", "HEAD").strip() == _git(work, "rev-parse", remote).strip():
+        return
+    if subprocess.run(["git", "-C", str(work), "merge-base", "--is-ancestor", remote, "HEAD"], check=False).returncode == 0:
+        return
+    done = subprocess.run(["git", "-C", str(work), "rebase", "--autostash", remote],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        subprocess.run(["git", "-C", str(work), "rebase", "--abort"], capture_output=True, check=False)
+        raise common.Stop(f"{branch} moved on origin and the run's commits do not rebase onto it:\n\n"
+                          f"{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+    run.warn([f"{branch} was brought up to origin/{branch} before the work went on"])
+
+
 def _push(run: scheme.Run) -> None:
     work, agreed = _work(run), _contract(run)
+    _catch_up(run, work, agreed.branch)
     done = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", agreed.branch],
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:

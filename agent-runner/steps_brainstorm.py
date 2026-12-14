@@ -129,7 +129,8 @@ def _check_research(run: scheme.Run) -> None:
 
 
 def approaches(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    parts = [job.text.read_text(encoding="utf-8").strip(), _read(run.dir / "ticket.md"), _read(run.dir / "goal.md")]
+    parts = [job.text.read_text(encoding="utf-8").strip(), _read(run.dir / "ticket.md"), _read(run.dir / "goal.md"),
+             scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "approaches", "\n\n".join(filter(None, parts)) + "\n",
                               workspace=_state(run)["repo"], output_schema=APPROACHES_SCHEMA)
     output = steps_review._output(run, summary)
@@ -173,8 +174,8 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     form = scheme.load("develop-task").root / "steps" / "contract.md"
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
-             _read(form), "# The Scope", _read(run.dir / SCOPE_FILE)]
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(parts) + "\n",
+             _read(form), "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
+    summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",
                               workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA)
     output = steps_review._output(run, summary)
     guesses = [{"id": f"G{index}", "what": item["what"].strip(), "why": item["why"].strip()}

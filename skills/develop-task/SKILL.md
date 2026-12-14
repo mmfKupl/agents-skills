@@ -29,7 +29,9 @@ agent-dev promote <run folder> [--size standard]   # a finished draft becomes a 
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-dev next`. Exit 3 means the run needs the developer:
-its question is under `Needs from you` in the run's `report.md`. Exit 1 means it failed;
+its question is under `Needs from you` in the run's `report.md`; after the developer
+answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
+`--answer-file <file>`), and every later step and agent reads it. Exit 1 means it failed;
 `status` shows where.
 
 Sizes, from the request and the code it touches:

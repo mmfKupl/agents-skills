@@ -30,6 +30,7 @@ agent-brainstorm start <ticket | topic> --workspace <repo> \
   [--vendor claude|gemini] [--tier-ceiling T2|T3|T4] \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-brainstorm next <run folder>     # after writing what a chat step asked for
+agent-brainstorm next <run folder> --answer "<text>" | --answer-file <file>   # after a question
 agent-brainstorm status <run folder>   # each step, its state, tier and usage
 ```
 

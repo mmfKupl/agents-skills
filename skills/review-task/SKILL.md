@@ -47,7 +47,8 @@ for this chat: the step text, the files to read, and the command that continues 
 run (`agent-review next <run folder>`). Write the artifact, run that command, and
 repeat while it prints a packet. `agent-review status <run folder>` shows the steps.
 When the run cannot go on without the developer, it stops with a question; ask it in
-the visible text, and after the answer continue with `next`.
+the visible text, and after the answer continue with
+`agent-review next <run folder> --answer "<their answer>"` (or `--answer-file <file>`).
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
 the other vendor in a clean session, or, for the second review of a pair, to a lower

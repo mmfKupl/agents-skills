@@ -273,6 +273,8 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
             inputs: Path | None = None) -> str:
     parts = [text.read_text(encoding="utf-8").strip(), (run.dir / "ticket.md").read_text(encoding="utf-8").strip()]
+    if scheme.answers_text(run):
+        parts.append(scheme.answers_text(run))
     if criteria:
         parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
     if diff:

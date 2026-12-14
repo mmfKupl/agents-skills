@@ -536,8 +536,10 @@ All of the following holds for every run, also one that this chat queued. When t
 developer asks to run a failed run again, the part for the chat in its news gave the
 command: `agent-projects watch start <id>`. To send the developer's answer to a run that asked a question, run
 `agent-projects watch attach <id>` first to get the run's exact continuation command:
-scheme runs continue with `agent-review`, `agent-dev` or `agent-brainstorm` `next <run folder>` once the answer is
-written where the run's question asks for it (for brainstorm-task, the `answer` of its question in `approve.yaml`),
+scheme runs continue with `agent-review`, `agent-dev` or `agent-brainstorm`
+`next <run folder> --answer-file <file>`, the file holding the developer's answer in
+their words (for a brainstorm-task question in `approve.yaml`, write its `answer` there
+instead and run `next` without it); every later step and agent of the run reads the answer,
 while plain prompt-chat runs use `agent-run-manifest chat-resume <run_dir> --prompt-file <file>`.
 Run the continuation in the background when long-running. Not for a run whose chat is
 open, which shows as `chat` in the event: the developer answers in that chat.

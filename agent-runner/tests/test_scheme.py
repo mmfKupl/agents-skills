@@ -188,6 +188,26 @@ class LoopTest(SchemeCase):
         self.assertEqual(self.records(folder)["report"], "waiting")
         self.assertTrue((folder / "report-needs_user_input.md").is_file())
 
+    def test_next_with_an_answer_hands_it_to_the_rest_of_the_run(self) -> None:
+        answered: list[bool] = []
+        self.module.STEPS["ask"] = lambda run, step: {} if answered else (_ for _ in ()).throw(common.Stop("Which?"))
+        folder = self.start([{"name": "ask"}, {"name": "write", "chat": True, "artifact": "out.md"}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        answered.append(True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main(SKILL, ["next", str(folder), "--answer", "Use the orders table."])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Question: Which?\n\nAnswer: Use the orders table.", out.getvalue())
+        data = yaml.safe_load((folder / scheme.RUN_FILE).read_text())
+        self.assertEqual(data["answers"], [{"question": "Which?", "answer": "Use the orders table."}])
+
+    def test_an_empty_answer_is_refused(self) -> None:
+        folder = self.start([{"name": "ask"}])
+        self.drive(folder)
+        with self.assertRaises(scheme.SchemeError):
+            scheme.answer(scheme.open_run(folder), "  \n")
+
     def test_a_question_from_the_chat_stops_the_run(self) -> None:
         folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])
         self.drive(folder)

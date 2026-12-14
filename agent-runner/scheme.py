@@ -342,6 +342,8 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
     files: dict[str, Callable[[Run], list[Path]]] = getattr(run.module, "CHAT_FILES", {})
     parts = [f"# {run.scheme.skill}: {', '.join(step.name for step in steps)}",
              f"Run folder: {run.dir}. Write the artifacts there."]
+    if answers_text(run):
+        parts.append(answers_text(run))
     for step in steps:
         parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
         readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
@@ -355,6 +357,27 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
     parts.append(f"If the run cannot go on without the developer, write the question to "
                  f"{run.dir / QUESTION_FILE} instead and stop. {ending}")
     return "\n\n".join(parts) + "\n"
+
+
+def answer(run: Run, text: str) -> None:
+    """Keeps the developer's answer to the run's question; every later agent and chat turn reads it."""
+    text = text.strip()
+    if not text:
+        raise SchemeError("the answer is empty")
+    run.data.setdefault("answers", []).append({"question": run.data.get("question") or "", "answer": text})
+    run.save()
+
+
+def answers_text(run: Run) -> str:
+    answers = run.data.get("answers") or []
+    if not answers:
+        return ""
+    lines = ["## The developer's answers", "They decide over the ticket and the earlier plan where the two differ."]
+    for item in answers:
+        if item.get("question"):
+            lines.append(f"Question: {item['question']}")
+        lines.append(f"Answer: {item['answer']}")
+    return "\n\n".join(lines)
 
 
 def _question(run: Run) -> str | None:
@@ -374,6 +397,8 @@ def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Cal
         if question:
             raise common.Stop(question)
         parts = [f"# {run.scheme.skill}: a decision", f"Run folder: {run.dir}.", text.read_text(encoding="utf-8").strip()]
+        if answers_text(run):
+            parts.append(answers_text(run))
         readable = [str(path) for path in files if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -725,6 +750,9 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
         start.add_argument(flag, **settings)
     following = commands.add_parser("next", help="continue a run")
     following.add_argument("run_dir")
+    given = following.add_mutually_exclusive_group()
+    given.add_argument("--answer", help="the developer's answer to the run's question")
+    given.add_argument("--answer-file", help="a file with the developer's answer")
     status = commands.add_parser("status", help="print a run's steps")
     status.add_argument("run_dir")
     if getattr(module, "PROMOTE", None):
@@ -742,7 +770,12 @@ def main(skill: str, argv: list[str] | None = None) -> int:
             print(status_text(open_run(Path(args.run_dir).expanduser())))
             return EXIT_DONE
         if args.command == "next":
-            return drive(open_run(Path(args.run_dir).expanduser().resolve()))
+            run = open_run(Path(args.run_dir).expanduser().resolve())
+            if args.answer_file:
+                answer(run, Path(args.answer_file).expanduser().read_text(encoding="utf-8"))
+            elif args.answer is not None:
+                answer(run, args.answer)
+            return drive(run)
         if args.command == "promote":
             run = open_run(Path(args.run_dir).expanduser().resolve())
             promote(run, args.size)

@@ -432,8 +432,8 @@ BUDGETS = {
     "critical": (390000, 450000, 60, 5),
     "exceptional": (390000, 450000, 60, 5),
 }
-# Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. `review-task` Final Review)
-# coordinate Linear + PR diffs + 3-4 specialist reports in one 1M-window session; 450k caused
+# Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. a `review-task` chat)
+# coordinate Linear + PR diffs + several job reports in one 1M-window session; 450k caused
 # premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).
 CHAT_BUDGETS = {
     "fast": (350000, 400000, 20, 2),

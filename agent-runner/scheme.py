@@ -590,7 +590,11 @@ def drive(run: Run) -> int:
     if run.data.get("status") == "needs_user_input" and (run.dir / QUESTION_FILE).is_file():
         answered = common.unique_path(run.dir, "question-answered")
         (run.dir / QUESTION_FILE).rename(answered)
-    run.data.update(status="running", question=None, error=None)
+    ended = run.data.get("status")
+    if ended in ("needs_user_input", "failed") and (run.dir / REPORT_FILE).is_file():
+        # The report of the stop would pass for the report step's own artifact.
+        (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
+    run.data.update(status="running", question=None, error=None, report_path=None)
     run.save()
     try:
         state = advance(run, headless)

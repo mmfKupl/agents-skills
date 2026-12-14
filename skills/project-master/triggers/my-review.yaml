@@ -85,8 +85,8 @@ run:
   review:
     command: /review-task {ticket}
     model: opus
-    # A second review at once on the next vendor of the order, as develop-task's final review
-    # has: neither reads the other, and a run compares the two.
+    # A second review at once on the next vendor of the order, as cross-review does:
+    # neither reads the other, and a run compares the two.
     second: true
     effort: high
     access: no_writes

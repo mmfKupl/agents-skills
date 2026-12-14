@@ -16,9 +16,9 @@ is Claude. Codex is not implemented: a job sent to it fails with that message. M
 | Tier | Claude | Antigravity (`gemini`) | Typical role |
 |---|---|---|---|
 | `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Fast/Standard writer, visual/prose slices, standard `review-task` |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | Plans and challenges (`reader`), Deep/Critical writer, `deep` `review-task`, `finding-verifier` |
-| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | Critical (`xhigh`→Fable `high`) & Exceptional planning/reviews |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | `small`/`standard` writer, `small` review |
+| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | plans and challenges (`reader`), `hard` writer, `standard`/`hard` review, `finding-verifier` |
+| `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | `xhigh` jobs on `hard` (plan, review), which run as Fable `high` |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`.)*
 

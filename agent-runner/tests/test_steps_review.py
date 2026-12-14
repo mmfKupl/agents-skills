@@ -165,6 +165,16 @@ class ReviewFlowTest(ReviewRunCase):
         code, _ = self.drive(self.create())
         self.assertEqual(code, scheme.EXIT_FAILED)
 
+    def test_a_failed_run_keeps_its_checkout_for_next(self) -> None:
+        self.answers["review"] = done("review", None, "failed")
+        folder = self.create()
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_FAILED)
+        self.assertTrue((folder / steps_review.CHECKOUT_DIR / "app.py").is_file())
+        self.answers["review"] = done("review", {"claims": []})
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("# Write the review report", printed)
+
     def test_small_runs_no_approach(self) -> None:
         self.drive(self.create(size="small"))
         self.assertNotIn("approach", self.prompts)

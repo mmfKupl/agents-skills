@@ -175,6 +175,19 @@ class LoopTest(SchemeCase):
         self.assertIn("### Needs from you\n\nWhich datasource should the report use?", report)
         self.assertEqual(self.records(folder)["ask"], "needs_user_input")
 
+    def test_the_report_of_a_stop_is_not_taken_for_the_report_step(self) -> None:
+        (self.skills / SKILL / "steps" / "report.md").write_text("Write the report.\n", encoding="utf-8")
+        answered: list[bool] = []
+        self.module.STEPS["ask"] = lambda run, step: {} if answered else (_ for _ in ()).throw(common.Stop("Which?"))
+        folder = self.start([{"name": "ask"}, {"name": "report", "chat": True, "artifact": scheme.REPORT_FILE}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        answered.append(True)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Write the report.", printed)
+        self.assertEqual(self.records(folder)["report"], "waiting")
+        self.assertTrue((folder / "report-needs_user_input.md").is_file())
+
     def test_a_question_from_the_chat_stops_the_run(self) -> None:
         folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])
         self.drive(folder)

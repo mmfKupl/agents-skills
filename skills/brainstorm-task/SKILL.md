@@ -34,6 +34,8 @@ agent-brainstorm next <run folder> --answer "<text>" | --answer-file <file>   # 
 agent-brainstorm status <run folder>   # each step, its state, tier and usage
 ```
 
+If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
+
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-brainstorm next`. Exit 3 means the run needs the
 developer: its question is under `Needs from you` in the run's `report.md`. Exit 1 means

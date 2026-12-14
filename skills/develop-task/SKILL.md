@@ -33,6 +33,7 @@ its question is under `Needs from you` in the run's `report.md`; after the devel
 answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
 `--answer-file <file>`), and every later step and agent reads it. Exit 1 means it failed;
 `status` shows where.
+If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 Sizes, from the request and the code it touches:
 

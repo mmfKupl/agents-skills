@@ -230,6 +230,32 @@ class LoopTest(SchemeCase):
         self.assertEqual(self.records(folder), {"prepare": "done", "between": "done"})
 
 
+class ChatModelHintTest(SchemeCase):
+    def start_from_cli(self, *extra: str) -> str:
+        self.write_scheme([{"name": "prepare"}])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheme.main(SKILL, ["start", "--workspace", str(self.temp), "--run-dir", str(self.temp / "run"), *extra])
+        return out.getvalue()
+
+    def test_an_interactive_start_prints_the_model_hint(self) -> None:
+        verdict = {"fit": "too_high", "message": "T4 is overkill here, T2 is enough"}
+        with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill", return_value=verdict) as check:
+            printed = self.start_from_cli()
+        check.assert_called_once_with(SKILL, depth=None)
+        self.assertIn("chat model: T4 is overkill here, T2 is enough", printed)
+
+    def test_a_headless_start_and_a_fitting_model_print_nothing(self) -> None:
+        with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill",
+                               return_value={"fit": "too_high", "message": "x"}) as check:
+            printed = self.start_from_cli("--headless")
+        check.assert_not_called()
+        self.assertNotIn("chat model:", printed)
+        with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill",
+                               return_value={"fit": "ok", "message": None}):
+            self.assertIsNone(scheme.chat_model_hint(SKILL, "standard"))
+
+
 class HeadlessTest(SchemeCase):
     def test_headless_starts_one_chat_and_resumes_it(self) -> None:
         turns: list[str] = []

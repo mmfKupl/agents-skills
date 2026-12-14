@@ -12,6 +12,7 @@ See SCHEMES.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib
 import json
@@ -32,6 +33,7 @@ import agent_vendors
 import run_chat
 import run_dispatch
 import steps_common as common
+import vendor_routing
 import workflow_context as wctx
 
 SCHEME_FILE = "scheme.yaml"
@@ -777,6 +779,16 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     return parser
 
 
+def chat_model_hint(skill: str, size: str) -> str | None:
+    """One line for the developer when the interactive chat that started the run is on an unsuitable model."""
+    depth = "architectural" if skill == "brainstorm-task" and size == "hard" else None
+    with contextlib.suppress(Exception):
+        check = vendor_routing.check_main_model_for_skill(skill, depth=depth)
+        if check.get("fit") not in ("ok", "unknown") and check.get("message"):
+            return str(check["message"])
+    return None
+
+
 def main(skill: str, argv: list[str] | None = None) -> int:
     module = module_of(skill)
     args = _parser(skill, module).parse_args(argv)
@@ -803,6 +815,10 @@ def main(skill: str, argv: list[str] | None = None) -> int:
                         ceiling=args.tier_ceiling, headless=args.headless, run_dir=args.run_dir,
                         project=args.project, options={name: getattr(args, name) for name in names})
         print(f"run: {folder}")
+        if not args.headless and not args.project:
+            hint = chat_model_hint(skill, args.size)
+            if hint:
+                print(f"chat model: {hint}")
         return drive(open_run(folder))
     except (SchemeError, agent_models.RunnerError) as error:
         print(f"error: {error}", file=sys.stderr)

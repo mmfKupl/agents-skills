@@ -6,7 +6,7 @@ name: my review
 vendors: [gemini, claude]
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Куда идут запуски, решает порядок агентов: сначала Antigravity (Gemini 4 Neon, проверка на Hydrogen), потом Claude, если у первого лимита осталось меньше резерва. Небольшое изменение: одно ревью на Neon. Обычное: два ревью сразу, на Neon и на Claude (Opus), и потом их сравнение. Сложное: то же, но на Neon и Fable. Если лимит второго агента ниже резерва, ревью идёт одно, и об этом сказано в отчёте. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
+about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Куда идут запуски, решает порядок агентов: сначала Antigravity (Gemini 4 Neon, проверка на Hydrogen), потом Claude, если у первого лимита осталось меньше резерва. Небольшое изменение: одно ревью на Neon. Обычное: два ревью сразу, на Neon и на Claude (Opus), и потом их сравнение. Сложное: то же, но на Neon и Fable. Если лимит второго агента ниже резерва, второе ревью идёт на первом агенте моделью слабее, и об этом сказано в отчёте. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -92,13 +92,13 @@ run:
     access: no_writes
   # A small change: one review, so that no second model and no comparison are spent on it.
   review_small:
-    command: /review-task {ticket}
+    command: /review-task {ticket} small
     model: opus
     effort: medium
     access: no_writes
   # A hard change: the pair, with Fable in place of Opus.
   review_deep:
-    command: /review-task {ticket} deep
+    command: /review-task {ticket} hard
     model: fable
     second: true
     effort: high

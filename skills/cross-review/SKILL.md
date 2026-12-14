@@ -5,7 +5,7 @@ description: "Review a ticket, a pull request, or a diff twice at once, by Claud
 
 # Cross Review
 
-In a project chat or manual fallback (neither `AGENT_WORKFLOW_INNER=1` nor `AGENT_RUNNER_HEADLESS_CHAT=1`, and not delegating to `agent-review --cross` which runs `model-check` itself), run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+In a project chat or manual fallback, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
 
 Two families of models miss different things, so the developer often wants both to
 review a change. Two reviews help only when neither saw the other: both start at once,
@@ -51,73 +51,28 @@ analysis. The phone hears of it once, when the analysis is in.
 
 ## In any other chat
 
-When `agent-review` is installed (the default), delegate the paired review + automatic
-cross-analysis in one vendor-agnostic command:
+Run both reviews and their comparison with one command:
 
 ```bash
-${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review <target> \
-  --workspace /absolute/repository --depth <standard|deep|audit> --cross \
-  [--vendors claude,gemini]
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <target> \
+  --workspace /absolute/repository --size <small|standard|hard> --cross [--no-analysis]
 ```
 
-`agent-review --cross` prefetches the Linear/PR context once, runs both independent reviews
-in parallel inside separate ephemeral worktrees at the exact target commit (with `Paired
-review: primary|secondary`, 15% usage-reserve protection, and automatic parallel blind
-`Architecture & Scope Sanity` on bloated PRs), runs the cross-analysis in its own ephemeral
-worktree when both finish, rewrites ephemeral paths before saving, and writes one combined
-report under `.agent-reports/`. Read that saved report and present it in the developer's
-language.
-
-Only in manual fallback (without `agent-review`), start the two reviews in parallel via
-`agent-run-manifest chat` ([`../develop-task/references/agent-runner.md`](../develop-task/references/agent-runner.md)),
-passing `--vendor home` on the first and `--vendor cross` on the second (never omit
-`--vendor home` when naming a Claude model from a non-Claude host), with separate
-`--worktree <name> --ephemeral-worktree [--ref <commit>]` and `Paired review: primary|secondary`:
-
-```bash
-agent-run-manifest chat --workspace /absolute/repository --model t3 --effort high \
-  --vendor home --access no_writes --worktree <target>-cross-1 --ephemeral-worktree \
-  --prompt-file /absolute/primary-prompt.md
-agent-run-manifest chat --workspace /absolute/repository --model t3 --effort high \
-  --vendor cross --access no_writes --worktree <target>-cross-2 --ephemeral-worktree \
-  --prompt-file /absolute/secondary-prompt.md
-```
-
-- Always give each review its own `--worktree <name> --ephemeral-worktree` so two parallel
-  chats never collide in the same checkout or trigger Claude Code's `--worktree` Bash
-  git-substring refusals, and so both temporary worktrees are cleaned up automatically.
-- Include `Paired review: primary` in the first prompt and `Paired review: secondary` in
-  the second prompt so the pair shares any running clean-HEAD Docker stand and avoids
-  duplicating `Simpler code and tests`.
-- `--vendor cross` automatically enforces the machine's usage reserve (`15%` by default,
-  matching `project-master` triggers): if the other vendor has less than `15%` of its
-  usage limit left, `chat` returns exit `0` with `status: skipped_reserve` without
-  starting a turn. When that happens, skip the comparison step, return the primary
-  review's report alone, and state why the second review did not run.
-
-`--access no_writes` is the level a project gives its reviews. Nobody is there to
-approve a command, so without a level every command that the settings do not already
-allow is refused; with it the review may run anything on the machine but write nothing
-to GitHub or Linear.
-
-Each prompt is the review command and its target alone, `/review-task <target>`, with the developer's own words below it.
-Do not review here meanwhile, and do not pass one review's findings to the other. Each
-answer gives the chat's last message, its report.
-
-Before starting a manual fallback, check that both command lines answer a real request, as
-[`../cross-agent/SKILL.md`](../cross-agent/SKILL.md) says under "How to call it". When one is missing or not logged in, stop and ask; never run that
-review here instead.
+It runs the review-task scheme twice, in parallel and independently, once per vendor
+(Claude first, then Antigravity), and then a chat that compares the two reports. Neither
+review sees the other. When the second vendor is below its 15% usage reserve, the second
+review runs on the first vendor with a lower model, and both the run and the report say
+so. The command prints the run folder and the path of the joined report; read it and
+present it in the developer's language. `--no-analysis` skips the comparing chat.
 
 ## Analysis
 
-When invoked with `analyze` (automatically by `agent-review --cross` or by a project's
-watching script once both reviews are in), the prompt is `$cross-review analyze <ticket>`
+When invoked with `analyze` (by `agent-review --cross` once both reviews are in), the prompt is `$cross-review analyze <ticket>`
 (or `/cross-review analyze <ticket>`) with the paths of the two reports. That run works
 inside its own isolated ephemeral worktree already checked out at the reviewed PR/commit
 (never run `git checkout` inside a shared repository checkout!), writes the analysis with
 the headings below, and — when running under `$project-scope` — files it with the kind
-`analysis`. Outside `agent-review` and outside a project, this chat writes the analysis
-once both manual reviews return.
+`analysis`. 
 
 The two reports may also come from two models of one agent, when a trigger gave its
 review a `second` model: the analysis is the same, and each review is named by its

@@ -732,7 +732,7 @@ def _argument_parser() -> argparse.ArgumentParser:
                       help="start even if `--vendor cross` targets a vendor below the usage reserve")
     chat.add_argument("--unrestricted", action="store_true",
                       help="no approvals and no sandbox, only when the user allowed it; the same as --access full")
-    chat.add_argument("--access", choices=("full", "no_writes", "notes", "message"),
+    chat.add_argument("--access", choices=("full", "no_writes", "notes"),
                       help="what a chat that nobody approves may do; see run_chat.ACCESS")
     chat.add_argument("--timeout-minutes", type=float, default=180.0)
     chat.add_argument("--profile", default="deep", choices=("fast", "standard", "deep", "critical", "exceptional"),

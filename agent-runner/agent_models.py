@@ -96,6 +96,11 @@ def vendor_models(vendor: str) -> list[Model]:
     return [model for model in MODELS if model.vendor == vendor]
 
 
+def cheapest(vendor: str) -> str:
+    """The model of `vendor` for a step that needs no thought, such as passing a message on."""
+    return min(vendor_models(vendor), key=lambda model: model.tier).id
+
+
 def peer(model: str, vendor: str) -> str:
     """The model of `vendor` that does the work of `model`. A model the vendor already has
     stays as named, and so does a name no row has."""

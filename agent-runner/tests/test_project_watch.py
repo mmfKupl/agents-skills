@@ -178,13 +178,19 @@ class ProjectWatchTests(unittest.TestCase):
         self.addCleanup(self.wait_for_runs)
         # The project chat on record ("project-chat") runs, unless a test closes it.
         self.live: dict[str, str] | None = {"project-chat": "project: Billing"}
-        self.real_live = project_watch._live_chats
-        patcher = patch.object(project_watch, "_live_chats", lambda: self.live)
+        claude = project_watch.agent_vendors.get("claude")
+        self.real_live = claude.running_chats
+        patcher = patch.object(claude, "running_chats", lambda: self.live)
         patcher.start()
         self.addCleanup(patcher.stop)
         # What Claude Code lists, as rows; None when a test does not look at it.
         self.agents: list[dict] | None = None
-        patcher = patch.object(project_watch, "_agents", lambda: self.agents)
+        patcher = patch.object(claude, "listed_chats", lambda: self.agents)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # What the project chat was told: the chat and the text of each message.
+        self.messages: list[tuple[dict, str]] = []
+        patcher = patch.object(claude, "message_command", self.fake_message)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -253,6 +259,10 @@ class ProjectWatchTests(unittest.TestCase):
         self.ok("project", "chat", name, "--title", "project: Billing")
         if watched:
             self.ok("project", "triggers", name, "--on", "my review")
+
+    def fake_message(self, binary: str, chat: dict, text: str) -> list[str]:
+        self.messages.append((chat, text))
+        return [sys.executable, "-c", "pass"]
 
     def watched_project(self) -> None:
         """A project whose first poll is over, so that new matches start by themselves."""
@@ -705,7 +715,7 @@ class ProjectWatchTests(unittest.TestCase):
             project_watch.cycle(read_tracker=False)
             self.assertEqual(self.states()["UIB-3"], "started")
             # The move is told once, when it comes in; the start of what the check picked gets no line of its own.
-            self.assertEqual([call.args[2] for call in tell.call_args_list], ["Tickets changed in billing. New: UIB-3."])
+            self.assertEqual([line for call in tell.call_args_list for line in call.args[2]], ["Tickets changed in billing. New: UIB-3."])
 
     def started_pair(self) -> None:
         """Two reviews of UIB-7 at once, on Claude (event 1) and on Antigravity (event 2), both going."""
@@ -767,7 +777,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         # The first review was in already, so it is news now; the failure gets no line of its own.
         self.assertEqual(len(tell.call_args_list), 1)
-        self.assertIn("UIB-7: the second review of the pair will not come (agy: command not found;", tell.call_args.args[2])
+        self.assertIn("UIB-7: the second review of the pair will not come (agy: command not found;", "\n".join(tell.call_args.args[2]))
         self.assertEqual([(event["id"], event["state"], event.get("pair")) for event in self.by_id().values()],
                          [(1, "finished", None), (2, "skipped", None)])
         news = self.news()
@@ -830,7 +840,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual([(event["state"], event["note"], event.get("pair")) for event in self.by_id().values()],
                          [("held", note, None)])
         self.assertEqual(len(tell.call_args_list), 1)
-        self.assertIn(f"{note}. It is held as event 1: `agent-projects watch start 1` starts it.", tell.call_args.args[2])
+        self.assertIn(f"{note}. It is held as event 1: `agent-projects watch start 1` starts it.", "\n".join(tell.call_args.args[2]))
         moved = (NOW - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
         until = datetime(2026, 12, 13, 6, tzinfo=timezone.utc).astimezone().strftime("%d.%m %H:%M")
         self.assertEqual(self.news(), [
@@ -1170,7 +1180,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertTrue(call["prompt"].startswith("/project-scope billing Report which review points the author closed"))
         # No ticket came under the trigger, so the project chat hears of this run by a line of its own.
         self.assertIn('UIB-1: the author_fixed run of the trigger "my review" has started, as event 1.',
-                      project_watch.news_wait("billing", 0))
+                      self.messages[-1][1])
         self.assertIn("A check sorted this event as `author_fixed`.", call["prompt"])
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-5")
         # It runs tests and a stand on the new head, so it has every tool but those that write outward.
@@ -1220,7 +1230,7 @@ class ProjectWatchTests(unittest.TestCase):
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             self.run_check("author_replied")
         self.assertEqual(self.by_id()[1]["state"], "skipped")
-        self.assertIn("UIB-1: author replied.", [call.args[2] for call in tell.call_args_list])
+        self.assertIn("UIB-1: author replied.", [line for call in tell.call_args_list for line in call.args[2]])
         news = self.news()
         self.assertIn("author replied", "\n".join(news))
         # The review filed before is news of its own; the reply asks for no notification.
@@ -1663,7 +1673,7 @@ run:
 
         self.assertEqual(sorted(self.states().values()), ["started"] * 3 + ["waiting"] * 2)
         self.assertEqual(self.ok("watch", "list")["queue"], {"running": 3, "waiting": 2, "limit": 3})
-        self.assertIn("5 new events are in the queue for billing; at most 3 runs go at once", tell.call_args.args[2])
+        self.assertIn("5 new events are in the queue for billing; at most 3 runs go at once", "\n".join(tell.call_args.args[2]))
 
         self.assertEqual(self.ok("watch", "limit", "4")["queue"]["limit"], 4)
         project_watch.cycle(read_tracker=False)
@@ -1672,48 +1682,44 @@ run:
         for child in project_watch._children.values():
             child.kill()
 
-    def test_project_chat_waits_for_its_news_itself(self) -> None:
+    def test_news_goes_to_the_project_chat_as_one_message(self) -> None:
         self.watched_project()
-        again = "`agent-projects news billing --wait`"
-        self.assertEqual(project_watch.news_wait("billing", 0),
-                         f"No news for billing. Start {again} in the background again and write nothing to the developer.")
+        self.live = {"project-chat": "R project: Billing"}       # the application gave the chat another title
+        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "UIB-1 moved."})
 
-        with project_watch._state() as state:
-            project_watch._tell(state, "billing", "UIB-1: review report ready.")
-        waited = project_watch.news_wait("billing", 0).splitlines()
-        self.assertTrue(waited[0].endswith(" UIB-1: review report ready."), waited)
-        self.assertEqual(waited[1], "News for billing: run `agent-projects news billing` in this chat's working directory, "
-                                    f"show the developer what it prints, and then start {again} in the background again.")
-        self.assertEqual(project_watch.news_wait("billing", 0).splitlines(), waited)      # waiting reads nothing
+        project_watch._tell(self.home, "billing", ["UIB-1: review report ready.", "UIB-2: review report ready."])
 
-        self.command("news", "billing")                                                   # reading empties the lines
-        self.assertTrue(project_watch.news_wait("billing", 0).startswith("No news for billing."))
-        agent_projects.news_add(self.home, "billing", {"kind": "report", "ticket": "UIB-1", "at": project_watch._stamp()})
-        self.assertTrue(project_watch.news_wait("billing", 0).startswith("News for billing:"))
+        (chat, text), = self.messages
+        self.assertEqual((chat["id"], chat["title"]), ("project-chat", "R project: Billing"))
+        self.assertEqual(text, "- UIB-1: review report ready.\n- UIB-2: review report ready.\n"
+                               "News for billing: run `agent-projects news billing` in this chat's working directory "
+                               "and show the developer what it prints.")
+        self.assertIn("UIB-1 moved.", self.command("news", "billing")[1])                         # the chat reads it when told
 
-    def test_no_news_is_kept_for_a_project_whose_chat_is_closed(self) -> None:
+    def test_project_whose_chat_does_not_run_is_told_nothing_and_keeps_no_news(self) -> None:
         self.watched_project()
-        listening = agent_projects._project_dir(self.home, "billing") / "news.listening"
-        long_ago = time.time() - agent_projects.NEWS_LISTEN_MINUTES * 60 - 1
-        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "Before the chat closed."})
-        os.utime(listening, (long_ago, long_ago))
-
         agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "While the chat was closed."})
-        self.assertFalse(agent_projects.news_listening(self.home, "billing"))
-        # The chat is back: what was left from before is dropped, and news is kept again.
-        self.assertTrue(project_watch.news_wait("billing", 0).startswith("No news for billing."))
-        self.assertTrue(agent_projects.news_listening(self.home, "billing"))
-        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "After."})
-        self.assertTrue(project_watch.news_wait("billing", 0).startswith("News for billing:"))
+        self.live = {}
 
-    def test_stopped_or_removed_project_keeps_no_line_and_ends_the_wait(self) -> None:
+        project_watch._tell(self.home, "billing", ["UIB-1: review report ready."])
+
+        self.assertEqual(self.messages, [])
+        self.assertFalse(agent_projects.news_waiting(self.home, "billing"))
+        # A chat that takes the project over starts with no old news.
+        agent_projects.news_add(self.home, "billing", {"kind": "text", "text": "Again."})
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "another-chat"}):
+            self.ok("project", "chat", "billing")
+        self.assertFalse(agent_projects.news_waiting(self.home, "billing"))
+
+    def test_stopped_project_and_a_chat_of_an_unknown_agent_are_told_nothing(self) -> None:
         self.watched_project()
-        with project_watch._state() as state:
-            project_watch._tell(state, "billing", "UIB-1: review report ready.")
+        path, document = agent_projects._load_project(self.home, "billing")
+        agent_projects._atomic_write(path, agent_projects._dump({**document, "chat": {**document["chat"], "host": "unknown"}}))
+        project_watch._tell(self.home, "billing", ["UIB-1: review report ready."])
+        agent_projects._atomic_write(path, agent_projects._dump(document))
         self.ok("project", "stop", "billing")
-        self.assertEqual(project_watch._read_state(self.home)["undelivered"], {})
-        self.assertTrue(project_watch.news_wait("billing", 0).startswith("Project billing is stopped and sends no news."))
-        self.assertEqual(project_watch.news_wait("gone", 0), "Project gone is removed. Do not start this command again.")
+        project_watch._tell(self.home, "billing", ["UIB-1: review report ready."])
+        self.assertEqual(self.messages, [])
 
     def test_chat_that_was_stopped_for_sitting_idle_is_not_taken_for_running(self) -> None:
         stopped = {"sessionId": "project-chat", "name": "project: Billing", "cwd": str(self.root), "state": "blocked"}
@@ -1737,7 +1743,7 @@ run:
             project_watch.cycle(read_tracker=False)
             project_watch.cycle(read_tracker=False)
 
-        texts = [call.args[2] for call in tell.call_args_list]
+        texts = [line for call in tell.call_args_list for line in call.args[2]]
         summaries = [text for text in texts if "The runs of the day cost" in text]
         self.assertEqual(len(summaries), 1)
         # The same text as the state of the project, without its date, and the cost.
@@ -1928,7 +1934,7 @@ run:
             project_watch.cycle()
 
         report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-1-review.md"
-        self.assertEqual((tell.call_args.args[1], tell.call_args.args[2]), (
+        self.assertEqual((tell.call_args.args[1], "\n".join(tell.call_args.args[2])), (
             "billing", f'UIB-1: review report ready, started by the trigger "my review". {report}'))
         event = project_watch.events(None, True)["events"][0]
         self.assertEqual(event["state"], "finished")
@@ -1974,7 +1980,7 @@ run:
             project_watch.cycle(read_tracker=False)
 
         report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-review.md"
-        self.assertEqual(tell.call_args.args[2], f"UIB-7: review report ready, asked for by the developer. {report}")
+        self.assertEqual("\n".join(tell.call_args.args[2]), f"UIB-7: review report ready, asked for by the developer. {report}")
         self.assertEqual(self.states(), {"UIB-7": "finished"})
 
     def test_finished_run_opens_as_a_chat_in_its_working_copy_and_only_once(self) -> None:
@@ -2028,7 +2034,7 @@ run:
         self.assertEqual(event["state"], "failed")
         self.assertIn("boom: no credentials", event["note"])
         self.assertIn("boom: no credentials", lines[0])
-        self.assertIn("`agent-projects watch start 1` starts it again", tell.call_args.args[2])
+        self.assertIn("`agent-projects watch start 1` starts it again", "\n".join(tell.call_args.args[2]))
         self.assertIn("review run, started by the trigger", self.ok("status")["tickets"][0]["last_event"])
 
         os.environ["FAKE_MODE"] = "ok"
@@ -2056,10 +2062,10 @@ run:
         self.assertEqual(said, ['UIB-1: event 1, started by the trigger "my review", is finished. '
                                 "If no line about it has reached this chat, `agent-projects status --project "
                                 "billing` shows its report."])
-        self.assertIn("review report ready", tell.call_args.args[2])
+        self.assertIn("review report ready", "\n".join(tell.call_args.args[2]))
 
     def boards(self, tell) -> list[str]:
-        return [call.args[2] for call in tell.call_args_list if call.args[2].startswith("Tickets changed in billing.")]
+        return [line for call in tell.call_args_list for line in call.args[2] if line.startswith("Tickets changed in billing.")]
 
     def words(self, trigger: str) -> dict:
         """The words a ready trigger has for the developer."""
@@ -2082,7 +2088,7 @@ run:
             project_watch.cycle()                                    # nothing changed: nothing is said
 
         self.assertEqual(len(tell.call_args_list), 1)                # and the start of the run got no line of its own
-        self.assertEqual(tell.call_args.args[2], "Tickets changed in billing. New: UIB-2.")
+        self.assertEqual("\n".join(tell.call_args.args[2]), "Tickets changed in billing. New: UIB-2.")
         # What the developer reads comes from the script, ready to show.
         self.assertEqual(self.news(), [
             # Only the ticket that came, not all under the trigger: one line, its arrival and where it stands.
@@ -2260,7 +2266,7 @@ run:
             self.assertEqual(self.states(), {"UIB-5": "waiting"})
             tell.assert_not_called()
             project_watch.cycle(read_tracker=False)                  # what the check picked starts, and that is news
-            self.assertIn("the new_work_large run of the trigger", tell.call_args.args[2])
+            self.assertIn("the new_work_large run of the trigger", "\n".join(tell.call_args.args[2]))
             self.wait_for_runs()
         self.assertIn("haiku", " ".join(check.commands[0]))
         call = next(item for item in map(json.loads, self.log.read_text().splitlines())
@@ -2279,7 +2285,7 @@ run:
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             self.run_check("noise")
         self.assertIn('UIB-6: the check of the trigger "my progress" sorted it as noise, which starts nothing.',
-                      [call.args[2] for call in tell.call_args_list])
+                      [line for call in tell.call_args_list for line in call.args[2]])
         self.assertIn("[`UIB-6`](https://linear.app/x/UIB-6) — nothing to start (noise) — _Title of UIB-6_", self.news())
 
     def test_filed_report_is_news_with_its_own_words_and_the_ticket_can_be_shown_again(self) -> None:
@@ -2619,7 +2625,7 @@ run:
         self.wait_for_runs()
 
         self.assertEqual(project_watch.events(None, True)["events"][0]["note"], "the run ended without filing a report")
-        self.assertIn("ended without filing a report", project_watch.news_wait("billing", 0))
+        self.assertIn("ended without filing a report", self.messages[-1][1])
 
     def test_run_that_cannot_start_fails_with_the_reason(self) -> None:
         self.watched_project()

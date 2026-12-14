@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -453,3 +454,20 @@ def job_rerun(model: str, error: dict[str, Any]) -> None:
 def limit_fallback(model: str, effort: str, error: str) -> tuple[str, str] | None:
     """The model and effort a chat goes on with when `error` is the usage limit of its own model: none here."""
     return None
+
+
+# Messages: a line for a chat that runs, from a script outside it.
+
+
+def running_chats() -> dict[str, str] | None:
+    """Antigravity has no list of the chats that run, so nothing is known."""
+    return None
+
+
+def message_command(binary: str, chat: dict[str, Any], text: str) -> list[str]:
+    """The command that passes `text` to a chat. `agy agentapi send-message` answers only
+    inside a chat, so a one-shot chat on the cheapest model runs it."""
+    send = shlex.join([PROGRAM, "agentapi", "send-message", str(chat["id"]), text])
+    prompt = f"Run exactly this shell command once, then answer with what it printed and nothing else:\n\n{send}\n"
+    return [binary, "-p", prompt, "--model", agent_models.slug(agent_models.cheapest(NAME), "low"),
+            "--dangerously-skip-permissions"]

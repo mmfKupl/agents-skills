@@ -492,11 +492,13 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
             agent_projects.project_create("demo", str(self.repo), "linear", ["linear_project=Demo"], [])
             with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-chat-1"}):
                 agent_projects.project_chat("demo", "R project: demo", None)
-            with project_watch._state() as state:
-                project_watch._tell(state, "demo", "hello")
-            self.assertIn(" hello\nNews for demo:", project_watch.news_wait("demo", 0))
-            with project_watch._state() as state:
-                state["undelivered"].clear()
+            gemini = project_watch.agent_vendors.get("gemini")
+            with patch.object(gemini, "binary", lambda: "agy"), \
+                    patch.object(project_watch.subprocess, "Popen") as started:
+                project_watch._tell(self.projects_home, "demo", ["hello"])
+            prompt = started.call_args.args[0][2]
+            self.assertIn("agy agentapi send-message agy-chat-1 '- hello\nNews for demo:", prompt)
+            project_watch._children.clear()
 
         # 5. Blueprint skills validate automatically without legacy `engine:` field & _load_run_record() reads state.yaml
         trig_file = self.projects_home / "triggers" / "bp.yaml"
@@ -541,7 +543,7 @@ class BlueprintWorkflowAndWatchTests(unittest.TestCase):
                 "id": 7, "project": "demo", "ticket": "UIB-7", "state": "finished",
                 "run_dir": str(bp_dir), "run": "rev", "trigger": None, "found": "2026-12-10T00:00:00Z",
             }],
-            "board": {}, "links": {}, "undelivered": {},
+            "board": {}, "links": {},
             "limited": {}, "usage": {}, "problems": [], "ask_places": {},
         }
         (self.projects_home / "watch.yaml").write_text(yaml.safe_dump(watch_state), encoding="utf-8")

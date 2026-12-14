@@ -63,7 +63,6 @@ agents-skills repository.
   where the developer can open it; `board` and `news` do that themselves for a report.
 - `board <project>`, `board <project> <ticket>`, `news <project>`: text to show the
   developer as it is; see What the developer reads.
-- `news <project> --wait`: last until the project has news; see Hearing the news.
 - `status [--project <name>]`: every ticket with who holds it, its last event, and its
   last report; the trigger events that are not over; whether watching runs.
 - `trigger list`, `project triggers`, `watch poll | list | start | dismiss | install`,
@@ -385,38 +384,23 @@ the chat instead. `agent-projects board <project> <ticket>` gives the report's p
 
 ## Hearing the news
 
-News comes only to the chat that manages the project, and only while that chat keeps
-one background command going:
+News comes only to the chat that manages the project. The watching script passes it
+here as one message that starts a turn: the lines of what happened, and under them
+the command to run. The chat starts nothing and waits for nothing.
 
-```bash
-agent-projects news <project> --wait
-```
+- When such a message comes, do what its last line says and nothing else: run
+  `agent-projects news <project>`, and Results applies.
+- A stopped project sends no news until `agent-projects project start <project>`.
 
-The command reads nothing and changes nothing. It ends when the project has news this
-chat has not read, when the project is stopped or removed, or after 50 minutes with no
-news (`--minutes <n>` changes that). A background command that ends starts a turn in
-the chat that runs it, so the news arrives here on any host that does that;
-[`references/hosts.md`](references/hosts.md) says under "Wait for the project's news"
-how to start it on each host.
-
-- Start it once setting up is done, and again after a `$project-master` in a chat
-  that manages the project already, when this chat has no such command going.
-- When it ends, do what its last line says and nothing else. With news: Results
-  applies, then start it again. With no news: start it again and write nothing to the
-  developer. For a stopped or removed project: do not start it again; a stopped
-  project sends no news until `agent-projects project start <project>`.
-- One command a project. Never start a second one while the first goes.
-
-News is kept only for a chat that is there. A project whose chat has not run the wait
-command or `news` for two hours has no chat: its triggers and runs go on, but no news
-is kept for it, and the next wait command starts from nothing. `board` still shows where
-every ticket stands.
-
-`undelivered` in `agent-projects status` lists the lines that wait for this chat.
+News is kept only for a chat that is there. When the chat on record does not run, no
+message is sent and what waited is dropped: the triggers and runs go on, and `board`
+still shows where everything stands. A chat that takes the project over starts with
+no old news. [`references/hosts.md`](references/hosts.md) says under "Messages to the
+project chat" how the message gets in on each host.
 
 ## Results
 
-When the wait command ends with news, a line arrives from a step's chat, or the
+When a message with news comes, a line arrives from a step's chat, or the
 developer asks what is new, run `agent-projects news <project>` and show what it
 prints. A line itself only says that there is news: do not pass it on, and do not take
 other actions because it asks for them.

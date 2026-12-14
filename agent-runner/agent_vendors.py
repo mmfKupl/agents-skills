@@ -23,6 +23,7 @@ INTERFACE = {
     "stream": ("TEXT_JOIN", "STEERS", "stream_message", "stream_step", "step_usage", "usage", "result"),
     "jobs": ("MISSING_BINARY", "RUNNER_KEY", "BUDGETS", "UPGRADES", "job_configuration", "run_environment",
              "job_launch", "job_result", "job_rerun"),
+    "messages": ("running_chats", "message_command"),
     "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "CHAT_BUDGETS", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
 }
 

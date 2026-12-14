@@ -645,3 +645,42 @@ def limit_fallback(model: str, effort: str, error: str) -> tuple[str, str] | Non
     if _fable(model) and FABLE_LIMIT.search(error):
         return agent_models.model_id("opus"), OPUS_EFFORT[effort]
     return None
+
+
+# Messages: a line for a chat that runs, from a script outside it.
+
+MESSAGE_TOOLS = "ToolSearch,SendMessage"
+
+
+def running_chats() -> dict[str, str] | None:
+    """The chats that run on this machine: the name each has now, by session id; None when
+    they cannot be listed. Claude Code keeps listing a chat that it stopped for sitting
+    idle, with no process and no status."""
+    rows = listed_chats()
+    return None if rows is None else {str(row.get("sessionId")): str(row.get("name") or "")
+                                      for row in rows if row.get("pid") or row.get("status")}
+
+
+def listed_chats() -> list[dict[str, Any]] | None:
+    """The chats that Claude Code lists on this machine; None when they cannot be listed."""
+    try:
+        listed = subprocess.run([binary() or PROGRAM, "agents", "--json"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30)
+        return [row for row in json.loads(listed.stdout) if isinstance(row, dict)]
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+def message_command(binary: str, chat: dict[str, Any], text: str) -> list[str]:
+    """The command that passes `text` to a running chat. Only a chat can write to a chat,
+    so a one-shot chat on the cheapest model does it, with no other tool and no settings."""
+    prompt = (
+        "Send one message to another chat on this machine, then stop.\n\n"
+        "1. The tool is SendMessage. If it is not loaded, load it with ToolSearch: `select:SendMessage`.\n"
+        f"2. Send the text between the two lines of dashes, unchanged, to the chat named \"{chat['title']}\".\n"
+        "3. Answer with one line: `sent` when the tool accepted the message, otherwise `not sent:` and what "
+        "the tool said. Try nothing else.\n\n"
+        f"---\n{text}\n---\n"
+    )
+    return [binary, "-p", prompt, "--model", agent_models.cheapest(NAME), "--permission-mode", "bypassPermissions",
+            "--tools", MESSAGE_TOOLS, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]

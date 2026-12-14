@@ -135,30 +135,27 @@ and Blueprint (`review-task` / `brainstorm-task` / `develop-task`) runs.
   `ConversationService/CreateConversation` pointing to the report (it does not replay the
   headless CLI session history).
 
-## Wait for the project's news
+## Messages to the project chat
 
-The project chat runs `agent-projects news <project> --wait` in the background, as
-"Hearing the news" in the skill says. Nothing else brings news into a chat: the
-watching script starts no chat and messages none.
+The watching script passes news to the chat that manages the project, as one message
+that starts a turn there. Only a chat can write to a chat, so the script starts a
+one-shot chat of the same vendor on its cheapest model, and that chat passes the
+text on. Each vendor module gives the command (`message_command`) and says which
+chats run (`running_chats`). The output of each one-shot chat goes to `messages.log`
+in the project's folder. Nothing is sent twice, and no chat is started in place of
+one that does not run.
 
-- **Claude Code.** Call Bash with `run_in_background: true`, a `timeout` of 3600000,
-  and a `description` such as `News of billing`. The chat starts a turn when the
-  command ends by itself (checked on 2026-11-24 for `watch wait`, the same kind of
-  command). A background command may last two hours at most, and the chat's prompt
-  cache lives an hour, so the command ends by itself after 50 minutes with no news:
-  the turn that starts it again reads the chat from the cache.
-- **Antigravity.** Run it with `run_command` asynchronously. Its documentation says
-  that a finished asynchronous command wakes the conversation; not checked live yet.
-  When it does not, the developer asks what is new, and the chat runs
-  `agent-projects news <project>`.
+- **Claude Code.** `claude -p` on Haiku with the tools `ToolSearch` and `SendMessage`
+  only, no settings and no saved session; it addresses the chat by the name
+  `claude agents --json` gives it now. Checked on 2026-12-14: the message came into a
+  running chat and started a turn, for $0.0015. A chat that `claude agents --json`
+  lists with no process does not run: nothing is sent, and the news is dropped.
+- **Antigravity.** `agy -p` on the cheapest model runs
+  `agy agentapi send-message <conversation> <text>`, which answers only inside a
+  chat. Checked on 2026-12-14: the command is accepted. Not checked: that an open
+  conversation starts a turn on it. Antigravity has no list of the chats that run, so
+  the message is always sent.
 - **Codex.** Not implemented.
-
-A chat that the host stopped loses its command with it. Claude Code retires a chat
-that was started from the shell (`claude --bg`) after eight idle hours, and when a new
-version replaces the one the chat runs on (seen on 2026-11-25 on the VM, in
-`~/.claude/daemon.log`: `bg retire <id>: idle-prompt, idle 8h`). News is kept
-for two hours after the chat last asked and then no longer. On the developer's next
-message there, the chat starts the command again, from nothing when it was away longer.
 
 The systemd units that `agent-projects watch install` writes forward the allowlisted
 non-secret settings of every vendor (`AGENT_RUNNER_*_BIN`, `AGENT_RUNNER_CROSS_VENDOR`,

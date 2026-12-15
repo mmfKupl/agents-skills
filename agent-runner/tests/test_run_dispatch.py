@@ -258,6 +258,8 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(task["supervision"]["max_attempts"], 3)
         self.assertIn("You are reader.", task["agent"]["developer_instructions"])
         self.assertIn("universal structured output", task["agent"]["developer_instructions"])
+        self.assertIn("complete required role response inside the\nuniversal `report` string",
+                      task["agent"]["developer_instructions"])
         self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, reader, claude-sonnet-5-5"))
         job = yaml.safe_load(self.run_path.read_text())["jobs"][0]
         self.assertEqual((job["status"], job["limited_by"]), ("completed", "explicit_ceiling"))
@@ -290,6 +292,12 @@ class DispatchTests(unittest.TestCase):
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["job"]["output_schema"], schema)
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
+        # The answer is asked for once: in `result`, not also as a whole `report`.
+        instructions = task["agent"]["developer_instructions"]
+        self.assertIn("inside the universal\n`result` field", instructions)
+        self.assertIn("do not repeat `result`", instructions)
+        self.assertNotIn("complete required role response", instructions)
+        self.assertIn("The universal status describes job execution", instructions)
         self.assertEqual(summary["output"], {"echo": ["properties", "type"]})
         self.assertNotIn("checkpoint_outputs", summary)
 

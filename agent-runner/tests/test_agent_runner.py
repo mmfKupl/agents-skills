@@ -17,6 +17,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_runner as runner
+import cli_supervisor
 import vendor_claude
 import vendor_gemini
 
@@ -282,6 +283,29 @@ class ValidationTests(RunnerTestCase):
             runner.validate_worker_output(worker_output(), own)
         with self.assertRaisesRegex(runner.TaskValidationError, "must be an object"):
             runner.validate_worker_output(worker_output(result=[]), own)
+
+    def test_a_result_is_checked_against_the_whole_schema_unless_it_is_a_checkpoint(self) -> None:
+        own = {"type": "object", "additionalProperties": False, "required": ["claims"], "properties": {"claims": {
+            "type": "array", "items": {"type": "object", "required": ["title", "severity"], "properties": {
+                "title": {"type": "string"}, "severity": {"enum": ["P1", "P2"]},
+                "line": {"anyOf": [{"type": "integer"}, {"type": "null"}]}, "tags": {"type": ["array", "null"]}}}}}}
+        claim = {"title": "drops the value", "severity": "P2", "line": None, "tags": None}
+        self.assertEqual(runner.validate_worker_output(worker_output(result={"claims": [claim]}), own)["result"],
+                         {"claims": [claim]})
+        for wrong, words in (
+            ({"checkpoint_findings": []}, "result misses claims"),
+            ({"claims": [], "extra": 1}, "result has unknown extra"),
+            ({"claims": [{"title": "x"}]}, r"result.claims\[0\] misses severity"),
+            ({"claims": [{**claim, "severity": "P9"}]}, r"result.claims\[0\].severity must be one of P1, P2"),
+            ({"claims": [{**claim, "line": "3"}]}, r"result.claims\[0\].line must be of type integer"),
+            ({"claims": [{**claim, "tags": "x"}]}, r"result.claims\[0\].tags must be of type array or null"),
+            ({"claims": [{**claim, "title": 3}]}, r"result.claims\[0\].title must be of type string"),
+        ):
+            with self.subTest(wrong=wrong):
+                for status in ("completed", "blocked"):
+                    with self.assertRaisesRegex(runner.TaskValidationError, words):
+                        runner.validate_worker_output(worker_output(status=status, result=wrong), own)
+                self.assertEqual(runner.validate_worker_output(worker_output("checkpoint", result=wrong), own)["result"], wrong)
 
     def test_only_a_completed_output_needs_a_result(self) -> None:
         own = {"type": "object", "properties": {"verdict": {"type": "string"}}}
@@ -677,14 +701,20 @@ def agy_step(context: int, text: str = "") -> dict[str, object]:
 class CliSupervisionTests(RunnerTestCase):
     """The task's budget is soft 60, hard 70, grace 1 second, two attempts."""
 
-    def run_script(self, model: str, script: list[list[object]], grace: int = 1):
+    def run_script(self, model: str, script: list[list[object]], grace: int = 1,
+                   output_schema: dict[str, object] | None = None):
         cli = self.cli_dir / "scripted"
         cli.write_text(SCRIPTED_CLI.format(python=sys.executable), encoding="utf-8")
         cli.chmod(0o755)
         (self.root / "script.json").write_text(json.dumps(script), encoding="utf-8")
         calls = self.root / "calls.jsonl"
+        for earlier in self.root.glob("calls.jsonl*"):
+            earlier.unlink()
+        job: dict[str, object] = {"id": "job-1", "prompt": "Do one focused thing."}
+        if output_schema is not None:
+            job["output_schema"] = output_schema
         path = self.write_task(self.task_value(
-            agent={"model": model, "reasoning_effort": "high"},
+            job=job, agent={"model": model, "reasoning_effort": "high"},
             supervision={"context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": grace},
                          "max_attempts": 2}))
         with mock.patch.dict(os.environ, {
@@ -753,6 +783,15 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertIn("sandbox", settings)
         self.assertNotIn("--no-session-persistence", calls[0]["argv"])
         self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
+        # The wrap-up turn has its own room, and Claude's own compaction waits until past it.
+        self.assertEqual(calls[1]["compact_window"], str(75 + runner.WRAPUP_EXTRA_TOKENS + 20_000))
+
+    def test_a_wrapup_that_hangs_is_stopped_and_a_fresh_attempt_follows(self) -> None:
+        with mock.patch.object(runner, "WRAPUP_SECONDS", 1.0):
+            invocation, result, calls = self.run_script("gemini-4-carbon", [
+                [agy_step(65), "wait"], ["wait"], [agy_result(worker_output())]], grace=60)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context", "completed"])
 
     def test_claude_wrapup_without_output_hands_over_what_the_event_log_shows(self) -> None:
         read = {"type": "assistant", "session_id": "session-1", "message": {"content": [
@@ -825,16 +864,139 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertIn("first half", handed)
         self.assertIn("/w/a.py", handed)
 
+    def wrapup(self, *wrap: object, output_schema: dict[str, object] | None = None):
+        """A Gemini job stopped for context whose wrap-up turn prints `wrap`, and a next attempt."""
+        final = worker_output() if output_schema is None else worker_output(result={"claims": []})
+        return self.run_script("gemini-4-carbon", [
+            [agy_read("/w/a.py", 1, 40), agy_step(65, "first half"), "wait"], list(wrap), [agy_result(final)],
+        ], output_schema=output_schema)
+
+    def test_wrapup_answer_written_as_text_is_taken_when_the_final_output_fails(self) -> None:
+        answer = worker_output(summary="from the text", warnings=["b.py not checked"])
+        invocation, result, calls = self.wrapup(
+            agy_step(10, "Here is the output:\n```json\n" + json.dumps(answer) + "\n```"), AGY_FINISH_ERROR,
+            agy_result(None, status="ERROR", error="interrupted"))
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((len(result["attempts"]), result["attempts"][0]["wrapup"]), (1, True))
+        self.assertEqual(result["outcome"]["summary"], "from the text")
+        self.assertEqual(result["outcome"]["warnings"], ["b.py not checked", runner.SALVAGED_WARNING])
+
+    def test_wrapup_final_output_that_succeeds_after_an_error_wins_over_the_text(self) -> None:
+        invocation, result, calls = self.wrapup(
+            agy_step(10, json.dumps(worker_output(summary="from the text"))), AGY_FINISH_ERROR,
+            agy_result(worker_output(summary="from the final output")))
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((result["outcome"]["summary"], result["outcome"]["warnings"]), ("from the final output", []))
+
+    def test_wrapup_text_with_two_outputs_gives_the_last_valid_one(self) -> None:
+        first, second = worker_output(summary="draft"), worker_output(summary="final")
+        text = f"{json.dumps(first)}\nAgain, through the tool: {json.dumps(second)}\n" + '{"status": "completed"}'
+        invocation, result, _ = self.wrapup(agy_step(10, text), agy_result(None, status="ERROR", error="interrupted"))
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(result["outcome"]["summary"], "final")
+
+    def test_wrapup_text_with_the_same_output_twice_gives_it_once(self) -> None:
+        answer = json.dumps(worker_output(summary="twice", warnings=["b.py not checked"]))
+        invocation, result, _ = self.wrapup(agy_step(10, answer + answer),
+                                            agy_result(None, status="ERROR", error="interrupted"))
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(result["outcome"]["warnings"], ["b.py not checked", runner.SALVAGED_WARNING])
+
+    def test_wrapup_text_cut_off_inside_its_output_is_not_taken(self) -> None:
+        invocation, result, calls = self.wrapup(
+            agy_step(10, json.dumps(worker_output(summary="cut off"))[:-20]),
+            agy_result(None, status="ERROR", error="interrupted"))
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context", "completed"])
+        self.assertEqual(result["outcome"]["warnings"], [])
+        self.assertIn("cut off", calls[2]["message"]["message"]["content"])
+
+    def test_wrapup_text_is_checked_against_the_whole_result_schema(self) -> None:
+        schema = {"type": "object", "additionalProperties": False, "required": ["claims"], "properties": {
+            "claims": {"type": "array", "items": {"type": "object", "required": ["title"],
+                                                  "properties": {"title": {"type": "string"}}}}}}
+        error = agy_result(None, status="ERROR", error="interrupted")
+        for result_value in ({"checkpoint_findings": []}, {"claims": [{"file": "a.py"}]}):
+            with self.subTest(result=result_value):
+                text = json.dumps(worker_output(summary="other shape", result=result_value))
+                _, result, _ = self.wrapup(agy_step(10, text), error, output_schema=schema)
+                self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context", "completed"])
+        text = json.dumps(worker_output(summary="right shape", result={"claims": [{"title": "a.py:3 drops the value"}]}))
+        _, result, _ = self.wrapup(agy_step(10, text), error, output_schema=schema)
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(result["outcome"]["result"], {"claims": [{"title": "a.py:3 drops the value"}]})
+
+    def test_wrapup_checkpoint_written_as_text_starts_a_fresh_attempt_with_it(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        checkpoint = worker_output("checkpoint", summary="bug at a.py:3", remaining=["read b.py"], result={"partial": []})
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_step(65), "wait"],
+            [agy_step(10, json.dumps(checkpoint)), agy_result(None, status="ERROR", error="interrupted")],
+            [agy_result(worker_output(result={"claims": []}))],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
+        handed = calls[2]["message"]["message"]["content"]
+        self.assertIn("structured_checkpoint", handed)
+        self.assertIn("bug at a.py:3", handed)
+
+    def test_claude_wrapup_output_given_to_the_final_output_tool_is_taken_when_no_result_follows(self) -> None:
+        answer = worker_output(summary="from the tool call")
+        tool = {"type": "assistant", "session_id": "session-1", "message": {
+            "content": [{"type": "tool_use", "name": "StructuredOutput", "input": answer}],
+            "usage": {"input_tokens": 1, "cache_read_input_tokens": 9}}}
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(55), claude_step(75), "wait"], [tool], [claude_response()]], grace=60)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["outcome"]["summary"], "from the tool call")
+        self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
+
     def test_an_attempt_that_only_reads_the_same_files_again_stops_the_job(self) -> None:
         invocation, result, calls = self.run_script("gemini-4-carbon", [
             [agy_read("/w/a.py", 1, 40), agy_read("/w/b.py", 1, 40), agy_step(65), "wait"],
             [agy_result(None, status="ERROR", error="interrupted")],
             [agy_read("/w/a.py", 1, 40), agy_read("/w/b.py", 1, 40), agy_step(65), "wait"],
-            [agy_result(None, status="ERROR", error="interrupted")],
+            [agy_step(10, "I cannot return the output."), agy_result(None, status="ERROR", error="interrupted")],
         ])
         self.assertEqual(invocation.status, "context_exhausted")
         self.assertIn("read mostly the files the attempt before it read", result["error"]["message"])
         self.assertEqual(calls[3]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
+
+
+class HandoffTests(unittest.TestCase):
+    @staticmethod
+    def handoff(text: str, *paths: str) -> dict[str, object]:
+        return {"kind": "event_log_handoff", "files_read": [{"path": path, "lines": ["1-40"]} for path in paths],
+                "commands_run": [], "files_edited": [], "text": text}
+
+    def test_text_does_not_hide_an_attempt_that_read_the_same_files_again(self) -> None:
+        earlier = self.handoff("first half", "/w/a.py", "/w/b.py")
+        self.assertTrue(cli_supervisor.looping(earlier, self.handoff("the same again", "/w/a.py", "/w/b.py")))
+        self.assertFalse(cli_supervisor.looping(earlier, self.handoff("", "/w/a.py", "/w/c.py")))
+        self.assertFalse(cli_supervisor.looping(earlier, self.handoff("only wrote", )))
+
+    def test_merged_text_keeps_the_newest_text_up_to_the_cap(self) -> None:
+        cap = cli_supervisor.HANDOFF_TEXT_CHARS
+        merged = cli_supervisor.merge_handoffs(self.handoff("old " * cap + "end of one"), self.handoff("two " * 100))
+        self.assertEqual(len(merged["text"]), cap + 2)
+        self.assertTrue(merged["text"].endswith("end of one\n\n" + "two " * 100))
+        for _ in range(5):
+            merged = cli_supervisor.merge_handoffs(merged, self.handoff("three " * 100))
+        self.assertLessEqual(len(merged["text"]), cap + 2)
+        long = self.handoff("new " * cap + "last")
+        self.assertEqual(cli_supervisor.merge_handoffs(merged, long)["text"], long["text"][-cap:])
+        same = self.handoff("the same text")
+        self.assertEqual(cli_supervisor.merge_handoffs(same, same)["text"], "the same text")
+        self.assertEqual(cli_supervisor.merge_handoffs(self.handoff("one"), self.handoff("two"))["text"], "one\n\ntwo")
+
+
+# The final-output tool of the Antigravity CLI refusing an output that does not match the schema.
+AGY_FINISH_ERROR = {"event": "step_update", "step_update": {
+    "conversation_id": "conversation-1", "state": "ERROR", "step_type": "finish"}}
 
 
 def agy_read(path: str, start: int, end: int) -> dict[str, object]:

@@ -59,11 +59,21 @@ def budget_for(profile: str, model: str) -> tuple[int, int, int, int]:
     return agent_vendors.get(agent_models.vendor_of(model)).BUDGETS[profile]
 
 
-ADAPTER = """\
+REPORT_ANSWER = """\
 The runner requires one universal structured output object. Perform the role
 contract exactly, but place its complete required role response inside the
 universal `report` string. Use `summary` for a short semantic summary and the
 remaining universal fields for evidence, validation, warnings, and questions.
+"""
+RESULT_ANSWER = """\
+The runner requires one universal structured output object. Perform the role
+contract exactly, but place its required role response inside the universal
+`result` field, in the shape of that field's schema, and write it once: keep
+`report` to a few lines that do not repeat `result`. Use `summary` for a short
+semantic summary and the remaining universal fields for evidence, validation,
+warnings, and questions.
+"""
+ADAPTER = """\
 The universal status describes job execution, not the role decision:
 - use `completed` when the role produced its decision/report, including
   review findings or non-empty cut lists;
@@ -138,7 +148,7 @@ def resolve(
     return agent_models.peer(model, vendor), effort, rule
 
 
-def role_instructions(role: str) -> str:
+def role_instructions(role: str, structured: bool = False) -> str:
     if tomllib is None:
         raise agent_models.RunnerError("reading role files needs Python 3.11 or newer")
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
@@ -148,7 +158,8 @@ def role_instructions(role: str) -> str:
     except (OSError, KeyError, ValueError) as exc:
         raise agent_models.RunnerError(f"cannot read role contract {path}: {exc}") from exc
     extra = WORKER_ADAPTER if role == "implementation-worker" else ""
-    return f"{contract.rstrip()}\n\n{ADAPTER}{extra}"
+    answer = RESULT_ANSWER if structured else REPORT_ANSWER
+    return f"{contract.rstrip()}\n\n{answer}{ADAPTER}{extra}"
 
 
 def build_task(
@@ -185,7 +196,7 @@ def build_task(
         "agent": {
             "model": model,
             "reasoning_effort": effort,
-            "developer_instructions": role_instructions(role),
+            "developer_instructions": role_instructions(role, output_schema is not None),
         },
         "permissions": {
             "sandbox_mode": sandbox,

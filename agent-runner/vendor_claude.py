@@ -298,6 +298,18 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     return actions
 
 
+def stream_outputs(stdout: str) -> list[Any]:
+    """The outputs a session tried to return through the CLI's final-output tool, oldest first."""
+    outputs: list[Any] = []
+    for line in stdout.splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            message = _main_step(event) if isinstance(event, dict) else None
+            outputs += [block.get("input") for block in (message or {}).get("content") or []
+                        if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "StructuredOutput"]
+    return outputs
+
+
 def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
     """Record a step's tokens, so that a run stopped at the hard limit does not report zero."""
     message = _main_step(event)

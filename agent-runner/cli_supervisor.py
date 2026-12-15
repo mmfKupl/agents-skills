@@ -25,6 +25,8 @@ POLL_SECONDS = 0.1
 # A session that gets a handoff and reads no more than this share of files new to it
 # without leaving any output repeats the one before it.
 LOOP_NEW_READS = 0.2
+# How much text of the sessions before the last one a handoff keeps, and of all of them.
+HANDOFF_TEXT_CHARS = 30_000
 
 
 @dataclass
@@ -200,27 +202,32 @@ def handoff(vendor: ModuleType, stdout: str, text: str) -> dict[str, Any]:
 
 
 def merge_handoffs(earlier: dict[str, Any] | None, later: dict[str, Any]) -> dict[str, Any]:
-    """One handoff of every session so far, so that a third session also knows what the first did."""
+    """One handoff of every session so far, so that a third session also knows what the first did.
+    Its text is the newest text of all of them up to the cap, each text once."""
     if earlier is None or earlier.get("kind") != "event_log_handoff":
         return later
     reads = {item["path"]: list(item["lines"]) for item in earlier["files_read"]}
     for item in later["files_read"]:
         ranges = reads.setdefault(item["path"], [])
         ranges.extend(lines for lines in item["lines"] if lines not in ranges)
+    newest = later["text"][-HANDOFF_TEXT_CHARS:]
+    room = HANDOFF_TEXT_CHARS - len(newest)
+    kept = "" if earlier["text"] in later["text"] or room <= 0 else earlier["text"][-room:]
     return {
         **later,
         "files_read": [{"path": path, "lines": ranges} for path, ranges in reads.items()],
         "commands_run": list(dict.fromkeys([*earlier["commands_run"], *later["commands_run"]])),
         "files_edited": list(dict.fromkeys([*earlier["files_edited"], *later["files_edited"]])),
-        "text": "\n\n".join(part for part in (earlier["text"], later["text"]) if part),
+        "text": "\n\n".join(part for part in (kept, newest) if part),
     }
 
 
 def looping(earlier: dict[str, Any] | None, later: dict[str, Any]) -> bool:
-    """Whether a session that got `earlier` as its handoff only read the same files again and left nothing new."""
+    """Whether a session that got `earlier` as its handoff only read the same files again. The
+    text it wrote does not count: a wrap-up turn that returns no output still writes some."""
     if earlier is None or earlier.get("kind") != "event_log_handoff":
         return False
     known = {item["path"] for item in earlier["files_read"]}
     read = {item["path"] for item in later["files_read"]}
     new_edits = set(later["files_edited"]) - set(earlier["files_edited"])
-    return bool(read) and not later["text"] and not new_edits and len(read - known) <= LOOP_NEW_READS * len(read)
+    return bool(read) and not new_edits and len(read - known) <= LOOP_NEW_READS * len(read)

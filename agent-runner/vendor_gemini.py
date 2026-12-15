@@ -271,6 +271,11 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     return []
 
 
+def stream_outputs(stdout: str) -> list[Any]:
+    """The outputs a session tried to return: the stream does not show what the CLI's final-output tool got."""
+    return []
+
+
 def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
     """Record a step's tokens, so that a run stopped at the hard limit does not report zero."""
     step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}

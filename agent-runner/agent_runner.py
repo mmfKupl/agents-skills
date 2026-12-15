@@ -54,26 +54,33 @@ status "checkpoint" with durable progress, every finding so far, important decis
 and exact continuation guidance in the structured fields.
 """
 
-# A session stopped for context gets one more turn in its own conversation, every tool
-# denied, to return its output from what it already read.
+# A session stopped for context gets one more turn in its own conversation, every work
+# tool denied, to return its output from what it already read.
 WRAPUP_STEER = """\
-This session's context budget is used up and every tool is now disabled: do not call any
-tool. If what you have already read answers the task, return the required structured
-output with status "completed" and list the areas you did not check in warnings.
-Otherwise return status "checkpoint": put every finding so far, with file:line, in the
-structured fields (and in `result`, or null when there is none yet), and list the exact
-remaining work in `remaining` so that a fresh session can continue from it.
+This session's context budget is used up: file, shell and every other work tool is now
+disabled. Return the required structured output once, through the same final-output
+channel as any final answer, and write no prose or JSON copy of it before that. If what
+you have already read answers the task, use status "completed" and list the areas you
+did not check in warnings. Otherwise use status "checkpoint" and list the exact remaining
+work in `remaining` so that a fresh session can continue from it. `result` must match the
+job's result schema exactly, or be null in a checkpoint: put every finding so far, with
+file:line, into it as entries of that schema's shape, or into `report` and `remaining`
+when the schema has no place for it.
 """
 WRAPUP_LAST_STEER = """\
-This session's context budget is used up, every tool is now disabled, and no fresh
-session follows: do not call any tool. Return the required structured output with status
-"completed" built from what you have already read, listing the areas you did not check
-in warnings, or with status "blocked" and the obstacle when the task cannot be answered
-from it.
+This session's context budget is used up, file, shell and every other work tool is now
+disabled, and no fresh session follows. Return the required structured output once,
+through the same final-output channel as any final answer, and write no prose or JSON
+copy of it before that. Use status "completed" built from what you have already read,
+listing the areas you did not check in warnings, or status "blocked" and the obstacle
+when the task cannot be answered from it. `result` must match the job's result schema
+exactly, or be null when blocked: unfinished findings go into it as entries of that
+schema's shape, or into `report`.
 """
-# The wrap-up turn's room above the context the session reached, and its shortest deadline.
-WRAPUP_EXTRA_TOKENS = 40_000
-WRAPUP_MIN_SECONDS = 90.0
+# The wrap-up turn's room above the context the session reached, and how long it may hang.
+WRAPUP_EXTRA_TOKENS = 100_000
+WRAPUP_SECONDS = 600.0
+SALVAGED_WARNING = "The runner recovered this output from the text of the wrap-up turn, which returned no structured output."
 
 WORKER_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -329,6 +336,50 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
     return root
 
 
+_JSON_TYPES: dict[str, Callable[[Any], bool]] = {
+    "object": lambda value: isinstance(value, dict),
+    "array": lambda value: isinstance(value, list),
+    "string": lambda value: isinstance(value, str),
+    "boolean": lambda value: isinstance(value, bool),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+    "null": lambda value: value is None,
+}
+
+
+def _schema_problem(value: Any, schema: dict[str, Any], location: str) -> str | None:
+    """Why `value` does not match `schema`, for the part of JSON Schema that output schemas use."""
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            problems = [_schema_problem(value, option, location) for option in schema[key]]
+            if all(problems):
+                return problems[0]
+    if "type" in schema:
+        names = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_JSON_TYPES.get(name, lambda _value: True)(value) for name in names):
+            return f"{location} must be of type {' or '.join(names)}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{location} must be one of {', '.join(map(str, schema['enum']))}"
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        missing = sorted(set(schema.get("required", [])) - set(value))
+        if missing:
+            return f"{location} misses {', '.join(missing)}"
+        unknown = sorted(set(value) - set(properties))
+        if unknown and schema.get("additionalProperties") is False:
+            return f"{location} has unknown {', '.join(unknown)}"
+        for key in properties:
+            problem = _schema_problem(value[key], properties[key], f"{location}.{key}") if key in value else None
+            if problem:
+                return problem
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            problem = _schema_problem(item, schema["items"], f"{location}[{index}]")
+            if problem:
+                return problem
+    return None
+
+
 def validate_worker_output(value: Any, output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
     required = {
         "status",
@@ -351,6 +402,10 @@ def validate_worker_output(value: Any, output_schema: dict[str, Any] | None = No
         expected = {"object": dict, "array": list}.get(output_schema.get("type", ""))
         if expected is not None and not isinstance(output["result"], expected):
             raise TaskValidationError(f"worker output result must be an {output_schema['type']}")
+        # A checkpoint may hold a result that is not whole yet.
+        problem = None if output["status"] == "checkpoint" else _schema_problem(output["result"], output_schema, "result")
+        if problem:
+            raise TaskValidationError(f"worker output {problem}")
     for key in ("summary", "report"):
         if not isinstance(output[key], str):
             raise TaskValidationError(f"worker output {key} must be a string")
@@ -619,6 +674,26 @@ def _valid_output(structured: Any, output_schema: dict[str, Any] | None) -> bool
     return True
 
 
+def _salvaged_output(candidates: list[Any], text: str, output_schema: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The last valid output among the outputs a wrap-up turn tried to return and the whole
+    JSON objects in the text it wrote. A cut-off object is never completed."""
+    decoder = json.JSONDecoder()
+    found = []
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except ValueError:
+            end = index + 1
+        else:
+            found.append(value)
+        index = text.find("{", end)
+    for value in reversed([*found, *candidates]):
+        if _valid_output(value, output_schema):
+            return {**value, "warnings": [*value["warnings"], SALVAGED_WARNING]}
+    return None
+
+
 def _git_status(cwd: str) -> str:
     try:
         return subprocess.run(
@@ -747,8 +822,9 @@ def _execute(
             room = max(hard, run.context_peak + WRAPUP_EXTRA_TOKENS)
             try:
                 wrap = _run_cli(
-                    command, task, environment, vendor, prompt, None, (room, room, grace),
-                    attempt, result, writer, signals, deadline=time.monotonic() + max(grace, WRAPUP_MIN_SECONDS),
+                    command, task, {**environment, **vendor.run_environment(room, job_model=model)}, vendor, prompt,
+                    None, (room, room, grace), attempt, result, writer, signals,
+                    deadline=time.monotonic() + WRAPUP_SECONDS,
                 )
             except OSError as exc:
                 return fail(type(exc).__name__, str(exc))
@@ -760,6 +836,9 @@ def _execute(
                 wrap.stopped is None and not wrap_report["failure"] and _valid_output(structured, output_schema)
             ):
                 return _cli_outcome(attempt, wrap, structured, result, writer, signals, output_schema)
+            salvaged = _salvaged_output(vendor.stream_outputs(wrap.stdout), wrap.text, output_schema)
+            if salvaged is not None:
+                return _cli_outcome(attempt, wrap, salvaged, result, writer, signals, output_schema)
             texts.append(wrap.text)
 
         handoff = cli_supervisor.handoff(vendor, run.stdout, "\n\n".join(text for text in texts if text.strip()))

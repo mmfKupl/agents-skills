@@ -510,18 +510,16 @@ def _group(run: Run, start: int) -> list[int]:
     return [start]
 
 
-def _execute(run: Run, indexes: list[int], headless: bool) -> list[dict[str, Any]] | None:
+def _execute(run: Run, indexes: list[int], headless: bool) -> list[Any] | None:
+    """One outcome per step: its result, or the exception that ended it."""
     steps = [run.scheme.steps[index] for index in indexes]
     if steps[0].kind == "chat":
-        result = _chat_group(run, steps, headless)
+        try:
+            result = _chat_group(run, steps, headless)
+        except Exception as error:
+            return [error] * len(steps)
         return None if result is None else [result] * len(steps)
-    if len(steps) == 1:
-        return [_run_one(run, steps[0])]
-    outcomes = common.dispatch_many([lambda step=step: _guarded(run, step) for step in steps])
-    for outcome in outcomes:
-        if isinstance(outcome, BaseException):
-            raise outcome
-    return outcomes
+    return common.dispatch_many([lambda step=step: _guarded(run, step) for step in steps])
 
 
 def _guarded(run: Run, step: Step) -> Any:
@@ -552,26 +550,32 @@ def advance(run: Run, headless: bool) -> str:
             for position in pending:
                 step = run.scheme.steps[position]
                 _write_record(run, position, step, {"status": "running", "started": started})
-            try:
-                results = _execute(run, pending, headless)
-            except common.Stop as stop:
-                _end_records(run, pending, started, "needs_user_input", question=stop.question)
-                raise
-            except common.Waiting:
+            outcomes = _execute(run, pending, headless)
+            if outcomes is None:
                 _end_records(run, pending, started, "waiting")
                 return "waiting"
-            except Exception as error:
-                _end_records(run, pending, started, "failed", error=str(error))
-                raise
-            if results is None:
-                _end_records(run, pending, started, "waiting")
-                return "waiting"
-            for position, result in zip(pending, results):
-                step = run.scheme.steps[position]
-                _write_record(run, position, step, {
-                    "status": "done", "started": started, "finished": wctx.utc_now(),
-                    "head_sha": _head_sha(run.workspace), "input_hash": _input_hash(run, step, previous), **result,
-                })
+            # A step that ended with a result is done even when its parallel partner was not.
+            errors: list[Exception] = []
+            for position, outcome in zip(pending, outcomes):
+                if isinstance(outcome, common.Stop):
+                    _end_records(run, [position], started, "needs_user_input", question=outcome.question)
+                elif isinstance(outcome, common.Waiting):
+                    _end_records(run, [position], started, "waiting")
+                elif isinstance(outcome, Exception):
+                    _end_records(run, [position], started, "failed", error=str(outcome))
+                else:
+                    step = run.scheme.steps[position]
+                    _write_record(run, position, step, {
+                        "status": "done", "started": started, "finished": wctx.utc_now(),
+                        "head_sha": _head_sha(run.workspace), "input_hash": _input_hash(run, step, previous), **outcome,
+                    })
+                    continue
+                errors.append(outcome)
+            if errors:
+                worst = min(errors, key=lambda error: (isinstance(error, common.Waiting), isinstance(error, common.Stop)))
+                if isinstance(worst, common.Waiting):
+                    return "waiting"
+                raise worst
         for position in group:
             previous = _input_hash(run, run.scheme.steps[position], previous)
         index = group[-1] + 1

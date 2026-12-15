@@ -229,6 +229,31 @@ class LoopTest(SchemeCase):
         self.assertEqual(sorted(self.calls), ["between", "prepare"])
         self.assertEqual(self.records(folder), {"prepare": "done", "between": "done"})
 
+    def test_a_parallel_step_that_ended_stays_done_when_its_partner_stops(self) -> None:
+        answered: list[bool] = []
+        self.module.STEPS["ask"] = lambda run, step: {} if answered else (_ for _ in ()).throw(common.Stop("Which?"))
+        for steps in ([{"name": "prepare", "parallel_with": "ask"}, {"name": "ask"}],
+                      [{"name": "ask", "parallel_with": "prepare"}, {"name": "prepare"}]):
+            with self.subTest(first=steps[0]["name"]):
+                self.calls.clear()
+                answered.clear()
+                self.write_scheme(steps)
+                folder = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                                       ceiling=None, headless=False, run_dir=str(self.temp / steps[0]["name"]),
+                                       project=None, options={})
+                self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+                self.assertEqual(self.records(folder), {"prepare": "done", "ask": "needs_user_input"})
+                answered.append(True)
+                self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+                self.assertEqual(self.calls, ["prepare"])
+                self.assertEqual(self.records(folder), {"prepare": "done", "ask": "done"})
+
+    def test_a_parallel_step_that_ended_stays_done_when_its_partner_fails(self) -> None:
+        self.module.STEPS["between"] = lambda run, step: (_ for _ in ()).throw(common.StepFailed("no diff"))
+        folder = self.start([{"name": "prepare", "parallel_with": "between"}, {"name": "between"}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_FAILED)
+        self.assertEqual(self.records(folder), {"prepare": "done", "between": "failed"})
+
 
 class ChatModelHintTest(SchemeCase):
     def start_from_cli(self, *extra: str) -> str:

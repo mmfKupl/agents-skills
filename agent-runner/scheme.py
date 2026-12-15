@@ -439,6 +439,8 @@ def _artifact_problem(artifact: Path, check: Callable[[Path], None]) -> str | No
         return f"{artifact} is not written yet"
     try:
         check(artifact)
+    except yaml.YAMLError as error:
+        return f"not valid YAML, quote a value that holds ': ' or '#': {str(error).splitlines()[0]}"
     except ValueError as error:
         return str(error)
     return None

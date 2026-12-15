@@ -41,6 +41,11 @@ A good contract:
   with `cwd` inside the repository. A command that needs a shell is wrapped in a script
   the repository already has, or left out and named in the report as not run. A draft
   run lists only lint, types and one fast test;
+- lists in `verify` only commands that already pass on the base, apart from the new
+  tests. The worktree is still untouched at this step: when you are not sure an
+  existing command is green, run it now. One that is red on the base stays out of
+  `verify`; name it with its error in a comment under `verify`, so that the report says
+  it is broken on the base;
 - keeps `owned_paths` to the files and folders the plan names;
 - keeps an existing branch and pull request when the request names one;
 - sets `wait` only when the repository has its own command to wait for the pull

@@ -331,3 +331,16 @@ def wctx_status(folder: Path) -> str:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtifactProblemTest(unittest.TestCase):
+    def test_unreadable_yaml_is_a_refusal_the_chat_can_fix(self) -> None:
+        import steps_develop
+        with tempfile.TemporaryDirectory() as tmp:
+            decision = Path(tmp) / "decision-1.yaml"
+            decision.write_text("decision: wait\nreason: started e2e for test: Can export\n", encoding="utf-8")
+            problem = scheme._artifact_problem(decision, steps_develop._check_decision)
+            self.assertIsNotNone(problem)
+            self.assertIn("not valid YAML", str(problem))
+            decision.write_text("decision: wait\nreason: \"started e2e for test: Can export\"\n", encoding="utf-8")
+            self.assertIsNone(scheme._artifact_problem(decision, steps_develop._check_decision))

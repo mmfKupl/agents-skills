@@ -63,6 +63,7 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <target> \
 With a ticket as the target, find its pull request as review-task says: when the run
 cannot find it, pass `--pr <URL>`; when it lives in another repository, pass a local
 clone of that repository as `--workspace`. Both runs of the pair get the same `--pr`.
+A ticket with several pull requests gets a pair per pull request, without asking which.
 
 The two runs go in parallel (Claude first, then Antigravity) and neither sees the other.
 To start the two runs yourself, give each `agent-review start` its own

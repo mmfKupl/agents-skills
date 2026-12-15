@@ -45,7 +45,14 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
   the run cannot find the pull request, or finds several, pass its full URL with
   `--pr <URL>`; the ticket stays the run's target. When the pull request lives in
   another repository than the workspace, find a local clone of that repository and pass
-  it as `--workspace`; ask the developer only when no clone is found.
+  it as `--workspace`; when there is none, clone it, and ask the developer only when the
+  clone fails.
+- A ticket can have several pull requests, in its attachments and in links in its
+  description, often in different repositories. They are one task: review all of them
+  without asking which. Start one run per pull request, each with `--pr <URL>` and a
+  `--request-file` that names the other pull requests of the ticket, so that each review
+  checks its part against the rest. Then give one answer that covers every pull
+  request.
 - `--decisions-file` holds what the developer already decided or accepted as a risk;
   the review names those as decided and does not reopen them. A finding that an
   earlier post-findings comment lists as not posted, with the reason, is such a line.

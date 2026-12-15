@@ -106,7 +106,7 @@ def _ticket_pr(repo: str, ticket: str) -> tuple[int, str | None]:
         raise common.StepFailed(f"no open PR found for {ticket}: pass --pr <URL>")
     if len(found) > 1:
         names = "; ".join(f"{item.get('url') or '#' + str(item['number'])} ({item.get('headRefName')})" for item in found)
-        raise common.StepFailed(f"several open PRs match {ticket}: {names}; pass --pr <URL> of the one to review")
+        raise common.StepFailed(f"several open PRs match {ticket}: {names}; start one run per PR, each with --pr <URL>")
     return int(found[0]["number"]), wctx.parse_target(str(found[0].get("url") or "")).get("repo")
 
 

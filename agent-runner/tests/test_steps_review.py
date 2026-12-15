@@ -349,12 +349,12 @@ class TicketPrTest(ReviewRunCase):
         self.open_prs = [listed(7700, "feature-a")]
         self.assertEqual(self.failure("UIB-6915"), "no open PR found for UIB-6915: pass --pr <URL>")
 
-    def test_several_prs_are_listed_with_a_request_for_the_url(self) -> None:
+    def test_several_prs_are_listed_with_one_run_per_pr(self) -> None:
         self.open_prs = [listed(7700, "uib-6915-part-1"), listed(7701, "uib-6915-part-2")]
         text = self.failure("UIB-6915")
         self.assertIn("several open PRs match UIB-6915", text)
         self.assertIn("https://github.com/acme/app/pull/7700 (uib-6915-part-1)", text)
-        self.assertIn("pass --pr <URL>", text)
+        self.assertIn("one run per PR, each with --pr <URL>", text)
 
     def test_a_gh_failure_shows_its_message(self) -> None:
         self.gh_error = "HTTP 401: Bad credentials"

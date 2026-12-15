@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import agent_models
+import safe_files
 from agent_models import LimitsError, RunnerError
 
 NAME = "claude"
@@ -341,6 +342,13 @@ DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/doc
 REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
 
 
+# The tracker's MCP server a reader may read: its name in the user's Claude config.
+TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
+# Wildcards match inside MCP tool names; a denied tool leaves the tool list (checked on Claude Code 2.1.340).
+TRACKER_READS = ("get_*", "list_*", "search_*", "extract_images", "whoami")
+MCP_TIMEOUTS = {"MCP_TIMEOUT": "30000", "MCP_TOOL_TIMEOUT": "120000"}
+
+
 # Claude Code file tools have no OS sandbox, so each mode limits the tool list
 # and runs Bash inside Claude's own sandbox. A sandbox that cannot start fails
 # the job instead of running unsandboxed. Read-only jobs also deny writes to the
@@ -400,8 +408,44 @@ def _writer_sandbox_filesystem(task_path: Path) -> dict[str, list[str]]:
     }
 
 
+def _json_file(path: Path) -> dict[str, Any]:
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def tracker_server() -> str:
+    return os.environ.get(TRACKER_ENV) or "linear"
+
+
+def _tracker_entry(name: str) -> dict[str, Any] | None:
+    """The tracker's server as the user's own Claude config or the synced plugin defines it.
+    An entry with headers or env carries a credential of its own and is never copied."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    home = Path(configured).expanduser() if configured else Path.home() / ".claude"
+    configs = [Path(configured).expanduser() / ".claude.json"] if configured else []
+    configs.append(Path.home() / ".claude.json")
+    servers = [_json_file(path).get("mcpServers") for path in configs]
+    for path in sorted((home / "plugins" / "synced").glob("**/.mcp.json")):
+        data = _json_file(path)
+        servers.append(data.get("mcpServers", data))
+    for found in servers:
+        entry = found.get(name) if isinstance(found, dict) else None
+        if isinstance(entry, dict):
+            return None if {"headers", "env"} & set(entry) else entry
+    return None
+
+
+def _tracker_permissions(name: str) -> dict[str, list[str]]:
+    return {"allow": ["ToolSearch", *(f"mcp__{name}__{tool}" for tool in TRACKER_READS)],
+            "deny": [f"mcp__{name}__*diff*"]}
+
+
 def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
-    """How a job of this task runs: its tools, its permission mode, and its sandbox."""
+    """How a job of this task runs: its tools, its permission mode, its sandbox, and the
+    tracker server a reader may read, by name."""
     sandbox_mode = task["permissions"]["sandbox_mode"]
     permissions = PERMISSIONS[sandbox_mode]
     sandbox = dict(permissions["sandbox"]) if permissions["sandbox"] else None
@@ -410,12 +454,19 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
     elif sandbox_mode == "workspace_write":
         sandbox["network"] = {"allowAllUnixSockets": True}
         sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
+    settings: dict[str, Any] = {"sandbox": sandbox} if sandbox else {}
+    tools, tracker = permissions["tools"], None
+    if task["permissions"].get("tracker_access") == "read_only" and _tracker_entry(tracker_server()):
+        tracker = tracker_server()
+        tools += ",ToolSearch"
+        settings["permissions"] = _tracker_permissions(tracker)
     return {
-        "tools": permissions["tools"],
+        "tools": tools,
         "permission_mode": permissions["permission_mode"],
         "permission_prompts": "none",
-        "settings": {"sandbox": sandbox} if sandbox else None,
+        "settings": settings or None,
         "strict_mcp_config": True,
+        "tracker": tracker,
         # A job that runs out of context is asked for its output in its own session.
         "session_persistence": True,
         "context_rotation": True,
@@ -431,12 +482,14 @@ def job_launch(
     instructions: str,
     worker_prompt: str,
     scratch: str | None,
+    private: str,
     resume_session: str | None,
     wrapup: bool = False,
 ) -> tuple[list[str], str]:
     """The command of one attempt of a job and the message that starts it. A wrap-up turn
-    resumes the attempt's session with the same tools, all of them denied, which keeps
-    the session's prompt cache."""
+    resumes the attempt's session with the same tools and servers, all of them denied,
+    which keeps the session's prompt cache. The tracker's server file sits in `private`,
+    a directory only the runner's user reads and no job is pointed at."""
     note = BASH_NOTE + (SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
     command = [binary, "-p"]
     if resume_session:
@@ -456,9 +509,16 @@ def job_launch(
         "--strict-mcp-config",
         "--disable-slash-commands",
     ]
+    tracker = configuration["tracker"]
+    entry = _tracker_entry(tracker) if tracker else None
+    if entry:
+        servers = Path(private) / "mcp.json"
+        if not servers.exists():
+            safe_files.atomic_write(servers, json.dumps({"mcpServers": {tracker: entry}}))
+        command += ["--mcp-config", str(servers)]
     settings = configuration["settings"]
     if wrapup:
-        settings = {**(settings or {}), "permissions": {"deny": configuration["tools"].split(",")}}
+        settings = {**(settings or {}), "permissions": {"deny": [*configuration["tools"].split(","), "mcp__*"]}}
     if settings is not None:
         command += ["--settings", json.dumps(settings)]
     if scratch:
@@ -501,7 +561,7 @@ def _fable(model: str) -> bool:
 def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
     """What a run under the runner's context budget gets in its environment; `job_model` is set for a job."""
     # Claude's own compaction waits until past the hard limit, so the runner's rotation comes first.
-    environment = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(hard_limit + 20000)}
+    environment = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(hard_limit + 20000), **MCP_TIMEOUTS}
     if job_model and _fable(job_model):
         # Dispatch reruns a refused Fable job on its Opus route; Claude Code's own
         # fallback would quietly finish it on a model and effort no route chose.
@@ -546,7 +606,7 @@ CHAT_ACCESS = ("full", "no_writes", "notes")
 MAKES_WORKTREE = True
 LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
 LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
-                 "restore", "retire", "prepare")
+                 "restore", "retire", "prepare", "request")
 SHELL_WRITES = (
     "git push", "git commit",
     "gh api", "gh auth", "gh issue", "gh release", "gh repo", "gh secret", "gh variable", "gh label",

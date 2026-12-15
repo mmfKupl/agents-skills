@@ -46,9 +46,10 @@ lifecycle rules stay exactly as the skill describes them.
   the background by itself and is not lost. The runner needs network access
   and starts `claude` and `agy`; if the Bash sandbox blocks it, ask the user
   before rerunning it outside the sandbox.
-- Runner jobs have no MCP tools, no web tools, and no network. Put ticket text,
-  PR comments, and other external evidence in the job prompt. Checks that need
-  MCP stay with the chat.
+- Runner jobs have no web tools and no network, and only a `reader` has an MCP tool:
+  the tracker, read-only. Put ticket text, PR comments, and other external evidence
+  in the job prompt all the same. Checks that need other MCP servers, or that write
+  to the tracker, stay with the chat.
 - `agent-run-manifest usage` prints the usage table, with main's row read from this
   session's transcript.
 

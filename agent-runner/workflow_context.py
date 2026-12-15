@@ -22,6 +22,9 @@ PR_URL_RE = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/([0-9]+)/
 PR_NUM_RE = re.compile(r"^#?([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 FOR_CHAT_MARKER = "=== for the chat, not for the developer ==="
+TICKET_IN_NAME = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-[0-9]+)(?![0-9])")
+TICKET_READING = ("If your tools reach the tracker, read it, its comments, and only the tickets it directly links to "
+                  "(no epic crawl); if they do not, say so in warnings.")
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -67,6 +70,22 @@ def parse_target(target: str | None) -> dict[str, Any]:
     if pr_num:
         return {"kind": "pr", "raw": raw, "ticket": None, "pr": int(pr_num.group(1)), "repo": None, "ref": None}
     return {"kind": "ref", "raw": raw, "ticket": None, "pr": None, "repo": None, "ref": raw}
+
+
+def _ticket_in(text: Any, *, any_case: bool) -> str | None:
+    found = re.compile(TICKET_IN_NAME.pattern, re.IGNORECASE if any_case else 0).search(str(text or ""))
+    return found.group(1).upper() if found else None
+
+
+def ticket_of_change(target: dict[str, Any], pr_info: dict[str, Any], branch: str | None) -> str | None:
+    """The ticket a target without one is about: from the pull request's branch or title, the
+    ref, or the checked-out branch. A branch matches in any case, a title only in upper case."""
+    if target.get("ticket"):
+        return str(target["ticket"])
+    if target["kind"] == "ref":
+        return _ticket_in(target["ref"], any_case=True)
+    found = _ticket_in(pr_info.get("headRefName"), any_case=True) or _ticket_in(pr_info.get("title"), any_case=False)
+    return found or (None if target["kind"] == "pr" else _ticket_in(branch, any_case=True))
 
 
 def fence_untrusted(text: str, label: str = "untrusted external evidence") -> str:

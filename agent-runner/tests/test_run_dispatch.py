@@ -255,6 +255,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(summary["report"], "Decision: proceed")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
+        self.assertEqual(task["permissions"]["tracker_access"], "read_only")
         self.assertEqual(task["supervision"]["max_attempts"], 3)
         self.assertIn("You are reader.", task["agent"]["developer_instructions"])
         self.assertIn("universal structured output", task["agent"]["developer_instructions"])
@@ -272,6 +273,7 @@ class DispatchTests(unittest.TestCase):
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(summary["job"], "002-implementation")
         self.assertEqual(task["permissions"]["sandbox_mode"], "workspace_write")
+        self.assertEqual(task["permissions"]["tracker_access"], "none")
         self.assertTrue(task["job"]["persist_session"])
         self.assertEqual(summary["session_id"], "sess-worker-1")
         self.assertEqual(summary["context_peak_tokens"], 50000)
@@ -389,6 +391,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(task["workspace"]["cwd"], str(copy))
         self.assertEqual(task["permissions"]["sandbox_mode"], "workspace_write")
         self.assertFalse(task["permissions"]["network_access"])
+        self.assertEqual(task["permissions"]["tracker_access"], "none")
         self.assertIn("You are finding-verifier.", task["agent"]["developer_instructions"])
         self.assertNotIn("universal `completed`", task["agent"]["developer_instructions"])
 
@@ -417,6 +420,7 @@ class DispatchTests(unittest.TestCase):
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
         self.assertFalse(task["permissions"]["network_access"])
+        self.assertEqual(task["permissions"]["tracker_access"], "none")
 
         # A trigger names its model the short way and on the vendor of its project.
         code, summary = self.dispatch(
@@ -482,6 +486,19 @@ class DispatchTests(unittest.TestCase):
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertIn("stopped on a safety refusal", task["job"]["prompt"])
         self.assertIn("Goal: fix it.", task["job"]["prompt"])
+        self.assertEqual(task["permissions"]["tracker_access"], "read_only")
+
+    def test_no_tracker_reader_stays_off_the_tracker_also_on_its_fable_rerun(self) -> None:
+        with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_REFUSE": "1"}):
+            code, summary = self.dispatch(
+                role="reader", profile="critical", workspace=str(self.workspace), tracker=False,
+            )
+        self.assertEqual((code, summary["model"]), (0, "claude-opus-5-5"))
+        task = yaml.safe_load(Path(summary["task"]).read_text())
+        self.assertEqual(task["permissions"]["tracker_access"], "none")
+        args = run_manifest._argument_parser().parse_args(
+            ["dispatch", "--no-manifest", "--role", "reader", "--profile", "fast", "--prompt-file", "p", "--no-tracker"])
+        self.assertTrue(args.no_tracker)
 
     def test_fable_job_stopped_by_its_usage_limit_reruns_on_opus_xhigh(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_FABLE_LIMIT": "1"}):

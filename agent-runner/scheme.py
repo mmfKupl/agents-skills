@@ -45,7 +45,8 @@ QUESTION_FILE = "question.md"
 RUN_KIND = "scheme-run"
 REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "brainstorm-task": "steps_brainstorm"}
 TOP_KEYS = ("skill", "sizes", "steps")
-STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run")
+STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
+             "tracker")
 SCHEME_TIERS = ("T2", "T3")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
 CHAT_TURNS = 3
@@ -129,7 +130,8 @@ class Run:
         if self.data.get("lower_models"):
             model = common.lower_model(model) or model
         profile = common.SIZE_PROFILES.get(self.size, "standard")
-        return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step))
+        return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step),
+                          step.spec.get("tracker", True))
 
 
 def skills_root() -> list[Path]:
@@ -209,6 +211,8 @@ def _check_step(file: Path, step: Step, module: ModuleType, names: list[str], si
             raise SchemeError(f"{where}: unknown role {step.spec['agent']}")
         if step.name not in getattr(module, "AGENTS", {}):
             raise SchemeError(f"{where}: no agent step function {step.name} in {module.__name__}")
+    if "tracker" in step.spec and (step.spec["tracker"] is not False or step.spec.get("agent") != "reader"):
+        raise SchemeError(f"{where}: tracker: false goes only on a reader step")
     if step.kind == "chat" and not isinstance(step.spec.get("artifact"), str):
         raise SchemeError(f"{where}: a chat step needs its artifact")
     if step.kind == "run" and step.spec["run"] not in REGISTRY:

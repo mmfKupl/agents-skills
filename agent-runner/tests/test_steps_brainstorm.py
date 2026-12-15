@@ -53,6 +53,7 @@ class BrainstormRunCase(unittest.TestCase):
         self.base_sha = git(self.repo, "rev-parse", "HEAD").strip()
         self.events: list[str] = []
         self.prompts: dict[str, str] = {}
+        self.jobs: dict[str, common.Job] = {}
         self.challenge: dict[str, Any] = {"contract": GOOD_CONTRACT, "pr_body": "Keeps the latest value.",
                                           "guesses": []}
         for patcher in (
@@ -69,6 +70,7 @@ class BrainstormRunCase(unittest.TestCase):
     def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         self.events.append(f"dispatch:{name}:{job.vendor}")
         self.prompts[name] = prompt
+        self.jobs[name] = job
         output = {"approaches": "Keep the latest value where it is saved."} if name == "approaches" else self.challenge
         return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
 
@@ -189,6 +191,12 @@ class BrainstormScopeTest(BrainstormRunCase):
 
 
 class BrainstormChallengeTest(BrainstormRunCase):
+    def test_the_challenge_runs_off_the_tracker_and_is_not_told_to_read_it(self) -> None:
+        self.to_approve()
+        self.assertFalse(self.jobs["challenge"].tracker)
+        self.assertTrue(self.jobs["approaches"].tracker)
+        self.assertNotIn("in the tracker with your own tools", self.prompts["challenge"])
+
     def test_each_guess_is_a_hole_the_approve_step_must_close(self) -> None:
         self.challenge = {"contract": GOOD_CONTRACT, "pr_body": "Keeps the latest value.",
                           "guesses": [{"what": "which test file", "why": "the Scope names no test"},

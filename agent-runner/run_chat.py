@@ -74,7 +74,8 @@ def chat_route(model: str, vendor: str) -> tuple[str, str]:
 # - notes: read the code, the tracker, and the pull request, and write only in its own
 #   worktree and the project files: Bash runs in Claude's sandbox, and the tools that
 #   change files are not there.
-# Antigravity has no deny rules, so there only `full` and `no_writes` run, both unlimited.
+# Antigravity runs only `full` and `no_writes`; its `no_writes` denies only the tracker's
+# tools that write, not git push or GitHub writes.
 # A vendor's `CHAT_ACCESS` names the levels it runs, and its `chat_command` enforces them.
 ACCESS = ("full", "no_writes", "notes")
 def access_of(record: dict[str, Any]) -> str:

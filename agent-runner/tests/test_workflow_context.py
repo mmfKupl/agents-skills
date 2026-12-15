@@ -35,6 +35,21 @@ class WorkflowContextTests(unittest.TestCase):
             text=True,
         )
 
+    def test_ticket_of_change_reads_the_pr_branch_and_title_the_ref_or_the_local_branch(self) -> None:
+        pr, ref, local = wctx.parse_target("#7788"), wctx.parse_target("feature/uib-7-x"), wctx.parse_target(None)
+        cases = [
+            (wctx.parse_target("UIB-5"), {"headRefName": "abc-1"}, "abc-2", "UIB-5"),
+            (pr, {"headRefName": "uib-6915-fix", "title": "ABC-1 x"}, "abc-2", "UIB-6915"),
+            (pr, {"headRefName": "fix", "title": "fix: ABC-1 values"}, "abc-2", "ABC-1"),
+            (pr, {"headRefName": "fix", "title": "fix: abc-1 values"}, "abc-2", None),
+            (ref, {}, "abc-2", "UIB-7"),
+            (local, {}, "abc-2-latest", "ABC-2"),
+            (local, {}, "main", None),
+        ]
+        for target, info, branch, ticket in cases:
+            with self.subTest(target=target["raw"], info=info, branch=branch):
+                self.assertEqual(wctx.ticket_of_change(target, info, branch), ticket)
+
     def test_parse_target_classifies_and_blocks_flag_injection(self) -> None:
         self.assertEqual(wctx.parse_target("uib-123")["ticket"], "UIB-123")
         self.assertEqual(wctx.parse_target("#7788")["pr"], 7788)

@@ -32,6 +32,8 @@ GUESSES_FILE = "guesses.yaml"
 CHALLENGE_DIR = "challenge"
 CHALLENGE_CONTRACT = f"{CHALLENGE_DIR}/contract.yaml"
 APPROVE_FILE = "approve.yaml"
+# Challenge builds the contract from the Scope alone, without the tracker.
+TRACKER_LINE = " Read the ticket and its comments in the tracker with your own tools."
 VISUAL_CHOICE = re.compile(r"^\W*visual choice\W*:\W*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 SCOPE_SECTIONS = ("Goal", "Requirements", "Validation", "Technical approach")
 REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you",
@@ -75,7 +77,7 @@ def _ticket_text(run: scheme.Run, ticket: str | None) -> str:
             parts.append(f"## {title}\n\n{text}")
     if ticket:
         record = wctx.ticket_record_context(ticket)
-        parts.append(f"## Ticket {ticket}\n\nRead its description and comments in the tracker with your own tools.")
+        parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
         if record.get("available") and record.get("content"):
             parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     return "\n\n".join(parts) + "\n"
@@ -172,9 +174,9 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 
 
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    form = scheme.load("develop-task").root / "steps" / "contract.md"
+    form = _read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, "")
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
-             _read(form), "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
+             form, "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",
                               workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA)
     output = steps_review._output(run, summary)

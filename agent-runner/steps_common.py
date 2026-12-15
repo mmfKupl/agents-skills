@@ -51,6 +51,7 @@ class Job:
     effort: str
     profile: str
     text: Path
+    tracker: bool = True
 
 
 def other_vendor(vendor: str) -> str:
@@ -157,6 +158,7 @@ def dispatch(
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
             vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
             ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
+            tracker=job.tracker,
         )
     except agent_models.RunnerError as error:
         return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}

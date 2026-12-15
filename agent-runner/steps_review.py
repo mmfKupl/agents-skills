@@ -159,7 +159,7 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) ->
                      + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
     if ticket:
         record = wctx.ticket_record_context(ticket)
-        parts.append(f"## Ticket {ticket}\n\nRead its description and comments in the tracker when your tools reach it.")
+        parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
         if record.get("available") and record.get("content"):
             parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     return "\n\n".join(parts) + "\n"
@@ -231,7 +231,8 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     _reserve(run)
     (run.dir / "diff.patch").write_text(change["diff"], encoding="utf-8")
     ticket = target.get("ticket")
-    (run.dir / "ticket.md").write_text(_ticket_text(run, ticket, change), encoding="utf-8")
+    shown = run.option("ticket") or wctx.ticket_of_change(target, change["pr_info"], snap["branch"])
+    (run.dir / "ticket.md").write_text(_ticket_text(run, shown, change), encoding="utf-8")
     (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
     key = _key(run, change)
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
@@ -305,8 +306,9 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 
 
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
-            inputs: Path | None = None) -> str:
-    parts = [text.read_text(encoding="utf-8").strip(), (run.dir / "ticket.md").read_text(encoding="utf-8").strip()]
+            inputs: Path | None = None, reader: bool = True) -> str:
+    request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
+    parts = [text.read_text(encoding="utf-8").strip(), request if reader else request.replace(wctx.TICKET_READING, "")]
     if scheme.answers_text(run):
         parts.append(scheme.answers_text(run))
     if criteria:
@@ -396,7 +398,8 @@ def _verifier_inputs(run: scheme.Run) -> Path:
 
 
 def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any], inputs: Path) -> str:
-    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim)], inputs=inputs)
+    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim)], inputs=inputs,
+                   reader=False)
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:

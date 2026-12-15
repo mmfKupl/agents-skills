@@ -67,6 +67,8 @@ steps:
   folder and passes the registered validator, if any), `run` (a nested scheme).
 - `sizes` on a python or chat step is a plain list of sizes it runs on; omitted = all.
 - `parallel_with: <step name>` runs two neighbouring steps at once (review ‖ approach).
+- `tracker: false` on a `reader` step runs it without the tracker, as `dispatch --no-tracker` does;
+  any other reader may read the tracker. Brainstorm's `challenge` has it: it judges the Scope alone.
 - `when:` / `unless:` name a registered predicate (`fresh_scope`, `visible_change`,
   `visual_choice`, `fix_changed_logic`, …). Unknown names fail validation at load.
 - Tiers: T2 = Sonnet / Hydrogen, T3 = Opus / Neon. T4 (Fable / Neon xhigh) only when the

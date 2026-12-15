@@ -24,6 +24,7 @@ steps:
   - name: challenge
     agent: reader
     vendor: second
+    tracker: false
     sizes:
       standard: {tier: T3, effort: high}
       hard: {tier: T3, effort: high}

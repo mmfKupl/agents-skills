@@ -686,6 +686,8 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="print the full report in stdout instead of truncating large reports")
     dispatch.add_argument("--respect-reserve", action="store_true",
                           help="fall back to home vendor when the target vendor has less than the reserve (15%%) left")
+    dispatch.add_argument("--no-tracker", action="store_true",
+                          help="a reader gets no access to the tracker, as for a step that must not see the ticket")
     dispatch.add_argument("--no-manifest", action="store_true")
     dispatch.add_argument("--workspace", help="worktree, with --no-manifest")
     dispatch.add_argument("--ceiling", help="model ceiling, with --no-manifest")
@@ -783,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
                 attach_reports=args.attach_reports, ephemeral_copy=args.ephemeral_copy,
                 ref=args.ref, resume_job=args.resume_job,
                 print_report=args.print_report, respect_reserve=args.respect_reserve,
+                tracker=not args.no_tracker,
             )
             print(output, end="")
             return code

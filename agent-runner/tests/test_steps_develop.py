@@ -60,6 +60,7 @@ class DevelopRunCase(unittest.TestCase):
         self.recheck_verdicts: dict[str, str] = {}
         self.pr: dict[str, Any] | None = None
         self.checks_answers: list[list[dict[str, str]]] = []
+        self.launches: dict[str, dict[str, Any]] = {}
         for patcher in (
             mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
             mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
@@ -99,6 +100,7 @@ class DevelopRunCase(unittest.TestCase):
 
     def nested(self, run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
         self.events.append(f"nested:{launch['folder']}:{size}:{launch['vendor']}")
+        self.launches[launch["folder"]] = launch
         folder = run.dir / launch["folder"]
         folder.mkdir(parents=True, exist_ok=True)
         claims = self.review_claims.get(launch["folder"], [])
@@ -327,6 +329,19 @@ class DevelopRecheckTest(DevelopRunCase):
         request = (folder / "recheck-request.md").read_text(encoding="utf-8")
         self.assertIn("Review only the fix", request)
         self.assertIn(self.record(folder, "fix")["commit"] or "", git(self.repo, "log", "--all", "--format=%H"))
+
+    def test_the_ticket_in_the_branch_name_reaches_the_review_and_the_recheck_but_not_the_worker(self) -> None:
+        git(self.repo, "checkout", "-qb", "abc-12-latest-value")
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("small")
+        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "recheck-review")],
+                         ["ABC-12", "ABC-12"])
+        self.assertEqual(Path(self.launches["review"]["options"]["request_file"]).name, steps_develop.REQUEST_FILE)
+        self.assertNotIn("Ticket ABC-12", (folder / steps_develop.REQUEST_FILE).read_text(encoding="utf-8"))
+        self.assertIn(wctx.TICKET_READING, (folder / "ticket.md").read_text(encoding="utf-8"))
+        worker = (folder / steps_develop.WORKER_REQUEST_FILE).read_text(encoding="utf-8")
+        self.assertIn("## Ticket ABC-12", worker)
+        self.assertNotIn(wctx.TICKET_READING, worker)
 
     def test_a_test_only_fix_is_not_reviewed_again(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}

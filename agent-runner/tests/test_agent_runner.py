@@ -46,8 +46,11 @@ import json, os, signal, sys, time
 from pathlib import Path
 
 time.sleep(float(os.environ.get("FAKE_CLAUDE_DELAY", "0")))
+servers = Path(sys.argv[sys.argv.index("--mcp-config") + 1]) if "--mcp-config" in sys.argv else None
 Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
     {{"argv": sys.argv[1:], "stdin": sys.stdin.readline(), "cwd": os.getcwd(),
+      "mcp_config": json.loads(servers.read_text()) if servers else None,
+      "mcp_modes": [oct(servers.stat().st_mode & 0o777), oct(servers.parent.stat().st_mode & 0o777)] if servers else None,
       "no_refusal_fallback": os.environ.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"),
       "runner_job": os.environ.get("AGENT_RUNNER_JOB")}}
 ))
@@ -99,11 +102,18 @@ class RunnerTestCase(unittest.TestCase):
         self.claude_bin.write_text(FAKE_CLAUDE.format(python=sys.executable), encoding="utf-8")
         self.claude_bin.chmod(0o755)
         self.log = self.root / "claude-call.json"
+        self.home = self.root / "home"
+        self.home.mkdir()
         env_patch = mock.patch.dict(os.environ, {
-            "PATH": f"{self.cli_dir}{os.pathsep}{os.environ.get('PATH', '')}", "FAKE_CLAUDE_LOG": str(self.log)})
+            "PATH": f"{self.cli_dir}{os.pathsep}{os.environ.get('PATH', '')}", "FAKE_CLAUDE_LOG": str(self.log),
+            "HOME": str(self.home)})
         env_patch.start()
         self.addCleanup(env_patch.stop)
-        os.environ.pop("AGENT_RUNNER_CLAUDE_BIN", None)
+        for name in ("AGENT_RUNNER_CLAUDE_BIN", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_APP_DATA_DIR", "AGENT_RUNNER_TRACKER_MCP"):
+            os.environ.pop(name, None)
+
+    def tracker_config(self, entry: dict[str, object]) -> None:
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"linear": entry, "other": {"url": "x"}}}))
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -152,6 +162,16 @@ class ValidationTests(RunnerTestCase):
         value = self.task_value(agent={"model": "gpt-6-sol", "reasoning_effort": "high"})
         with self.assertRaisesRegex(runner.TaskValidationError, "not a model the runner supports: gpt-6-sol"):
             runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
+
+    def test_tracker_access_is_none_or_read_only_and_only_on_a_read_only_job(self) -> None:
+        for permissions, message in (
+            ({"sandbox_mode": "read_only", "tracker_access": "read_write"}, "must be none or read_only"),
+            ({"sandbox_mode": "workspace_write", "tracker_access": "read_only"}, "needs sandbox_mode=read_only"),
+        ):
+            value = self.task_value()
+            value["permissions"].update(permissions)  # type: ignore[union-attr]
+            with self.subTest(permissions=permissions), self.assertRaisesRegex(runner.TaskValidationError, message):
+                runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
 
     def test_valid_task_and_duplicate_keys(self) -> None:
         path = self.write_task()
@@ -551,6 +571,57 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertIn("WebFetch", self.option(argv, "--tools").split(","))
         self.assertNotIn("--settings", argv)
 
+    def test_only_a_tracker_reader_gets_the_tracker_server_and_its_read_rules(self) -> None:
+        entry = {"type": "http", "url": "https://mcp.example/mcp"}
+        self.tracker_config(entry)
+        reader = self.claude_task("read_only")
+        reader["permissions"]["tracker_access"] = "read_only"  # type: ignore[index]
+        invocation, result, call = self.run_claude(claude_response(), reader)
+        self.assertEqual(invocation.status, "completed")
+        argv = call["argv"]
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(call["mcp_config"], {"mcpServers": {"linear": entry}})
+        self.assertEqual(call["mcp_modes"], ["0o600", "0o700"])
+        self.assertFalse(Path(self.option(argv, "--mcp-config")).exists())
+        self.assertEqual(self.option(argv, "--tools"), "Read,Grep,Glob,Bash,ToolSearch")
+        permissions = json.loads(self.option(argv, "--settings"))["permissions"]
+        self.assertEqual(permissions["allow"][:3], ["ToolSearch", "mcp__linear__get_*", "mcp__linear__list_*"])
+        self.assertIn("mcp__linear__whoami", permissions["allow"])
+        self.assertEqual(permissions["deny"], ["mcp__linear__*diff*"])
+        self.assertEqual(result["effective_configuration"]["claude"]["tracker"], "linear")
+
+        # A worker, a verifier and a project check are built with tracker_access none.
+        for sandbox_mode in ("read_only", "workspace_write"):
+            task = self.claude_task(sandbox_mode)
+            task["permissions"]["tracker_access"] = "none"  # type: ignore[index]
+            _, _, call = self.run_claude(claude_response(), task)
+            with self.subTest(sandbox_mode=sandbox_mode):
+                self.assertNotIn("--mcp-config", call["argv"])
+                self.assertNotIn("ToolSearch", self.option(call["argv"], "--tools"))
+                self.assertNotIn("permissions", json.loads(self.option(call["argv"], "--settings")))
+
+        # The server name comes from the environment, and the synced plugin's file serves when ~/.claude.json has none.
+        (self.home / ".claude.json").unlink()
+        plugin = self.home / ".claude" / "plugins" / "synced" / "tracker" / ".mcp.json"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text(json.dumps({"issues": entry}))
+        with mock.patch.dict(os.environ, {"AGENT_RUNNER_TRACKER_MCP": "issues"}):
+            _, _, call = self.run_claude(claude_response(), reader)
+        self.assertEqual(call["mcp_config"], {"mcpServers": {"issues": entry}})
+        self.assertIn("mcp__issues__whoami", json.loads(self.option(call["argv"], "--settings"))["permissions"]["allow"])
+
+    def test_a_tracker_entry_with_its_own_credential_is_never_copied(self) -> None:
+        reader = self.claude_task("read_only")
+        reader["permissions"]["tracker_access"] = "read_only"  # type: ignore[index]
+        for extra in ({"headers": {"Authorization": "x"}}, {"env": {"TOKEN": "x"}}):
+            self.tracker_config({"type": "http", "url": "https://mcp.example/mcp", **extra})
+            invocation, _, call = self.run_claude(claude_response(), reader)
+            with self.subTest(extra=list(extra)):
+                self.assertEqual(invocation.status, "completed")
+                self.assertNotIn("--mcp-config", call["argv"])
+                self.assertNotIn("ToolSearch", self.option(call["argv"], "--tools"))
+                self.assertIsNone(call["mcp_config"])
+
     def test_writer_cannot_write_its_run_directory(self) -> None:
         job = self.root / "run" / "jobs" / "002-implementation"
         job.mkdir(parents=True)
@@ -702,7 +773,7 @@ class CliSupervisionTests(RunnerTestCase):
     """The task's budget is soft 60, hard 70, grace 1 second, two attempts."""
 
     def run_script(self, model: str, script: list[list[object]], grace: int = 1,
-                   output_schema: dict[str, object] | None = None):
+                   output_schema: dict[str, object] | None = None, tracker_access: str = "none"):
         cli = self.cli_dir / "scripted"
         cli.write_text(SCRIPTED_CLI.format(python=sys.executable), encoding="utf-8")
         cli.chmod(0o755)
@@ -715,6 +786,8 @@ class CliSupervisionTests(RunnerTestCase):
             job["output_schema"] = output_schema
         path = self.write_task(self.task_value(
             job=job, agent={"model": model, "reasoning_effort": "high"},
+            permissions={"sandbox_mode": "read_only", "approval_policy": "never", "network_access": False,
+                         "tracker_access": tracker_access},
             supervision={"context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": grace},
                          "max_attempts": 2}))
         with mock.patch.dict(os.environ, {
@@ -779,7 +852,7 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(wrap[wrap.index("--resume") + 1], "session-1")
         self.assertEqual(wrap[wrap.index("--tools") + 1], "Read,Grep,Glob,Bash")
         settings = json.loads(wrap[wrap.index("--settings") + 1])
-        self.assertEqual(settings["permissions"]["deny"], ["Read", "Grep", "Glob", "Bash"])
+        self.assertEqual(settings["permissions"]["deny"], ["Read", "Grep", "Glob", "Bash", "mcp__*"])
         self.assertIn("sandbox", settings)
         self.assertNotIn("--no-session-persistence", calls[0]["argv"])
         self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
@@ -835,6 +908,23 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual([call["later"] for call in calls], [[], []])
         events = Path(str(invocation.path)).with_suffix(".events.jsonl").read_text()
         self.assertIn('"event": "result"', events)
+
+    def test_wrapup_turns_deny_every_mcp_tool_also_to_a_tracker_reader(self) -> None:
+        cache = self.home / ".gemini" / "antigravity" / "mcp" / "linear_linear"
+        cache.mkdir(parents=True)
+        (cache / "get_issue.json").write_text("{}")
+        self.tracker_config({"type": "http", "url": "https://mcp.example/mcp"})
+        _, _, calls = self.run_script("gemini-4-carbon", [
+            [agy_step(65), "wait"], [agy_result(worker_output())]], tracker_access="read_only")
+        denies = [json.loads(call["argv"][call["argv"].index("--settings") + 1])["permissions"]["deny"]
+                  for call in calls]
+        self.assertEqual(denies, [[], ["mcp(*)"]])
+        _, _, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(55), claude_step(75), "wait"], [claude_response()]], grace=60, tracker_access="read_only")
+        first, wrap = (json.loads(call["argv"][call["argv"].index("--settings") + 1]) for call in calls)
+        self.assertIn("mcp__linear__get_*", first["permissions"]["allow"])
+        self.assertIn("--mcp-config", calls[1]["argv"])
+        self.assertEqual(wrap["permissions"], {"deny": ["Read", "Grep", "Glob", "Bash", "ToolSearch", "mcp__*"]})
 
     def test_gemini_wrapup_checkpoint_starts_a_fresh_attempt_with_it(self) -> None:
         checkpoint = worker_output("checkpoint", summary="bug at a.py:3", remaining=["read b.py"])
@@ -1041,12 +1131,13 @@ class AntigravityEngineTests(RunnerTestCase):
         env_patch.start()
         self.addCleanup(env_patch.stop)
 
-    def run_agy(self, response: str, sandbox_mode: str = "read_only", effort: str = "xhigh", **workspace: object):
+    def run_agy(self, response: str, sandbox_mode: str = "read_only", effort: str = "xhigh",
+                tracker_access: str = "none", **workspace: object):
         path = self.write_task(self.task_value(
             agent={"model": "gemini-4-carbon", "reasoning_effort": effort, "developer_instructions": "You review."},
             workspace={"cwd": str(self.workspace), **workspace},
             permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never",
-                         "network_access": sandbox_mode == "danger_full_access"},
+                         "network_access": sandbox_mode == "danger_full_access", "tracker_access": tracker_access},
         ))
         with mock.patch.dict(os.environ, {"FAKE_CLAUDE_RESPONSE": response}):
             invocation = runner.run_invocation(str(path))
@@ -1063,7 +1154,8 @@ class AntigravityEngineTests(RunnerTestCase):
         self.assertEqual(call["argv"], [
             "--input-format", "stream-json", "--output-format", "stream-json",
             "--json-schema", json.dumps(runner.WORKER_OUTPUT_SCHEMA), "--model", "gemini-4-carbon-high",
-            "--dangerously-skip-permissions", "--disable-slash-commands", "--sandbox", "--add-dir", str(evidence),
+            "--dangerously-skip-permissions", "--disable-slash-commands",
+            "--settings", json.dumps({"permissions": {"deny": ["mcp(*)"]}}), "--sandbox", "--add-dir", str(evidence),
         ])
         lines = call["stdin"].splitlines()
         self.assertEqual(len(lines), 1)
@@ -1101,12 +1193,32 @@ class AntigravityEngineTests(RunnerTestCase):
                 self.assertIn(message, result["error"]["message"])
                 self.assertEqual(result["attempts"][0]["status"], "failed")
 
+    def test_a_tracker_reader_is_denied_the_tracker_writes_and_every_other_server(self) -> None:
+        def denies(call: dict[str, object]) -> list[str]:
+            argv = call["argv"]
+            return json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"]  # type: ignore[union-attr,index]
+
+        # Without the tracker's cached tool list nothing tells its reads apart, so no MCP tool runs.
+        _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+        self.assertEqual(denies(call), ["mcp(*)"])
+        mcp = self.home / ".gemini" / "antigravity" / "mcp"
+        for name in ("get_issue", "list_comments", "whoami", "extract_images", "save_comment", "get_diff", "request"):
+            (mcp / "linear_linear").mkdir(parents=True, exist_ok=True)
+            (mcp / "linear_linear" / f"{name}.json").write_text("{}")
+        (mcp / "github").mkdir()
+        config = self.home / ".gemini" / "config"
+        (config / "plugins" / "slack").mkdir(parents=True)
+        (config / "plugins" / "slack" / "mcp_config.json").write_text(json.dumps({"mcpServers": {"slack": {}}}))
+        _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+        self.assertEqual(denies(call), [
+            "mcp(github/*)", "mcp(slack_slack/*)",
+            "mcp(linear_linear/get_diff)", "mcp(linear_linear/request)", "mcp(linear_linear/save_comment)"])
+        _, _, call = self.run_agy(gemini_stream())
+        self.assertEqual(denies(call), ["mcp(*)"])
+
     def test_missing_cli_fails(self) -> None:
-        home = self.root / "home"
-        home.mkdir()
         # Hide any real CLI, which would otherwise run the job for real.
-        with mock.patch.dict(os.environ, {"PATH": str(self.root), "AGENT_RUNNER_ANTIGRAVITY_BIN": ""}), \
-                mock.patch.object(Path, "home", return_value=home):
+        with mock.patch.dict(os.environ, {"PATH": str(self.root), "AGENT_RUNNER_ANTIGRAVITY_BIN": ""}):
             invocation, result, call = self.run_agy(gemini_stream())
         self.assertEqual(invocation.status, "failed")
         self.assertIn("Antigravity CLI not found", result["error"]["message"])

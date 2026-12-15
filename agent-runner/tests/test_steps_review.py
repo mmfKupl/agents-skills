@@ -113,6 +113,20 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual([item["result"]["verdict"] for item in result["claims"]], ["confirmed", "could_not_check"])
         self.assertIn("#### P1 — Second save is lost", (folder / steps_review.BLOCKS_FILE).read_text())
 
+    def test_the_ticket_in_the_branch_name_is_shown_to_the_readers_but_not_to_the_verifiers(self) -> None:
+        git(self.repo, "checkout", "-qb", "uib-6915-fix")
+        folder = self.create()
+        self.drive(folder)
+        self.assertIn(f"## Ticket UIB-6915\n\n{wctx.TICKET_READING}", (folder / "ticket.md").read_text())
+        self.assertIn(wctx.TICKET_READING, self.prompts["review"])
+        self.assertIn("## Ticket UIB-6915", self.prompts["verify-F1"])
+        self.assertNotIn(wctx.TICKET_READING, self.prompts["verify-F1"])
+        self.assertIsNone(scheme.open_run(folder).data["ticket"])
+
+        folder = self.create("b", ticket="ABC-7")
+        self.drive(folder)
+        self.assertIn("## Ticket ABC-7", (folder / "ticket.md").read_text())
+
     def test_claims_from_sessions_stopped_for_context_are_kept_once(self) -> None:
         self.answers["review"]["checkpoint_outputs"] = [
             {"claims": [claim("Second save is lost"), claim("The first value leaks into later saves")]},

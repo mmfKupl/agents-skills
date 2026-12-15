@@ -150,6 +150,13 @@ class RunChatTests(unittest.TestCase):
         self.assertIn("Bash(git push:*)", self.calls()[1]["argv"])     # a later turn keeps the level
         with self.assertRaisesRegex(agent_models.RunnerError, "access notes needs a Claude model"):
             self.start(model="neon", access="notes", run_dir=str(self.root / "other"))
+        home = self.root / "home"
+        home.mkdir()
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            self.start(model="neon", access="no_writes", run_dir=str(self.root / "agy"))
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]),
+                         {"permissions": {"deny": ["mcp(linear_linear/*)"]}})
 
     def test_claude_chat_starts_records_and_continues(self) -> None:
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")

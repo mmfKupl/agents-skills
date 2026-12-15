@@ -113,6 +113,10 @@ class ValidationTest(SchemeCase):
                       {"name": "write", "chat": True, "artifact": "out.md"}], "parallel_with must name a neighbouring step")
         self.refused([{"name": "absent", "chat": True, "artifact": "out.md"}], "no text steps/absent.md")
         self.refused([{"name": "prepare"}, {"name": "prepare"}], "step names repeat")
+        self.refused([{"name": "look", "agent": "implementation-worker", "sizes": tier, "tracker": False}],
+                     "tracker: false goes only on a reader step")
+        self.refused([{"name": "look", "agent": "reader", "sizes": tier, "tracker": True}],
+                     "tracker: false goes only on a reader step")
 
 
 class LoopTest(SchemeCase):

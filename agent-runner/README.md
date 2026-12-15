@@ -142,7 +142,12 @@ The runner passes the model, the effort, the fixed and task developer instructio
 | `workspace_write` | adds Edit, Write, NotebookEdit | `acceptEdits` | on, writes limited to the working directory, network blocked |
 | `danger_full_access` | adds WebFetch, WebSearch | `bypassPermissions` | off |
 
-The sandbox uses `failIfUnavailable: true` and `allowUnsandboxedCommands: false`: where it cannot start (for example Linux without bubblewrap), the job fails instead of running unsandboxed. User and project settings, hooks, and `CLAUDE.md` still load; MCP servers do not.
+The sandbox uses `failIfUnavailable: true` and `allowUnsandboxedCommands: false`: where it cannot start (for example Linux without bubblewrap), the job fails instead of running unsandboxed. User and project settings, hooks, and `CLAUDE.md` still load; MCP servers do not, with one exception below.
+
+Tracker access. A task's `permissions.tracker_access` is `none` (the default) or `read_only`, which only a `read_only` task may hold. `dispatch` gives `read_only` to a `reader` and `none` to every other role; `dispatch --no-tracker` and the scheme step key `tracker: false` take it from a reader, as for brainstorm's `challenge`, which builds a contract from the Scope alone. `AGENT_RUNNER_TRACKER_MCP` names the tracker's MCP server: `linear` for Claude by default, `linear_linear` for Antigravity. The task and its result record only that name.
+
+- Claude: the runner copies the server's entry from `.claude.json` (`$CLAUDE_CONFIG_DIR`, then `~`), else from the synced plugin's `.mcp.json`, into a `0600` file in a private `0700` temporary directory of the job, outside the worktree, the scratch and the run directory, and passes it with `--mcp-config`. An entry with `headers` or `env` holds a credential and is never copied; without a usable entry the job runs with no MCP server. The job gets `ToolSearch` and allow rules for the server's `get_*`, `list_*`, `search_*`, `extract_images` and `whoami` tools; `*diff*` tools are denied, and any other tool is refused, since nobody answers a prompt. The wrap-up turn keeps the same server and tools, so the prompt cache holds, and denies them all with `mcp__*`. `MCP_TIMEOUT` and `MCP_TOOL_TIMEOUT` are set for every job.
+- Antigravity: every job gets `--settings` with `permissions.deny`, which holds under `--dangerously-skip-permissions`. Only `mcp(*)`, `mcp(<server>/*)` and exact `mcp(<server>/<tool>)` match. A job without tracker access, and every wrap-up turn, is denied `mcp(*)`. A reader is denied every other server Antigravity knows (its tool caches under `antigravity-cli/mcp/`, `~/.gemini/config/plugins/*/mcp_config.json`, `~/.gemini/config/mcp_config.json`) and each tracker tool in the cache that is not a read, plus the `*diff*` tools; without a cache of the tracker's tools it is denied `mcp(*)`.
 
 Usage is counted one way for every vendor: `input_tokens` is uncached input plus cache reads plus cache writes, `cached_input_tokens` is cache reads, `cache_write_input_tokens` is cache writes, and `reasoning_output_tokens` is thinking tokens. The attempt's `thread_id` is the Claude session ID, and `runner.claude_bin` records the CLI path. On SIGINT or SIGTERM the runner forwards SIGINT to the CLI's process group, kills it after the cleanup grace period, and finalizes `interrupted`.
 
@@ -287,8 +292,9 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
   `no_writes`, which forbids `git push` and `commit`, `gh` commands that write,
   `gh api`, and Linear tools that write; `notes`, which also leaves out the tools that
   change files and runs Bash in Claude's sandbox, writing only in the worktree and
-  the project files. Antigravity has no such rules: there the level reaches the chat
-  as instructions in its prompt.
+  the project files. Antigravity runs `full` and `no_writes`; its `no_writes` denies
+  only the tracker's tools that write (see Tracker access), and the rest of the level
+  reaches the chat as instructions in its prompt.
 - The prompt goes to standard input. A chat started this way does not appear in the
   Claude sidebar.
 - `--run-dir` holds `chat.yaml` and, for every turn, the prompt (`prompt-1.md`), the

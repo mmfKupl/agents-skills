@@ -33,6 +33,8 @@ PROMOTE = ("draft", "verify")
 JOBS_DIR = "jobs"
 WORK_DIR = "worktree"
 CONTRACT_FILE = "contract.yaml"
+REQUEST_FILE = "request.md"
+WORKER_REQUEST_FILE = "worker-request.md"
 CHECKS_FILE = "checks.yaml"
 CHECKS_DIR = "checks"
 REVIEW_DIRS = ("review", "review-main")
@@ -87,23 +89,27 @@ def _visible_change(run: scheme.Run) -> bool:
     return _contract(run).visible_change
 
 
-def _ticket_text(run: scheme.Run, ticket: str | None, pr: int | None, repo: str, target: dict[str, Any]) -> str:
+def _request_text(run: scheme.Run, pr: int | None, info: dict[str, Any]) -> str:
     parts = ["# The request"]
     for title, name in (("Request", "request_file"), ("Notes", "notes_file")):
         text = _read(run.option(name))
         if text:
             parts.append(f"## {title}\n\n{text}")
     if pr:
-        info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=repo).get("pr") or {}
         parts.append(f"## Pull request #{pr}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
                      f"into {info.get('baseRefName', '')}.\n\n"
                      + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
-    if ticket:
-        record = wctx.ticket_record_context(ticket)
-        parts.append(f"## Ticket {ticket}\n\nRead its description and comments in the tracker with your own tools.")
-        if record.get("available") and record.get("content"):
-            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     return "\n\n".join(parts) + "\n"
+
+
+def _ticket_section(ticket: str | None, *, reader: bool) -> str:
+    if not ticket:
+        return ""
+    parts = [f"## Ticket {ticket}" + (f"\n\n{wctx.TICKET_READING}" if reader else "")]
+    record = wctx.ticket_record_context(ticket)
+    if record.get("available") and record.get("content"):
+        parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+    return "\n\n" + "\n\n".join(parts) + "\n"
 
 
 def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
@@ -112,9 +118,15 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         snap = wctx.git_snapshot(run.workspace)
     except ValueError as error:
         raise common.StepFailed(str(error)) from error
-    ticket = target.get("ticket")
-    (run.dir / "ticket.md").write_text(_ticket_text(run, ticket, target.get("pr"), snap["repo_root"], target),
-                                       encoding="utf-8")
+    ticket, pr = target.get("ticket"), target.get("pr")
+    info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=snap["repo_root"]).get("pr") or {} if pr else {}
+    shown = wctx.ticket_of_change(target, info, snap["branch"])
+    request = _request_text(run, pr, info)
+    # The nested review gets the request without the ticket and adds the ticket itself; the
+    # worker is not told to read the tracker.
+    (run.dir / REQUEST_FILE).write_text(request, encoding="utf-8")
+    (run.dir / "ticket.md").write_text(request + _ticket_section(shown, reader=True), encoding="utf-8")
+    (run.dir / WORKER_REQUEST_FILE).write_text(request + _ticket_section(shown, reader=False), encoding="utf-8")
     fresh: dict[str, Any] = {"fresh": False, "reason": "no Scope from brainstorm-task"}
     scope = wctx.find_local_scope_file(run.workspace, ticket)
     if scope:
@@ -122,7 +134,7 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         (run.dir / "scope.md").write_text(text, encoding="utf-8")
         fresh = wctx.check_fresh_scope(snap["repo_root"], text, snap["base_ref"])
     state = _state(run)
-    state.update(repo=snap["repo_root"], fresh_scope=bool(fresh["fresh"]), scope_reason=fresh["reason"])
+    state.update(repo=snap["repo_root"], fresh_scope=bool(fresh["fresh"]), scope_reason=fresh["reason"], ticket=shown)
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}")
     run.save()
     common.ticket_take(ticket, "develop", run.data.get("project"), snap["repo_root"], run.data["chat_id"])
@@ -214,7 +226,7 @@ def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, 
     guide = run.dir / ("scope.md" if _state(run).get("fresh_scope") else "plan.md")
     parts = [job.text.read_text(encoding="utf-8").strip(),
              f"## The contract\n\n```yaml\n{_read(run.dir / CONTRACT_FILE)}\n```",
-             f"## The request\n\nRead {run.dir / 'ticket.md'}.",
+             f"## The request\n\nRead {run.dir / WORKER_REQUEST_FILE}.",
              *([f"## The {guide.stem}\n\n{_read(guide)}"] if guide.is_file() else []),
              *(_read(path) for path in _criteria_files())]
     return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
@@ -315,8 +327,9 @@ def _checks_file(run: scheme.Run) -> Path:
 
 def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
     agreed = _contract(run)
-    options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / "ticket.md"),
-               "notes_file": None, "decisions_file": None, "pair_role": None, "for_develop": True}
+    options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / REQUEST_FILE),
+               "notes_file": None, "decisions_file": None, "pair_role": None, "for_develop": True,
+               "ticket": _state(run).get("ticket")}
     vendors = [("review", run.vendor("second"))] + ([("review-main", run.vendor())] if run.size == "hard" else [])
     return [{"folder": folder, "vendor": vendor, "target": None, "workspace": str(_work(run)), "options": options}
             for folder, vendor in vendors]
@@ -409,7 +422,7 @@ def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             "folder": RECHECK_DIR, "vendor": run.vendor("second"), "target": None, "workspace": str(work),
             "options": {"base": state["reviewed_head"], "checks_file": str(_checks_file(run)),
                         "request_file": str(request), "notes_file": None, "decisions_file": None,
-                        "pair_role": None, "for_develop": True}})
+                        "pair_role": None, "for_develop": True, "ticket": state.get("ticket")}})
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the review of the fix did not finish: {result['question'] or result['error']}")
         still += [f"{claim['id']} {claim['title']}: new in the fix" for claim in _confirmed(run, (RECHECK_DIR,))]

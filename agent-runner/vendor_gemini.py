@@ -290,8 +290,62 @@ MISSING_BINARY = "Antigravity CLI not found; install it, add `agy` to PATH, or s
 RUNNER_KEY = "antigravity_bin"
 
 
+# The tracker's MCP server a reader may read, as Antigravity names it. Its settings hold
+# `permissions.deny` also under --dangerously-skip-permissions, but only `mcp(*)`,
+# `mcp(<server>/*)` and an exact `mcp(<server>/<tool>)` match; a prefix glob such as
+# `mcp(<server>/save_*)` silently matches nothing (checked on 1.5.31).
+TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
+TRACKER_READS = re.compile(r"^(get_|list_|search_)|^(extract_images|whoami)$")
+NO_MCP = ["mcp(*)"]
+
+
+def tracker_server() -> str:
+    return os.environ.get(TRACKER_ENV) or "linear_linear"
+
+
+def _json_servers(path: Path) -> list[str]:
+    with contextlib.suppress(OSError, ValueError):
+        servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers")
+        if isinstance(servers, dict):
+            return [str(name) for name in servers]
+    return []
+
+
+def _servers() -> set[str]:
+    """The MCP servers Antigravity may start: those it cached tools of, and those its configs name."""
+    names = {path.name for root in _roots() for path in (root / "mcp").glob("*") if path.is_dir()}
+    config = Path.home() / ".gemini" / "config"
+    for path in config.glob("plugins/*/mcp_config.json"):
+        names.update(f"{path.parent.name}_{name}" for name in _json_servers(path))
+    names.update(_json_servers(config / "mcp_config.json"))
+    return names
+
+
+def _tracker_tools(server: str) -> list[str]:
+    for root in _roots():
+        tools = sorted(path.stem for path in (root / "mcp" / server).glob("*.json"))
+        if tools:
+            return tools
+    return []
+
+
+def _tracker_writes(server: str) -> list[str]:
+    """Every tool of the tracker but its reads; without its cached tool list, the whole server."""
+    tools = _tracker_tools(server)
+    if not tools:
+        return [f"mcp({server}/*)"]
+    return [f"mcp({server}/{tool})" for tool in tools if not TRACKER_READS.search(tool) or "diff" in tool]
+
+
+def _mcp_deny(tracker_access: str) -> list[str]:
+    server = tracker_server()
+    if tracker_access != "read_only" or not _tracker_tools(server):
+        return NO_MCP
+    return [*(f"mcp({name}/*)" for name in sorted(_servers() - {server})), *_tracker_writes(server)]
+
+
 def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
-    """How a job of this task runs: its model and whether it is sandboxed."""
+    """How a job of this task runs: its model, whether it is sandboxed, and the MCP tools it is denied."""
     return {
         "model": agent_models.slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
         # Antigravity's sandbox still reads the worktree and runs git and grep there
@@ -303,6 +357,7 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         # checkpoint request: it is stopped at the soft limit and asked for its output.
         "context_rotation": True,
         "checkpoint_steer": False,
+        "mcp_deny": _mcp_deny(task["permissions"].get("tracker_access", "none")),
     }
 
 
@@ -315,11 +370,13 @@ def job_launch(
     instructions: str,
     worker_prompt: str,
     scratch: str | None,
+    private: str,
     resume_session: str | None,
     wrapup: bool = False,
 ) -> tuple[list[str], str]:
     """The command of one attempt of a job and the message that starts it. A wrap-up turn
     resumes the attempt's conversation with every tool denied and gets only its message."""
+    deny = NO_MCP if wrapup else configuration["mcp_deny"]
     command = [
         binary,
         "--input-format", "stream-json",
@@ -330,7 +387,7 @@ def job_launch(
     if not wrapup:
         # Without it a headless run is denied its tools and still exits 0.
         command.append("--dangerously-skip-permissions")
-    command.append("--disable-slash-commands")
+    command += ["--disable-slash-commands", "--settings", json.dumps({"permissions": {"deny": deny}})]
     if resume_session:
         command += ["--conversation", resume_session]
     if configuration["sandbox"]:
@@ -388,7 +445,8 @@ def job_result(run: Any, model: str) -> dict[str, Any]:
 
 # Chats: a session that takes a message a turn and keeps its history, as `run_chat` starts it.
 
-# The access levels a chat can run at. The CLI has no deny rules, so both run unlimited.
+# The access levels a chat can run at. A `no_writes` chat is denied only the tracker's tools
+# that write; git push and GitHub writes stay open to it.
 CHAT_ACCESS = ("full", "no_writes")
 # The CLI works in the folder it starts in, so the runner makes a chat's worktree.
 MAKES_WORKTREE = False
@@ -403,6 +461,8 @@ def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) 
                "--model", agent_models.slug(model, effort)]
     if not first:
         command += ["--conversation", session]
+    if access == "no_writes":
+        command += ["--settings", json.dumps({"permissions": {"deny": _tracker_writes(tracker_server())}})]
     return [*command, "--dangerously-skip-permissions"]
 
 

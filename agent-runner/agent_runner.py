@@ -281,10 +281,11 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
     if "developer_instructions" in agent and not isinstance(agent["developer_instructions"], str):
         raise TaskValidationError("agent.developer_instructions must be a string")
 
-    permissions = _require_mapping(
+    permissions = _require_optional_mapping(
         root["permissions"],
         "permissions",
         {"sandbox_mode", "approval_policy", "network_access"},
+        {"tracker_access"},
     )
     if permissions["sandbox_mode"] not in {
         "read_only",
@@ -300,6 +301,10 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("permissions.network_access must be a boolean")
     sandbox_mode = permissions["sandbox_mode"]
     network_access = permissions["network_access"]
+    if permissions.get("tracker_access", "none") not in {"none", "read_only"}:
+        raise TaskValidationError("permissions.tracker_access must be none or read_only")
+    if permissions.get("tracker_access") == "read_only" and sandbox_mode != "read_only":
+        raise TaskValidationError("permissions.tracker_access=read_only needs sandbox_mode=read_only")
     if sandbox_mode in {"read_only", "workspace_write"} and network_access:
         raise TaskValidationError(
             f"{sandbox_mode} with network_access=true is not supported"
@@ -778,7 +783,9 @@ def _execute(
     output_schema = task["job"].get("output_schema")
     model = task["agent"]["model"]
 
-    def run_attempt(attempt_number: int, carry: dict[str, Any] | None, scratch: str | None) -> AttemptResult:
+    def run_attempt(
+        attempt_number: int, carry: dict[str, Any] | None, scratch: str | None, private: str
+    ) -> AttemptResult:
         attempt = _cli_attempt(result, attempt_number)
 
         def fail(kind: str, message: str) -> AttemptResult:
@@ -790,7 +797,7 @@ def _execute(
             return vendor.job_launch(
                 binary, task, configuration, schema=worker_schema(output_schema),
                 instructions=_developer_instructions(task), worker_prompt=worker_prompt, scratch=scratch,
-                resume_session=resume_session, wrapup=wrapup,
+                private=private, resume_session=resume_session, wrapup=wrapup,
             )
 
         command, prompt = launch(
@@ -861,7 +868,9 @@ def _execute(
         scratch = None
         if task["permissions"]["sandbox_mode"] == "workspace_write":
             scratch = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))).resolve())
-        return _execute_cli_attempts(task, lambda number, carry: run_attempt(number, carry, scratch))
+        # Mode 0700, outside the worktree, the scratch and the run directory: the vendor's own files.
+        private = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-private-"))
+        return _execute_cli_attempts(task, lambda number, carry: run_attempt(number, carry, scratch, private))
 
 
 def _canonical_worktree_root(cwd: str) -> Path:

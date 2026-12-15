@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.parse
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -342,7 +343,7 @@ DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/doc
 REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
 
 
-# The tracker's MCP server a reader may read: its name in the user's Claude config.
+# The base name of the tracker's MCP server a reader may read; Claude names the server by it.
 TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
 # Wildcards match inside MCP tool names; a denied tool leaves the tool list (checked on Claude Code 2.1.340).
 TRACKER_READS = ("get_*", "list_*", "search_*", "extract_images", "whoami")
@@ -422,7 +423,8 @@ def tracker_server() -> str:
 
 def _tracker_entry(name: str) -> dict[str, Any] | None:
     """The tracker's server as the user's own Claude config or the synced plugin defines it.
-    An entry with headers or env carries a credential of its own and is never copied."""
+    Only a remote entry with nothing but its type and a plain URL is copied: anything else
+    may carry a credential of its own."""
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     home = Path(configured).expanduser() if configured else Path.home() / ".claude"
     configs = [Path(configured).expanduser() / ".claude.json"] if configured else []
@@ -434,13 +436,21 @@ def _tracker_entry(name: str) -> dict[str, Any] | None:
     for found in servers:
         entry = found.get(name) if isinstance(found, dict) else None
         if isinstance(entry, dict):
-            return None if {"headers", "env"} & set(entry) else entry
+            return entry if _credential_free(entry) else None
     return None
+
+
+def _credential_free(entry: dict[str, Any]) -> bool:
+    url = entry.get("url")
+    if set(entry) - {"type", "url"} or entry.get("type") not in ("http", "sse") or not isinstance(url, str):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    return not (parts.username or parts.password or parts.query)
 
 
 def _tracker_permissions(name: str) -> dict[str, list[str]]:
     return {"allow": ["ToolSearch", *(f"mcp__{name}__{tool}" for tool in TRACKER_READS)],
-            "deny": [f"mcp__{name}__*diff*"]}
+            "deny": [f"mcp__{name}__*diff*", *(f"mcp__{name}__{verb}*" for verb in LINEAR_WRITES)]}
 
 
 def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
@@ -616,8 +626,7 @@ SHELL_WRITES = (
 # `git -C x push` and `git --no-pager push` too: a `*` in the middle matches them (checked
 # on Claude Code 2.1.332; `Bash(git -C * push:*)` did not).
 DENIED = [*(f"Bash({command}:*)" for command in SHELL_WRITES),
-          *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *")),
-          *(f"{server}__{verb}_*" for server in LINEAR_SERVERS for verb in LINEAR_WRITES)]
+          *(f"Bash(git * {verb}{tail})" for verb in ("push", "commit") for tail in ("", " *"))]
 NOTES_TOOLS = "Read,Grep,Glob,Bash,ToolSearch,Skill"
 # Fable high stands in for Opus xhigh, so a chat that Fable's own usage limit stopped
 # goes on Opus one effort higher.
@@ -667,6 +676,12 @@ def _notes_settings() -> str:
                                    "autoAllowBashIfSandboxed": True, "filesystem": {"allowWrite": [home]}}})
 
 
+def _tracker_writes() -> list[str]:
+    base = tracker_server()
+    servers = dict.fromkeys((f"mcp__{base}", f"mcp__plugin_{base}_{base}", *LINEAR_SERVERS))
+    return [f"{server}__{verb}_*" for server in servers for verb in LINEAR_WRITES]
+
+
 def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) -> list[str]:
     """The command of one session of a chat, held to its access level by the CLI's own limits."""
     model, effort, session = record["model"], record["effort"], record["session"]
@@ -684,7 +699,7 @@ def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) 
     if access != "default":
         command += ["--permission-mode", "bypassPermissions"]
     if access in ("no_writes", "notes"):
-        command += ["--disallowedTools", *DENIED]
+        command += ["--disallowedTools", *DENIED, *_tracker_writes()]
     if access == "notes":
         command += ["--tools", NOTES_TOOLS, "--settings", _notes_settings()]
     return command

@@ -135,7 +135,8 @@ always start fresh, while `implementation-worker` reuses its live session via `-
 when inside the same revision and `< 200k` context.
 
 Outside a run, use `dispatch --no-manifest --workspace /absolute/worktree
-[--ceiling <model>]` with the same role and routing flags. It writes a private task, runs it,
+[--ceiling <model>] [--no-tracker]` with the same role and routing flags; `--no-tracker`
+runs a `reader` without the tracker. It writes a private task, runs it,
 and prints the same summary, with no manifest.
 
 ## Claude And Antigravity Engines

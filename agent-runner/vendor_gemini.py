@@ -290,22 +290,32 @@ MISSING_BINARY = "Antigravity CLI not found; install it, add `agy` to PATH, or s
 RUNNER_KEY = "antigravity_bin"
 
 
-# The tracker's MCP server a reader may read, as Antigravity names it. Its settings hold
-# `permissions.deny` also under --dangerously-skip-permissions, but only `mcp(*)`,
+# The tracker's MCP server a reader may read, by the base name both vendors share:
+# Antigravity names it `<base>`, or `<base>_<base>` when a plugin brings it. Its settings
+# hold `permissions.deny` also under --dangerously-skip-permissions, but only `mcp(*)`,
 # `mcp(<server>/*)` and an exact `mcp(<server>/<tool>)` match; a prefix glob such as
 # `mcp(<server>/save_*)` silently matches nothing (checked on 1.5.31).
 TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
 TRACKER_READS = re.compile(r"^(get_|list_|search_)|^(extract_images|whoami)$")
 NO_MCP = ["mcp(*)"]
+# Antigravity also starts MCP servers that a workspace's customization folders define,
+# from the job's folder up to the repository root; the runner does not read them.
+WORKSPACE_DIRS = (".agents", ".agent", "_agents", "_agent")
 
 
-def tracker_server() -> str:
-    return os.environ.get(TRACKER_ENV) or "linear_linear"
+def _tracker_names() -> tuple[str, str]:
+    base = os.environ.get(TRACKER_ENV) or "linear"
+    return base, f"{base}_{base}"
+
+
+def _tracker_server() -> str | None:
+    return next((name for name in _tracker_names() if _tracker_tools(name)), None)
 
 
 def _json_servers(path: Path) -> list[str]:
     with contextlib.suppress(OSError, ValueError):
-        servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
         if isinstance(servers, dict):
             return [str(name) for name in servers]
     return []
@@ -321,12 +331,16 @@ def _servers() -> set[str]:
     return names
 
 
+def _workspace_mcp(cwd: Path, worktree_root: Path) -> bool:
+    folders = [cwd, *cwd.parents]
+    folders = folders[:folders.index(worktree_root) + 1] if worktree_root in folders else [cwd]
+    return any(path.is_file() for folder in folders for name in WORKSPACE_DIRS
+               for path in (folder / name / "mcp_config.json", folder / name / "plugins.json",
+                            *(folder / name / "plugins").glob("*/mcp_config.json")))
+
+
 def _tracker_tools(server: str) -> list[str]:
-    for root in _roots():
-        tools = sorted(path.stem for path in (root / "mcp" / server).glob("*.json"))
-        if tools:
-            return tools
-    return []
+    return sorted({path.stem for root in _roots() for path in (root / "mcp" / server).glob("*.json")})
 
 
 def _tracker_writes(server: str) -> list[str]:
@@ -337,9 +351,11 @@ def _tracker_writes(server: str) -> list[str]:
     return [f"mcp({server}/{tool})" for tool in tools if not TRACKER_READS.search(tool) or "diff" in tool]
 
 
-def _mcp_deny(tracker_access: str) -> list[str]:
-    server = tracker_server()
-    if tracker_access != "read_only" or not _tracker_tools(server):
+def _mcp_deny(tracker_access: str, cwd: Path, worktree_root: Path) -> list[str]:
+    """A reader may read the tracker; nothing else gets MCP. A workspace that defines MCP
+    servers of its own turns the tracker off, as the runner cannot name those servers."""
+    server = _tracker_server()
+    if tracker_access != "read_only" or not server or _workspace_mcp(cwd, worktree_root):
         return NO_MCP
     return [*(f"mcp({name}/*)" for name in sorted(_servers() - {server})), *_tracker_writes(server)]
 
@@ -357,7 +373,8 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         # checkpoint request: it is stopped at the soft limit and asked for its output.
         "context_rotation": True,
         "checkpoint_steer": False,
-        "mcp_deny": _mcp_deny(task["permissions"].get("tracker_access", "none")),
+        "mcp_deny": _mcp_deny(task["permissions"].get("tracker_access", "none"),
+                              Path(task["workspace"]["cwd"]).resolve(), worktree_root),
     }
 
 
@@ -462,7 +479,8 @@ def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) 
     if not first:
         command += ["--conversation", session]
     if access == "no_writes":
-        command += ["--settings", json.dumps({"permissions": {"deny": _tracker_writes(tracker_server())}})]
+        deny = [rule for name in _tracker_names() for rule in _tracker_writes(name)]
+        command += ["--settings", json.dumps({"permissions": {"deny": deny}})]
     return [*command, "--dangerously-skip-permissions"]
 
 

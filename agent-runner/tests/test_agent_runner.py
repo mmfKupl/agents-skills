@@ -587,7 +587,9 @@ class ClaudeEngineTests(RunnerTestCase):
         permissions = json.loads(self.option(argv, "--settings"))["permissions"]
         self.assertEqual(permissions["allow"][:3], ["ToolSearch", "mcp__linear__get_*", "mcp__linear__list_*"])
         self.assertIn("mcp__linear__whoami", permissions["allow"])
-        self.assertEqual(permissions["deny"], ["mcp__linear__*diff*"])
+        # An allow rule from the user's or the project's settings never opens a write: deny wins.
+        self.assertEqual(permissions["deny"][:3], ["mcp__linear__*diff*", "mcp__linear__save*", "mcp__linear__create*"])
+        self.assertEqual(len(permissions["deny"]), 1 + len(vendor_claude.LINEAR_WRITES))
         self.assertEqual(result["effective_configuration"]["claude"]["tracker"], "linear")
 
         # A worker, a verifier and a project check are built with tracker_access none.
@@ -613,10 +615,19 @@ class ClaudeEngineTests(RunnerTestCase):
     def test_a_tracker_entry_with_its_own_credential_is_never_copied(self) -> None:
         reader = self.claude_task("read_only")
         reader["permissions"]["tracker_access"] = "read_only"  # type: ignore[index]
-        for extra in ({"headers": {"Authorization": "x"}}, {"env": {"TOKEN": "x"}}):
-            self.tracker_config({"type": "http", "url": "https://mcp.example/mcp", **extra})
+        entries = (
+            {"type": "http", "url": "https://mcp.example/mcp", "headers": {"Authorization": "x"}},
+            {"type": "http", "url": "https://mcp.example/mcp", "env": {"TOKEN": "x"}},
+            {"type": "http", "url": "https://mcp.example/mcp", "oauth": {"clientSecret": "x"}},
+            {"type": "http", "url": "https://user:token@mcp.example/mcp"},
+            {"type": "sse", "url": "https://mcp.example/mcp?api_key=x"},
+            {"type": "stdio", "command": "npx", "args": ["mcp-remote", "--header", "Authorization: x"]},
+            {"url": "https://mcp.example/mcp"},
+        )
+        for entry in entries:
+            self.tracker_config(entry)
             invocation, _, call = self.run_claude(claude_response(), reader)
-            with self.subTest(extra=list(extra)):
+            with self.subTest(entry=entry):
                 self.assertEqual(invocation.status, "completed")
                 self.assertNotIn("--mcp-config", call["argv"])
                 self.assertNotIn("ToolSearch", self.option(call["argv"], "--tools"))
@@ -1215,6 +1226,43 @@ class AntigravityEngineTests(RunnerTestCase):
             "mcp(linear_linear/get_diff)", "mcp(linear_linear/request)", "mcp(linear_linear/save_comment)"])
         _, _, call = self.run_agy(gemini_stream())
         self.assertEqual(denies(call), ["mcp(*)"])
+
+        # The tool lists of the desktop app and the CLI add up: a write either one cached is denied.
+        cli_cache = self.home / ".gemini" / "antigravity-cli" / "mcp" / "linear_linear"
+        cli_cache.mkdir(parents=True)
+        (cli_cache / "archive_issue.json").write_text("{}")
+        _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+        self.assertIn("mcp(linear_linear/archive_issue)", denies(call))
+        self.assertIn("mcp(linear_linear/save_comment)", denies(call))
+
+        # The base name serves as the server's own name first; a base with no cached tools fails closed.
+        (mcp / "github" / "get_file.json").write_text("{}")
+        with mock.patch.dict(os.environ, {"AGENT_RUNNER_TRACKER_MCP": "github"}):
+            _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+        self.assertIn("mcp(linear_linear/*)", denies(call))
+        self.assertNotIn("mcp(github/*)", denies(call))
+        with mock.patch.dict(os.environ, {"AGENT_RUNNER_TRACKER_MCP": "jira"}):
+            _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+        self.assertEqual(denies(call), ["mcp(*)"])
+
+    def test_a_workspace_that_defines_mcp_servers_turns_the_tracker_off_for_a_gemini_reader(self) -> None:
+        cache = self.home / ".gemini" / "antigravity" / "mcp" / "linear_linear"
+        cache.mkdir(parents=True)
+        (cache / "get_issue.json").write_text("{}")
+        subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
+        cwd = self.workspace / "sub"
+        cwd.mkdir()
+        for config in (".agents/mcp_config.json", "_agent/plugins.json", ".agent/plugins/x/mcp_config.json"):
+            path = self.workspace / config
+            path.parent.mkdir(parents=True)
+            path.write_text("{}")
+            _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only", cwd=str(cwd))
+            with self.subTest(config=config):
+                argv = call["argv"]
+                self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"], ["mcp(*)"])
+            path.unlink()
+        _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only", cwd=str(cwd))
+        self.assertNotIn("mcp(*)", json.loads(call["argv"][call["argv"].index("--settings") + 1])["permissions"]["deny"])
 
     def test_missing_cli_fails(self) -> None:
         # Hide any real CLI, which would otherwise run the job for real.

@@ -124,8 +124,8 @@ class DevelopRunCase(unittest.TestCase):
             answer = json.dumps(self.checks_answers.pop(0) if self.checks_answers else [{"name": "ci", "bucket": "pass"}])
         return subprocess.CompletedProcess(args, 0, answer, "")
 
-    def create(self, size: str = "standard") -> Path:
-        return scheme.create("develop-task", target=None, workspace=str(self.repo), size=size, vendor="claude",
+    def create(self, size: str = "standard", target: str | None = None) -> Path:
+        return scheme.create("develop-task", target=target, workspace=str(self.repo), size=size, vendor="claude",
                              ceiling=None, headless=False, run_dir=str(self.temp / "runs" / size), project=None,
                              options={"request_file": None, "notes_file": None})
 
@@ -146,8 +146,8 @@ class DevelopRunCase(unittest.TestCase):
             code = scheme.drive(scheme.open_run(folder))
         return code, out.getvalue()
 
-    def to_closeout(self, size: str = "standard", **changes: Any) -> Path:
-        folder = self.create(size)
+    def to_closeout(self, size: str = "standard", target: str | None = None, **changes: Any) -> Path:
+        folder = self.create(size, target)
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step contract", printed)
@@ -330,15 +330,25 @@ class DevelopRecheckTest(DevelopRunCase):
         self.assertIn("Review only the fix", request)
         self.assertIn(self.record(folder, "fix")["commit"] or "", git(self.repo, "log", "--all", "--format=%H"))
 
-    def test_the_ticket_in_the_branch_name_reaches_the_review_and_the_recheck_but_not_the_worker(self) -> None:
+    def test_a_branch_name_gives_no_ticket_and_the_readers_are_told_to_find_it(self) -> None:
         git(self.repo, "checkout", "-qb", "abc-12-latest-value")
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         folder = self.to_closeout("small")
         self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "recheck-review")],
+                         [None, None])
+        self.assertIn(wctx.TICKET_FINDING, (folder / "ticket.md").read_text(encoding="utf-8"))
+        worker = (folder / steps_develop.WORKER_REQUEST_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("## Ticket", worker)
+        self.assertNotIn(wctx.TICKET_READING, worker)
+
+    def test_a_ticket_target_reaches_the_review_and_the_recheck_but_not_the_worker_as_a_reading_task(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("small", "ABC-12")
+        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "recheck-review")],
                          ["ABC-12", "ABC-12"])
         self.assertEqual(Path(self.launches["review"]["options"]["request_file"]).name, steps_develop.REQUEST_FILE)
         self.assertNotIn("Ticket ABC-12", (folder / steps_develop.REQUEST_FILE).read_text(encoding="utf-8"))
-        self.assertIn(wctx.TICKET_READING, (folder / "ticket.md").read_text(encoding="utf-8"))
+        self.assertIn(f"## Ticket ABC-12\n\n{wctx.TICKET_READING}", (folder / "ticket.md").read_text(encoding="utf-8"))
         worker = (folder / steps_develop.WORKER_REQUEST_FILE).read_text(encoding="utf-8")
         self.assertIn("## Ticket ABC-12", worker)
         self.assertNotIn(wctx.TICKET_READING, worker)

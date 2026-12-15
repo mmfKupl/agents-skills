@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import json
 import re
@@ -162,6 +163,8 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) ->
         parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
         if record.get("available") and record.get("content"):
             parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+    else:
+        parts.append(wctx.TICKET_FINDING)
     return "\n\n".join(parts) + "\n"
 
 
@@ -231,8 +234,7 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     _reserve(run)
     (run.dir / "diff.patch").write_text(change["diff"], encoding="utf-8")
     ticket = target.get("ticket")
-    shown = run.option("ticket") or wctx.ticket_of_change(target, change["pr_info"], snap["branch"])
-    (run.dir / "ticket.md").write_text(_ticket_text(run, shown, change), encoding="utf-8")
+    (run.dir / "ticket.md").write_text(_ticket_text(run, run.option("ticket") or ticket, change), encoding="utf-8")
     (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
     key = _key(run, change)
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
@@ -308,7 +310,7 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
             inputs: Path | None = None, reader: bool = True) -> str:
     request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
-    parts = [text.read_text(encoding="utf-8").strip(), request if reader else request.replace(wctx.TICKET_READING, "")]
+    parts = [text.read_text(encoding="utf-8").strip(), request if reader else request.replace(wctx.TICKET_FINDING, "").replace(wctx.TICKET_READING, "")]
     if scheme.answers_text(run):
         parts.append(scheme.answers_text(run))
     if criteria:
@@ -365,8 +367,7 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
         run.warn([f"the independent approach gave nothing: {error}"])
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
     (run.dir / "approach.md").write_text(text.strip() + "\n", encoding="utf-8")
-    compare_job = common.Job(job.role, job.vendor, job.model, job.effort, job.profile,
-                             run.scheme.root / "steps" / "approach-compare.md")
+    compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
     prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"])
     compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
                                workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])

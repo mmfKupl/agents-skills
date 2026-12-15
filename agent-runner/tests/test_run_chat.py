@@ -104,7 +104,7 @@ class RunChatTests(unittest.TestCase):
             "AGENT_RUNNER_CLAUDE_BIN": str(binaries["claude"]),
             "AGENT_RUNNER_ANTIGRAVITY_BIN": str(binaries["agy"]),
             "FAKE_LOG": str(self.log), "FAKE_MODE": "ok", "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
-            "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"),
+            "AGENT_PROJECTS_HOME": str(self.root / "agent-projects"), "AGENT_RUNNER_TRACKER_MCP": "",
         })
         environment.start()
         self.addCleanup(environment.stop)
@@ -156,7 +156,13 @@ class RunChatTests(unittest.TestCase):
             self.start(model="neon", access="no_writes", run_dir=str(self.root / "agy"))
         argv = self.calls()[-1]["argv"]
         self.assertEqual(json.loads(argv[argv.index("--settings") + 1]),
-                         {"permissions": {"deny": ["mcp(linear_linear/*)"]}})
+                         {"permissions": {"deny": ["mcp(linear/*)", "mcp(linear_linear/*)"]}})
+        # The configured tracker's writes are denied as well as Linear's.
+        with patch.dict(os.environ, {"AGENT_RUNNER_TRACKER_MCP": "jira"}):
+            self.start(access="no_writes", run_dir=str(self.root / "jira"))
+        argv = self.calls()[-1]["argv"]
+        for rule in ("mcp__jira__save_*", "mcp__plugin_jira_jira__save_*", "mcp__linear__save_*"):
+            self.assertIn(rule, argv)
 
     def test_claude_chat_starts_records_and_continues(self) -> None:
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")

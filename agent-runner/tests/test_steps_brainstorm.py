@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import os
 import subprocess
@@ -196,6 +197,16 @@ class BrainstormChallengeTest(BrainstormRunCase):
         self.assertFalse(self.jobs["challenge"].tracker)
         self.assertTrue(self.jobs["approaches"].tracker)
         self.assertNotIn("in the tracker with your own tools", self.prompts["challenge"])
+
+    def test_approaches_off_the_tracker_are_not_told_to_read_the_ticket(self) -> None:
+        run = scheme.open_run(self.create())
+        steps_brainstorm._state(run)["repo"] = str(self.repo)
+        (run.dir / "ticket.md").write_text(f"# The request\n\n## Ticket ABC-12\n\n{wctx.TICKET_READING}\n",
+                                           encoding="utf-8")
+        step = next(step for step in run.scheme.steps if step.name == "approaches")
+        steps_brainstorm.approaches(run, step, dataclasses.replace(run.job(step), tracker=False))
+        self.assertIn("## Ticket ABC-12", self.prompts["approaches"])
+        self.assertNotIn(wctx.TICKET_READING, self.prompts["approaches"])
 
     def test_each_guess_is_a_hole_the_approve_step_must_close(self) -> None:
         self.challenge = {"contract": GOOD_CONTRACT, "pr_body": "Keeps the latest value.",

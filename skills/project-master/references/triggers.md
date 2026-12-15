@@ -168,9 +168,10 @@ them as they are, so write them in the developer's language:
     and Bash runs in Claude's sandbox. It needs a Claude model;
   - `full`: everything, for a run that must push or comment.
 
-  Antigravity (`agy`) does not enforce `no_writes` at the CLI tool-rule level:
-  `no_writes` is enforced by prompt instructions and guardrails there (whereas Claude Code
-  enforces `no_writes` and `notes` via CLI rules). A run the developer asks for in the
+  Antigravity (`agy`) runs `full` and `no_writes`. Its `no_writes` denies the tracker's
+  tools that write through `--settings` `permissions.deny`; `git push` and GitHub writes
+  stay enforced only by the prompt there (whereas Claude Code enforces all of `no_writes`
+  and `notes` via CLI rules). A run the developer asks for in the
   project chat gets `no_writes` for `review-task` and `brainstorm-task`, and `full`
   otherwise.
 - `vendors: [gemini, claude]` at the top of a trigger is an optional order of vendors,

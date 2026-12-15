@@ -117,12 +117,23 @@ class ReviewFlowTest(ReviewRunCase):
         git(self.repo, "checkout", "-qb", "uib-6915-fix")
         folder = self.create()
         self.drive(folder)
-        self.assertNotIn("UIB-6915", (folder / "ticket.md").read_text())
+        self.assertIn("The branch under review: uib-6915-fix.", (folder / "ticket.md").read_text())
+        self.assertNotIn("## Ticket UIB-6915", (folder / "ticket.md").read_text())
+        self.assertIn("The branch under review: uib-6915-fix.", self.prompts["approach"])
         self.assertIn(wctx.TICKET_FINDING, self.prompts["review"])
         self.assertIn(wctx.TICKET_FINDING, self.prompts["approach-compare"])
         self.assertNotIn("## Ticket", self.prompts["verify-F1"])
         self.assertNotIn(wctx.TICKET_READING, self.prompts["verify-F1"])
         self.assertIsNone(scheme.open_run(folder).data["ticket"])
+
+    def test_a_ref_target_is_named_and_a_detached_head_is_not(self) -> None:
+        folder = self.create("ref", target="feature")
+        self.drive(folder)
+        self.assertIn("The ref under review: feature.", (folder / "ticket.md").read_text())
+        git(self.repo, "checkout", "-q", "--detach")
+        folder = self.create("detached")
+        self.drive(folder)
+        self.assertNotIn("under review", (folder / "ticket.md").read_text())
 
     def test_a_ticket_option_is_shown_to_the_readers_and_to_the_verifiers_without_the_reading_task(self) -> None:
         folder = self.create(ticket="ABC-7")
@@ -391,8 +402,11 @@ class TicketPrTest(ReviewRunCase):
 
     def test_pr_option_reviews_that_pr_and_keeps_the_ticket_as_the_target(self) -> None:
         head = git(self.repo, "rev-parse", "feature").strip()
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
         folder = self.create(target="UIB-6915", pr=PR_URL)
-        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info()) as context, \
+        info = self.info()
+        info["pr"].update(headRefName="codex/uib-6915-web-search", baseRefName="main")
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=info) as context, \
                 mock.patch.object(wctx, "fetch_pr_head_ref", return_value=head) as fetched:
             code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
@@ -404,6 +418,7 @@ class TicketPrTest(ReviewRunCase):
         self.assertEqual((run.data["target"], run.data["ticket"], run.data["review"]["pr"]), ("UIB-6915", "UIB-6915", 7798))
         self.assertIn("Ticket UIB-6915", (folder / "ticket.md").read_text())
         self.assertIn("Pull request #7798", (folder / "ticket.md").read_text())
+        self.assertIn("Branch codex/uib-6915-web-search into main.", (folder / "ticket.md").read_text())
 
     def change_error(self, name: str = "a", **options: Any) -> str:
         run = scheme.open_run(self.create(name, target="UIB-6915", **options))

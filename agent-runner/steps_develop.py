@@ -147,7 +147,9 @@ def _criteria_files() -> list[Path]:
 
 
 def plan(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    parts = [job.text.read_text(encoding="utf-8").strip(), _read(run.dir / "ticket.md"), _read(run.dir / "scope.md"),
+    ticket = _read(run.dir / "ticket.md")
+    parts = [job.text.read_text(encoding="utf-8").strip(), ticket if job.tracker else wctx.without_tracker(ticket),
+             _read(run.dir / "scope.md"),
              *(_read(path) for path in _criteria_files()), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "plan", "\n\n".join(filter(None, parts)) + "\n",
                               workspace=_state(run)["repo"], output_schema=PLAN_SCHEMA, read_dirs=[str(run.dir)])

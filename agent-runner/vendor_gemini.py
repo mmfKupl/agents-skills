@@ -301,6 +301,10 @@ NO_MCP = ["mcp(*)"]
 # Antigravity also starts MCP servers that a workspace's customization folders define,
 # from the job's folder up to the repository root; the runner does not read them.
 WORKSPACE_DIRS = (".agents", ".agent", "_agents", "_agent")
+# A plugin's servers: `mcp_config.json`, or `mcp.json` in an Agent Plugins manifest.
+PLUGIN_SERVERS = ("mcp_config.json", "mcp.json")
+PLUGIN_MANIFESTS = ("plugin.json", ".antigravity-plugin/plugin.json", ".gemini-plugin/plugin.json")
+LINEAR_NAMES = ("linear", "linear_linear")
 
 
 def _tracker_names() -> tuple[str, str]:
@@ -309,7 +313,10 @@ def _tracker_names() -> tuple[str, str]:
 
 
 def _tracker_server() -> str | None:
-    return next((name for name in _tracker_names() if _tracker_tools(name)), None)
+    """The tracker's name that is configured and has cached tools: `agy mcp remove` leaves
+    a server's cached tools behind."""
+    configured = [name for name in _tracker_names() if name in _configured()]
+    return next((name for name in configured or _tracker_names() if _tracker_tools(name)), None)
 
 
 def _json_servers(path: Path) -> list[str]:
@@ -321,14 +328,29 @@ def _json_servers(path: Path) -> list[str]:
     return []
 
 
+def _plugin_names(folder: Path) -> set[str]:
+    names = {folder.name}
+    for manifest in PLUGIN_MANIFESTS:
+        with contextlib.suppress(OSError, ValueError):
+            data = json.loads((folder / manifest).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"]:
+                names.add(data["name"])
+    return names
+
+
+def _configured() -> set[str]:
+    """The MCP servers the user's own configs name: global ones and those of installed plugins."""
+    config = Path.home() / ".gemini" / "config"
+    names = set(_json_servers(config / "mcp_config.json"))
+    for folder in config.glob("plugins/*/"):
+        servers = [name for file in PLUGIN_SERVERS for name in _json_servers(folder / file)]
+        names.update(f"{plugin}_{name}" for plugin in _plugin_names(folder) for name in servers)
+    return names
+
+
 def _servers() -> set[str]:
     """The MCP servers Antigravity may start: those it cached tools of, and those its configs name."""
-    names = {path.name for root in _roots() for path in (root / "mcp").glob("*") if path.is_dir()}
-    config = Path.home() / ".gemini" / "config"
-    for path in config.glob("plugins/*/mcp_config.json"):
-        names.update(f"{path.parent.name}_{name}" for name in _json_servers(path))
-    names.update(_json_servers(config / "mcp_config.json"))
-    return names
+    return {path.name for root in _roots() for path in (root / "mcp").glob("*") if path.is_dir()} | _configured()
 
 
 def _workspace_mcp(cwd: Path, worktree_root: Path) -> bool:
@@ -336,7 +358,8 @@ def _workspace_mcp(cwd: Path, worktree_root: Path) -> bool:
     folders = folders[:folders.index(worktree_root) + 1] if worktree_root in folders else [cwd]
     return any(path.is_file() for folder in folders for name in WORKSPACE_DIRS
                for path in (folder / name / "mcp_config.json", folder / name / "plugins.json",
-                            *(folder / name / "plugins").glob("*/mcp_config.json")))
+                            *(folder / name / "plugins").glob("*/mcp_config.json"),
+                            *(folder / name / "plugins").glob("*/mcp.json")))
 
 
 def _tracker_tools(server: str) -> list[str]:
@@ -353,9 +376,11 @@ def _tracker_writes(server: str) -> list[str]:
 
 def _mcp_deny(tracker_access: str, cwd: Path, worktree_root: Path) -> list[str]:
     """A reader may read the tracker; nothing else gets MCP. A workspace that defines MCP
-    servers of its own turns the tracker off, as the runner cannot name those servers."""
+    servers of its own, or a registry of external plugins, turns the tracker off, as the
+    runner cannot name those servers."""
     server = _tracker_server()
-    if tracker_access != "read_only" or not server or _workspace_mcp(cwd, worktree_root):
+    if (tracker_access != "read_only" or not server or _workspace_mcp(cwd, worktree_root)
+            or (Path.home() / ".gemini" / "config" / "plugins.json").is_file()):
         return NO_MCP
     return [*(f"mcp({name}/*)" for name in sorted(_servers() - {server})), *_tracker_writes(server)]
 
@@ -479,7 +504,7 @@ def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) 
     if not first:
         command += ["--conversation", session]
     if access == "no_writes":
-        deny = [rule for name in _tracker_names() for rule in _tracker_writes(name)]
+        deny = [rule for name in dict.fromkeys((*_tracker_names(), *LINEAR_NAMES)) for rule in _tracker_writes(name)]
         command += ["--settings", json.dumps({"permissions": {"deny": deny}})]
     return [*command, "--dangerously-skip-permissions"]
 

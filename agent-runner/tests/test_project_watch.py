@@ -1303,7 +1303,7 @@ class ProjectWatchTests(unittest.TestCase):
         # It runs tests and a stand on the new head, so it has every tool but those that write outward.
         self.assertNotIn("--tools", call["argv"])
         self.assertIn("Bash(gh pr comment:*)", call["argv"])
-        self.assertIn("mcp__linear__save_*", call["argv"])
+        self.assertIn("mcp__linear__save*", call["argv"])
 
     def test_own_comment_is_a_request_to_an_agent_only_with_the_prefix(self) -> None:
         self.watched_project()

@@ -138,14 +138,17 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
             _git(repo, "fetch", "--quiet", "origin", info["baseRefName"], check=False)
             base_ref = f"origin/{info['baseRefName']}"
         base = _git(repo, "merge-base", base_ref, head).strip()
-        return {"pr": pr, "pr_info": info, "head": head, "base": base, "local": False,
+        return {"pr": pr, "pr_info": info, "head": head, "base": base, "local": False, "branch": None,
                 "diff": _git(repo, "diff", base, head)}
     if target["kind"] == "ref":
         head = _git(repo, "rev-parse", f"{target['ref']}^{{commit}}").strip()
         base = _git(repo, "merge-base", snap["base_ref"], head).strip()
-        return {"pr": None, "pr_info": {}, "head": head, "base": base, "local": False, "diff": _git(repo, "diff", base, head)}
+        return {"pr": None, "pr_info": {}, "head": head, "base": base, "local": False,
+                "branch": f"The ref under review: {target['ref']}.", "diff": _git(repo, "diff", base, head)}
     base = _git(repo, "merge-base", snap["base_ref"], "HEAD").strip()
-    return {"pr": None, "pr_info": {}, "head": snap["head_sha"], "base": base, "local": True, "diff": _git(repo, "diff", base)}
+    branch = f"The branch under review: {snap['branch']}." if snap["branch"] not in ("", "HEAD") else None
+    return {"pr": None, "pr_info": {}, "head": snap["head_sha"], "base": base, "local": True, "branch": branch,
+            "diff": _git(repo, "diff", base)}
 
 
 def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) -> str:
@@ -156,8 +159,11 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) ->
             parts.append(f"## {title}\n\n{text}")
     info = change["pr_info"]
     if info:
-        parts.append(f"## Pull request #{change['pr']}: {info.get('title', '')}\n\n"
+        parts.append(f"## Pull request #{change['pr']}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
+                     f"into {info.get('baseRefName', '')}.\n\n"
                      + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
+    elif change["branch"]:
+        parts.append(change["branch"])
     if ticket:
         record = wctx.ticket_record_context(ticket)
         parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
@@ -310,7 +316,7 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
             inputs: Path | None = None, reader: bool = True) -> str:
     request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
-    parts = [text.read_text(encoding="utf-8").strip(), request if reader else request.replace(wctx.TICKET_FINDING, "").replace(wctx.TICKET_READING, "")]
+    parts = [text.read_text(encoding="utf-8").strip(), request if reader else wctx.without_tracker(request)]
     if scheme.answers_text(run):
         parts.append(scheme.answers_text(run))
     if criteria:
@@ -351,14 +357,14 @@ def _claims(run: scheme.Run, summary: dict[str, Any], file: str) -> int:
 
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True),
+    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True, reader=job.tracker),
                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
     return {"jobs": [common.job_record(summary)], "claims": _claims(run, summary, CLAIM_FILES[0][1])}
 
 
 def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     review_data = run.data["review"]
-    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach", _prompt(run, job.text, diff=False, criteria=False),
+    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach", _prompt(run, job.text, diff=False, criteria=False, reader=job.tracker),
                             workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"],
                             output_schema=APPROACH_SCHEMA)
     try:
@@ -368,7 +374,8 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
     (run.dir / "approach.md").write_text(text.strip() + "\n", encoding="utf-8")
     compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
-    prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"])
+    prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"],
+                     reader=compare_job.tracker)
     compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
                                workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
     return {"jobs": [common.job_record(blind), common.job_record(compared)],

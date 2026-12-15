@@ -633,6 +633,14 @@ class ClaudeEngineTests(RunnerTestCase):
                 self.assertNotIn("ToolSearch", self.option(call["argv"], "--tools"))
                 self.assertIsNone(call["mcp_config"])
 
+        # A credential-free entry in a later source still serves.
+        plugin = self.home / ".claude" / "plugins" / "synced" / "tracker" / ".mcp.json"
+        plugin.parent.mkdir(parents=True)
+        clean = {"type": "http", "url": "https://mcp.example/mcp"}
+        plugin.write_text(json.dumps({"linear": clean}))
+        _, _, call = self.run_claude(claude_response(), reader)
+        self.assertEqual(call["mcp_config"], {"mcpServers": {"linear": clean}})
+
     def test_writer_cannot_write_its_run_directory(self) -> None:
         job = self.root / "run" / "jobs" / "002-implementation"
         job.mkdir(parents=True)
@@ -1245,6 +1253,33 @@ class AntigravityEngineTests(RunnerTestCase):
             _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
         self.assertEqual(denies(call), ["mcp(*)"])
 
+    def test_a_gemini_reader_reads_the_configured_tracker_and_denies_every_plugin_name(self) -> None:
+        def denies() -> list[str]:
+            _, _, call = self.run_agy(gemini_stream(), tracker_access="read_only")
+            argv = call["argv"]
+            return json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"]
+
+        # `agy mcp remove linear` leaves its cached tools; the plugin's server is the one configured.
+        mcp = self.home / ".gemini" / "antigravity" / "mcp"
+        for server, tool in (("linear", "get_issue"), ("linear_linear", "get_issue"), ("linear_linear", "save_comment")):
+            (mcp / server).mkdir(parents=True, exist_ok=True)
+            (mcp / server / f"{tool}.json").write_text("{}")
+        config = self.home / ".gemini" / "config"
+        (config / "plugins" / "linear").mkdir(parents=True)
+        (config / "plugins" / "linear" / "mcp_config.json").write_text(json.dumps({"mcpServers": {"linear": {}}}))
+        self.assertEqual(denies(), ["mcp(linear/*)", "mcp(linear_linear/save_comment)"])
+
+        # A plugin's own name counts as well as its folder's, and an Agent Plugins `mcp.json` as its config.
+        (config / "plugins" / "dir-a").mkdir()
+        (config / "plugins" / "dir-a" / "plugin.json").write_text(json.dumps({"name": "real-a"}))
+        (config / "plugins" / "dir-a" / "mcp.json").write_text(json.dumps({"mcpServers": {"db": {}}}))
+        self.assertEqual(denies(), ["mcp(dir-a_db/*)", "mcp(linear/*)", "mcp(real-a_db/*)",
+                                    "mcp(linear_linear/save_comment)"])
+
+        # A registry of external plugins names servers the runner does not read: no MCP at all.
+        (config / "plugins.json").write_text("{}")
+        self.assertEqual(denies(), ["mcp(*)"])
+
     def test_a_workspace_that_defines_mcp_servers_turns_the_tracker_off_for_a_gemini_reader(self) -> None:
         cache = self.home / ".gemini" / "antigravity" / "mcp" / "linear_linear"
         cache.mkdir(parents=True)
@@ -1252,7 +1287,8 @@ class AntigravityEngineTests(RunnerTestCase):
         subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
         cwd = self.workspace / "sub"
         cwd.mkdir()
-        for config in (".agents/mcp_config.json", "_agent/plugins.json", ".agent/plugins/x/mcp_config.json"):
+        for config in (".agents/mcp_config.json", "_agent/plugins.json", ".agent/plugins/x/mcp_config.json",
+                       "_agents/plugins/y/mcp.json"):
             path = self.workspace / config
             path.parent.mkdir(parents=True)
             path.write_text("{}")

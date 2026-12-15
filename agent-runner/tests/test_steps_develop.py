@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -340,6 +341,24 @@ class DevelopRecheckTest(DevelopRunCase):
         worker = (folder / steps_develop.WORKER_REQUEST_FILE).read_text(encoding="utf-8")
         self.assertNotIn("## Ticket", worker)
         self.assertNotIn(wctx.TICKET_READING, worker)
+
+    def test_a_plan_off_the_tracker_is_not_told_to_find_the_ticket(self) -> None:
+        run = scheme.open_run(self.create())
+        steps_develop._state(run)["repo"] = str(self.repo)
+        (run.dir / "ticket.md").write_text(f"# The request\n\n{wctx.TICKET_FINDING}\n", encoding="utf-8")
+        step = next(step for step in run.scheme.steps if step.name == "plan")
+        prompts: list[str] = []
+
+        def dispatch(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            prompts.append(args[3])
+            return self.dispatch(*args, **kwargs)
+
+        with mock.patch.object(common, "dispatch", side_effect=dispatch):
+            steps_develop.plan(run, step, dataclasses.replace(run.job(step), tracker=False))
+            steps_develop.plan(run, step, run.job(step))
+        self.assertIn("# The request", prompts[0])
+        self.assertNotIn(wctx.TICKET_READING, prompts[0])
+        self.assertIn(wctx.TICKET_FINDING, prompts[1])
 
     def test_a_ticket_target_reaches_the_review_and_the_recheck_but_not_the_worker_as_a_reading_task(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}

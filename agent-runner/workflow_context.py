@@ -27,6 +27,11 @@ TICKET_READING = ("If your tools reach the tracker, read it, its comments, and o
 TICKET_FINDING = ("## Ticket\n\nNo ticket was given: if this change belongs to one, find it in the tracker from the "
                   f"pull request, the branch, or the commits you were given. {TICKET_READING}")
 
+
+def without_tracker(text: str) -> str:
+    return text.replace(TICKET_FINDING, "").replace(TICKET_READING, "")
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

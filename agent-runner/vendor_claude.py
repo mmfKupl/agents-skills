@@ -435,8 +435,8 @@ def _tracker_entry(name: str) -> dict[str, Any] | None:
         servers.append(data.get("mcpServers", data))
     for found in servers:
         entry = found.get(name) if isinstance(found, dict) else None
-        if isinstance(entry, dict):
-            return entry if _credential_free(entry) else None
+        if isinstance(entry, dict) and _credential_free(entry):
+            return entry
     return None
 
 
@@ -679,7 +679,7 @@ def _notes_settings() -> str:
 def _tracker_writes() -> list[str]:
     base = tracker_server()
     servers = dict.fromkeys((f"mcp__{base}", f"mcp__plugin_{base}_{base}", *LINEAR_SERVERS))
-    return [f"{server}__{verb}_*" for server in servers for verb in LINEAR_WRITES]
+    return [f"{server}__{verb}*" for server in servers for verb in LINEAR_WRITES]
 
 
 def chat_command(binary: str, record: dict[str, Any], first: bool, access: str) -> list[str]:

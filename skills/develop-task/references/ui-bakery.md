@@ -40,8 +40,7 @@ The exceptions to `$develop-please` when it runs under develop-task:
   `/e2e-preview projects/e2e/tests/<dir-or-spec>`. For visual evidence use the preview when
   this host reaches it, otherwise a local stand (`## Dev Stands`).
 
-The Linear issue keeps its title (`ticket-title` does not apply here). Every Linear text
-is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
+Every Linear text is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
 
 ## Owner Map
 

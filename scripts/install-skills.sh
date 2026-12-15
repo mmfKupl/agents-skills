@@ -82,7 +82,7 @@ remove_obsolete_skills() {
 
   for obsolete_skill in \
     delegation-prompt develop-loop openspec-workflow unslop \
-    incident-report-pdf diff-review develop-draft; do
+    incident-report-pdf diff-review develop-draft ticket-title; do
     if [[ -d "${skills_dir}/${obsolete_skill}" || -L "${skills_dir}/${obsolete_skill}" ]]; then
       rm -rf "${skills_dir:?}/${obsolete_skill}"
       echo "Removed obsolete skill ${obsolete_skill} from ${skills_dir}"

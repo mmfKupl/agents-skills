@@ -61,7 +61,7 @@ the preferred Python 3.10+ interpreter is not discoverable as `python3.12`,
   `skills/develop-task/references/claude-code.md` when they run in Claude Code. It maps
   `$skill` to `/skill`, and Haiku/Sonnet/Opus/Fable to `haiku`/`sonnet`/`opus`/`fable`. `develop-task` uses `agent-runner` here too,
   starting `claude -p` for Claude models; there are no native subagents. This needs `install-skills.sh` as well, which installs the runner and role files.
-- Every skill except `chat-title` and `ticket-title` ends its report with `Suggestions`: what
+- Every skill except `chat-title` ends its report with `Suggestions`: what
   the run showed could be better in the skill itself, the repository's instructions, or its
   checks. A skill with a report template has the section last, with `none` when there is
   nothing; a skill that only answers adds a `Suggestions:` line when there is something. The
@@ -94,7 +94,6 @@ It also copies custom agents from `${CODEX_HOME:-$HOME/.codex}/agents/*.toml`.
 Skills:
 
 - `chat-title` - one title format for every chat: `<status> <type>: <ticket> <description>`.
-- `ticket-title` - one title format for tracker tickets: `<Type>: <clear title>`. Not in UI Bakery, whose own `linear-issue-writing` skill names tickets.
 - `visual-evidence` - video, screenshots, API logs, Playwright assertions, and Storybook links that show a change working, posted where the developer sees them; points to `ui-mockup` for mockups before code.
 - `ui-mockup` - quick throwaway UI mockups in a disposable detached worktree (narrowed Storybook by default, local app stand fallback), recording screenshots and video of 1–3 variants or interactions via Playwright + HMR, delivered directly in chat or embedded into a `brainstorm-task` plan, with automatic server/stand teardown and shared-VM memory reservation (`agent-projects stand take storybook`).
 - `brainstorm-task` - repository-grounded discovery and scope by its scheme (`skills/brainstorm-task/scheme.yaml`): context, goal, research, approaches by a reader on the second vendor, an optional mockup, the Scope, a challenge in which a reader writes the develop-task contract from the Scope alone and lists what it had to guess, then approval. Autopilot by default (`interactive` or "с вопросами" asks questions). Produces a 6-section answer-first report in chat and the scope under `.agent-reports/`.

@@ -47,9 +47,9 @@ class StepFailed(RuntimeError):
 class Stop(RuntimeError):
     """A step that needs the developer; the run ends with this question."""
 
-    def __init__(self, question: str) -> None:
+    def __init__(self, question: str, status: str = "") -> None:
         super().__init__(question)
-        self.question = question
+        self.question, self.status = question, status
 
 
 class Waiting(RuntimeError):

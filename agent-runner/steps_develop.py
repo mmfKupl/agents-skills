@@ -165,10 +165,10 @@ def _work(run: scheme.Run) -> Path:
     """Where the worker writes: the workspace when it is on the contract's branch, else a
     worktree of the run."""
     state, agreed = _state(run), _contract(run)
-    if state.get("work") and Path(state["work"]).is_dir():
-        return Path(state["work"])
     repo = state["repo"]
-    if _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == agreed.branch:
+    if state.get("work") and Path(state["work"]).is_dir():
+        work = Path(state["work"])
+    elif _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == agreed.branch:
         work = Path(repo)
     else:
         work = run.dir / WORK_DIR
@@ -183,15 +183,18 @@ def _work(run: scheme.Run) -> Path:
             steps_review.run_dispatch.populate_worktree_dependencies(Path(repo), work, hardlink=True)
         except Exception as error:
             run.warn([f"the worktree's dependencies were not linked: {error}"])
-    stands = run.data.setdefault("stand_dirs", [])
-    if str(work) not in stands:
-        stands.append(str(work))
-    state.update(work=str(work), base=agreed.base)
-    run.save()
-    _catch_up(run, work, agreed.branch)
-    if work != Path(repo) and agreed.setup:
+    if state.get("work") != str(work):
+        stands = run.data.setdefault("stand_dirs", [])
+        if str(work) not in stands:
+            stands.append(str(work))
+        state.update(work=str(work), base=agreed.base)
+        run.save()
+        _catch_up(run, work, agreed.branch)
+    if work != Path(repo) and agreed.setup and not state.get("set_up"):
         ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
         (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
+        state["set_up"] = True
+        run.save()
         if not ok:
             run.warn([f"the contract's setup command failed in the new worktree; see {run.dir / SETUP_FILE}"])
     return work
@@ -227,7 +230,8 @@ def _worker(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
         return common.job_record(summary)
     said = summary.get("summary") or (summary.get("error") or {}).get("message") or summary.get("report") or ""
     if common.stops_run(summary):
-        raise common.Stop(f"the worker stopped ({summary.get('execution_status')}): {str(said).strip()[:1500]}")
+        raise common.Stop(f"the worker stopped ({summary.get('execution_status')}): {str(said).strip()[:1500]}",
+                          str(summary.get("execution_status")))
     raise common.StepFailed(f"the worker failed ({summary.get('execution_status') or 'not run'}): {str(said).strip()[:600]}")
 
 
@@ -315,15 +319,17 @@ def _git_commit(work: Path, message: str) -> subprocess.CompletedProcess[str]:
 
 
 def _commit(run: scheme.Run, label: str) -> dict[str, Any]:
-    """Commits with the repository's hooks; a hook that refuses gets one round of the worker."""
+    """Commits with the repository's hooks; a hook that refuses gets one round of the worker.
+    A merge a stopped sync left open is finished first, never committed as it is."""
     work, agreed, state = _work(run), _contract(run), _state(run)
+    merged = _finish_open_merge(run, work)
     staged = _stage_owned(work, agreed.owned_paths)
     left = [line for line in _git(work, "status", "--porcelain").splitlines() if line[1:2] != " "]
     if left:
         run.mark(f"Left uncommitted, outside owned_paths, in {work}:\n" + "\n".join(left))
+    jobs: list[dict[str, Any]] = merged
     if not staged:
-        return {"commit": None}
-    jobs: list[dict[str, Any]] = []
+        return {"commit": None, "jobs": jobs}
     done = _git_commit(work, agreed.commit_message)
     if done.returncode != 0:
         output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
@@ -553,7 +559,8 @@ def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
         raise common.Stop(f"the pull request's checks are red again after one fix round:\n\n{what}")
     state["checks_fixed"] = True
     run.save()
-    jobs = [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
+    jobs = _finish_open_merge(run, _work(run))
+    jobs += [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
                                        f"(`gh run view --log-failed` reads them) and fix it.\n\n{what}\n")]
     jobs += _verify_until_green(run, "checks-verify")
     jobs += _commit(run, "checks-fix").get("jobs", [])
@@ -590,10 +597,23 @@ def _finish_merge(run: scheme.Run, work: Path, before: str, base: str, conflicte
     return jobs
 
 
+def _finish_open_merge(run: scheme.Run, work: Path) -> list[dict[str, Any]]:
+    """Finishes the merge a stopped sync left open, with the same marker check and hooks round;
+    it is never merged again or undone."""
+    if not _merging(work):
+        return []
+    state = _state(run)
+    conflicted = state.get("sync_conflicted") or _git(work, "diff", "--name-only", "--cached", check=False).split()
+    return _finish_merge(run, work, _git(work, "rev-parse", "HEAD").strip(), state.get("sync_base", "the base"),
+                         conflicted)
+
+
 def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
     """Merges the base into the branch, runs the contract's checks and pushes. Conflicts go to the
     worker, which may decline them; a merge that still fails stops the run."""
-    work, agreed = _work(run), _contract(run)
+    work, agreed, state = _work(run), _contract(run), _state(run)
+    start = _git(work, "rev-parse", "HEAD").strip()
+    jobs = _finish_open_merge(run, work)
     _catch_up(run, work, agreed.branch)
     base = f"origin/{_base_branch(agreed.base)}"
     fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
@@ -603,12 +623,13 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
     before = _git(work, "rev-parse", "HEAD").strip()
     done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
                           capture_output=True, text=True, check=False)
-    jobs: list[dict[str, Any]] = []
     if done.returncode != 0:
         conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
         if not conflicted:
             subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
             raise common.Stop(f"merging {base} failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+        state.update(sync_base=base, sync_conflicted=conflicted)
+        run.save()
         try:
             jobs.append(_worker(run, "sync-conflicts",
                                 f"{base} was merged into the branch ({reason}) and these files conflict. "
@@ -617,10 +638,16 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
                                 "`blocked` with what makes it unsafe.\n\n"
                                 + "\n".join(f"- {path}" for path in conflicted) + "\n"))
         except common.Stop as stop:
+            if stop.status != "blocked":
+                raise common.Stop(f"the merge of {base} is left open in {work}: {stop.question}") from stop
             subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
             raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
+        except common.StepFailed as error:
+            raise common.Stop(f"the merge of {base} is left open in {work}: {error}") from error
         jobs += _finish_merge(run, work, before, base, conflicted)
-    if _git(work, "rev-parse", "HEAD").strip() == before:
+    head = _git(work, "rev-parse", "HEAD").strip()
+    unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
+    if head == start and unpushed == "0":
         return jobs
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])

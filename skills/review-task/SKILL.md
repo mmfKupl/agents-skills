@@ -195,8 +195,10 @@ field is missing.
 ### Verdict
 <ready | ready after fixes | not ready | cannot tell>: <the reason and the remaining risk, in one sentence>
 
-**Ticket:** <ticket id, or none> · **PR:** <#number, or the branch> · **Head:** <short commit> · **Findings:** <count by priority, such as 1 P1, 2 P2; or none> · **Needs from you:** <number of questions>
+**Ticket:** <[ID](ticket url), or none> · **PR:** <[#number](PR url), or the branch> · **Head:** <[short commit](commit url on the PR's host), or the short commit when there is no remote> · **Findings:** <count by priority, such as 1 P1, 2 P2; or none> · **Needs from you:** <number of questions>
 ```
+
+The ticket, the PR and the head in the verdict line are links, in the report and in the chat.
 
 The reply in the chat has the same sections in the same order, except that `Details`
 and `Suggestions` give way to one line with the path of `report.md`.

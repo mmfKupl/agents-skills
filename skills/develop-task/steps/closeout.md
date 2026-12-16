@@ -17,6 +17,8 @@ A good report:
   never drops one;
 - puts the checks that ran on one `Checks` line in `Details`, and under `Not checked`
   only what may be broken and was not checked, with the reason and what would confirm it;
+- says `partial review: not read <what>` in `Details` when a review stopped at its
+  context limit;
 - gives the pull request, the branch and the ticket under `State`.
 
 Write `report.md` in the run folder; the run copies it to the repository's report

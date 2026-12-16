@@ -37,7 +37,7 @@ REQUEST_FILE = "request.md"
 WORKER_REQUEST_FILE = "worker-request.md"
 CHECKS_FILE = "checks.yaml"
 SETUP_FILE = "setup.md"
-CONTRACT_DECISIONS_FILE = "contract-criteria.md"
+CONTRACT_NOTES_FILE = "contract-criteria.md"
 CHECKS_DIR = "checks"
 MEDIA_FRAMES_DIR = "media-frames"
 REVIEW_DIRS = ("review", "review-main")
@@ -179,11 +179,6 @@ def _work(run: scheme.Run) -> Path:
             _git(repo, "worktree", "add", "-b", agreed.branch, str(work), f"origin/{agreed.branch}")
         else:
             _git(repo, "worktree", "add", "-b", agreed.branch, str(work), agreed.base)
-        if agreed.setup:
-            ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
-            (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
-            if not ok:
-                run.warn([f"the contract's setup command failed in the new worktree; see {run.dir / SETUP_FILE}"])
         try:
             steps_review.run_dispatch.populate_worktree_dependencies(Path(repo), work, hardlink=True)
         except Exception as error:
@@ -194,6 +189,11 @@ def _work(run: scheme.Run) -> Path:
     state.update(work=str(work), base=agreed.base)
     run.save()
     _catch_up(run, work, agreed.branch)
+    if work != Path(repo) and agreed.setup:
+        ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
+        (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
+        if not ok:
+            run.warn([f"the contract's setup command failed in the new worktree; see {run.dir / SETUP_FILE}"])
     return work
 
 
@@ -351,19 +351,19 @@ def _checks_file(run: scheme.Run) -> Path:
     return path
 
 
-def _contract_decisions(run: scheme.Run) -> Path:
-    path = run.dir / CONTRACT_DECISIONS_FILE
-    path.write_text("The contract this change was built to; the developer's request is its goal. A claim that asks "
-                    "to undo one of these criteria does not hold up; when a criterion itself goes against the request, "
-                    "the claim is a question for the developer.\n\n"
-                    + "\n".join(f"- {line}" for line in _contract(run).criteria) + "\n", encoding="utf-8")
+def _contract_notes(run: scheme.Run) -> Path:
+    path = run.dir / CONTRACT_NOTES_FILE
+    path.write_text("### What the change must do, by its author's reading of the request\n\n"
+                    + "\n".join(f"- {line}" for line in _contract(run).criteria)
+                    + "\n\nA claim that the change misses one of these holds. A claim that asks to remove what one of "
+                    "them requires holds only when that line goes against the request.\n", encoding="utf-8")
     return path
 
 
 def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
     agreed = _contract(run)
     options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / REQUEST_FILE),
-               "notes_file": None, "decisions_file": str(_contract_decisions(run)), "pair_role": None, "for_develop": True,
+               "notes_file": str(_contract_notes(run)), "decisions_file": None, "pair_role": None, "for_develop": True,
                "ticket": run.data.get("ticket")}
     vendors = [("review", run.vendor("second"))] + ([("review-main", run.vendor())] if run.size == "hard" else [])
     return [{"folder": folder, "vendor": vendor, "target": None, "workspace": str(_work(run)), "options": options}
@@ -456,7 +456,7 @@ def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         result = scheme.nested(run, "review-task", "small", {
             "folder": RECHECK_DIR, "vendor": run.vendor("second"), "target": None, "workspace": str(work),
             "options": {"base": state["reviewed_head"], "checks_file": str(_checks_file(run)),
-                        "request_file": str(request), "notes_file": None, "decisions_file": None,
+                        "request_file": str(request), "notes_file": str(_contract_notes(run)), "decisions_file": None,
                         "pair_role": None, "for_develop": True, "ticket": run.data.get("ticket")}})
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the review of the fix did not finish: {result['question'] or result['error']}")
@@ -486,9 +486,16 @@ def _pr_view(work: Path, branch: str) -> dict[str, Any] | None:
     return info if info.get("state") == "OPEN" else None
 
 
+def _merging(work: Path) -> bool:
+    return bool(_git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False).strip())
+
+
 def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
-    """Brings the branch up to its origin: a fast-forward, or a rebase of the run's own
-    commits when both moved. Only a rebase that conflicts stops the run."""
+    """Brings the branch up to its origin: a fast-forward, or, when both moved, a rebase of the
+    run's own commits, or a merge when they hold a merge commit that a rebase would flatten.
+    Only a catch-up that conflicts stops the run; a merge in progress is left alone."""
+    if _merging(work):
+        return
     _git(work, "fetch", "--quiet", "origin", branch, check=False)
     remote = f"refs/remotes/origin/{branch}"
     if not _git(work, "rev-parse", "--verify", "--quiet", remote, check=False).strip():
@@ -497,11 +504,12 @@ def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
         return
     if subprocess.run(["git", "-C", str(work), "merge-base", "--is-ancestor", remote, "HEAD"], check=False).returncode == 0:
         return
-    done = subprocess.run(["git", "-C", str(work), "rebase", "--autostash", remote],
-                          capture_output=True, text=True, check=False)
+    merge = bool(_git(work, "rev-list", "--merges", f"{remote}..HEAD").strip())
+    how = ["merge", "--no-edit", "--autostash", remote] if merge else ["rebase", "--autostash", remote]
+    done = subprocess.run(["git", "-C", str(work), *how], capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        subprocess.run(["git", "-C", str(work), "rebase", "--abort"], capture_output=True, check=False)
-        raise common.Stop(f"{branch} moved on origin and the run's commits do not rebase onto it:\n\n"
+        subprocess.run(["git", "-C", str(work), how[0], "--abort"], capture_output=True, check=False)
+        raise common.Stop(f"{branch} moved on origin and the run's commits do not {how[0]} with it:\n\n"
                           f"{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
     run.warn([f"{branch} was brought up to origin/{branch} before the work went on"])
 
@@ -553,13 +561,46 @@ def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
     return jobs
 
 
+def _stage_merge(work: Path, conflicted: list[str], owned: tuple[str, ...]) -> str:
+    """Stages the resolved files and the owned paths; returns the conflict markers still in them."""
+    _git(work, "add", "--", *conflicted, check=False)
+    _stage_owned(work, owned)
+    return _git(work, "grep", "-n", "-E", "^(<<<<<<<|>>>>>>>) ", "--", *conflicted, check=False).strip()
+
+
+def _finish_merge(run: scheme.Run, work: Path, before: str, base: str, conflicted: list[str]) -> list[dict[str, Any]]:
+    """Commits the merge the worker resolved, with the repository's hooks; a hook that refuses gets
+    one round of the worker. A merge that still fails stops the run with the tree as it is."""
+    agreed, jobs = _contract(run), []
+    for label in ("sync-conflicts-hooks", None):
+        if not _merging(work) and _git(work, "rev-parse", "HEAD").strip() != before:
+            return jobs
+        markers = _stage_merge(work, conflicted, agreed.owned_paths)
+        if markers:
+            raise common.Stop(f"the merge of {base} could not be finished; conflict markers are left in {work}:\n\n{markers}")
+        done = subprocess.run(["git", "-C", str(work), "commit", "--no-edit"], capture_output=True, text=True, check=False)
+        if done.returncode == 0:
+            return jobs
+        output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
+        if label is None:
+            raise common.Stop(f"the merge of {base} could not be committed after one fix round; it is left in {work}:"
+                              f"\n\n{output}")
+        jobs.append(_worker(run, label, "git commit of the merge failed in the repository's hooks. Fix what they "
+                                        f"report; never skip a hook, do not commit.\n\n```\n{output}\n```\n"))
+    return jobs
+
+
 def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
-    """Merges the base into the branch with the repository's hooks, runs the contract's
-    checks and pushes. Conflicts go to the worker; a merge that still fails stops the run."""
+    """Merges the base into the branch, runs the contract's checks and pushes. Conflicts go to the
+    worker, which may decline them; a merge that still fails stops the run."""
     work, agreed = _work(run), _contract(run)
     _catch_up(run, work, agreed.branch)
     base = f"origin/{_base_branch(agreed.base)}"
-    _git(work, "fetch", "--quiet", "origin", _base_branch(agreed.base), check=False)
+    fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
+                             capture_output=True, text=True, check=False)
+    if fetched.returncode != 0:
+        raise common.Stop(f"git fetch of {base} failed:\n\n{(fetched.stdout + fetched.stderr)[-OUTPUT_TAIL:]}")
+    before = _git(work, "rev-parse", "HEAD").strip()
     done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
                           capture_output=True, text=True, check=False)
     jobs: list[dict[str, Any]] = []
@@ -568,20 +609,24 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
         if not conflicted:
             subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
             raise common.Stop(f"merging {base} failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
-        jobs.append(_worker(run, "sync-conflicts",
-                            f"{base} was merged into the branch ({reason}) and these files conflict. "
-                            "Resolve the conflict markers so that both sides' intent holds; do not commit.\n\n"
-                            + "\n".join(f"- {path}" for path in conflicted) + "\n"))
-        _git(work, "add", "--", *conflicted, check=False)
-        markers = _git(work, "grep", "-n", "-E", "^(<<<<<<<|>>>>>>>) ", "--", *conflicted, check=False).strip()
-        done = (subprocess.run(["git", "-C", str(work), "commit", "--no-edit"], capture_output=True, text=True, check=False)
-                if not markers else None)
-        if done is None or done.returncode != 0:
+        try:
+            jobs.append(_worker(run, "sync-conflicts",
+                                f"{base} was merged into the branch ({reason}) and these files conflict. "
+                                "Resolve the conflict markers so that both sides' intent holds; do not commit. "
+                                "When a conflict cannot be resolved safely, do not guess: change nothing and answer "
+                                "`blocked` with what makes it unsafe.\n\n"
+                                + "\n".join(f"- {path}" for path in conflicted) + "\n"))
+        except common.Stop as stop:
             subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-            said = markers or (done.stdout + done.stderr)[-OUTPUT_TAIL:]
-            raise common.Stop(f"the merge of {base} could not be finished:\n\n{said}")
+            raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
+        jobs += _finish_merge(run, work, before, base, conflicted)
+    if _git(work, "rev-parse", "HEAD").strip() == before:
+        return jobs
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])
+    left = _git(work, "status", "--porcelain", "--untracked-files=no").strip()
+    if left:
+        raise common.Stop(f"after the merge of {base} these changes are not committed, so nothing was pushed:\n\n{left}")
     _push(run)
     return jobs
 
@@ -667,6 +712,12 @@ def _check_report(run: scheme.Run) -> None:
     missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
     if missing:
         raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")
+    partial = [folder for folder in (*REVIEW_DIRS, RECHECK_DIR) if (run.dir / folder / scheme.RUN_FILE).exists()
+               and wctx.load_yaml_mapping(run.dir / folder / scheme.RUN_FILE).get("partial_review")]
+    details = report.partition("### Details")[2].partition("\n### ")[0]
+    if partial and "partial review" not in details.lower():
+        raise ValueError(f"the review in {', '.join(partial)} stopped at its context limit: say `partial review: not read "
+                         "<what>` in Details")
 
 
 def _review_files(run: scheme.Run) -> list[Path]:
@@ -684,7 +735,8 @@ CHAT_FILES = {
     "evidence": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / scheme.RUN_FILE],
     "closeout": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / "plan.md",
                              *(run.dir / f"{name}.md" for name in ("verify", "fix", "fix-verify", "recheck-verify",
-                                                                   "evidence")),
+                                                                   "sync-verify", "checks-verify", "evidence")),
+                             run.dir / SETUP_FILE,
                              *_review_files(run), run.dir / CHECKS_DIR, run.dir / scheme.RUN_FILE,
                              run.scheme.root / "SKILL.md"],
 }

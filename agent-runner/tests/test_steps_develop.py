@@ -232,6 +232,25 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("the report has no section How to see it", printed)
 
+    def test_a_partial_review_must_be_named_in_the_details(self) -> None:
+        folder = self.to_closeout()
+        (folder / "review" / scheme.RUN_FILE).write_text(yaml.safe_dump({"partial_review": True}), encoding="utf-8")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertIn("the review in review stopped at its context limit", printed)
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### Details\n\nnone", "### Details\n\npartial review: not read the spec diffs"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_the_closeout_reads_the_sync_checks_and_setup_output(self) -> None:
+        folder = self.to_closeout()
+        names = [path.name for path in steps_develop.CHAT_FILES["closeout"](scheme.open_run(folder))]
+        self.assertIn("sync-verify.md", names)
+        self.assertIn("checks-verify.md", names)
+        self.assertIn(steps_develop.SETUP_FILE, names)
+
     def test_a_fresh_scope_skips_the_plan(self) -> None:
         with mock.patch.object(steps_develop.wctx, "find_local_scope_file", return_value=self.repo / "app.py"), \
                 mock.patch.object(steps_develop.wctx, "check_fresh_scope", return_value={"fresh": True, "reason": "ok"}):
@@ -552,14 +571,126 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:value.txt"), "good\n")
         self.assertEqual(len(git(self.temp / "origin.git", "log", "-1", "--format=%P", "fix/latest").split()), 2)
 
-    def test_sync_with_markers_left_stops_and_aborts_the_merge(self) -> None:
+    def test_sync_with_markers_left_stops_and_leaves_the_merge(self) -> None:
         folder = self.sync_run()
         self.push_elsewhere("value.txt", branch="main")
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertIn("could not be finished", scheme.open_run(folder).data["question"])
-        self.assertEqual(git(folder / steps_develop.WORK_DIR, "diff", "--name-only", "--diff-filter=U"), "")
-        self.assertNotIn("worker:sync-conflicts-hooks", self.events)
+        self.assertIn("conflict markers are left", scheme.open_run(folder).data["question"])
+        work = folder / steps_develop.WORK_DIR
+        self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
+        self.assertIn("<<<<<<<", (work / "value.txt").read_text(encoding="utf-8"))
+        self.push_elsewhere("other.txt")
+        head = git(work, "rev-parse", "HEAD")
+        steps_develop._catch_up(scheme.open_run(folder), work, "fix/latest")
+        self.assertEqual(git(work, "rev-parse", "HEAD"), head)
+        self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
+
+    def conflicts_resolved_as(self, folder: Path, values: dict[str, str]) -> Any:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name in values:
+                (folder / steps_develop.WORK_DIR / "value.txt").write_text(values[name], encoding="utf-8")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        return mock.patch.object(common, "dispatch_worker", side_effect=worker)
+
+    def refuse_unformatted_commits(self) -> None:
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nif git show :value.txt 2>/dev/null | grep -q unformatted; then\n"
+                        "  echo value.txt is not formatted >&2\n  exit 1\nfi\n", encoding="utf-8")
+        hook.chmod(0o755)
+
+    def test_a_merge_the_hooks_refuse_gets_one_worker_round(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("value.txt", branch="main")
+        self.refuse_unformatted_commits()
+        with self.conflicts_resolved_as(folder, {"sync-conflicts": "unformatted\n", "sync-conflicts-hooks": "good\n"}):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("worker:sync-conflicts-hooks", self.events)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:value.txt"), "good\n")
+        self.assertEqual(len(git(self.temp / "origin.git", "log", "-1", "--format=%P", "fix/latest").split()), 2)
+
+    def test_a_merge_the_hooks_still_refuse_stops_and_stays(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("value.txt", branch="main")
+        self.refuse_unformatted_commits()
+        with self.conflicts_resolved_as(folder, {"sync-conflicts": "unformatted\n"}):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("could not be committed after one fix round", scheme.open_run(folder).data["question"])
+        work = folder / steps_develop.WORK_DIR
+        self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
+        self.assertEqual((work / "value.txt").read_text(encoding="utf-8"), "unformatted\n")
+
+    def test_a_worker_that_declines_the_conflict_undoes_the_merge_and_asks(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("value.txt", branch="main")
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "sync-conflicts":
+                self.assertIn("answer `blocked`", prompt)
+                self.events.append(f"worker:{name}")
+                return {"code": 3, "job": "job-sync-conflicts", "role": job.role, "execution_status": "blocked",
+                        "summary": "both sides change the same rule"}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("was not resolved, so it was undone", question)
+        self.assertIn("both sides change the same rule", question)
+        work = folder / steps_develop.WORK_DIR
+        self.assertNotEqual(subprocess.run(["git", "-C", str(work), "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+                                           capture_output=True, check=False).returncode, 0)
+        self.assertEqual(git(work, "status", "--porcelain", "--untracked-files=no").strip(), "")
+
+    def test_a_branch_moved_during_sync_is_caught_up_by_a_merge_not_a_rebase(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("base.txt", branch="main")
+        verify = steps_develop._verify_until_green
+
+        def moved(run: scheme.Run, name: str) -> list[dict[str, Any]]:
+            if name == "sync-verify":
+                self.push_elsewhere("other.txt")
+            return verify(run, name)
+
+        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=moved):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        origin = self.temp / "origin.git"
+        self.assertNotIn("someone adds base.txt", git(origin, "log", "--format=%s", "main..fix/latest"))
+        self.assertIn("someone adds other.txt", git(origin, "log", "--format=%s", "main..fix/latest"))
+        self.assertEqual(len(git(origin, "log", "-1", "--format=%P", "fix/latest").split()), 2)
+
+    def test_a_sync_that_leaves_changes_uncommitted_does_not_push(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("base.txt", branch="main")
+        pushed = git(self.temp / "origin.git", "rev-parse", "fix/latest")
+        verify = steps_develop._verify_until_green
+
+        def litter(run: scheme.Run, name: str) -> list[dict[str, Any]]:
+            (folder / steps_develop.WORK_DIR / "base.txt").write_text("changed outside owned_paths\n", encoding="utf-8")
+            return verify(run, name)
+
+        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=litter):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("not committed, so nothing was pushed", scheme.open_run(folder).data["question"])
+        self.assertEqual(git(self.temp / "origin.git", "rev-parse", "fix/latest"), pushed)
+
+    def test_a_sync_that_brings_nothing_does_not_verify_or_push(self) -> None:
+        folder = self.sync_run()
+        pushed = git(self.temp / "origin.git", "rev-parse", "fix/latest")
+        with mock.patch.object(steps_develop, "_push", side_effect=AssertionError("pushed")):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertFalse((folder / "sync-verify.md").exists())
+        self.assertEqual(git(self.temp / "origin.git", "rev-parse", "fix/latest"), pushed)
 
 
 class DevelopSetupAndPullRequestTest(DevelopRunCase):
@@ -569,6 +700,20 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         folder = self.to_closeout("small", setup=setup)
         self.assertEqual((folder / steps_develop.WORK_DIR / "setup.log").read_text(), "x")
         self.assertIn("installed", (folder / steps_develop.SETUP_FILE).read_text(encoding="utf-8"))
+
+    def test_setup_runs_after_the_dependencies_with_the_worktree_saved(self) -> None:
+        seen: list[str] = []
+        populate = steps_review.run_dispatch.populate_worktree_dependencies
+        populate.side_effect = lambda *args, **kwargs: seen.append("dependencies")
+
+        def setup(work: Path, command: Any) -> tuple[bool, str]:
+            state = wctx.load_yaml_mapping(work.parent / scheme.RUN_FILE)["develop"]
+            seen.append(f"setup work={state['work'] == str(work)}")
+            return True, "installed"
+
+        with mock.patch.object(steps_develop, "_run_command", side_effect=setup):
+            self.to_closeout("small", setup=["install"])
+        self.assertEqual(seen[:2], ["dependencies", "setup work=True"])
 
     def test_a_failed_setup_is_a_warning(self) -> None:
         folder = self.to_closeout("small", setup=[sys.executable, "-c", "raise SystemExit(3)"])
@@ -587,10 +732,14 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
                           and event != "gh:pr checks"], [])
         self.assertEqual(self.record(folder, "push")["pr"], 5)
 
-    def test_the_review_gets_the_contract_criteria_as_decisions(self) -> None:
+    def test_the_review_gets_the_contract_criteria_as_notes_not_decisions(self) -> None:
         self.to_closeout("small")
-        decisions = Path(self.launches["review"]["options"]["decisions_file"]).read_text(encoding="utf-8")
-        self.assertIn("- the latest value wins", decisions)
+        options = self.launches["review"]["options"]
+        self.assertIsNone(options["decisions_file"])
+        notes = Path(options["notes_file"]).read_text(encoding="utf-8")
+        self.assertTrue(notes.startswith("### What the change must do, by its author's reading of the request"))
+        self.assertIn("- the latest value wins", notes)
+        self.assertIn("A claim that the change misses one of these holds.", notes)
 
 
 class DevelopLaunchTest(unittest.TestCase):

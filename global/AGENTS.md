@@ -117,7 +117,7 @@ decides the sections; these rules decide the text inside them.
 - Ask me only what you cannot find out or decide yourself. A question says what you saw,
   the choices as I would see their results, and which one you recommend, so that I can
   answer without knowing how the workflow or the code works inside.
-- Workflow reports share section names: `Needs from you`, `Checked and not checked`,
+- Workflow reports share section names: `Needs from you`, `Not checked`,
   `State`, and `Details` mean the same thing in every skill that has them.
 
 ## Any code change or push to a ticket/PR runs through `/develop-task`

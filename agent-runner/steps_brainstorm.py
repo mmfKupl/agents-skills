@@ -38,8 +38,7 @@ TRACKER_LINE = " Read the ticket and its comments in the tracker with your own t
 MEDIA_TEXT = re.compile(r"\nWhen you read it, save its screenshots.*?(?=\n\n)|\nmedia:[^\n]*\n  - media/<file>", re.S)
 VISUAL_CHOICE = re.compile(r"^\W*visual choice\W*:\W*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 SCOPE_SECTIONS = ("Goal", "Requirements", "Validation", "Technical approach")
-REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you",
-                   "Checked and not checked", "Suggestions")
+REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you", "Suggestions")
 APPROACHES_SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False, "required": ["approaches"],
     "properties": {"approaches": {"type": "string"}},
@@ -245,7 +244,7 @@ def _check_report(run: scheme.Run) -> None:
 
 def _criteria_files() -> list[Path]:
     root = scheme.load("review-task").root / "criteria"
-    return [root / "simplicity.md", root / "tests.md"]
+    return [root / name for name in steps_review.CRITERIA]
 
 
 def _references(run: scheme.Run, *names: str) -> list[Path]:
@@ -283,12 +282,12 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     question = text if status == "needs_user_input" else "none"
     scope = _state(run).get("scope_path") if (run.dir / SCOPE_FILE).is_file() else None
     sections = {
-        "Verdict": "cannot tell: the run ended before its report"
+        "Verdict": f"cannot tell: the run ended as {status} before its report"
+                   + ("" if question != "none" or not text else f": {text}")
                    + (f"; the Scope so far is {scope}" if scope else "") + ".",
         "Problem and how it will work": "none",
         "Why this way": "none",
         "Needs from you": question,
-        "Checked and not checked": f"**Not checked:** the run ended as {status}." + ("" if question != "none" else f" {text}"),
         "Suggestions": "none",
     }
     return "\n".join(f"### {name}\n\n{body}\n" for name, body in sections.items())

@@ -51,7 +51,7 @@ MAX_WAIT_EXITS = 6
 DECISIONS = ("wait", "fix", "done", "stop")
 RED_BUCKETS = ("fail", "cancel")
 REPORT_SECTIONS = ("What changed", "How to see it", "Needs from you", "Follow-ups", "Final review",
-                   "Checked and not checked", "Accepted risks", "State", "Details", "Suggestions")
+                   "Not checked", "Accepted risks", "State", "Details", "Suggestions")
 PLAN_SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False, "required": ["plan"],
     "properties": {"plan": {"type": "string"}},
@@ -652,9 +652,10 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
         "Follow-ups": "none",
         "Final review": "- **Verdict:** the run ended before its report.\n- **Fixed after the first review:** none\n"
                         "- **Not fixed:** none",
-        "Checked and not checked": f"**Not checked:** the run ended as {status}." + ("" if question != "none" else f" {text}"),
+        "Not checked": "none",
         "Accepted risks": "none",
-        "State": f"Worktree {state.get('work') or 'not made'}; pull request {state.get('pr_url') or 'none'}. "
+        "State": f"The run ended as {status}" + (f": {text}" if question == "none" and text else "") + ". "
+                 f"Worktree {state.get('work') or 'not made'}; pull request {state.get('pr_url') or 'none'}. "
                  f"Continue with `{PROG} next {run.dir}`.",
         "Details": f"```\n{scheme.status_text(run)}\n```",
         "Suggestions": "none",

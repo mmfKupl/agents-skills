@@ -23,6 +23,11 @@ the tests. Set `regression_missed` to true only when every test still passes wit
 break in place; a claim whose break a test catches, or that names no break, keeps at
 most the lowest priority.
 
+A claim about cost, such as extra calls, queries or loads, is checked with a small
+probe in the copy that counts them for one action on the base and on the head. It holds
+when the head's count is higher on a path that runs often; a timing alone does not
+confirm it.
+
 A claim seen in the recording names its moment as `<video file> @ mm:ss`. It is checked
 on the copies you get: the frames around that moment, the screenshots, and
 `evidence.yaml` with the expected states and the Playwright assertions; there is no stand

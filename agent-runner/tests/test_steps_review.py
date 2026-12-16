@@ -46,7 +46,7 @@ def placed(blocks: str, verdict: str = "not ready") -> str:
     """The verified blocks placed in a report as the chat places them, with the verdict last."""
     for block, section in (("For Simpler code and tests (confirmed cuts)", "Simpler code and tests"),
                            ("For Needs from you (needs_a_decision)", "Needs from you"),
-                           ("For Checked and not checked, Not checked (could_not_check)", "Checked and not checked"),
+                           ("For Not checked (could_not_check)", "Not checked"),
                            ("For Details, Older problems (confirmed, already on the base)", "Details")):
         blocks = blocks.replace(f"### {block}", f"### {section}")
     blocks = blocks.replace("### For Details, Dropped claims (did_not_hold_up)", "**Dropped claims:**")
@@ -187,6 +187,33 @@ class ReviewFlowTest(ReviewRunCase):
                          ["Second save is lost", "The first value leaks into later saves"])
         self.assertIn("stopped at the limit; its claims are the ones up to that point (2)",
                       " ".join(scheme.open_run(folder).data["marks"]))
+
+    def test_the_review_reads_every_criteria_file_and_brainstorm_shares_the_list(self) -> None:
+        import steps_brainstorm
+        self.drive(self.create())
+        root = scheme.load("review-task").root / "criteria"
+        self.assertIn("cost.md", steps_review.CRITERIA)
+        for name in steps_review.CRITERIA:
+            self.assertIn((root / name).read_text().splitlines()[0], self.prompts["review"])
+        self.assertEqual([path.name for path in steps_brainstorm._criteria_files()], list(steps_review.CRITERIA))
+
+    def test_a_review_stopped_at_its_context_limit_is_marked_partial_and_the_verdict_says_so(self) -> None:
+        self.answers["review"] = {**self.answers["review"], "stopped_at_limit": True, "warnings": ["the spec diffs"]}
+        folder = self.create()
+        _, printed = self.drive(folder)
+        banner = "> Partial review: the review job stopped at its context limit; not read: the spec diffs."
+        self.assertIn(banner, printed)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks), encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("the Verdict must say `partial review: not read <what>`", printed)
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, "not ready: a save is lost; partial review: not read the spec diffs"), encoding="utf-8")
+        self.drive(folder)
+        report = (folder / scheme.REPORT_FILE).read_text()
+        self.assertTrue(report.startswith(banner))
+        self.assertIn("### Details\n", report.partition("- The harness: review: the spec diffs")[0])
+        self.assertNotIn("The harness", report.partition("### Suggestions")[2])
 
     def test_a_reader_that_finished_is_taken_from_its_output_not_its_notes(self) -> None:
         self.kept["review"] = [claim("A note only")]

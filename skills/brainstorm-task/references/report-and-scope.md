@@ -38,11 +38,6 @@ Include bullet lines for **Migration**, **Configuration**, **Contracts**, or **R
 When costly agent-proposed edge cases or safeguards were kept out of the default Scope, list them right below under **Skipped by default (reply `+1`, `+2` to include in Scope):**
 - **+1:** <what it would handle and rough cost — why we skip it by default>>
 
-### Checked and not checked
-- **Checked:** <2–3 lines on the key code paths, docs, or probes verified>
-- **Not checked:** <what could not be verified and what would check it, or `none`>
-- **Scope & run:** <[scope file link] — N requirements, M checks, slices if any; the run's chat and jobs (`approaches`, `challenge`) formatted as `<tier> <effort> (<exact model id>)`>
-
 ### Suggestions
 <what this run showed could be better in this skill, the repository's instructions or its checks, as `../develop-task/references/suggestions.md` says, or `none`; never part of the Scope>
 ```

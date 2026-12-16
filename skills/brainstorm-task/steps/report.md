@@ -21,8 +21,6 @@ A good report:
   each: the one the ticket suggested, the simplest obvious one, the neighbouring analog;
 - puts each decision of `approve.yaml` and each `+N` item under Needs from you, with who
   settled it;
-- lists the jobs of the run under Checked and not checked with their tier, effort and
-  model, from `run.yaml`;
 - has no sentence that would fit a report about a different task.
 
 Then give the developer the report in the chat.

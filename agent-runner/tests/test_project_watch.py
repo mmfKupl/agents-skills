@@ -2418,7 +2418,7 @@ run:
             self.ok("watch", "add", "billing", "UIB-7", "--title", "Limits", "--url", "https://linear.app/x/issue/UIB-7/limits")
         report = ("### What this PR does\nIt adds limits.\n\n### Verdict\nready after fixes: the limit is off by one.\n\n"
                   "### Needs from you\n1. Publish the review? Recommended: yes.\n\n### Findings\n#### P2 — Off by one\n- text\n\n"
-                  "### Suggestions\n- say it shorter\n- one more\n")
+                  "### Suggestions\n- say it shorter\n- The harness: review: a warning of an older run\n- one more\n")
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle(read_tracker=False)
             self.wait_for_runs()

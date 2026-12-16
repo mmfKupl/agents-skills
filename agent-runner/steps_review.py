@@ -41,7 +41,7 @@ FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
 BLOCKS_FILE = "findings-blocks.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
-CRITERIA = ("simplicity.md", "tests.md")
+CRITERIA = ("simplicity.md", "tests.md", "cost.md")
 CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"), ("watch", "claims-watch.yaml"))
 EVIDENCE_FILE = "evidence.yaml"
 WATCH_FRAMES_DIR = "watch-frames"
@@ -503,6 +503,11 @@ def _claims(run: scheme.Run, summary: dict[str, Any], file: str, folder: Path | 
             claims = F.validate_claims(_output(run, summary))
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
+    if kept or summary.get("stopped_at_limit"):
+        unread = "; ".join(summary.get("warnings") or []) or "the job did not list what it skipped"
+        run.mark(f"Partial review: the {summary.get('job')} job stopped at its context limit; not read: {unread}.")
+        run.data["partial_review"] = True
+        run.save()
     # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
     seen = {(claim["kind"], claim["where"], claim["title"]) for claim in claims}
     for output in summary.get("checkpoint_outputs") or []:
@@ -716,7 +721,10 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
 
 def _check_report(run: scheme.Run) -> None:
     findings = F.load(run.dir / FINDINGS_FILE)
-    F.check_report(findings, (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8"))
+    report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
+    F.check_report(findings, report)
+    if run.data.get("partial_review") and "partial review" not in report.partition("### Verdict")[2].lower():
+        raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
 
 
 def _recorded(run: scheme.Run, value: Any, what: str) -> None:
@@ -795,8 +803,9 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
         "### Findings", "", "none", "",
         "### Needs from you", "", question, "",
         "---", "",
-        "### Checked and not checked", "", f"**Not checked:** the review did not finish. {reason}".rstrip(), "",
-        "### Details", "", f"**How the review ran:** {scheme.status_text(run)}", "",
+        "### Not checked", "", "none", "",
+        "### Details", "", *([f"**Why it stopped:** {reason}", ""] if reason else []),
+        f"**How the review ran:** {scheme.status_text(run)}", "",
         "---", "",
         "### Verdict", "", f"cannot tell: the review run ended as {status} before its report.", "",
     ])

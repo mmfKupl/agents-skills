@@ -94,8 +94,8 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 - **Fixed after the first review:** <one line per fix, or none>
 - **Not fixed:** <items under Needs from you, disproved claims with proof, findings of the review of the fix; or none>
 
-### Checked and not checked
-<the contract's checks and tests that passed; any failed, skipped, or unrun check with reason>
+### Not checked
+<0-4 lines, highest risk first: what may be broken, why it was not checked, and what would confirm it; or none. Nothing that passed goes here>
 
 ### Accepted risks
 <unfixed edge cases with likelihood and rationale; or none>
@@ -104,6 +104,8 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <completed | blocked | needs_user_input | stopped_by_user; clickable ticket link (`- **Ticket:** [<ID>](<url>)`) when tracked; PR URL and state; branch and git state; the lines the repository's rules require>
 
 ### Details
+- **Checks:** <one line: the contract's checks and tests that were run, each with its result; CI is only in State>
+
 <the run's size, vendor and the `agent-dev status` table; the plan or Scope it followed; contract changes; the review runs and their folders>
 
 ### Suggestions

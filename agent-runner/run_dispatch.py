@@ -995,6 +995,9 @@ def dispatch(
             **({"output": outcome["result"]} if "result" in outcome else {}),
             **({"checkpoint_outputs": checkpoint_outputs} if checkpoint_outputs else {}),
             **({"warnings": outcome["warnings"]} if outcome.get("warnings") else {}),
+            **({"stopped_at_limit": True} if any(
+                isinstance(attempt, dict) and (attempt.get("steered") or attempt.get("wrapup"))
+                for attempt in result.get("attempts") or []) else {}),
         )
         if role == "project-check":
             # The watching script branches on this, so it does not parse the report.

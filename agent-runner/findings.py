@@ -32,7 +32,7 @@ PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(
 # A card's heading: `#### P2 [F1] — title`, its priority first, then the ids it stands for.
 CARD = re.compile(r"^#{2,6}\s*[*_`]*(P[0-3])[*_`]*\s*\[([^\]]+)\]", re.M)
 # Where a claim that is no new defect goes, by its verdict; the chat may reword it but keeps its id.
-SECTION_OF = {"needs_a_decision": "Needs from you", "did_not_hold_up": "Details", "could_not_check": "Checked and not checked"}
+SECTION_OF = {"needs_a_decision": "Needs from you", "did_not_hold_up": "Details", "could_not_check": "Not checked"}
 
 _TEXT = {"type": "string"}
 
@@ -326,7 +326,7 @@ def render(findings: dict[str, Any]) -> str:
         "\n".join(_test_line(claim) for claim in _cuts(findings, "test")) or "none",
         "### For Needs from you (needs_a_decision)",
         "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
-        "### For Checked and not checked, Not checked (could_not_check)",
+        "### For Not checked (could_not_check)",
         "\n".join(_line(claim) for claim in where("could_not_check")) or "none",
         "### For Details, Older problems (confirmed, already on the base)",
         "\n".join(_line(claim) for claim in where("confirmed", on_base=True)) or "none",

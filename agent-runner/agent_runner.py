@@ -683,6 +683,8 @@ def _run_cli(
         finished_at=_utc_now(), thread_id=run.session or attempt["thread_id"],
         context_peak_tokens=max(attempt["context_peak_tokens"], run.context_peak),
     )
+    if run.steered:
+        attempt["steered"] = True
     _log_event(writer, run.stdout)
     return run
 

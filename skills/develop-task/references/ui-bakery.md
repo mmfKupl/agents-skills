@@ -159,6 +159,10 @@ and lifecycle behavior.
 Do not run `npm run -s build bakery` unless the user explicitly asks or no
 smaller useful validation exists.
 
+Measuring a cost: count the calls or queries on the local Docker stand taken with
+`agent-projects stand take <services>`, with the probe script in `front/tmp/`, which is
+git-ignored. Use `/perf-preview` only when its scenarios cover the changed path.
+
 ## Dev Stands
 
 Every chat on the UI Bakery machine shares its memory, and each Angular dev server of a
@@ -246,12 +250,12 @@ agent-projects stand take bakery workbench back datasource \
 - Specs that need `[Sample] Postgres`, such as the smart-table ones, do not run on a
   local stand: `chat` and UI Bakery Database share one Postgres there, and after the
   migrations of `chat` the sample datasource is not created. Run them in CI or on the
-  preview, and say so under Checked and not checked.
+  preview, and say so under Not checked.
 - `workspace-agent` Playwright e2e specs (`front/projects/e2e/tests/workspace-agent/`)
   require the full preview sandbox runtime (`bakery-sandbox-api`), which the local
   `run-bakery-dev-in-docker` stand does not run: run them on the PR Hetzner preview via
   `/e2e-preview projects/e2e/tests/workspace-agent/<spec>.spec.ts`
-  (or note under `Checked and not checked` during read-only reviews that `workspace-agent`
+  (or note under `Not checked` during read-only reviews that `workspace-agent`
   e2e requires the PR preview).
 - For a host-side Playwright walkthrough or smoke script against a local stand (such as
   `visual-evidence`), `bakery-dev-docker.sh url` publishes `bakery` on an ephemeral

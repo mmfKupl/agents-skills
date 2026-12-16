@@ -51,6 +51,9 @@ A good contract:
   existing command is green, run it now. One that is red on the base stays out of
   `verify`; name it with its error in a comment under `verify`, so that the report says
   it is broken on the base;
+- includes in `verify`, when the change touches a hot path (one that runs often, for
+  many users or on large data), a test or probe that counts the calls or queries one
+  action makes and fails when the count grows;
 - keeps `owned_paths` to the files and folders the plan names;
 - keeps an existing branch and pull request when the request names one;
 - sets `wait` only when the repository has its own command to wait for the pull

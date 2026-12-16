@@ -95,9 +95,6 @@ this order, with `none` where a section has nothing:
 ### Needs from you
 <numbered questions with options and recommendation, and the run's own decisions; or none>
 
-### Checked and not checked
-<what was read and run, the run's jobs with tier, effort and model; what was not checked>
-
 ### Suggestions
 <workflow/tooling friction from this run per `../develop-task/references/suggestions.md`, or none>
 ```

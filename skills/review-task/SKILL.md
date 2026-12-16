@@ -91,7 +91,7 @@ chat the verified blocks (`findings-blocks.md`) and the run's files. This chat:
 - places every verified block with its claim id: each card under `### Findings`, each
   confirmed cut and test claim under `### Simpler code and tests`, each `needs_a_decision` line under
   `### Needs from you`, each older problem and dropped claim under `### Details`, each
-  `could_not_check` line under Not checked. The main chat never drops, merges away, or
+  `could_not_check` line under `### Not checked`. The main chat never drops, merges away, or
   softens a reviewer's finding itself, and the verdict is never milder than the blocks
   give; the run refuses a report that does;
 - runs what the jobs could not: the change's own tests when no run of them on this
@@ -139,7 +139,7 @@ own run. A green job that does not run it, or a sentence that it passed, is not 
 run. `tests.md` in the run folder gives one line per command the run was given, with
 the path of its full output, the first failure whole, and the pull request's checks in
 CI with the head they ran on. A suite that passed in CI on the reviewed head is not run
-again: name it under Reused from CI with the job and its result. When you find no run,
+again: name it on the Checks line in Details with the job and its result. When you find no run,
 run the test alone, by file or name, in the background while you write; a failure of the code or the test is a candidate, a failure of the environment
 is retried once. When a run is impossible, say under Not checked what you tried, the
 error, and what would make it possible. A validation bar in the requirements, such as
@@ -192,15 +192,14 @@ field is missing.
 
 ---
 
-### Checked and not checked
-- **Run in this review:** <checks and their results>
-- **Reused from CI:** <checks that passed in CI on this head, with the job and its result; this review did not run them again>
-- **Not checked:** <what, why, and what would check it; each `could_not_check` claim by its id>
+### Not checked
+<0-4 lines, highest risk first: what may be broken, why it was not checked, and what would confirm it; each `could_not_check` claim by its id; or none. Nothing that passed goes here>
 
 ### Details
+- **Checks:** <one line: what was run in this review and what passed in CI on this head, with the job, each with its result>
 - **Dropped claims:** <each rejected claim by its id and what rejected it: a verifier and its reason, or your own check with the command and its output; one item each>
 - **Older problems:** <each confirmed problem that was there before this PR, by its id and where, one line each; follow-ups only>
-- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback; a job that stopped at its limit; warnings of the environment and the tools>
+- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback; a job that stopped at its limit; warnings of the environment and the tools, including the run's `The harness:` lines>
 
 ### Suggestions
 <each thing this review showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>
@@ -215,6 +214,10 @@ field is missing.
 
 The ticket, the PR and the head in the verdict line are links, in the report and in the chat.
 
+When a review job stopped at its context limit, the run puts a `> Partial review: ...`
+line above the report and refuses a Verdict that does not say
+`partial review: not read <what>`.
+
 The reply in the chat has the same sections in the same order, except that `Details`
 and `Suggestions` give way to one line with the path of `report.md`.
 
@@ -226,7 +229,7 @@ section, and refuses a report that drops one.
 Suggestions are only for friction this review showed in the workflow and the tooling: a
 command or context that was hard to find, an instruction that was wrong or stale, a
 mistake a check could have caught, or a correction the user says they have given
-before. Remarks about the reviewed change stay in Findings and in Simpler code and
+before. A `The harness:` line goes in Details, not here. Remarks about the reviewed change stay in Findings and in Simpler code and
 tests. Prefer a lint rule, type, test, or CI check; propose a written rule only when no
 tool could catch it. Trace each to a specific moment of this review and change nothing
 yourself.

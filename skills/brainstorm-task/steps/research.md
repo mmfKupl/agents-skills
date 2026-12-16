@@ -19,6 +19,8 @@ say why, in the interactive mode ask the developer.
 Write `research.md`: what you found, each fact with the file it comes from; what the
 repository does and what strong general practice would do, where they agree or differ;
 the affected behaviours and supported variants with the evidence that covers each today.
+When the task touches a path that runs often, for many users or on large data, note
+what it costs today by the cost criteria, such as the calls or queries per action.
 For an external service or API, check its documentation and cite the page. Keep it in
 proportion: a clear local pattern that general practice agrees with takes two or three
 sentences.

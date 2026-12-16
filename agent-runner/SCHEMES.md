@@ -126,7 +126,11 @@ One module (`scheme.py`) for all three skills. Commands: `agent-dev`, `agent-rev
 - Jobs are told their time and token limits in the task text; the hard limits stay as a
   safety net and end the step with `needs_user_input`.
 - Agents in unattended runs have a place in their output to report a problem with the
-  harness itself; the interpreter copies these into the report.
+  harness itself; the interpreter copies these into the report's Details as
+  `The harness:` lines, never into Suggestions.
+- A review job that stops at its context limit is recorded by the runner
+  (`stopped_at_limit`); the report gets a `> Partial review` line on top and its
+  Verdict must say `partial review: not read <what>`.
 
 ## Roles
 

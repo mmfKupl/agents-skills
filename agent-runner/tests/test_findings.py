@@ -137,14 +137,14 @@ class ReportTest(unittest.TestCase):
         result = verified((claim("Lost save", "P1"), verdict("confirmed")), (claim("Which limit"), verdict("needs_a_decision")),
                           (claim("Needs a stand"), verdict("could_not_check")))
         needs = "\n### Needs from you\n1. [F2] Which limit?\n"
-        checked = "\n### Checked and not checked\n- **Not checked:** [F3] needs a stand\n"
+        checked = "\n### Not checked\n- [F3] needs a stand\n"
         with self.assertRaisesRegex(findings.FindingsError, r"the card of \[F1\] says P2; the verified claim is P1"):
             findings.check_report(result, report("not ready", "#### P2 [F1] — Сохранение теряется") + needs + checked)
         with self.assertRaisesRegex(findings.FindingsError, r"\[F2\] \(needs_a_decision\) is missing under ### Needs from you"):
             findings.check_report(result, report("not ready", "#### P1 [F1] — x", "[F2]") + checked)
         with self.assertRaisesRegex(findings.FindingsError, r"\[F12\]|\[F3\] \(could_not_check\) is missing"):
             findings.check_report(result, report("not ready", "#### P1 [F1] — x") + needs
-                                  + "\n### Checked and not checked\n- F31 is another claim\n")
+                                  + "\n### Not checked\n- F31 is another claim\n")
         findings.check_report(result, report("not ready", "#### **P1** [F1] — Сохранение теряется") + needs + checked)
 
     def test_a_simplification_claim_tells_the_verifier_to_apply_the_cut(self) -> None:

@@ -15,7 +15,8 @@ A good report:
 - puts every confirmed finding that is still open, every unverified claim and every
   decision the run took for the developer under `Needs from you` or `Accepted risks`,
   never drops one;
-- lists each check that passed and each that did not run, with the reason;
+- puts the checks that ran on one `Checks` line in `Details`, and under `Not checked`
+  only what may be broken and was not checked, with the reason and what would confirm it;
 - gives the pull request, the branch and the ticket under `State`.
 
 Write `report.md` in the run folder; the run copies it to the repository's report

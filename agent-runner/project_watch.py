@@ -82,7 +82,7 @@ SECTIONS = {
     "what this pr does", "why it is needed", "how it works", "what the task is",
     "how it will work", "problem and how it will work", "what has to be done",
     "why this way", "verdict", "needs from you", "findings",
-    "simpler code and tests", "checked and not checked", "accepted risks",
+    "simpler code and tests", "checked and not checked", "not checked", "accepted risks",
     "state", "details", "suggestions", "what changed", "how to see it",
     "what works", "limits", "visual evidence",
 }
@@ -2033,7 +2033,7 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
                 body += ["", say("card_needs"), needs]
             else:
                 body += ["", say("card_no_needs")]
-            suggestions = _section(text, "Suggestions")
+            suggestions = re.sub(r"(?m)^\s*[-*]\s+The harness:.*\n?", "", _section(text, "Suggestions"))
             count = max(1, len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s+\S", suggestions))) if _says_something(suggestions) else 0
             tail.append(say("card_report", name=Path(each).name, link=_copy(each)))
             tail += [say("card_suggestions", count=count)] if count else []

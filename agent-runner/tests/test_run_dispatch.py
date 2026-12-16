@@ -37,7 +37,8 @@ value = {{
     "runner": {{}}, "effective_configuration": {{"agent": {{"model": task["agent"]["model"]}}}},
     "attempts": [*({{"checkpoint": checkpoint}} for checkpoint in json.loads(os.environ.get("FAKE_CHECKPOINTS", "[]"))),
                  {{"number": 1, "thread_id": os.environ.get("FAKE_THREAD_ID", "sess-worker-1"),
-                  "context_peak_tokens": int(os.environ.get("FAKE_CONTEXT_PEAK", "50000"))}}],
+                  "context_peak_tokens": int(os.environ.get("FAKE_CONTEXT_PEAK", "50000")),
+                  **({{"steered": True}} if os.environ.get("FAKE_STEERED") else {{}})}}],
     "usage": {{"input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 10,
                "output_tokens": 7, "reasoning_output_tokens": 2, "total_tokens": 107}},
     "outcome": {{"status": "completed", "summary": "done",
@@ -313,6 +314,14 @@ class DispatchTests(unittest.TestCase):
                 model="sonnet", effort="high", reason="scheme step", output_schema=schema,
             )
         self.assertEqual(summary["checkpoint_outputs"], [{"claims": [1]}])
+        self.assertNotIn("stopped_at_limit", summary)
+
+        with patch.dict(os.environ, {"FAKE_STEERED": "1"}):
+            code, summary = self.dispatch(
+                role="reader", profile="standard", workspace=str(self.workspace),
+                model="sonnet", effort="high", reason="scheme step", output_schema=schema,
+            )
+        self.assertTrue(summary["stopped_at_limit"])
 
     def test_worker_resume_job_reuses_session_under_the_soft_limit_and_falls_back_over_it_or_rev_change(self) -> None:
         code1, first = self.dispatch(

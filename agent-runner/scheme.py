@@ -367,6 +367,8 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
         parts.append(answers_text(run))
     for step in steps:
         parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
+        if step.spec.get("artifact") == REPORT_FILE and run.data.get("marks"):
+            parts.append("The run puts these lines above the report:\n" + "\n".join(f"> {mark}" for mark in run.data["marks"]))
         readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -599,9 +601,11 @@ def _add_to_section(report: str, name: str, lines: list[str]) -> str:
         return report.rstrip() + f"\n\n{heading}\n\n" + "\n".join(lines) + "\n"
     head, _, rest = report.partition(heading)
     body, separator, tail = rest.partition("\n### ")
-    kept = "\n".join(line for line in body.strip().splitlines() if line.strip().lower() != "none")
-    merged = "\n".join(part for part in (kept, *lines) if part)
-    return f"{head}{heading}\n\n{merged}\n" + (f"\n### {tail}" if separator else "")
+    kept = [line for line in body.strip().splitlines() if line.strip().lower() != "none"]
+    # A rule that closes the section stays below the added lines.
+    rule = bool(kept) and kept[-1].strip() == "---"
+    merged = "\n".join(part for part in ("\n".join(kept[:-1] if rule else kept).strip(), *lines) if part)
+    return f"{head}{heading}\n\n{merged}\n" + ("\n---\n" if rule else "") + (f"\n### {tail}" if separator else "")
 
 
 def _complete_report(run: Run, status: str, text: str) -> Path:
@@ -616,7 +620,7 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
         report = _add_to_section(report, "Needs from you", [run.data["question"]])
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
-        report = _add_to_section(report, "Suggestions", [f"- The harness: {line}" for line in warnings])
+        report = _add_to_section(report, "Details", [f"- The harness: {line}" for line in warnings])
     marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
     if marks:
         report = "\n".join(marks) + "\n\n" + report

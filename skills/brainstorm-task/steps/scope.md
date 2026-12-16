@@ -32,6 +32,8 @@ A good Scope:
   as `+1`, `+2` with what it adds and its rough cost;
 - names, under Validation, the exact scenarios and the existing specs, stories or e2e
   flows to extend, by the tests criteria; no coverage tables;
+- names, under Validation, a count of calls or queries base against head when the
+  change touches a path the cost criteria call hot; nothing about cost otherwise;
 - gives the Technical approach's five points, each `none` with the reason when nothing
   changes;
 - names a part that a sibling ticket covers under Out of scope, with that ticket;

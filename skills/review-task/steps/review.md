@@ -5,7 +5,7 @@ change larger than the request needs. The developer merges on the strength of th
 review, so a real defect you miss costs more than a claim the verifier later drops.
 
 You get the request, the diff, the change checked out as your working folder, the
-output of the tests that already ran, and the criteria for simpler code and for tests.
+output of the tests that already ran, and the criteria for simpler code, for tests and for cost.
 
 A good review:
 
@@ -21,6 +21,8 @@ A good review:
 - turns each way the change can be smaller, by the simplicity criteria, into a claim
   that names the exact cut and why behaviour stays the same;
 - turns each test the tests criteria find missing or weak into a claim;
+- claims a cost by the cost criteria only on a path that runs often, for many users or
+  on large data, with the count it changes (calls, queries, loads) in `what_happens`;
 - claims a deviation from the request that the pull request description, the notes or
   the ticket names as deliberate like any other, and says in `what_happens` where the
   author named it: the verifier turns it into a question for the owner, not a finding.

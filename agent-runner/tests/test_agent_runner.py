@@ -1110,6 +1110,7 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["later"][0]["message"]["content"], runner.READER_STOP_STEER)
         self.assertEqual(result["outcome"]["result"], {"claims": [{"title": "a.py:3"}]})
+        self.assertTrue(result["attempts"][0]["steered"])
         self.assertIn("nothing resumes it", calls[0]["argv"][calls[0]["argv"].index("--append-system-prompt") + 1])
 
     def test_a_read_only_checkpoint_without_a_whole_result_ends_the_job(self) -> None:

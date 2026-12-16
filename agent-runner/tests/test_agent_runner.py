@@ -784,10 +784,14 @@ for step in json.load(open(os.environ["FAKE_SCRIPT"]))[number]:
 """
 
 
-def claude_step(context: int, text: str = "", session: str = "session-1") -> dict[str, object]:
-    return {"type": "assistant", "session_id": session, "message": {
-        "content": [{"type": "text", "text": text}] if text else [],
-        "usage": {"input_tokens": 1, "cache_read_input_tokens": context - 1}}}
+def claude_step(context: int, text: str = "", session: str = "session-1", message: str | None = None,
+                thinking: bool = False) -> dict[str, object]:
+    block = {"type": "thinking", "thinking": "..."} if thinking else {"type": "text", "text": text}
+    step: dict[str, object] = {"content": [block] if text or thinking else [],
+                               "usage": {"input_tokens": 1, "cache_read_input_tokens": context - 1}}
+    if message is not None:
+        step["id"] = message
+    return {"type": "assistant", "session_id": session, "message": step}
 
 
 def agy_step(context: int, text: str = "") -> dict[str, object]:
@@ -1121,6 +1125,24 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(len(calls), 1)
         self.assertFalse(result["attempts"][0].get("steered"))
+
+    def test_a_steer_on_the_thinking_block_of_the_last_message_does_not_count(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        invocation, result, _ = self.run_script("claude-opus-5-5", [
+            [claude_step(65, message="m_last", thinking=True), "read", claude_step(65, "done", message="m_last"),
+             claude_response(worker_output(result={"claims": []}))],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "completed")
+        self.assertFalse(result["attempts"][0].get("steered"))
+
+    def test_a_steer_followed_by_another_message_counts(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        invocation, result, _ = self.run_script("claude-opus-5-5", [
+            [claude_step(65, message="m_1", thinking=True), "read", claude_step(66, "done", message="m_2"),
+             claude_response(worker_output(result={"claims": []}))],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "completed")
+        self.assertTrue(result["attempts"][0]["steered"])
 
     def test_a_read_only_checkpoint_without_a_whole_result_ends_the_job(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}

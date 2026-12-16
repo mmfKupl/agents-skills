@@ -267,18 +267,20 @@ def _main_step(event: dict[str, Any]) -> dict[str, Any] | None:
     return message
 
 
-def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool]:
+def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool, str | None]:
     """Read one stream-json event: the context of a model step, the text it wrote, the
-    session it belongs to, and whether it is the run's result."""
+    session it belongs to, whether it is the run's result, and the id of its message."""
     session = event.get("session_id")
     if event.get("type") == "result":
-        return None, "", session, True
+        return None, "", session, True, None
     message = _main_step(event)
     if message is None:
-        return None, "", session, False
+        return None, "", session, False, None
     text = "\n".join(block["text"] for block in message.get("content") or []
                      if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
-    return usage(message.get("usage"))["total_tokens"] or None, text, session, False
+    step = message.get("id")
+    return (usage(message.get("usage"))["total_tokens"] or None, text, session, False,
+            step if isinstance(step, str) else None)
 
 
 def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:

@@ -76,8 +76,9 @@ def supervise_cli(
     session: str | None = None
     peak, steered_at, stopped, stopped_at, finished = 0, None, None, None, False
     # A steer counts only once the model took a step after it: one sent on the last step
-    # before the result changed nothing.
-    stepped_after_steer = False
+    # before the result changed nothing. Claude writes one event per block of a message, so
+    # the blocks of the message the steer was sent on are not a new step.
+    stepped_after_steer, steered_on = False, None
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
@@ -123,11 +124,12 @@ def supervise_cli(
                         event = json.loads(line)
                         if isinstance(event, dict):
                             vendor.step_usage(event, step_usages)
-                            context, said, step_session, final = vendor.stream_step(event)
+                            context, said, step_session, final, step = vendor.stream_step(event)
                             session = step_session or session
                             if said:
                                 text.append(said)
-                            if steered_at is not None and not finished and (context is not None or said):
+                            if (steered_at is not None and not finished and (context is not None or said)
+                                    and (step is None or step != steered_on)):
                                 stepped_after_steer = True
                             if final and not finished:
                                 finished = True
@@ -140,7 +142,7 @@ def supervise_cli(
                             if context is not None and not finished:
                                 peak = max(peak, context)
                                 if context >= soft and steered_at is None and steer is not None:
-                                    steered_at = time.monotonic()
+                                    steered_at, steered_on = time.monotonic(), step
                                     send(vendor.stream_message(steer), False)
                                 if context >= hard:
                                     stop("context")

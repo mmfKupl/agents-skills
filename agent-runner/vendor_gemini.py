@@ -245,16 +245,17 @@ def stream_message(text: str) -> str:
     return json.dumps({"event": "user", "message": {"content": text}}) + "\n"
 
 
-def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool]:
+def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, bool, str | None]:
     """Read one stream-json event: the context of a model step, the text it wrote, the
-    session it belongs to, and whether it is the run's result."""
+    session it belongs to, whether it is the run's result, and the id of its message,
+    which Gemini does not give."""
     if event.get("event") == "result":
         final = event.get("result") if isinstance(event.get("result"), dict) else {}
-        return None, "", final.get("conversation_id"), True
+        return None, "", final.get("conversation_id"), True, None
     step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
     context = usage(step["usage"])["total_tokens"] if isinstance(step.get("usage"), dict) else None
     text = step.get("text_delta") if isinstance(step.get("text_delta"), str) else ""
-    return context, text, step.get("conversation_id") or event.get("conversation_id"), False
+    return context, text, step.get("conversation_id") or event.get("conversation_id"), False, None
 
 
 def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:

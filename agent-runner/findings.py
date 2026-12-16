@@ -37,7 +37,7 @@ SECTION_OF = {"needs_a_decision": "Needs from you", "did_not_hold_up": "Details"
 _TEXT = {"type": "string"}
 
 
-def claims_schema(kinds: tuple[str, ...] = KINDS) -> dict[str, Any]:
+def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -52,7 +52,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS) -> dict[str, Any]:
                     "properties": {
                         **{name: _TEXT for name in CLAIM_FIELDS},
                         SAME_AS: _TEXT,
-                        MEDIA: _TEXT,
+                        **({MEDIA: _TEXT} if media else {}),
                         "kind": {"type": "string", "enum": list(kinds)},
                         "severity": {"type": "string", "enum": list(SEVERITIES)},
                     },
@@ -63,7 +63,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS) -> dict[str, Any]:
 
 
 CLAIMS_SCHEMA = claims_schema()
-WATCH_SCHEMA = claims_schema(("defect",))
+WATCH_SCHEMA = claims_schema(("defect",), media=True)
 VERDICT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -221,21 +221,19 @@ def _twins(claim: dict[str, Any], other: dict[str, Any]) -> bool:
 
 
 def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """The confirmed new defects, one card each; an approach or watch claim that names a review claim, or sits at
-    its place, shares its card, at most one per source, and the higher severity leads."""
+    """The confirmed new defects, one card each; claims of different sources that name one another, or sit at one
+    place, share a card, at most one per source, and the higher severity leads."""
     defects = _new_defects(findings)
-    groups = {claim["id"]: [claim] for claim in defects if claim.get("source") == "review"}
-    others = [claim for claim in defects if claim.get("source") != "review"]
-    for claim in sorted(others, key=lambda item: not item.get(SAME_AS)):
-        home = next((group for group in groups.values() if group[0].get("source") == "review"
-                     and all(member.get("source") != claim.get("source") for member in group)
-                     and _twins(group[0], claim)), None)
-        if home is not None:
+    groups: list[list[dict[str, Any]]] = []
+    for claim in sorted(defects, key=lambda item: (item.get("source") not in (None, "review"), not item.get(SAME_AS))):
+        home = next((group for group in groups if all(member.get("source") != claim.get("source") for member in group)
+                     and any(_twins(member, claim) for member in group)), None)
+        if home is None:
+            groups.append([claim])
+        else:
             home.append(claim)
-        groups[claim["id"]] = [claim] if home is None else home
-    unique = list({id(group): group for group in groups.values()}.values())
-    unique.sort(key=lambda group: min(defects.index(member) for member in group))
-    return [sorted(group, key=lambda item: SEVERITIES.index(item["severity"])) for group in unique]
+    groups.sort(key=lambda group: min(defects.index(member) for member in group))
+    return [sorted(group, key=lambda item: SEVERITIES.index(item["severity"])) for group in groups]
 
 
 def _found_by(group: list[dict[str, Any]]) -> str:
@@ -254,11 +252,12 @@ def _confirmation(claim: dict[str, Any]) -> str:
     return result["evidence"] + (f" (`{result['check']}`)" if result["check"] else "")
 
 
-def _since(claim: dict[str, Any]) -> str:
-    if claim.get("source") == "watch":
-        return (f"{claim['where'] or 'no line found'}; seen in the recording"
-                + (f" at {claim[MEDIA]}" if claim.get(MEDIA) else ""))
-    return f"{claim['where']}; new in this change"
+def _since(group: list[dict[str, Any]]) -> str:
+    where = next((item["where"] for item in group if item["where"].strip()), "no line found")
+    parts = [where, *(["new in this change"] if any(item.get("source") != "watch" for item in group) else [])]
+    parts += [f"seen in the recording at {item[MEDIA]}" if item.get(MEDIA) else "seen in the recording"
+              for item in group if item.get("source") == "watch"]
+    return "; ".join(parts)
 
 
 def _card(group: list[dict[str, Any]]) -> str:
@@ -271,7 +270,7 @@ def _card(group: list[dict[str, Any]]) -> str:
           if others else []),
         f"- **What happens** — {claim['what_happens']}",
         f"- **Why it matters** — {claim['why_it_matters']}",
-        f"- **Where and since when** — {_since(claim)}",
+        f"- **Where and since when** — {_since(group)}",
         f"- **How it was confirmed** — " + "; ".join(
             [_confirmation(claim), *(f"[{item['id']}]: {_confirmation(item)}" for item in others)]),
         f"- **Fix direction** — {claim['fix_direction']}",
@@ -283,7 +282,8 @@ def _same(claim: dict[str, Any]) -> str:
 
 
 def _line(claim: dict[str, Any]) -> str:
-    return f"- [{claim['id']}] {claim['severity']} {claim['title']}{_same(claim)}: {claim['result']['evidence']}"
+    seen = f" (seen in the recording at {claim[MEDIA]})" if claim.get(MEDIA) else ""
+    return f"- [{claim['id']}] {claim['severity']} {claim['title']}{_same(claim)}{seen}: {claim['result']['evidence']}"
 
 
 def _cut_line(claim: dict[str, Any]) -> str:

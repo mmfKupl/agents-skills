@@ -14,15 +14,16 @@ What this step adds:
   head. A suite that passed in CI on that head is not run again: it goes under Reused
   from CI with its job and result;
 - checks the jobs could not run: a run on a local stand or a preview, a look at the
-  rendered UI with screenshots, a test that needs credentials or a network the jobs did
-  not have. A defect that a failed Playwright assertion reproduces here is a finding
+  rendered UI with screenshots when no recording was made, a test that needs credentials
+  or a network the jobs did not have. A defect that a failed Playwright assertion reproduces here is a finding
   without a verifier; any other new claim of wrong behaviour goes to Needs from you as
   unverified, never to Findings;
 - the recording: under `### Visual evidence`, each video with the scenario it shows and
   each screenshot from `evidence.yaml`, each finding seen in the recording with its
-  `<video> @ mm:ss`, and, when the recording was skipped, its reason. To re-check a
-  finding seen in the recording live, take a stand of your own and show it with a failing
-  Playwright assertion; a look alone does not change a verdict;
+  `<video> @ mm:ss`, and, when the recording was skipped, its reason. A claim seen in the
+  recording keeps the section its verdict gives it. When you re-check one live on a stand
+  of your own, a failing Playwright assertion is added to its line as what you saw, and
+  a confirmed card stays a card whatever a look shows;
 - the three sections a reader uses to remember the task, unless the launch says the
   report is for develop-task;
 - Simpler code and tests, from the verified simplification and test claims;

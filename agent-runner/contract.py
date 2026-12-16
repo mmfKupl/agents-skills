@@ -110,7 +110,7 @@ def _pr(value: Any, run_dir: Path) -> PullRequest:
 
 def _media(value: Any, run_dir: Path) -> tuple[Path, ...]:
     """The ticket's screenshots, videos and designs the chat saved into the run folder."""
-    if value is None:
+    if value is None or value == []:
         return ()
     run_dir = run_dir.resolve()
     paths = []

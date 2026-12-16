@@ -197,6 +197,9 @@ class BrainstormChallengeTest(BrainstormRunCase):
         self.assertFalse(self.jobs["challenge"].tracker)
         self.assertTrue(self.jobs["approaches"].tracker)
         self.assertNotIn("in the tracker with your own tools", self.prompts["challenge"])
+        self.assertNotIn("save its screenshots", self.prompts["challenge"])
+        self.assertNotIn("media/<file>", self.prompts["challenge"])
+        self.assertIn("visible_change: true", self.prompts["challenge"])
 
     def test_approaches_off_the_tracker_are_not_told_to_read_the_ticket(self) -> None:
         run = scheme.open_run(self.create())

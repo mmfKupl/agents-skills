@@ -7,7 +7,9 @@ expected states written from the request first, Playwright assertions inside the
 walkthrough, a video and screenshots of each key state.
 
 Use the change checked out in `checkout/` of the run folder: start a stand from it the
-way the repository's rules say, and release the stand when the recording is done. Save
+way the repository's rules say, running the stand commands in `checkout/` (or passing
+`--cwd <run folder>/checkout`), so that the run releases that stand once `evidence.yaml`
+is written. Remove the scratch Playwright specs you added to `checkout/` when done. Save
 each video and screenshot under `evidence/` in the run folder, never inside `checkout/`,
 which is removed when the run ends. This review stays read-only: post nothing to the
 tracker or the pull request.
@@ -29,7 +31,8 @@ scenarios:
         result: passed       # or failed
 ```
 
-Paths are relative to the run folder. When no stand can be had, the build does not
+Paths are relative to the run folder, such as `evidence/save.webm`, never absolute and
+never with `..`. A scenario that is `done` has at least one video or screenshot. When no stand can be had, the build does not
 start, or the scenario cannot be reached, write `status: skipped` with the reason and
 go on: the review does not wait for a recording, and this is never a question for the
 developer.

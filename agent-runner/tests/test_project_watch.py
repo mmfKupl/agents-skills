@@ -124,6 +124,8 @@ SCHEME_PART = """
 if mode == "ok" and "--json-schema" in sys.argv:
     shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["anyOf"][0]["properties"]
     result = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
+    if "visible_change" in shape:
+        result["visible_change"] = False
     output = {{"status": "completed", "summary": "done", "report": "done", "completed": [], "remaining": [],
               "changed_files": [], "artifacts": [], "validation": [], "warnings": [], "questions": [], "result": result}}
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "done",
@@ -142,6 +144,8 @@ content = json.loads(prompt)["message"]["content"]
 if mode == "ok" and "--json-schema" in sys.argv:
     shape = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])["properties"]["result"]["anyOf"][0]["properties"]
     value = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
+    if "visible_change" in shape:
+        value["visible_change"] = False
     result["structured_output"] = {{"status": "completed", "summary": "done", "report": "done", "completed": [],
                                    "remaining": [], "changed_files": [], "artifacts": [], "validation": [],
                                    "warnings": [], "questions": [], "result": value}}

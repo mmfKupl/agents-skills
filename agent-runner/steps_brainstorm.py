@@ -34,6 +34,8 @@ CHALLENGE_CONTRACT = f"{CHALLENGE_DIR}/contract.yaml"
 APPROVE_FILE = "approve.yaml"
 # Challenge builds the contract from the Scope alone, without the tracker.
 TRACKER_LINE = " Read the ticket and its comments in the tracker with your own tools."
+# Nor does it save the ticket's media, so it is not told to, and the contract's form has no media for it.
+MEDIA_TEXT = re.compile(r"\nWhen you read it, save its screenshots.*?(?=\n\n)|\nmedia:[^\n]*\n  - media/<file>", re.S)
 VISUAL_CHOICE = re.compile(r"^\W*visual choice\W*:\W*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 SCOPE_SECTIONS = ("Goal", "Requirements", "Validation", "Technical approach")
 REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you",
@@ -176,7 +178,7 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 
 
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    form = _read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, "")
+    form = MEDIA_TEXT.sub("", _read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
              form, "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",

@@ -259,6 +259,7 @@ class SamePlaceTest(unittest.TestCase):
         schema = findings.WATCH_SCHEMA["properties"]["claims"]["items"]
         self.assertEqual(schema["properties"]["kind"]["enum"], ["defect"])
         self.assertNotIn("media", schema["required"])
+        self.assertNotIn("media", findings.CLAIMS_SCHEMA["properties"]["claims"]["items"]["properties"])
         checked = findings.validate_claims({"claims": [{**claim("Badge is missing"), "where": "",
                                                         "media": " evidence/one.webm @ 00:04 "}, claim("B")]})
         self.assertEqual(checked[0]["media"], "evidence/one.webm @ 00:04")
@@ -278,11 +279,20 @@ class SamePlaceTest(unittest.TestCase):
                          [["F3", "F1", "F2"], ["F4"]])
         cards = findings.render(result).split("### Findings", 1)[1].split("### For", 1)[0]
         self.assertIn("; found by review, approach and watch", cards)
-        self.assertIn("- **Where and since when** — no line found; seen in the recording at evidence/one.webm @ 00:04",
+        self.assertIn("- **Where and since when** — app/badge.ts:7; new in this change; seen in the recording at "
+                      "evidence/one.webm @ 00:04", cards)
+        self.assertIn("- **Where and since when** — no line found; seen in the recording at evidence/one.webm @ 00:09",
                       cards)
-        self.assertNotIn("new in this change", cards.split("#### P2 [F4]")[0])
         with self.assertRaisesRegex(findings.FindingsError, "one confirmed new defect found by review, approach and watch"):
             findings.check_report(result, report("not ready", "#### P2 [F4] — Wrong label"))
+
+    def test_approach_and_watch_share_a_card_without_a_review_claim(self) -> None:
+        result = self.found((self.at("Badge is missing", "P2", "app/badge.ts:7"), "review"),
+                            (self.at("Label is stale", "P2", "app/label.ts:3"), "approach"),
+                            ({**self.at("Old label on screen", "P2", "app/label.ts:3"), "media": "evidence/one.webm @ 00:02"},
+                             "watch"))
+        self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)],
+                         [["F1"], ["F2", "F3"]])
 
 
 if __name__ == "__main__":

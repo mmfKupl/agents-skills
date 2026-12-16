@@ -420,7 +420,7 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
         raise ProjectsError("name the services the check needs, such as: bakery workbench back datasource")
     memory_only = set(services) <= MEMORY_ONLY_SERVICES
     caller_root = _worktree(cwd, require_script=not memory_only)
-    caller_name = f"mem-{caller_root.name}" if memory_only else _name(caller_root)
+    caller_name = _mem_name(caller_root) if memory_only else _name(caller_root)
     head_sha = None if memory_only else _clean_head(caller_root)
     owner = _owner()
     holder_record = {**owner, "worktree": str(caller_root)}
@@ -630,7 +630,7 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
                 memory_only = set(shared.get("services") or []) <= MEMORY_ONLY_SERVICES
             else:
                 memory_only = not (caller_root / SCRIPT).is_file()
-                name = f"mem-{caller_root.name}" if memory_only else _name(caller_root)
+                name = _mem_name(caller_root) if memory_only else _name(caller_root)
                 stand_root = caller_root
         if not memory_only and (stand_root / SCRIPT).is_file():
             # The repository's own clean-up first: it knows its stand best.
@@ -639,7 +639,7 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
     with projects._locked(path):
         queue_path = _queue_path()
         waiting = _load_queue(queue_path, _now())
-        drop_names = {name, *({f"mem-{caller_root.name}", _name(caller_root)} if caller_root and (caller_root / SCRIPT).is_file() else set())}
+        drop_names = {name, *({_mem_name(caller_root), _name(caller_root)} if caller_root and (caller_root / SCRIPT).is_file() else set())}
         if any(entry["name"] in drop_names for entry in waiting):
             _save_queue(queue_path, [entry for entry in waiting if entry["name"] not in drop_names])
         stands = _load(path)
@@ -652,6 +652,12 @@ def stand_done(keep: bool, cwd: str | None, name: str | None = None) -> dict[str
         for removed in removed_records:
             _cleanup_deferred_worktree(removed)
     return {"stand": name, "state": "stopped, its databases kept" if keep else "removed"}
+
+
+def _mem_name(root: Path) -> str:
+    """The name of a stand of memory-only services; folders of one name, such as each review run's checkout/,
+    get different names."""
+    return f"mem-{root.parent.name}-{root.name}"
 
 
 def _is_memory_only(services: list[str] | None) -> bool:
@@ -668,7 +674,7 @@ def _find_recorded_stand(stands: list[dict[str, Any]], root: Path) -> tuple[dict
     )
     if by_holder is not None:
         return by_holder, by_holder["name"]
-    mem_name = f"mem-{root.name}"
+    mem_name = _mem_name(root)
     by_mem = next((stand for stand in stands if stand["name"] == mem_name), None)
     if by_mem is not None:
         return by_mem, mem_name

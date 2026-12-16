@@ -23,8 +23,9 @@ Return each difference as a claim with `kind: defect`:
 
 - `title`: what the user sees wrong, in plain words;
 - `severity`: `P0` critical, `P1` blocks the merge, `P2` should be fixed, `P3` minor;
-- `media`: where it shows, `<video file> @ mm:ss` from the frame's name, or the
-  screenshot's file;
+- `media`: where it shows: the video's path as the recordings list names it, relative
+  to the run folder, then `@ mm:ss` from the frame's name (`evidence/save.webm @ 00:04`);
+  or the screenshot's path relative to the run folder;
 - `where`: the file and line in the checked-out change that renders it, when you can
   find it; empty when you cannot;
 - `what_happens`: what the frame shows and what it should show;

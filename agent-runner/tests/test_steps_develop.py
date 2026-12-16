@@ -319,6 +319,22 @@ class DevelopMediaTest(DevelopRunCase):
         self.assertIn("bug.webm: the video could not be split into frames (ffmpeg is not installed)", prompt)
 
 
+@unittest.skipUnless(common.shutil.which("ffmpeg"), "ffmpeg is not installed")
+class VideoFramesTest(unittest.TestCase):
+    def test_a_long_still_video_keeps_its_first_and_last_second_within_the_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / "still.webm"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:duration=60:size=160x120:rate=10",
+                            "-c:v", "libvpx", str(video)], check=True)
+            frames, reason = common.video_frames(video, Path(temp) / "frames")
+            self.assertEqual(reason, "")
+            self.assertEqual(len(frames), common.MAX_FRAMES)
+            self.assertEqual(frames[0][1], 0.0)
+            self.assertGreater(frames[-1][1], 59)
+            self.assertEqual(sorted(path.name for path in (Path(temp) / "frames").iterdir()),
+                             sorted(path.name for path, _ in frames))
+
+
 class DevelopVerifyTest(DevelopRunCase):
     def test_failing_checks_go_back_to_the_worker_twice_then_stop(self) -> None:
         self.worker_value = "still bad"

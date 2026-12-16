@@ -469,7 +469,8 @@ def job_launch(
     budget_note = (
         "Write down each finding precisely (file:line) as you go. "
         f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
-        f"{task['workspace']['cwd']} with StartLine <= EndLine."
+        f"{task['workspace']['cwd']}" + "".join(f" or {directory}" for directory in task["workspace"].get("read_dirs", []))
+        + " with StartLine <= EndLine."
     )
     if resume_session:
         prompt = f"{budget_note}\n\n{worker_prompt}"

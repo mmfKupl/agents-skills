@@ -34,7 +34,10 @@ FRAME_WIDTH = 1280
 # A frame at each scene change, and at least one every this many seconds, so that a still video gives frames too.
 FRAME_FLOOR_SECONDS = 2
 FRAME_TIMEOUT_SECONDS = 300
-FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
+# The second of a frame as each showinfo filter logs it: the first sees every frame, the last the chosen ones.
+FRAME_TIME = re.compile(r"\[Parsed_showinfo_(\d+) @ [^\]]+\] n:\s*\d+\s+pts:\s*-?\d+\s+pts_time:(-?[0-9.]+)")
+# The end state is often in the last second, after the last chosen frame; it gets a frame of its own.
+FRAME_END_GAP_SECONDS = 0.5
 
 
 class StepFailed(RuntimeError):
@@ -241,20 +244,32 @@ def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], 
     for path in out_dir.glob("*.png"):
         path.unlink()
     select = f"select='isnan(prev_selected_t)+gt(scene,0.1)+gte(t-prev_selected_t,{FRAME_FLOOR_SECONDS})'"
+    scale = f"scale='min({FRAME_WIDTH},iw)':-2"
     argv = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(video),
-            "-vf", f"{select},scale='min({FRAME_WIDTH},iw)':-2,showinfo", "-fps_mode", "vfr", str(out_dir / "raw-%04d.png")]
+            "-vf", f"showinfo,{select},{scale},showinfo", "-vsync", "vfr", str(out_dir / "raw-%04d.png")]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=FRAME_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         return [], f"ffmpeg failed: {error}"
     raw = sorted(out_dir.glob("raw-*.png"))
-    times = [float(value) for value in FRAME_TIME.findall(done.stderr)]
+    logged = [(int(instance), float(value)) for instance, value in FRAME_TIME.findall(done.stderr)]
+    times = [value for instance, value in logged if instance > 0]
     if done.returncode != 0 or not raw or len(times) != len(raw):
         for path in raw:
             path.unlink()
         return [], f"ffmpeg gave no frames (exit {done.returncode}): {done.stderr.strip()[-300:]}"
-    step = max(1.0, len(raw) / MAX_FRAMES)
-    kept = {round(index * step) for index in range(min(MAX_FRAMES, len(raw)))}
+    end = max((value for instance, value in logged if instance == 0), default=times[-1])
+    if end - times[-1] >= FRAME_END_GAP_SECONDS:
+        last = out_dir / "raw-end.png"
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-y", "-ss", f"{max(0.0, end - 1):.3f}", "-i", str(video),
+                            "-vf", scale, "-update", "1", str(last)],
+                           capture_output=True, timeout=FRAME_TIMEOUT_SECONDS, check=False)
+        if last.is_file():
+            raw.append(last)
+            times.append(end)
+    kept = (set(range(len(raw))) if len(raw) <= MAX_FRAMES
+            else {round(index * (len(raw) - 1) / (MAX_FRAMES - 1)) for index in range(MAX_FRAMES)})
     frames: list[tuple[Path, float]] = []
     for index, (path, seconds) in enumerate(zip(raw, times)):
         target = out_dir / f"frame-{seconds:05.1f}s.png"

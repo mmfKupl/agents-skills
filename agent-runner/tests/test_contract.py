@@ -82,6 +82,7 @@ class ContractTest(unittest.TestCase):
         (self.run_dir / "media" / "design.png").write_bytes(b"png")
         (self.temp / "outside.png").write_bytes(b"png")
         self.assertEqual(self.parse().media, ())
+        self.assertEqual(self.parse(media=[]).media, ())
         self.assertEqual(self.parse(media=["media/design.png"]).media, (self.run_dir.resolve() / "media" / "design.png",))
         self.refused("does not exist", media=["media/missing.png"])
         self.refused("outside the run folder", media=["../outside.png"])

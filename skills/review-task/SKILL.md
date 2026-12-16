@@ -127,8 +127,9 @@ left out for develop-task, for the second run of a pair, and for a reused review
 Then a cheap job looks at the recording's frames and screenshots against the request and
 the expected states, not at timing or animation, and returns what differs as claims
 with the moment they show at; the verifiers check them on those frames. At the report
-step, this chat re-checks such a claim live only on a stand of its own and only with a
-failing Playwright assertion.
+step, this chat may re-check such a claim live on a stand of its own; a failing
+Playwright assertion is noted on the claim's line, and no re-check moves a claim out of
+the section its verdict gives it.
 
 ## Tests of the change
 

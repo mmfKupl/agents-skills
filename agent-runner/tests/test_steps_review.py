@@ -75,7 +75,8 @@ class ReviewRunCase(unittest.TestCase):
         self.claims_dirs: dict[str, Any] = {}
         self.answers: dict[str, dict[str, Any]] = {
             "review": done("review", {"claims": [claim("Second save is lost"),
-                                                 claim("The fallback value is never used", "simpler", "P3")]}),
+                                                 claim("The fallback value is never used", "simpler", "P3")],
+                                      "visible_change": False}),
             "approach": done("approach", {"approach": "Return the value unchanged."}),
             "approach-compare": done("approach-compare", {"claims": []}),
             "verify-F1": done("verify-F1", {"verdict": "confirmed", "evidence": "a test failed on the head",
@@ -87,6 +88,7 @@ class ReviewRunCase(unittest.TestCase):
             mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
             mock.patch.object(common, "dispatch", side_effect=self.dispatch),
             mock.patch.object(common, "below_reserve", return_value=None),
+            mock.patch.object(common, "release_stands"),
             mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
             mock.patch.object(steps_review.agent_vendors, "home_vendor", return_value="claude"),
         ):
@@ -399,15 +401,20 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual(self.status(hidden, "evidence"), "skipped")
         self.assertIn("# Write the review report", printed)
 
-    def test_a_skipped_recording_does_not_stop_the_run(self) -> None:
+    def test_a_skipped_recording_does_not_stop_the_run_and_frees_the_stand(self) -> None:
         folder = self.create()
         self.drive(folder)
+        (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: stand failed: port in use\n",
+                                                         encoding="utf-8")
+        _code, printed = self.drive(folder)
+        self.assertIn("not valid YAML", printed)
         (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\n", encoding="utf-8")
         _code, printed = self.drive(folder)
         self.assertIn("a skipped recording needs its reason", printed)
+        common.release_stands.reset_mock()
         (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: no stand is free\n", encoding="utf-8")
-        code, printed = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_DONE)
+        _code, printed = self.drive(folder)
+        common.release_stands.assert_any_call([str(folder / steps_review.CHECKOUT_DIR)])
         self.assertIn("# Write the review report", printed)
         self.assertEqual(self.status(folder, "watch"), "skipped")
         self.assertNotIn("watch", self.prompts)
@@ -420,6 +427,9 @@ class EvidenceTest(ReviewRunCase):
         (folder / "checkout" / "save.webm").write_bytes(b"media")
         _code, printed = self.drive(folder)
         self.assertIn("outside checkout/", printed)
+        self.record(folder, str(folder / "evidence" / "save.webm"))
+        _code, printed = self.drive(folder)
+        self.assertIn("is not a file at a path relative to the run folder", printed)
         self.record(folder)
         self.drive(folder)
         self.assertIn("(00:04.5)", self.prompts["watch"])
@@ -428,10 +438,11 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual(self.read_dirs["watch"], [str(folder)])
         inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "F3"
         self.assertEqual(sorted(path.name for path in (inputs / "frames").iterdir()),
-                         ["save-frame-001.0s.png", "save-frame-004.5s.png"])
-        self.assertEqual([path.name for path in (inputs / "screenshots").iterdir()], ["evidence-after.png"])
+                         ["evidence-save-frame-001.0s.png", "evidence-save-frame-004.5s.png"])
+        self.assertTrue((inputs / "evidence" / "after.png").is_file())
         self.assertTrue((inputs / steps_review.EVIDENCE_FILE).is_file())
         self.assertIn("Seen in the recording: evidence/save.webm @ 00:04", self.prompts["verify-F3"])
+        self.assertIn(f"- {inputs / 'frames' / 'evidence-save-frame-004.5s.png'}", self.prompts["verify-F3"])
         self.assertFalse((folder / steps_review.VERIFIER_INPUTS_DIR / "F1" / "frames").exists())
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
         self.assertIn("seen in the recording at evidence/save.webm @ 00:04", blocks)
@@ -448,10 +459,42 @@ class EvidenceTest(ReviewRunCase):
         self.assertTrue((second / steps_review.EVIDENCE_FILE).is_file())
         self.assertIn(str(second / "evidence" / "save.webm"), (second / scheme.REPORT_FILE).read_text())
 
-    def test_the_review_key_differs_by_pair_role(self) -> None:
-        keys = {steps_review._key(scheme.open_run(self.create(role, pair_role=role)), {"diff": "x"})
-                for role in ("primary", "secondary")}
-        self.assertEqual(len(keys), 2)
+    def test_a_failed_watch_job_leaves_the_review_going(self) -> None:
+        self.answers["watch"] = done("watch", None, status="failed")
+        folder = self.create()
+        self.drive(folder)
+        (folder / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump({"status": "done", "scenarios": [{
+            "name": "Save", "expected": ["saved"], "screenshots": [],
+            "assertions": [{"check": "saved", "result": "passed"}]}]}), encoding="utf-8")
+        _code, printed = self.drive(folder)
+        self.assertIn("done needs a video or a screenshot", printed)
+        self.record(folder)
+        _code, printed = self.drive(folder)
+        self.assertIn("watch", self.prompts)
+        self.assertIn("# Write the review report", printed)
+        self.assertNotIn("verify-F3", self.prompts)
+
+    def test_frames_of_videos_of_one_name_stay_apart_and_a_screenshot_claim_gets_no_frames(self) -> None:
+        run = scheme.open_run(self.create())
+        listed = {}
+        for scenario in ("one", "two"):
+            frame = run.dir / steps_review.WATCH_FRAMES_DIR / scenario / "frame-004.0s.png"
+            frame.parent.mkdir(parents=True)
+            frame.write_bytes(scenario.encode())
+            listed[f"evidence/{scenario}/video.webm"] = [{"path": str(frame), "seconds": 4.0}]
+        (run.dir / steps_review.WATCH_FRAMES_FILE).write_text(yaml.safe_dump(listed), encoding="utf-8")
+        inputs = run.dir / "inputs"
+        steps_review._watch_inputs(run, {"media": "evidence/two/video.webm @ 00:09"}, inputs)
+        self.assertEqual([(path.name, path.read_bytes()) for path in (inputs / "frames").iterdir()],
+                         [("evidence-two-video-frame-004.0s.png", b"two")])
+        steps_review._watch_inputs(run, {"media": "evidence/after.png"}, run.dir / "shot")
+        self.assertFalse((run.dir / "shot" / "frames").exists())
+
+    def test_the_review_key_differs_only_for_the_second_run_of_a_pair(self) -> None:
+        keys = [steps_review._key(scheme.open_run(self.create(str(role), pair_role=role)), {"diff": "x"})
+                for role in (None, "primary", "secondary")]
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
 
 
 class TestsStepTest(ReviewRunCase):

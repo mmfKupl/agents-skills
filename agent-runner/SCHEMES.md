@@ -241,11 +241,11 @@ push → checks → evidence → closeout`
 - `report` (chat): runtime, stand and visual checks that jobs cannot run, and the human
   parts of the report, with each video and its scenario and each watch finding with its
   moment under Visual evidence. A defect reproduced by a failed Playwright assertion in
-  this step needs no verifier; a watch claim is re-checked live only on the chat's own
-  stand with a failing assertion.
+  this step needs no verifier; a live re-check of a watch claim on the chat's own stand
+  is noted on its line and does not move it out of its verdict's section.
 - A reused review carries `evidence.yaml` and its media.
-- A review is keyed by the diff hash, the inputs, the size, the vendor and the pair role: the
-  same diff is not reviewed twice.
+- A review is keyed by the diff hash, the inputs, the size, the vendor and whether it is the
+  second run of a pair, which records nothing: the same diff is not reviewed twice.
 - Pair: `--pair-role primary|secondary`, `--no-analysis`, the comparing run, `second:
   true` in a trigger and the cross-review skill stay as launch properties.
 

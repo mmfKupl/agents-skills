@@ -945,6 +945,35 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
                           and event != "gh:pr checks"], [])
         self.assertEqual(self.record(folder, "push")["pr"], 5)
 
+    def test_branch_checked_out_in_another_worktree_uses_detached_head_and_leaves_it_alone(self) -> None:
+        sibling = self.temp / "other-worktree"
+        git(self.repo, "worktree", "add", "-q", "-b", "fix/latest", str(sibling), "main")
+        sibling_head = git(sibling, "rev-parse", "HEAD").strip()
+        (sibling / "app.py").write_text("VALUE = 'dirty-sibling'\n", encoding="utf-8")
+        folder = self.to_closeout("small")
+        self.assertEqual(git(sibling, "rev-parse", "--abbrev-ref", "HEAD").strip(), "fix/latest")
+        self.assertEqual(git(sibling, "rev-parse", "HEAD").strip(), sibling_head)
+        self.assertEqual((sibling / "app.py").read_text(encoding="utf-8"), "VALUE = 'dirty-sibling'\n")
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:value.txt"), "good\n")
+        self.assertTrue(any("detached HEAD" in line for line in scheme.open_run(folder).data["warnings"]))
+        # Sync and push also work cleanly from the detached worktree.
+        self.push_elsewhere("base.txt", branch="main")
+        steps_develop._sync(scheme.open_run(folder), "base moved")
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:base.txt"), "from someone else\n")
+        self.assertEqual(git(sibling, "rev-parse", "HEAD").strip(), sibling_head)
+
+    def test_existing_pr_reviews_only_this_runs_changes_from_start_head(self) -> None:
+        git(self.repo, "branch", "fix/latest", "main")
+        self.push_elsewhere("prior.txt")
+        prior_head = git(self.temp / "origin.git", "rev-parse", "fix/latest").strip()
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN"}
+        folder = self.to_closeout("small")
+        options = self.launches["review"]["options"]
+        self.assertEqual(options["base"], prior_head)
+        request_text = Path(options["request_file"]).read_text(encoding="utf-8")
+        self.assertIn(prior_head, request_text)
+        self.assertIn("Review only this run's changes", request_text)
+
     def test_the_review_gets_the_contract_criteria_as_notes_not_decisions(self) -> None:
         self.to_closeout("small")
         options = self.launches["review"]["options"]

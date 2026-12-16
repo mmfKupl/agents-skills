@@ -161,6 +161,16 @@ def plan(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     return {"jobs": [common.job_record(summary)]}
 
 
+def _branch_worktree(repo: str, branch: str) -> str | None:
+    current = ""
+    for line in _git(repo, "worktree", "list", "--porcelain", check=False).splitlines():
+        if line.startswith("worktree "):
+            current = line.removeprefix("worktree ").strip()
+        elif line == f"branch refs/heads/{branch}" and current:
+            return current
+    return None
+
+
 def _work(run: scheme.Run) -> Path:
     """Where the worker writes: the workspace when it is on the contract's branch, else a
     worktree of the run."""
@@ -173,7 +183,14 @@ def _work(run: scheme.Run) -> Path:
     else:
         work = run.dir / WORK_DIR
         _git(repo, "fetch", "--quiet", "origin", agreed.branch, check=False)
-        if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{agreed.branch}", check=False).strip():
+        other = _branch_worktree(repo, agreed.branch)
+        if other:
+            remote = f"refs/remotes/origin/{agreed.branch}"
+            start = (f"origin/{agreed.branch}" if _git(repo, "rev-parse", "--verify", "--quiet", remote, check=False).strip()
+                     else f"refs/heads/{agreed.branch}")
+            _git(repo, "worktree", "add", "--detach", str(work), start)
+            run.warn([f"{agreed.branch} is checked out in {other}; working on a detached HEAD and pushing to origin/{agreed.branch}"])
+        elif _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{agreed.branch}", check=False).strip():
             _git(repo, "worktree", "add", str(work), agreed.branch)
         elif _git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{agreed.branch}", check=False).strip():
             _git(repo, "worktree", "add", "-b", agreed.branch, str(work), f"origin/{agreed.branch}")
@@ -190,6 +207,11 @@ def _work(run: scheme.Run) -> Path:
         state.update(work=str(work), base=agreed.base)
         run.save()
         _catch_up(run, work, agreed.branch)
+    if "start_head" not in state and not _merging(work):
+        head = _git(work, "rev-parse", "HEAD").strip()
+        base_sha = _git(work, "rev-parse", "--verify", "--quiet", agreed.base, check=False).strip()
+        state["start_head"] = head if head != base_sha and _pr_view(work, agreed.branch) else None
+        run.save()
     if work != Path(repo) and agreed.setup and not state.get("set_up"):
         ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
         (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
@@ -391,22 +413,35 @@ def _contract_notes(run: scheme.Run) -> Path:
 
 
 def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
-    agreed = _contract(run)
-    base_options = {"base": agreed.base, "checks_file": str(_checks_file(run)),
-                    "request_file": str(run.dir / REQUEST_FILE), "notes_file": str(_contract_notes(run)),
+    agreed, state, work = _contract(run), _state(run), _work(run)
+    start = state.get("start_head")
+    head = _git(work, "rev-parse", "HEAD").strip()
+    incremental = bool(start and start != head and subprocess.run(
+        ["git", "-C", str(work), "merge-base", "--is-ancestor", start, head], check=False).returncode == 0)
+    request_path = run.dir / REQUEST_FILE
+    if incremental:
+        request_path = run.dir / "review-request.md"
+        request_path.write_text(
+            _read(run.dir / REQUEST_FILE)
+            + f"\n\nThis run updates an existing pull request from its prior head {start} "
+            f"(branched from {agreed.base}). Review only this run's changes ({start}..HEAD) and their callers; "
+            f"ticket requirements already implemented at {start} are already in the branch.\n",
+            encoding="utf-8",
+        )
+    base_options = {"base": start if incremental else agreed.base, "checks_file": str(_checks_file(run)),
+                    "request_file": str(request_path), "notes_file": str(_contract_notes(run)),
                     "decisions_file": None, "pair_role": None, "for_develop": True,
                     "ticket": run.data.get("ticket"), "main_vendor": run.vendor()}
-    work = str(_work(run))
     if run.size == "hard":
         return [
-            {"folder": "review", "vendor": run.vendor("second"), "target": None, "workspace": work,
+            {"folder": "review", "vendor": run.vendor("second"), "target": None, "workspace": str(work),
              "options": {**base_options, "pair_role": "secondary"}},
-            {"folder": "review-main", "vendor": run.vendor(), "target": None, "workspace": work,
+            {"folder": "review-main", "vendor": run.vendor(), "target": None, "workspace": str(work),
              "options": base_options},
         ]
     review_size = step.tier(run.size)["size"]
     review_vendor, _, _ = run.second_model("review", "T2" if review_size == "small" else "T3", "high")
-    return [{"folder": "review", "vendor": review_vendor, "target": None, "workspace": work, "options": base_options}]
+    return [{"folder": "review", "vendor": review_vendor, "target": None, "workspace": str(work), "options": base_options}]
 
 
 def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[dict[str, Any]]:
@@ -563,7 +598,9 @@ def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
 def _push(run: scheme.Run) -> None:
     work, agreed = _work(run), _contract(run)
     _catch_up(run, work, agreed.branch)
-    done = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", agreed.branch],
+    on_branch = _git(work, "rev-parse", "--abbrev-ref", "HEAD").strip() == agreed.branch
+    args = ["-u", "origin", agreed.branch] if on_branch else ["origin", f"HEAD:refs/heads/{agreed.branch}"]
+    done = subprocess.run(["git", "-C", str(work), "push", *args],
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise common.Stop(f"git push failed:\n\n{_tail(done.stdout, done.stderr)}")

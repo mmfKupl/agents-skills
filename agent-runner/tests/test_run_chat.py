@@ -468,8 +468,14 @@ class RunChatTests(unittest.TestCase):
 
     def test_gemini_main_answer_strips_intermediate_wakeup_blurbs_and_chat_budgets_pass_ratio(self) -> None:
 
-        for prof, (soft, hard, _, _) in agent_vendors.get("gemini").CHAT_BUDGETS.items():
-            self.assertTrue(10 * hard <= 100 * (hard - soft) <= 15 * hard, prof)
+        for name in agent_vendors.NAMES:
+            vendor_mod = agent_vendors.get(name)
+            for table_name in ("BUDGETS", "READER_BUDGETS", "CHAT_BUDGETS"):
+                table = getattr(vendor_mod, table_name, None)
+                if table is None:
+                    continue
+                for prof, (soft, hard, _, _) in table.items():
+                    self.assertTrue(10 * hard <= 100 * (hard - soft) <= 15 * hard, (name, table_name, prof))
 
         agy_dir = self.root / "agy-app"
         session_id = "agy-review-session-1"

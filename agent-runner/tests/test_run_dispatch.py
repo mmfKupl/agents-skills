@@ -657,32 +657,36 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
-    def test_antigravity_jobs_get_wider_context_budgets_than_200k_claude_window(self) -> None:
+    def test_claude_readers_get_wider_budgets_while_workers_keep_their_window(self) -> None:
         import agent_runner
 
-        for vendor_name, expected_std, expected_deep in (
-            ("claude", (155000, 180000), (210000, 240000)),
-            ("gemini", (340000, 400000), (420000, 480000)),
+        for vendor_name, role, expected_fast, expected_std, expected_deep in (
+            ("claude", "reader", (155000, 180000), (340000, 400000), (420000, 480000)),
+            ("claude", "implementation-worker", (155000, 180000), (155000, 180000), (210000, 240000)),
+            ("gemini", "reader", (225000, 260000), (340000, 400000), (420000, 480000)),
         ):
+            prev = (0, 0)
             for prof in run_dispatch.PROFILES:
                 _, res = self.dispatch(
-                    role="reader", profile=prof, workspace=str(self.workspace),
+                    role=role, profile=prof, workspace=str(self.workspace),
                     vendor=vendor_name,
                 )
                 task_path = Path(str(res["task"]))
                 task_doc = agent_runner.parse_task(task_path.read_bytes(), task_path)
+                limits = (
+                    task_doc["supervision"]["context"]["soft_limit_tokens"],
+                    task_doc["supervision"]["context"]["hard_limit_tokens"],
+                )
+                if role == "reader":
+                    self.assertGreaterEqual(limits[0], prev[0], (vendor_name, prof))
+                    self.assertGreaterEqual(limits[1], prev[1], (vendor_name, prof))
+                    prev = limits
+                if prof == "fast":
+                    self.assertEqual(limits, expected_fast)
                 if prof == "standard":
-                    self.assertEqual(
-                        (task_doc["supervision"]["context"]["soft_limit_tokens"],
-                         task_doc["supervision"]["context"]["hard_limit_tokens"]),
-                        expected_std,
-                    )
+                    self.assertEqual(limits, expected_std)
                 if prof == "deep":
-                    self.assertEqual(
-                        (task_doc["supervision"]["context"]["soft_limit_tokens"],
-                         task_doc["supervision"]["context"]["hard_limit_tokens"]),
-                        expected_deep,
-                    )
+                    self.assertEqual(limits, expected_deep)
 
     def test_include_diff_keeps_prod_inline_when_large_tests_spill(self) -> None:
         import subprocess

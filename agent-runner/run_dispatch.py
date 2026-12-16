@@ -55,8 +55,10 @@ SLICES = {
     "critical-combined": (OPUS, "xhigh", ("critical",)),
     "exceptional": (FABLE, "high", ("exceptional",)),
 }
-def budget_for(profile: str, model: str) -> tuple[int, int, int, int]:
-    return agent_vendors.get(agent_models.vendor_of(model)).BUDGETS[profile]
+def budget_for(profile: str, model: str, role: str | None = None) -> tuple[int, int, int, int]:
+    vendor = agent_vendors.get(agent_models.vendor_of(model))
+    table = getattr(vendor, "READER_BUDGETS", vendor.BUDGETS) if role == "reader" else vendor.BUDGETS
+    return table[profile]
 
 
 REPORT_ANSWER = """\
@@ -177,7 +179,7 @@ def build_task(
         sandbox = "workspace_write"
     else:
         sandbox = "read_only"
-    soft, hard, grace, attempts = budget_for(profile, model)
+    soft, hard, grace, attempts = budget_for(profile, model, role)
     workspace_value: dict[str, Any] = {"cwd": workspace}
     if read_dirs:
         workspace_value["read_dirs"] = [str(Path(item).resolve()) for item in read_dirs]
@@ -713,7 +715,7 @@ def _resolve_worker_resume(
         return None, None, f"prior job {resume_job_id!r} recorded no resumable session id"
     peak = last.get("context_peak_tokens")
     peak_tokens = peak if isinstance(peak, int) and not isinstance(peak, bool) else 0
-    threshold = budget_for(profile, selected_model)[0]
+    threshold = budget_for(profile, selected_model, "implementation-worker")[0]
     if peak_tokens >= threshold:
         return None, peak_tokens, f"prior context {peak_tokens:,} >= {threshold:,} threshold; started fresh"
     return thread_id.strip(), peak_tokens, None

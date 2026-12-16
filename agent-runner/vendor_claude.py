@@ -670,6 +670,14 @@ BUDGETS = {
     "critical": (350000, 400000, 60, 5),
     "exceptional": (220000, 250000, 60, 5),
 }
+# Readers cannot rotate across sessions like workers and chats, so larger profiles use the 1M window.
+READER_BUDGETS = {
+    "fast": (155000, 180000, 20, 2),
+    "standard": (340000, 400000, 30, 3),
+    "deep": (420000, 480000, 45, 4),
+    "critical": (480000, 550000, 60, 5),
+    "exceptional": (480000, 550000, 60, 5),
+}
 CHAT_BUDGETS = BUDGETS
 # Fable high replaces Opus xhigh: it scores higher at about the same cost per task. Its
 # safeguards refuse much security work, so a routed Fable job that a safety refusal or

@@ -792,7 +792,8 @@ class CliSupervisionTests(RunnerTestCase):
     """The task's budget is soft 60, hard 70, grace 1 second, two attempts."""
 
     def run_script(self, model: str, script: list[list[object]], grace: int = 1,
-                   output_schema: dict[str, object] | None = None, tracker_access: str = "none"):
+                   output_schema: dict[str, object] | None = None, tracker_access: str = "none",
+                   sandbox_mode: str = "read_only", job_extra: dict[str, object] | None = None):
         cli = self.cli_dir / "scripted"
         cli.write_text(SCRIPTED_CLI.format(python=sys.executable), encoding="utf-8")
         cli.chmod(0o755)
@@ -803,9 +804,10 @@ class CliSupervisionTests(RunnerTestCase):
         job: dict[str, object] = {"id": "job-1", "prompt": "Do one focused thing."}
         if output_schema is not None:
             job["output_schema"] = output_schema
+        job.update(job_extra or {})
         path = self.write_task(self.task_value(
             job=job, agent={"model": model, "reasoning_effort": "high"},
-            permissions={"sandbox_mode": "read_only", "approval_policy": "never", "network_access": False,
+            permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never", "network_access": False,
                          "tracker_access": tracker_access},
             supervision={"context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": grace},
                          "max_attempts": 2}))
@@ -826,7 +828,7 @@ class CliSupervisionTests(RunnerTestCase):
         invocation, result, calls = self.run_script("claude-opus-5-5", [
             [claude_step(65), "read", claude_response(checkpoint)],
             [claude_step(20), claude_response()],
-        ])
+        ], sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         self.assertEqual([call["later"] for call in calls], [[{
             "type": "user", "message": {"role": "user", "content": runner.CHECKPOINT_STEER},
@@ -874,14 +876,15 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(settings["permissions"]["deny"], ["Read", "Grep", "Glob", "Bash", "mcp__*"])
         self.assertIn("sandbox", settings)
         self.assertNotIn("--no-session-persistence", calls[0]["argv"])
-        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
+        # A read-only job's wrap-up is its last word.
+        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
         # The wrap-up turn has its own room, and Claude's own compaction waits until past it.
         self.assertEqual(calls[1]["compact_window"], str(75 + runner.WRAPUP_EXTRA_TOKENS + 20_000))
 
     def test_a_wrapup_that_hangs_is_stopped_and_a_fresh_attempt_follows(self) -> None:
         with mock.patch.object(runner, "WRAPUP_SECONDS", 1.0):
             invocation, result, calls = self.run_script("gemini-4-carbon", [
-                [agy_step(65), "wait"], ["wait"], [agy_result(worker_output())]], grace=60)
+                [agy_step(65), "wait"], ["wait"], [agy_result(worker_output())]], grace=60, sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         self.assertEqual([a["status"] for a in result["attempts"]], ["interrupted_for_context", "completed"])
 
@@ -894,7 +897,7 @@ class CliSupervisionTests(RunnerTestCase):
             [read, claude_step(55, "partial durable work"), claude_step(75), "wait"],
             [],
             [claude_response()],
-        ], grace=60)
+        ], grace=60, sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         first = result["attempts"][0]
         self.assertEqual(first["status"], "interrupted_for_context")
@@ -918,12 +921,13 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual((attempt["status"], attempt["wrapup"], attempt["thread_id"]),
                          ("completed", True, "conversation-1"))
         self.assertEqual(attempt["context_peak_tokens"], 65)
-        self.assertEqual(attempt["token_usage"]["total"]["input_tokens"], 65 + 400 + 100)
+        # The wrap-up's result counts the whole conversation, so it is not added to the work before it.
+        self.assertEqual(attempt["token_usage"]["total"]["input_tokens"], 400 + 100)
         self.assertIn("--dangerously-skip-permissions", calls[0]["argv"])
         wrap = calls[1]["argv"]
         self.assertNotIn("--dangerously-skip-permissions", wrap)
         self.assertEqual(wrap[wrap.index("--conversation") + 1], "conversation-1")
-        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_STEER)
+        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
         self.assertEqual([call["later"] for call in calls], [[], []])
         events = Path(str(invocation.path)).with_suffix(".events.jsonl").read_text()
         self.assertIn('"event": "result"', events)
@@ -951,7 +955,7 @@ class CliSupervisionTests(RunnerTestCase):
             [agy_step(65), "wait"],
             [agy_result(checkpoint)],
             [agy_result(worker_output())],
-        ])
+        ], sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
         handed = calls[2]["message"]["message"]["content"]
@@ -964,7 +968,7 @@ class CliSupervisionTests(RunnerTestCase):
             [agy_read("/w/a.py", 1, 40), agy_step(65, "first half"), "wait"],
             [agy_result(None, status="ERROR", error="interrupted")],
             [agy_result(worker_output())],
-        ])
+        ], sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         first = result["attempts"][0]
         self.assertEqual(first["checkpoint"]["kind"], "event_log_handoff")
@@ -978,7 +982,7 @@ class CliSupervisionTests(RunnerTestCase):
         final = worker_output() if output_schema is None else worker_output(result={"claims": []})
         return self.run_script("gemini-4-carbon", [
             [agy_read("/w/a.py", 1, 40), agy_step(65, "first half"), "wait"], list(wrap), [agy_result(final)],
-        ], output_schema=output_schema)
+        ], output_schema=output_schema, sandbox_mode="workspace_write")
 
     def test_wrapup_answer_written_as_text_is_taken_when_the_final_output_fails(self) -> None:
         answer = worker_output(summary="from the text", warnings=["b.py not checked"])
@@ -1045,7 +1049,7 @@ class CliSupervisionTests(RunnerTestCase):
             [agy_step(65), "wait"],
             [agy_step(10, json.dumps(checkpoint)), agy_result(None, status="ERROR", error="interrupted")],
             [agy_result(worker_output(result={"claims": []}))],
-        ], output_schema=schema)
+        ], output_schema=schema, sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "completed")
         self.assertEqual([a["status"] for a in result["attempts"]], ["checkpoint", "completed"])
         handed = calls[2]["message"]["message"]["content"]
@@ -1070,10 +1074,88 @@ class CliSupervisionTests(RunnerTestCase):
             [agy_result(None, status="ERROR", error="interrupted")],
             [agy_read("/w/a.py", 1, 40), agy_read("/w/b.py", 1, 40), agy_step(65), "wait"],
             [agy_step(10, "I cannot return the output."), agy_result(None, status="ERROR", error="interrupted")],
-        ])
+        ], sandbox_mode="workspace_write")
         self.assertEqual(invocation.status, "context_exhausted")
         self.assertIn("read mostly the files the attempt before it read", result["error"]["message"])
         self.assertEqual(calls[3]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
+
+
+    def test_a_read_only_job_is_never_continued_by_a_fresh_attempt(self) -> None:
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_read("/w/a.py", 1, 40), agy_step(65, "first half"), "wait"],
+            [agy_result(None, status="ERROR", error="interrupted")],
+            [agy_result(worker_output())],
+        ])
+        self.assertEqual(invocation.status, "context_exhausted")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1]["message"]["message"]["content"], runner.WRAPUP_LAST_STEER)
+        self.assertEqual(result["attempts"][0]["checkpoint"]["kind"], "event_log_handoff")
+
+    def test_a_read_only_claude_job_is_asked_to_finish_not_to_checkpoint(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        checkpoint = worker_output("checkpoint", summary="what I read", result={"claims": [{"title": "a.py:3"}]})
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(65), "read", claude_response(checkpoint)],
+            [claude_response()],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["later"][0]["message"]["content"], runner.READER_STOP_STEER)
+        self.assertEqual(result["outcome"]["result"], {"claims": [{"title": "a.py:3"}]})
+        self.assertIn("nothing resumes it", calls[0]["argv"][calls[0]["argv"].index("--append-system-prompt") + 1])
+
+    def test_a_read_only_checkpoint_without_a_whole_result_ends_the_job(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        checkpoint = worker_output("checkpoint", summary="what I read", result=None)
+        invocation, _, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(65), "read", claude_response(checkpoint)], [claude_response()],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "context_exhausted")
+        self.assertEqual(len(calls), 1)
+
+    def test_gemini_wrapup_reply_is_taken_when_its_final_output_fails(self) -> None:
+        answer = worker_output(summary="from the reply")
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_step(65), "wait"],
+            [agy_result(None, status="ERROR", error="interrupted", response="Output: " + json.dumps(answer))],
+        ])
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(result["outcome"]["summary"], "from the reply")
+        self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
+
+    def test_a_reader_whose_final_output_fails_without_a_limit_is_salvaged_from_its_reply(self) -> None:
+        answer = worker_output(summary="from the reply")
+        invocation, result, calls = self.run_script("gemini-4-carbon", [
+            [agy_result(None, status="ERROR", error="schema", response=json.dumps(answer))],
+        ])
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual((len(calls), result["outcome"]["summary"]), (1, "from the reply"))
+
+    def test_a_claims_folder_is_writable_by_both_agents_and_named_in_the_prompt(self) -> None:
+        folder = self.root / "claims"
+        folder.mkdir()
+        _, _, calls = self.run_script("claude-opus-5-5", [[claude_response()]], job_extra={"claims_dir": str(folder)})
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash,Write")
+        self.assertEqual(argv[argv.index("--add-dir", argv.index("--settings")) + 1], str(folder))
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(settings["permissions"]["allow"], [f"Edit(/{folder}/**)"])
+        self.assertIn("denyWrite", settings["sandbox"]["filesystem"])
+        self.assertIn(f"in {folder}, named 1.json", calls[0]["message"]["message"]["content"])
+        _, _, calls = self.run_script("gemini-4-carbon", [[agy_result(worker_output())]],
+                                      job_extra={"claims_dir": str(folder)})
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--add-dir") + 1], str(folder))
+        prompt = calls[0]["message"]["message"]["content"]
+        self.assertIn(f"in {folder}, named 1.json", prompt)
+        self.assertNotIn("Context budget", prompt)
+        self.assertNotIn("60", prompt.split("Assigned task")[0])
+
+    def test_a_claims_folder_must_be_an_existing_absolute_directory(self) -> None:
+        for value in ("relative/claims", str(self.root / "missing")):
+            with self.subTest(value=value), self.assertRaises(runner.TaskValidationError):
+                value_doc = self.task_value(job={"id": "job-1", "prompt": "x", "claims_dir": value})
+                runner.parse_task(yaml.safe_dump(value_doc).encode(), self.root / "task.yaml")
 
 
 class HandoffTests(unittest.TestCase):

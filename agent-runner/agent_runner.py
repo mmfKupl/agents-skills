@@ -45,7 +45,30 @@ Runner constraints (these override any conflicting task-specific instruction):
 - Use status "checkpoint" when asked to stop for context rotation; summarize durable
   progress precisely so a fresh worker can continue without dialogue history.
 """
+# A read-only job's stop is final: no fresh session continues it.
+READER_INSTRUCTIONS = """\
+Runner constraints (these override any conflicting task-specific instruction):
+- Work only on the assigned task in the configured workspace.
+- Do not create subagents, delegate work, or orchestrate other agents.
+- Do not create or modify runner, planning, lock, run, or orchestration files.
+- Return exactly one object matching the required structured output schema.
+- Your final message ends this job and nothing resumes it. Do not send progress updates
+  or plans as messages; keep working through tool calls until the assigned work is done.
+- Return unfinished work only with the named obstacle that stopped it.
+"""
+# Where a job that finds claims keeps each one the moment it has it, so that a job stopped
+# before its final output loses none of them.
+CLAIMS_NOTE = """\
+Write each claim the moment you have it, before you look further: a JSON file of its own
+in {claims_dir}, named 1.json, 2.json and so on, holding exactly one entry of the result's
+claims list in the same shape. Use your file-writing tool, not the shell. Never rewrite an
+earlier file. Your final output still lists every claim.
+"""
 
+READER_STOP_STEER = """\
+Stop new work now and return the required structured output with status "completed",
+built from what you have already read. List the areas you did not check in warnings.
+"""
 CHECKPOINT_STEER = """\
 Stop new work now. Finish any operation that cannot safely be left half-applied, then
 return the required structured output. If what you have already done answers the task,
@@ -238,7 +261,7 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("schema_version must be integer 2")
 
     job = _require_optional_mapping(
-        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session", "output_schema"}
+        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session", "output_schema", "claims_dir"}
     )
     _nonempty_string(job["id"], "job.id")
     _nonempty_string(job["prompt"], "job.prompt")
@@ -248,6 +271,10 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         _nonempty_string(job["resume_session"], "job.resume_session")
     if "output_schema" in job and not isinstance(job["output_schema"], dict):
         raise TaskValidationError("job.output_schema must be a mapping")
+    if "claims_dir" in job:
+        claims_dir = Path(_nonempty_string(job["claims_dir"], "job.claims_dir"))
+        if not claims_dir.is_absolute() or not claims_dir.is_dir():
+            raise TaskValidationError("job.claims_dir must be an absolute existing directory")
 
     workspace = _require_optional_mapping(
         root["workspace"], "workspace", {"cwd"}, {"read_dirs"}
@@ -545,6 +572,8 @@ def _worker_prompt(task: dict[str, Any], attempt_number: int, carry: dict[str, A
         f"Assigned task (job {task['job']['id']}), attempt {attempt_number}:\n{prompt}",
         "Return only the required structured output object when done or blocked.",
     ]
+    if task["job"].get("claims_dir"):
+        sections.append(CLAIMS_NOTE.format(claims_dir=task["job"]["claims_dir"]).rstrip())
     if carry is not None:
         sections.append(
             "A previous ephemeral worker stopped. Continue from only this structured handoff; "
@@ -553,11 +582,16 @@ def _worker_prompt(task: dict[str, Any], attempt_number: int, carry: dict[str, A
     return "\n\n".join(sections)
 
 
+def _reader(task: dict[str, Any]) -> bool:
+    return task["permissions"]["sandbox_mode"] == "read_only"
+
+
 def _developer_instructions(task: dict[str, Any]) -> str:
+    fixed = READER_INSTRUCTIONS if _reader(task) else FIXED_DEVELOPER_INSTRUCTIONS
     custom = task["agent"].get("developer_instructions", "")
     if custom:
-        return f"{custom.rstrip()}\n\n{FIXED_DEVELOPER_INSTRUCTIONS}"
-    return FIXED_DEVELOPER_INSTRUCTIONS
+        return f"{custom.rstrip()}\n\n{fixed}"
+    return fixed
 
 
 @dataclass
@@ -655,13 +689,15 @@ def _run_cli(
 
 def _record_usage(
     attempt: dict[str, Any], result: dict[str, Any], report: dict[str, Any], run: cli_supervisor.CliRun,
+    cumulative: bool = False,
 ) -> None:
-    """Add a session's tokens to its attempt: a wrap-up turn adds to the work before it."""
+    """Add a session's tokens to its attempt: a wrap-up turn adds to the work before it, unless
+    the vendor reports the whole conversation's tokens with every turn."""
     usage = report["usage"] if report["usage"] is not None else run.usage
     if usage is None:
         return
     total = usage
-    if attempt.get("wrapup"):
+    if attempt.get("wrapup") and not cumulative:
         total = {key: attempt["token_usage"]["total"].get(key, 0) + value for key, value in usage.items()}
     attempt["thread_id"] = report["session"] or attempt["thread_id"]
     attempt["token_usage"] = {
@@ -727,9 +763,10 @@ def _execute_cli_attempts(
 def _cli_outcome(
     attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any,
     result: dict[str, Any], writer: AtomicResultWriter, signals: SignalState,
-    output_schema: dict[str, Any] | None = None,
+    output_schema: dict[str, Any] | None = None, reader: bool = False,
 ) -> AttemptResult:
-    """The end of a CLI attempt once its result, if any, is read: a stop, a rotation, or the output."""
+    """The end of a CLI attempt once its result, if any, is read: a stop, a rotation, or the output.
+    A read-only job is never continued, so its checkpoint is its final output."""
     if run.stopped == "signal":
         attempt["status"] = "interrupted"
         _touch(result, writer)
@@ -745,6 +782,15 @@ def _cli_outcome(
         return AttemptResult("failed", error=_error("worker_turn", f"invalid structured worker output: {exc}"))
     attempt["status"] = output["status"]
     _touch(result, writer)
+    if output["status"] == "checkpoint" and reader:
+        attempt["checkpoint"] = output
+        if output_schema is None or (
+            output.get("result") is not None and not _schema_problem(output["result"], output_schema, "result")
+        ):
+            return AttemptResult("completed", outcome={**output, "status": "completed"})
+        return AttemptResult("context_exhausted", error=_error(
+            "context_exhausted", "the read-only job stopped at its context limit without a whole result",
+        ))
     if output["status"] == "checkpoint":
         attempt["checkpoint"] = output
         return AttemptResult("rotate", carry={"kind": "structured_checkpoint", "output": output})
@@ -782,6 +828,12 @@ def _execute(
     grace = float(context["checkpoint_grace_seconds"])
     output_schema = task["job"].get("output_schema")
     model = task["agent"]["model"]
+    reader = _reader(task)
+    cumulative = getattr(vendor, "CUMULATIVE_USAGE", False)
+    steer = (READER_STOP_STEER if reader else CHECKPOINT_STEER) if vendor.STEERS else None
+
+    def outcome(attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any) -> AttemptResult:
+        return _cli_outcome(attempt, run, structured, result, writer, signals, output_schema, reader)
 
     def run_attempt(
         attempt_number: int, carry: dict[str, Any] | None, scratch: str | None, private: str
@@ -809,22 +861,26 @@ def _execute(
         limits = (soft, hard, grace) if vendor.STEERS else (soft, soft, grace)
         try:
             run = _run_cli(
-                command, task, environment, vendor, prompt, CHECKPOINT_STEER if vendor.STEERS else None,
-                limits, attempt, result, writer, signals,
+                command, task, environment, vendor, prompt, steer, limits, attempt, result, writer, signals,
             )
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
         report = vendor.job_result(run, model)
-        _record_usage(attempt, result, report, run)
+        _record_usage(attempt, result, report, run, cumulative)
         if run.stopped != "context":
             if report["failure"]:
+                if reader and run.stopped is None:
+                    salvaged = _salvaged_output(vendor.stream_outputs(run.stdout), run.text, output_schema)
+                    if salvaged is not None:
+                        return outcome(attempt, run, salvaged)
                 return fail(*report["failure"])
-            return _cli_outcome(attempt, run, report["structured_output"], result, writer, signals, output_schema)
+            return outcome(attempt, run, report["structured_output"])
 
         texts = [run.text]
         session = report["session"] or run.session
         if session:
-            last = attempt_number == task["supervision"]["max_attempts"]
+            # A read-only job's wrap-up is always its last word: nothing continues it.
+            last = reader or attempt_number == task["supervision"]["max_attempts"]
             command, prompt = launch(WRAPUP_LAST_STEER if last else WRAPUP_STEER, session, True)
             room = max(hard, run.context_peak + WRAPUP_EXTRA_TOKENS)
             try:
@@ -837,21 +893,28 @@ def _execute(
                 return fail(type(exc).__name__, str(exc))
             attempt["wrapup"] = True
             wrap_report = vendor.job_result(wrap, model)
-            _record_usage(attempt, result, wrap_report, wrap)
+            _record_usage(attempt, result, wrap_report, wrap, cumulative)
             structured = wrap_report["structured_output"]
             if wrap.stopped == "signal" or (
                 wrap.stopped is None and not wrap_report["failure"] and _valid_output(structured, output_schema)
             ):
-                return _cli_outcome(attempt, wrap, structured, result, writer, signals, output_schema)
+                return outcome(attempt, wrap, structured)
             salvaged = _salvaged_output(vendor.stream_outputs(wrap.stdout), wrap.text, output_schema)
             if salvaged is not None:
-                return _cli_outcome(attempt, wrap, salvaged, result, writer, signals, output_schema)
+                return outcome(attempt, wrap, salvaged)
             texts.append(wrap.text)
 
         handoff = cli_supervisor.handoff(vendor, run.stdout, "\n\n".join(text for text in texts if text.strip()))
         if task["permissions"]["sandbox_mode"] != "read_only":
             handoff["git_status"] = _git_status(task["workspace"]["cwd"])
         attempt["status"] = "interrupted_for_context"
+        if reader:
+            attempt["checkpoint"] = handoff
+            _touch(result, writer)
+            return AttemptResult("context_exhausted", error=_error(
+                "context_exhausted",
+                f"{vendor.LABEL} read-only attempt stopped at its context limit and its wrap-up returned no output",
+            ))
         if cli_supervisor.looping(carry, handoff):
             attempt["checkpoint"] = handoff
             _touch(result, writer)

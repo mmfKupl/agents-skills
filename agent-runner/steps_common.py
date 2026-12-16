@@ -147,6 +147,7 @@ def release_stands(folders: list[str]) -> None:
 def dispatch(
     jobs_dir: Path, job: Job, name: str, prompt: str, *, workspace: str, ephemeral_copy: bool = False,
     ref: str | None = None, output_schema: dict[str, Any] | None = None, read_dirs: list[str] | None = None,
+    claims_dir: Path | None = None,
 ) -> dict[str, Any]:
     """One console job; returns the runner's summary with `code`. Never raises for a job
     that ran and failed: the caller reads `job_problem`."""
@@ -158,7 +159,7 @@ def dispatch(
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
             vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
             ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
-            tracker=job.tracker,
+            tracker=job.tracker, claims_dir=str(claims_dir) if claims_dir else None,
         )
     except agent_models.RunnerError as error:
         return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}

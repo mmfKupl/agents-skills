@@ -132,6 +132,11 @@ def result(stdout: str) -> dict[str, Any] | None:
     return None
 
 
+# Every result reports the whole conversation's tokens, so a wrap-up turn's usage replaces
+# the work's instead of adding to it.
+CUMULATIVE_USAGE = True
+
+
 def usage(value: Any) -> dict[str, int]:
     """Antigravity's token counts in the shape of a job's usage: input_tokens includes
     the cached input, as for the other agents, and output_tokens already includes thinking."""
@@ -272,8 +277,27 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
 
 
 def stream_outputs(stdout: str) -> list[Any]:
-    """The outputs a session tried to return: the stream does not show what the CLI's final-output tool got."""
-    return []
+    """The outputs a session tried to return, oldest first: the stream does not show what the
+    CLI's final-output tool got, so these are the whole JSON objects of each result's reply."""
+    outputs: list[Any] = []
+    decoder = json.JSONDecoder()
+    for line in stdout.splitlines():
+        with contextlib.suppress(ValueError):
+            event = json.loads(line)
+            if not (isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict)):
+                continue
+            response = event["result"].get("response")
+            text = response if isinstance(response, str) else ""
+            index = text.find("{")
+            while index != -1:
+                try:
+                    value, end = decoder.raw_decode(text, index)
+                except ValueError:
+                    end = index + 1
+                else:
+                    outputs.append(value)
+                index = text.find("{", end)
+    return outputs
 
 
 def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
@@ -436,16 +460,14 @@ def job_launch(
         command.append("--sandbox")
     for directory in task["workspace"].get("read_dirs", []):
         command += ["--add-dir", directory]
+    # The sandbox lets a job write only in the directories it is given.
+    if task["job"].get("claims_dir"):
+        command += ["--add-dir", task["job"]["claims_dir"]]
     if wrapup:
         return command, worker_prompt
     # The CLI has no option for instructions of its own, so they lead its one message.
-    # Because headless `agy` receives no mid-turn checkpoint steer, tell it its ceiling upfront.
-    ctx_cfg = task["supervision"]["context"]
     budget_note = (
-        f"Context budget: this headless Antigravity run gets no mid-turn warning. At about "
-        f"{ctx_cfg['soft_limit_tokens']:,} context tokens the runner pauses it and, with tools disabled, "
-        f"asks for its final structured output or a checkpoint of its progress, so keep your findings "
-        f"precise (file:line) as you go. "
+        "Write down each finding precisely (file:line) as you go. "
         f"Antigravity file tools (read_file/view_file/edit_file) require absolute paths rooted at "
         f"{task['workspace']['cwd']} with StartLine <= EndLine."
     )
@@ -556,15 +578,15 @@ def chat_answer(session: str, started: str, last: str) -> str:
     return final_reply
 
 
-# Headless Antigravity (`agy`) starts with ~35k-50k higher base prompt/tool context,
-# receives no mid-turn CHECKPOINT_STEER warning before hard kill, and runs on 1M-window
-# Gemini 4 models; 180k/240k guillotined legitimate UI Bakery Bounded/Deep jobs at 181k-252k.
+# Headless Antigravity (`agy`) receives no mid-turn checkpoint request: it is stopped at
+# the soft limit, so a reader needs room to finish in one session. Its measured base prompt
+# is 20k-31k tokens (Claude's is 38k-44k), and it runs on 1M-window models.
 BUDGETS = {
     "fast": (225000, 260000, 20, 2),
-    "standard": (225000, 260000, 30, 3),
-    "deep": (295000, 340000, 45, 4),
-    "critical": (390000, 450000, 60, 5),
-    "exceptional": (390000, 450000, 60, 5),
+    "standard": (340000, 400000, 30, 3),
+    "deep": (420000, 480000, 45, 4),
+    "critical": (480000, 550000, 60, 5),
+    "exceptional": (480000, 550000, 60, 5),
 }
 # Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. a `review-task` chat)
 # coordinate Linear + PR diffs + several job reports in one 1M-window session; 450k caused

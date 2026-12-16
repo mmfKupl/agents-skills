@@ -642,7 +642,7 @@ class DispatchTests(unittest.TestCase):
 
         for vendor_name, expected_std, expected_deep in (
             ("claude", (155000, 180000), (210000, 240000)),
-            ("gemini", (225000, 260000), (295000, 340000)),
+            ("gemini", (340000, 400000), (420000, 480000)),
         ):
             for prof in run_dispatch.PROFILES:
                 _, res = self.dispatch(

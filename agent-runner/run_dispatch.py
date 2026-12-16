@@ -166,7 +166,7 @@ def build_task(
     *, job_id: str, role: str, profile: str, model: str, effort: str, prompt: str,
     workspace: str, unrestricted: bool, read_dirs: list[str] | None = None,
     persist_session: bool = False, resume_session: str | None = None,
-    output_schema: dict[str, Any] | None = None, tracker: bool = True,
+    output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
 ) -> dict[str, Any]:
     if role == "implementation-worker":
         sandbox = "danger_full_access" if unrestricted else "workspace_write"
@@ -188,6 +188,8 @@ def build_task(
         job_block["resume_session"] = resume_session
     if output_schema is not None:
         job_block["output_schema"] = output_schema
+    if claims_dir:
+        job_block["claims_dir"] = str(Path(claims_dir).resolve())
     return {
         "kind": "agent-task",
         "schema_version": 2,
@@ -728,7 +730,7 @@ def dispatch(
     attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
     ref: str | None = None, resume_job: str | None = None,
     print_report: bool = False, respect_reserve: bool = False,
-    output_schema: dict[str, Any] | None = None, tracker: bool = True,
+    output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
 ) -> tuple[int, str]:
     base_prompt = Path(prompt_file).read_text(encoding="utf-8")
     if (model or effort) and not (model and effort and reason):
@@ -879,6 +881,7 @@ def dispatch(
                         read_dirs=effective_read_dirs or None,
                         persist_session=(role == "implementation-worker"),
                         resume_session=resume_session, output_schema=output_schema, tracker=tracker,
+                        claims_dir=claims_dir,
                     )
                     draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
                     try:
@@ -910,7 +913,7 @@ def dispatch(
                 workspace=str(target_ws), unrestricted=unrestricted,
                 read_dirs=effective_read_dirs or None,
                 persist_session=(role == "implementation-worker"),
-                output_schema=output_schema, tracker=tracker,
+                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
             )
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
@@ -1016,7 +1019,7 @@ def dispatch(
                 runner=runner, read_dirs=read_dirs, include_diff=include_diff,
                 requirements_file=requirements_file, attach_reports=attach_reports,
                 ephemeral_copy=ephemeral_copy, print_report=print_report,
-                output_schema=output_schema, tracker=tracker,
+                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
             )
         retry = yaml.safe_load(output)
         retry[key] = {"job": job_id, "model": requested, "error": error["message"]}

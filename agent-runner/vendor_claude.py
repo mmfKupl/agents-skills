@@ -470,6 +470,14 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         tracker = tracker_server()
         tools += ",ToolSearch"
         settings["permissions"] = _tracker_permissions(tracker)
+    claims_dir = task["job"].get("claims_dir")
+    if claims_dir:
+        # The shell cannot write a file under the read-only sandbox, so a job keeps its
+        # claims with the file-writing tool, allowed in that one directory only. The rule
+        # must be an Edit rule with an absolute path written with a leading "//".
+        tools += ",Write"
+        allowed = settings.setdefault("permissions", {"allow": [], "deny": []})
+        allowed["allow"] = [*allowed.get("allow", []), f"Edit(/{claims_dir}/**)"]
     return {
         "tools": tools,
         "permission_mode": permissions["permission_mode"],
@@ -477,6 +485,7 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         "settings": settings or None,
         "strict_mcp_config": True,
         "tracker": tracker,
+        "claims_dir": claims_dir,
         # A job that runs out of context is asked for its output in its own session.
         "session_persistence": True,
         "context_rotation": True,
@@ -533,6 +542,8 @@ def job_launch(
         command += ["--settings", json.dumps(settings)]
     if scratch:
         command += ["--add-dir", scratch]
+    if configuration.get("claims_dir"):
+        command += ["--add-dir", configuration["claims_dir"]]
     # Without this a read-only job cannot open files outside its worktree, such as
     # the screenshots a visual-review job inspects.
     for directory in task["workspace"].get("read_dirs", []):

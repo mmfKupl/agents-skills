@@ -166,7 +166,9 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) ->
         parts.append(change["branch"])
     if ticket:
         record = wctx.ticket_record_context(ticket)
-        parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
+        # The request file already holds the ticket, so the job need not read it from the tracker.
+        reading = "" if run.option("request_file") else f"\n\n{wctx.TICKET_READING}"
+        parts.append(f"## Ticket {ticket}{reading}")
         if record.get("available") and record.get("content"):
             parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     else:
@@ -176,7 +178,12 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) ->
 
 def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
     span = [change["base"]] if change["local"] else [change["base"], change["head"]]
-    names = _git(run.workspace, "diff", "--name-only", *span, check=False).split()
+    numstat = _git(run.workspace, "diff", "--numstat", *span, check=False).splitlines()
+    names = []
+    for line in numstat:
+        added, removed, name = (line.split("\t", 2) + ["", ""])[:3]
+        if name:
+            names.append(f"{name} (+{added}/-{removed})" if added != "-" else f"{name} (binary)")
     lines = [
         "# The launch", "",
         f"- Size: {run.size}; vendor: {agent_vendors.label(run.vendor())}",
@@ -338,11 +345,41 @@ def _output(run: scheme.Run, summary: dict[str, Any]) -> Any:
     return summary["output"]
 
 
-def _claims(run: scheme.Run, summary: dict[str, Any], file: str) -> int:
-    try:
-        claims = F.validate_claims(_output(run, summary))
-    except F.FindingsError as error:
-        raise common.StepFailed(f"{summary.get('job')}: {error}") from error
+def _claims_dir(run: scheme.Run, name: str) -> Path:
+    """Where a reader job keeps each claim as it finds it: a fresh folder per job."""
+    folder = run.dir / JOBS_DIR / f"{name}.claims"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    return folder
+
+
+def _kept_claims(folder: Path) -> list[dict[str, Any]]:
+    """The claims a job wrote down before it stopped, in the order it found them; a file that
+    is not a whole claim is skipped."""
+    claims: list[dict[str, Any]] = []
+    files = sorted(folder.glob("*.json"), key=lambda path: (not path.stem.isdigit(), int(path.stem) if path.stem.isdigit() else 0, path.name))
+    for path in files:
+        with contextlib.suppress(OSError, ValueError, F.FindingsError):
+            claims += F.validate_claims({"claims": [json.loads(path.read_text(encoding="utf-8"))]})
+    return claims
+
+
+def _claims(run: scheme.Run, summary: dict[str, Any], file: str, folder: Path | None = None) -> int:
+    problem = common.job_problem(summary)
+    kept = _kept_claims(folder) if folder and problem else []
+    if kept:
+        # A reader that stopped at its limit, or whose last answer broke, still hands on
+        # what it found up to then.
+        run.warn(common.warnings_of([summary]))
+        run.mark(f"The {summary.get('job')} job stopped at the limit; its claims are the ones up to that point "
+                 f"({len(kept)}): {problem}.")
+        claims = kept
+    else:
+        try:
+            claims = F.validate_claims(_output(run, summary))
+        except F.FindingsError as error:
+            raise common.StepFailed(f"{summary.get('job')}: {error}") from error
     # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
     seen = {(claim["kind"], claim["where"], claim["title"]) for claim in claims}
     for output in summary.get("checkpoint_outputs") or []:
@@ -357,9 +394,11 @@ def _claims(run: scheme.Run, summary: dict[str, Any], file: str) -> int:
 
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    folder = _claims_dir(run, "review")
     summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True, reader=job.tracker),
-                              workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
-    return {"jobs": [common.job_record(summary)], "claims": _claims(run, summary, CLAIM_FILES[0][1])}
+                              workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)],
+                              claims_dir=folder)
+    return {"jobs": [common.job_record(summary)], "claims": _claims(run, summary, CLAIM_FILES[0][1], folder)}
 
 
 def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -376,10 +415,12 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
     compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
     prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"],
                      reader=compare_job.tracker)
+    folder = _claims_dir(run, "approach-compare")
     compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
-                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)])
+                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)],
+                               claims_dir=folder)
     return {"jobs": [common.job_record(blind), common.job_record(compared)],
-            "claims": _claims(run, compared, CLAIM_FILES[1][1])}
+            "claims": _claims(run, compared, CLAIM_FILES[1][1], folder)}
 
 
 def _merged(run: scheme.Run) -> dict[str, Any]:

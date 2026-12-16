@@ -60,6 +60,8 @@ class ReviewRunCase(unittest.TestCase):
         git(self.repo, "add", "app_test.py")
         self.prompts: dict[str, str] = {}
         self.read_dirs: dict[str, Any] = {}
+        self.kept: dict[str, list[Any]] = {}
+        self.claims_dirs: dict[str, Any] = {}
         self.answers: dict[str, dict[str, Any]] = {
             "review": done("review", {"claims": [claim("Second save is lost"),
                                                  claim("The fallback value is never used", "simpler", "P3")]}),
@@ -83,6 +85,10 @@ class ReviewRunCase(unittest.TestCase):
     def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         self.prompts[name] = prompt
         self.read_dirs[name] = kwargs.get("read_dirs")
+        self.claims_dirs[name] = kwargs.get("claims_dir")
+        for number, value in enumerate(self.kept.get(name, []), 1):
+            text = value if isinstance(value, str) else json.dumps(value)
+            (kwargs["claims_dir"] / f"{number}.json").write_text(text, encoding="utf-8")
         return self.answers[name]
 
     def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", target: str | None = None,
@@ -154,6 +160,41 @@ class ReviewFlowTest(ReviewRunCase):
         result = findings.load(folder / steps_review.FINDINGS_FILE)
         self.assertEqual([item["title"] for item in result["claims"]], [
             "Second save is lost", "The fallback value is never used", "The first value leaks into later saves"])
+
+    def test_a_reader_stopped_at_its_limit_hands_on_the_claims_it_wrote_down(self) -> None:
+        self.answers["review"] = done("review", None, "context_exhausted")
+        self.kept["review"] = [claim("Second save is lost"), "{not json", {"title": "half"},
+                               claim("The first value leaks into later saves")]
+        folder = self.create()
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.claims_dirs["review"], folder / steps_review.JOBS_DIR / "review.claims")
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        self.assertEqual([item["title"] for item in result["claims"] if item["source"] == "review"],
+                         ["Second save is lost", "The first value leaks into later saves"])
+        self.assertIn("stopped at the limit; its claims are the ones up to that point (2)",
+                      " ".join(scheme.open_run(folder).data["marks"]))
+
+    def test_a_reader_that_finished_is_taken_from_its_output_not_its_notes(self) -> None:
+        self.kept["review"] = [claim("A note only")]
+        folder = self.create()
+        self.drive(folder)
+        titles = [item["title"] for item in findings.load(folder / steps_review.FINDINGS_FILE)["claims"]]
+        self.assertNotIn("A note only", titles)
+
+    def test_a_reader_stopped_without_notes_still_stops_the_run(self) -> None:
+        self.answers["review"] = done("review", None, "context_exhausted")
+        code, _ = self.drive(self.create())
+        self.assertEqual(code, scheme.EXIT_STOP)
+
+    def test_a_request_file_spares_the_readers_the_ticket_reading_and_the_launch_counts_lines(self) -> None:
+        request = self.temp / "request.md"
+        request.write_text("Keep the last saved value.", encoding="utf-8")
+        folder = self.create(ticket="ABC-7", request_file=str(request))
+        self.drive(folder)
+        self.assertIn("## Ticket ABC-7", self.prompts["review"])
+        self.assertNotIn(wctx.TICKET_READING, self.prompts["review"])
+        self.assertIn("- app.py (+1/-1)", (folder / "launch.md").read_text())
 
     def test_every_claim_gets_a_verifier_packet_without_severity_or_fix(self) -> None:
         self.drive(self.create())

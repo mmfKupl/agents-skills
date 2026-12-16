@@ -380,18 +380,23 @@ def _run_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
     argv = [str(item) for item in check["argv"]]
     try:
         done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=CHECK_TIMEOUT_SECONDS, check=False)
-        code, output = str(done.returncode), done.stdout + done.stderr
+        code, stdout, stderr = str(done.returncode), done.stdout, done.stderr
     except (OSError, subprocess.TimeoutExpired) as error:
-        code, output = "not run", str(error)
+        code, stdout, stderr = "not run", "", str(error)
     return {"name": str(check.get("name") or argv[0]), "command": f"`{shlex.join(argv)}` in `{cwd}`",
-            "code": code, "output": output}
+            "code": code, "output": stdout + stderr, "stdout": stdout, "stderr": stderr}
 
 
-def _first_failure(output: str) -> str:
+def _first_failure(output: str, stderr: str = "") -> str:
     """The first failure in a runner's output, whole: from the line that starts it to the line that starts the next."""
-    lines = output.splitlines()
+    combined = output + stderr
+    lines = combined.splitlines()
     start = next((index for index, line in enumerate(lines) if FAILURE_START.match(line)), None)
     if start is None:
+        if output.strip() and stderr.strip():
+            out_tail = "\n".join(output.splitlines()[-FAILURE_TAIL_LINES:])
+            err_tail = "\n".join(stderr.splitlines()[-FAILURE_TAIL_LINES:])
+            return f"stdout:\n{out_tail}\n\nstderr:\n{err_tail}"
         return "\n".join(lines[-FAILURE_TAIL_LINES:])
     end = next((index for index in range(start + 1, len(lines)) if FAILURE_END.match(lines[index])), len(lines))
     return "\n".join(lines[start:end]).rstrip()
@@ -433,7 +438,8 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         parts.append("## Commands given to the run\n\n" + "\n".join(lines))
         failed = next((result for result in results if result["code"] != "0"), None)
         if failed:
-            parts.append(f"## First failure: {failed['name']}\n\n```\n{_first_failure(failed['output'])}\n```")
+            parts.append(f"## First failure: {failed['name']}\n\n```\n"
+                         f"{_first_failure(failed['stdout'], failed['stderr'])}\n```")
     else:
         parts.append("No commands were given to the run; the report step runs the tests the change needs, "
                      "except those that passed in CI on the reviewed head.")

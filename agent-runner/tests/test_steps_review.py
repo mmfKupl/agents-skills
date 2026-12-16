@@ -584,6 +584,9 @@ class TestsStepTest(ReviewRunCase):
         self.assertNotIn("line 100\n", block)
         self.assertIn("____ test_x ____", steps_review._first_failure("x\n____ test_x ____\nE  assert 1\n____ test_y ____\n"))
         self.assertNotIn("test_y", steps_review._first_failure("x\n____ test_x ____\nE  assert 1\n____ test_y ____\n"))
+        split = steps_review._first_failure("summary: 1 of 3 failed\n", "\n".join(f"warn {n}" for n in range(200)))
+        self.assertIn("summary: 1 of 3 failed", split)
+        self.assertIn("warn 199", split)
 
     def test_the_pull_requests_checks_are_read_also_with_a_checks_file_and_name_their_head(self) -> None:
         review = {"pr": 7, "repo": str(self.repo), "head": "a" * 40, "pr_info": {"headRefOid": "a" * 40}}

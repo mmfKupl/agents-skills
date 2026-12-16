@@ -203,6 +203,43 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(files, ["value.txt"])
         self.assertTrue(any("__pycache__/" in mark for mark in scheme.open_run(folder).data["marks"]))
 
+    def test_tracked_edits_outside_owned_paths_stop_before_review_and_recheck(self) -> None:
+        original = self.worker
+
+        def edit_unowned(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                (work / "app.py").write_text("VALUE = 'unowned'\n", encoding="utf-8")
+            return result
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=edit_unowned):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
+        self.assertNotIn("nested:review:small:gemini", self.events)
+        self.assertNotIn("gh:pr create", self.events)
+        self.contract(folder, owned_paths=["value.txt", "app.py"])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'unowned'\n")
+
+    def test_fix_editing_only_unowned_tracked_file_stops_before_recheck(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small", vendor="claude",
+                               ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "unowned-fix"),
+                               project=None, options={"request_file": None, "notes_file": None})
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
+        self.assertNotIn("dispatch:recheck-review-F1", self.events)
+        self.assertNotIn("gh:pr create", self.events)
+
     def test_a_local_branch_behind_origin_is_brought_up_first(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")
         self.push_elsewhere("theirs.txt")
@@ -416,6 +453,18 @@ class DevelopVerifyTest(DevelopRunCase):
             self.drive(folder)
         self.assertEqual(resumed, [None, "job-implement"])
 
+    def test_command_logs_keep_separate_stdout_and_stderr_tails(self) -> None:
+        noisy = [sys.executable, "-c",
+                 "import sys; print('TOTAL: 15 SUCCESS'); sys.stderr.write('WARN\\n' * 4000)"]
+        folder = self.to_closeout("small", verify=[
+            {"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
+            {"name": "noisy", "cwd": ".", "argv": noisy},
+        ])
+        verify = (folder / "verify.md").read_text(encoding="utf-8")
+        self.assertIn("TOTAL: 15 SUCCESS", verify)
+        self.assertIn("stderr:\n", verify)
+        self.assertIn("WARN", verify)
+
 
 class DevelopRecheckTest(DevelopRunCase):
     def test_a_finding_still_there_stops_before_the_push(self) -> None:
@@ -572,6 +621,42 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
         self.assertEqual(self.record(folder, "checks")["wait_exits"], 2)
+
+    def test_wait_limit_counts_only_real_waits_and_resets_on_answer(self) -> None:
+        wait = [sys.executable, "-c",
+                "import sys; print('STATUS: pending'); sys.stderr.write('W' * 15000)"]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=wait)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        wait_text = (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8")
+        self.assertIn("STATUS: pending", wait_text)
+        self.assertIn("stderr:\n", wait_text)
+        for index, choice in enumerate(["fix", "sync", *(["wait"] * steps_develop.MAX_WAIT_EXITS)], 1):
+            (folder / "checks" / f"decision-{index}.yaml").write_text(
+                f"decision: {choice}\nreason: round {index}\n", encoding="utf-8")
+            code, printed = self.drive(folder)
+            if index < 2 + steps_develop.MAX_WAIT_EXITS:
+                self.assertEqual(code, scheme.EXIT_DONE, (index, choice, printed))
+                self.assertIn(f"wait-{index + 1}.txt", printed)
+            else:
+                self.assertEqual(code, scheme.EXIT_STOP)
+                self.assertIn(f"waited {steps_develop.MAX_WAIT_EXITS} times", scheme.open_run(folder).data["question"])
+        # Plain next without --answer stays stopped.
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        # Answering resets real_waits and advances monotonically to wait-9.txt.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main("develop-task", ["next", str(folder), "--answer", "keep waiting"])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("wait-9.txt", out.getvalue())
+        self.assertTrue((folder / "checks" / "wait-9.txt").is_file())
+        (folder / "checks" / "decision-9.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step closeout", printed)
+        self.assertEqual(self.record(folder, "checks")["wait_exits"], 9)
 
     def sync_run(self) -> Path:
         folder = self.create("small")

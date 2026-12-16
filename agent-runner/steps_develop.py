@@ -262,16 +262,23 @@ def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, 
     return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
 
 
+def _tail(stdout: str, stderr: str, limit: int = OUTPUT_TAIL) -> str:
+    out, err = stdout.strip(), stderr.strip()
+    if out and err:
+        return f"stdout:\n{out[-limit:]}\n\nstderr:\n{err[-limit:]}"
+    return (out or err)[-limit:]
+
+
 def _run_command(work: Path, command: C.Command) -> tuple[bool, str]:
     cwd = work / command.cwd
     try:
         done = subprocess.run(list(command.argv), cwd=cwd, capture_output=True, text=True,
                               timeout=COMMAND_TIMEOUT_SECONDS, check=False)
-        ok, code, output = done.returncode == 0, str(done.returncode), done.stdout + done.stderr
+        ok, code, output = done.returncode == 0, str(done.returncode), _tail(done.stdout, done.stderr)
     except (OSError, subprocess.TimeoutExpired) as error:
-        ok, code, output = False, "not run", str(error)
+        ok, code, output = False, "not run", str(error)[-OUTPUT_TAIL:]
     return ok, (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
-                f"```\n{output[-OUTPUT_TAIL:]}\n```")
+                f"```\n{output}\n```")
 
 
 def _run_verify(run: scheme.Run, label: str) -> list[str]:
@@ -318,28 +325,45 @@ def _git_commit(work: Path, message: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(work), "commit", "-m", message], capture_output=True, text=True, check=False)
 
 
+def _check_unowned(run: scheme.Run, work: Path, *, unstage: bool = True) -> None:
+    lines = [line for line in _git(work, "status", "--porcelain").splitlines() if line[1:2] != " "]
+    tracked = [line for line in lines if not line.startswith("?? ")]
+    untracked = [line for line in lines if line.startswith("?? ")]
+    if untracked:
+        run.mark(f"Left uncommitted, outside owned_paths, in {work}:\n" + "\n".join(untracked))
+    if tracked:
+        if unstage:
+            _git(work, "reset", "--quiet", check=False)
+        raise common.Stop(
+            f"tracked files outside owned_paths in {work} were modified and not committed, so nothing was pushed. "
+            f"Add them to owned_paths in {run.dir / CONTRACT_FILE} or revert them:\n\n" + "\n".join(tracked)
+        )
+
+
 def _commit(run: scheme.Run, label: str) -> dict[str, Any]:
     """Commits with the repository's hooks; a hook that refuses gets one round of the worker.
     A merge a stopped sync left open is finished first, never committed as it is."""
     work, agreed, state = _work(run), _contract(run), _state(run)
     merged = _finish_open_merge(run, work)
     staged = _stage_owned(work, agreed.owned_paths)
-    left = [line for line in _git(work, "status", "--porcelain").splitlines() if line[1:2] != " "]
-    if left:
-        run.mark(f"Left uncommitted, outside owned_paths, in {work}:\n" + "\n".join(left))
+    _check_unowned(run, work)
     jobs: list[dict[str, Any]] = merged
     if not staged:
         return {"commit": None, "jobs": jobs}
     done = _git_commit(work, agreed.commit_message)
     if done.returncode != 0:
-        output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
+        output = _tail(done.stdout, done.stderr)
         jobs.append(_worker(run, f"{label}-hooks", "git commit failed in the repository's hooks. Fix what they "
                                                    f"report; never skip a hook.\n\n```\n{output}\n```\n"))
         _stage_owned(work, agreed.owned_paths)
+        _check_unowned(run, work)
         done = _git_commit(work, agreed.commit_message)
         if done.returncode != 0:
             raise common.Stop("git commit failed in the repository's hooks after one fix round:\n\n"
-                              + (done.stdout + done.stderr)[-OUTPUT_TAIL:])
+                              + _tail(done.stdout, done.stderr))
+    left = _git(work, "status", "--porcelain", "--untracked-files=no").strip()
+    if left:
+        raise common.Stop(f"tracked files in {work} remain modified and not committed, so nothing was pushed:\n\n{left}")
     head = _git(work, "rev-parse", "HEAD").strip()
     state.setdefault("commits", []).append(head)
     run.save()
@@ -444,7 +468,7 @@ def _still_there(run: scheme.Run, claims: list[dict[str, Any]]) -> tuple[list[st
                          "The change now holds a fix for this claim. Run the check again on the change as it is "
                          f"now. Answer `confirmed` only when the problem is still there. The earlier check: "
                          f"{(claim.get('result') or {}).get('check', '')}"]) + "\n",
-            workspace=str(work), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA)
+            workspace=str(work), ephemeral_copy=True, ref="HEAD", output_schema=F.VERDICT_SCHEMA)
         for claim in claims])
     run.warn(common.warnings_of(summaries))
     still = []
@@ -532,7 +556,7 @@ def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
     if done.returncode != 0:
         subprocess.run(["git", "-C", str(work), how[0], "--abort"], capture_output=True, check=False)
         raise common.Stop(f"{branch} moved on origin and the run's commits do not {how[0]} with it:\n\n"
-                          f"{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+                          f"{_tail(done.stdout, done.stderr)}")
     run.warn([f"{branch} was brought up to origin/{branch} before the work went on"])
 
 
@@ -542,7 +566,7 @@ def _push(run: scheme.Run) -> None:
     done = subprocess.run(["git", "-C", str(work), "push", "-u", "origin", agreed.branch],
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise common.Stop(f"git push failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+        raise common.Stop(f"git push failed:\n\n{_tail(done.stdout, done.stderr)}")
 
 
 def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
@@ -573,14 +597,14 @@ def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
     state = _state(run)
     if state.get("checks_fixed"):
         raise common.Stop(f"the pull request's checks are red again after one fix round:\n\n{what}")
-    state["checks_fixed"] = True
-    run.save()
     jobs = _finish_open_merge(run, _work(run))
     jobs += [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
                                        f"(`gh run view --log-failed` reads them) and fix it.\n\n{what}\n")]
     jobs += _verify_until_green(run, "checks-verify")
     jobs += _commit(run, "checks-fix").get("jobs", [])
     _push(run)
+    state["checks_fixed"] = True
+    run.save()
     return jobs
 
 
@@ -604,7 +628,7 @@ def _finish_merge(run: scheme.Run, work: Path, before: str, base: str, conflicte
         done = subprocess.run(["git", "-C", str(work), "commit", "--no-edit"], capture_output=True, text=True, check=False)
         if done.returncode == 0:
             return jobs
-        output = (done.stdout + done.stderr)[-OUTPUT_TAIL:]
+        output = _tail(done.stdout, done.stderr)
         if label is None:
             raise common.Stop(f"the merge of {base} could not be committed after one fix round; it is left in {work}:"
                               f"\n\n{output}")
@@ -635,7 +659,7 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
     fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
                              capture_output=True, text=True, check=False)
     if fetched.returncode != 0:
-        raise common.Stop(f"git fetch of {base} failed:\n\n{(fetched.stdout + fetched.stderr)[-OUTPUT_TAIL:]}")
+        raise common.Stop(f"git fetch of {base} failed:\n\n{_tail(fetched.stdout, fetched.stderr)}")
     before = _git(work, "rev-parse", "HEAD").strip()
     done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
                           capture_output=True, text=True, check=False)
@@ -643,7 +667,7 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
         conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
         if not conflicted:
             subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-            raise common.Stop(f"merging {base} failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+            raise common.Stop(f"merging {base} failed:\n\n{_tail(done.stdout, done.stderr)}")
         state.update(sync_base=base, sync_conflicted=conflicted)
         run.save()
         try:
@@ -667,9 +691,6 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
         return jobs
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])
-    left = _git(work, "status", "--porcelain", "--untracked-files=no").strip()
-    if left:
-        raise common.Stop(f"after the merge of {base} these changes are not committed, so nothing was pushed:\n\n{left}")
     _push(run)
     return jobs
 
@@ -713,34 +734,46 @@ def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int
     try:
         done = subprocess.run(list(argv), cwd=work, capture_output=True, text=True,
                               timeout=DEADLINE_MINUTES * 60, check=False)
-        code, text = str(done.returncode), done.stdout + done.stderr
+        code, text = str(done.returncode), _tail(done.stdout, done.stderr, OUTPUT_TAIL * 2)
     except (OSError, subprocess.TimeoutExpired) as error:
-        code, text = "not run", str(error)
-    output.write_text(f"$ {shlex.join(argv)}\nexit {code}\n\n{text[-OUTPUT_TAIL * 2:]}\n", encoding="utf-8")
+        code, text = "not run", str(error)[-OUTPUT_TAIL * 2:]
+    output.write_text(f"$ {shlex.join(argv)}\nexit {code}\n\n{text}\n", encoding="utf-8")
     return output
 
 
 def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> dict[str, Any]:
     state, jobs, turns = _state(run), [], []
     while True:
+        answers = len(run.data.get("answers") or [])
+        if answers > state.get("wait_answers", 0):
+            state.update(real_waits=0, wait_answers=answers)
+            run.save()
+        if state.get("real_waits", 0) >= MAX_WAIT_EXITS:
+            state["wait_answers"] = answers
+            run.save()
+            raise common.Stop(f"the repository's wait command waited {MAX_WAIT_EXITS} times without settling")
         index = state.get("wait_exits", 0) + 1
-        if index > MAX_WAIT_EXITS:
-            raise common.Stop(f"the repository's wait command ended {MAX_WAIT_EXITS} times without a final answer")
         output = _wait_command(run, work, argv, index)
         decision_file = run.dir / CHECKS_DIR / f"decision-{index}.yaml"
         turns += scheme.ask_chat(run, run.scheme.root / "steps" / "checks.md", decision_file,
                                  [output, run.dir / CONTRACT_FILE, run.dir / "ticket.md"], _check_decision)
         decision = yaml.safe_load(decision_file.read_text(encoding="utf-8"))
-        state["wait_exits"] = index
-        run.save()
         if decision["decision"] == "done":
+            state["wait_exits"] = index
+            run.save()
             return {"wait_exits": index, "jobs": jobs, "turns": turns}
         if decision["decision"] == "stop":
+            state["wait_exits"] = index
+            run.save()
             raise common.Stop(str(decision["reason"]))
         if decision["decision"] == "fix":
             jobs += _red_round(run, f"{decision['reason']}\n\nThe wait command's output: {output}")
-        if decision["decision"] == "sync":
+        elif decision["decision"] == "sync":
             jobs += _sync(run, str(decision["reason"]))
+        elif decision["decision"] == "wait":
+            state["real_waits"] = state.get("real_waits", 0) + 1
+        state["wait_exits"] = index
+        run.save()
 
 
 def checks(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
@@ -844,7 +877,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data["pr"]["draft"] = False
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     state = _state(run)
-    for key in ("checks_fixed", "wait_exits", "reviewed_head", "report_copy"):
+    for key in ("checks_fixed", "wait_exits", "real_waits", "wait_answers", "reviewed_head", "report_copy"):
         state.pop(key, None)
 
 

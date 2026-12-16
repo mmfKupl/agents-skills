@@ -1946,6 +1946,25 @@ def _says_something(body: str) -> bool:
     )
 
 
+def _suggestion_count(section: str) -> int:
+    """How many suggestions a report makes: the section ends at a `---` rule, and the
+    harness's own lines, with the lines that continue them, are not suggestions."""
+    kept: list[str] = []
+    harness = False
+    for line in section.splitlines():
+        if line.strip() == "---":
+            break
+        if line.strip() and not line[:1].isspace():
+            item = re.match(r"(?:[-*]|\d+[.)])\s+(.*)", line)
+            harness = bool(item) and item.group(1).startswith("The harness:")
+        if not harness:
+            kept.append(line)
+    text = "\n".join(kept)
+    if not _says_something(text):
+        return 0
+    return max(1, len(re.findall(r"(?m)^(?:[-*]|\d+[.)])\s+\S", text)))
+
+
 def _question_count(needs: str) -> int:
     """How many blocking decisions `Needs from you` asks; optional `+1` skipped-by-default
     items without numbered `1.` questions do not count as blocking questions."""
@@ -2033,8 +2052,7 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
                 body += ["", say("card_needs"), needs]
             else:
                 body += ["", say("card_no_needs")]
-            suggestions = re.sub(r"(?m)^\s*[-*]\s+The harness:.*\n?", "", _section(text, "Suggestions"))
-            count = max(1, len(re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s+\S", suggestions))) if _says_something(suggestions) else 0
+            count = _suggestion_count(_section(text, "Suggestions"))
             tail.append(say("card_report", name=Path(each).name, link=_copy(each)))
             tail += [say("card_suggestions", count=count)] if count else []
             # Which model wrote the report; a pair names it next to each agent already.

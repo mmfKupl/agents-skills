@@ -2411,6 +2411,16 @@ run:
                       [line for call in tell.call_args_list for line in call.args[2]])
         self.assertIn("[`UIB-6`](https://linear.app/x/UIB-6) — nothing to start (noise) — _Title of UIB-6_", self.news())
 
+    def test_suggestions_are_counted_in_the_review_task_layout(self) -> None:
+        def count(suggestions: str) -> int:
+            report = f"### Details\n\n- Checks: ok\n\n### Suggestions\n\n{suggestions}\n\n---\n\n### Verdict\n\nready\n"
+            return project_watch._suggestion_count(project_watch._section(report, "Suggestions"))
+
+        self.assertEqual(count("none"), 0)
+        self.assertEqual(count("- The harness: review: a warning\n  that goes on\n- The harness: one more"), 0)
+        self.assertEqual(count("- say it shorter\n- The harness: a warning\n  - not a suggestion\n- one more"), 2)
+        self.assertEqual(count("Say it shorter."), 1)
+
     def test_filed_report_is_news_with_its_own_words_and_the_ticket_can_be_shown_again(self) -> None:
         self.project()
         project_watch.cycle(read_tracker=False)

@@ -111,6 +111,13 @@ decides the sections; these rules decide the text inside them.
   address from `git remote get-url origin` and the commit from `git rev-parse HEAD`. A
   file that GitHub does not have at that commit, because it is new, changed, not pushed,
   or ignored, stays a plain path, and so does a file outside the repository.
+- Make every local file that I may want to open, such as a report, a video, a
+  screenshot, or a file in a run folder, a Markdown link with the file name as the
+  text and `file://` and its absolute path as the address:
+  `[register-flow.webm](file:///home/me/runs/evidence/register-flow.webm)`. Never give
+  such a file only as a path in backticks. In Antigravity, first copy a video or a
+  screenshot into this conversation's folder, `<appDataDir>/brain/<conversation-id>/`,
+  and link the copy, as ui-mockup does.
 - Cut a sentence that would fit a report about a different task.
 - A question or decision for me goes in the visible text, never inside a collapsed block,
   a details section, or a log.

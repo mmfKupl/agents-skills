@@ -185,7 +185,7 @@ field is missing.
 - **Tests:** <each added test that is duplicate, brittle, tied to the implementation, or would pass if the changed code did nothing, and each requested behavior no test proves, with its claim id: file and line, and what to do; or none>
 
 ### Visual evidence
-<each video of the change in the running build with the scenario it shows, each screenshot, with their local paths, and each finding seen in the recording with its `<video> @ mm:ss`; or `none: <why>`, such as "none: no UI change" or the reason the recording was skipped>
+<each video of the change in the running build with the scenario it shows, each screenshot, each as a clickable link to the file as the global rules say, and each finding seen in the recording with its `<video> @ mm:ss`; or `none: <why>`, such as "none: no UI change" or the reason the recording was skipped>
 
 ### Needs from you
 <nothing, or each decision no finding card carries, as a numbered question: what the code does, the options, and a recommendation that a plain "yes" accepts; a choice of how to fix a finding names its card by id, such as [F1], and gives only the options in a few words each and the recommendation>

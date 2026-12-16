@@ -5,7 +5,10 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import os
+import re
 import secrets
+import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +28,13 @@ TIERS = {"T2": 2, "T3": 3, "T4": 4}
 SIZE_PROFILES = {"small": "fast", "standard": "standard", "hard": "deep", "draft": "fast"}
 STOP_STATUSES = ("blocked", "needs_approval", "interrupted", "context_exhausted")
 RUNS_FOLDER = "scheme-runs"
+VIDEO_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v")
+MAX_FRAMES = 24
+FRAME_WIDTH = 1280
+# A frame at each scene change, and at least one every this many seconds, so that a still video gives frames too.
+FRAME_FLOOR_SECONDS = 2
+FRAME_TIMEOUT_SECONDS = 300
+FRAME_TIME = re.compile(r"pts_time:([0-9.]+)")
 
 
 class StepFailed(RuntimeError):
@@ -218,3 +228,39 @@ def job_record(summary: dict[str, Any]) -> dict[str, Any]:
 
 def warnings_of(summaries: list[dict[str, Any]]) -> list[str]:
     return [f"{summary.get('job')}: {text}" for summary in summaries for text in summary.get("warnings") or []]
+
+
+def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
+    """The frames of a video an agent can look at: at each scene change and at least every few seconds,
+    at most MAX_FRAMES, no wider than FRAME_WIDTH, named by their second (`frame-004.5s.png`). With no
+    frames, the list is empty and the text says why."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return [], "ffmpeg is not installed"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for path in out_dir.glob("*.png"):
+        path.unlink()
+    select = f"select='isnan(prev_selected_t)+gt(scene,0.1)+gte(t-prev_selected_t,{FRAME_FLOOR_SECONDS})'"
+    argv = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(video),
+            "-vf", f"{select},scale='min({FRAME_WIDTH},iw)':-2,showinfo", "-fps_mode", "vfr", str(out_dir / "raw-%04d.png")]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=FRAME_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [], f"ffmpeg failed: {error}"
+    raw = sorted(out_dir.glob("raw-*.png"))
+    times = [float(value) for value in FRAME_TIME.findall(done.stderr)]
+    if done.returncode != 0 or not raw or len(times) != len(raw):
+        for path in raw:
+            path.unlink()
+        return [], f"ffmpeg gave no frames (exit {done.returncode}): {done.stderr.strip()[-300:]}"
+    step = max(1.0, len(raw) / MAX_FRAMES)
+    kept = {round(index * step) for index in range(min(MAX_FRAMES, len(raw)))}
+    frames: list[tuple[Path, float]] = []
+    for index, (path, seconds) in enumerate(zip(raw, times)):
+        target = out_dir / f"frame-{seconds:05.1f}s.png"
+        if index in kept and not target.exists():
+            path.rename(target)
+            frames.append((target, seconds))
+        else:
+            path.unlink()
+    return frames, ""

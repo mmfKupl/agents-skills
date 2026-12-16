@@ -11,6 +11,9 @@ read those rules: a repository skill for development such as `develop-please`,
 under this skill's `references/` named after the repository when there is one. Put what
 they require for the branch, the commit, the pull request and the wait for its checks
 into the contract. Read the ticket and its comments in the tracker with your own tools.
+When you read it, save its screenshots, videos, design images and the images behind its
+design links into `media/` in the run folder, the way the repository's rules say to fetch
+them: their links may expire, and the worker sees only these copies.
 
 Write `contract.yaml` in the run folder:
 
@@ -30,6 +33,8 @@ pr:
   draft: false
 wait: [<the repository's own wait command, as argv>]   # optional
 visible_change: true      # whether a user can see the change
+media:                    # optional: the ticket's media saved in the run folder
+  - media/<file>
 ```
 
 A good contract:

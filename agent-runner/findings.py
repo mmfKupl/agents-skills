@@ -23,8 +23,10 @@ HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 # A test claim above P3 names a regression that no test catches; it keeps its priority only when the
 # verifier made that breaking change and the tests stayed green.
 TEST_FLOOR = "P3"
-# An approach claim that repeats a review claim names it here, so both share one card.
+# An approach or watch claim that repeats a review claim names it here, so they share one card.
 SAME_AS = "same_as"
+# Where a watch claim shows in the recording: `<video file> @ mm:ss`.
+MEDIA = "media"
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
 PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?")
 # A card's heading: `#### P2 [F1] — title`, its priority first, then the ids it stands for.
@@ -33,27 +35,35 @@ CARD = re.compile(r"^#{2,6}\s*[*_`]*(P[0-3])[*_`]*\s*\[([^\]]+)\]", re.M)
 SECTION_OF = {"needs_a_decision": "Needs from you", "did_not_hold_up": "Details", "could_not_check": "Checked and not checked"}
 
 _TEXT = {"type": "string"}
-CLAIMS_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["claims"],
-    "properties": {
-        "claims": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": list(CLAIM_FIELDS),
-                "properties": {
-                    **{name: _TEXT for name in CLAIM_FIELDS},
-                    SAME_AS: _TEXT,
-                    "kind": {"type": "string", "enum": list(KINDS)},
-                    "severity": {"type": "string", "enum": list(SEVERITIES)},
+
+
+def claims_schema(kinds: tuple[str, ...] = KINDS) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["claims"],
+        "properties": {
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": list(CLAIM_FIELDS),
+                    "properties": {
+                        **{name: _TEXT for name in CLAIM_FIELDS},
+                        SAME_AS: _TEXT,
+                        MEDIA: _TEXT,
+                        "kind": {"type": "string", "enum": list(kinds)},
+                        "severity": {"type": "string", "enum": list(SEVERITIES)},
+                    },
                 },
             },
         },
-    },
-}
+    }
+
+
+CLAIMS_SCHEMA = claims_schema()
+WATCH_SCHEMA = claims_schema(("defect",))
 VERDICT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -100,9 +110,9 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
             raise FindingsError(f"claim {number} has kind {claim['kind']!r}")
         if claim["severity"] not in SEVERITIES:
             raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
-        same = claim.get(SAME_AS)
-        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS}
-                       | ({SAME_AS: same.strip()} if isinstance(same, str) and same.strip() else {}))
+        optional = {key: claim[key].strip() for key in (SAME_AS, MEDIA)
+                    if isinstance(claim.get(key), str) and claim[key].strip()}
+        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS} | optional)
     return checked
 
 
@@ -126,7 +136,8 @@ def verifier_packet(claim: dict[str, Any]) -> str:
         *(["- Kind: a test is missing or weak; when How to check names a change that would break the code, make it "
            "in your copy and run the tests, and set `regression_missed` to true only when they all still pass"]
           if shown["kind"] == "test" else []),
-        f"- Where: {shown['where']}",
+        f"- Where: {shown['where'] or 'no line named'}",
+        *([f"- Seen in the recording: {claim[MEDIA]}"] if claim.get(MEDIA) else []),
         f"- What happens: {shown['what_happens']}",
         f"- What it would break: {shown['why_it_matters']}",
         f"- How to check: {shown['how_to_check']}",
@@ -197,6 +208,8 @@ def _place(where: str) -> tuple[str, int, int] | None:
 
 
 def same_place(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    if not first["where"].strip() or not second["where"].strip():
+        return False
     if " ".join(first["where"].lower().split()) == " ".join(second["where"].lower().split()):
         return True
     one, two = _place(first["where"]), _place(second["where"])
@@ -208,28 +221,28 @@ def _twins(claim: dict[str, Any], other: dict[str, Any]) -> bool:
 
 
 def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """The confirmed new defects, one card each; a review claim and an approach claim that names it, or that sits
-    at the same place, share one card, led by the higher severity."""
+    """The confirmed new defects, one card each; an approach or watch claim that names a review claim, or sits at
+    its place, shares its card, at most one per source, and the higher severity leads."""
     defects = _new_defects(findings)
-    paired: dict[str, dict[str, Any]] = {}
-    for claim in defects:
-        if claim.get("source") != "review":
-            continue
-        candidates = [other for other in defects if other.get("source") == "approach" and other["id"] not in paired]
-        twin = next((other for other in candidates if other.get(SAME_AS) == claim["id"]), None) or next(
-            (other for other in candidates if _twins(claim, other)), None)
-        if twin:
-            paired[claim["id"]], paired[twin["id"]] = twin, claim
-    groups: list[list[dict[str, Any]]] = []
-    placed: set[str] = set()
-    for claim in defects:
-        if claim["id"] in placed:
-            continue
-        group = sorted([claim, *([paired[claim["id"]]] if claim["id"] in paired else [])],
-                       key=lambda item: SEVERITIES.index(item["severity"]))
-        placed.update(item["id"] for item in group)
-        groups.append(group)
-    return groups
+    groups = {claim["id"]: [claim] for claim in defects if claim.get("source") == "review"}
+    others = [claim for claim in defects if claim.get("source") != "review"]
+    for claim in sorted(others, key=lambda item: not item.get(SAME_AS)):
+        home = next((group for group in groups.values() if group[0].get("source") == "review"
+                     and all(member.get("source") != claim.get("source") for member in group)
+                     and _twins(group[0], claim)), None)
+        if home is not None:
+            home.append(claim)
+        groups[claim["id"]] = [claim] if home is None else home
+    unique = list({id(group): group for group in groups.values()}.values())
+    unique.sort(key=lambda group: min(defects.index(member) for member in group))
+    return [sorted(group, key=lambda item: SEVERITIES.index(item["severity"])) for group in unique]
+
+
+def _found_by(group: list[dict[str, Any]]) -> str:
+    order = ("review", "approach", "watch")
+    sources = sorted({item.get("source") or "review" for item in group},
+                     key=lambda source: order.index(source) if source in order else len(order))
+    return "found by " + (" and ".join(sources) if len(sources) < 3 else ", ".join(sources[:-1]) + " and " + sources[-1])
 
 
 def heading(claim: dict[str, Any]) -> str:
@@ -241,17 +254,24 @@ def _confirmation(claim: dict[str, Any]) -> str:
     return result["evidence"] + (f" (`{result['check']}`)" if result["check"] else "")
 
 
+def _since(claim: dict[str, Any]) -> str:
+    if claim.get("source") == "watch":
+        return (f"{claim['where'] or 'no line found'}; seen in the recording"
+                + (f" at {claim[MEDIA]}" if claim.get(MEDIA) else ""))
+    return f"{claim['where']}; new in this change"
+
+
 def _card(group: list[dict[str, Any]]) -> str:
     claim, others = group[0], group[1:]
     return "\n".join([
         heading(claim),
         "",
         *([f"- **Also found by** — " + ", ".join(f"the {item['source']} as [{item['id']}] {item['severity']} `{item['title']}`"
-                                              for item in others) + "; found by both review and approach"]
+                                              for item in others) + f"; {_found_by(group)}"]
           if others else []),
         f"- **What happens** — {claim['what_happens']}",
         f"- **Why it matters** — {claim['why_it_matters']}",
-        f"- **Where and since when** — {claim['where']}; new in this change",
+        f"- **Where and since when** — {_since(claim)}",
         f"- **How it was confirmed** — " + "; ".join(
             [_confirmation(claim), *(f"[{item['id']}]: {_confirmation(item)}" for item in others)]),
         f"- **Fix direction** — {claim['fix_direction']}",
@@ -357,13 +377,13 @@ def check_report(findings: dict[str, Any], report: str) -> None:
         card = next((card for card in cards if lead["id"] in card[1]), None)
         if card is None:
             what = ("is a confirmed new defect" if len(group) == 1
-                    else "are one confirmed new defect found by both review and approach")
+                    else f"are one confirmed new defect {_found_by(group)}")
             problems.append(f"{ids} {what}; its card `#### {lead['severity']} [{lead['id']}] — …` is missing under ### Findings")
         elif card[0] != lead["severity"]:
             problems.append(f"the card of [{lead['id']}] says {card[0]}; the verified claim is {lead['severity']}")
         missing = [item["id"] for item in group[1:] if not _names(findings_block, item["id"])]
         if card is not None and missing:
-            problems.append(f"the card of [{lead['id']}] does not name {', '.join(missing)}, found by both")
+            problems.append(f"the card of [{lead['id']}] does not name {', '.join(missing)}, {_found_by(group)}")
     for claim in findings["claims"]:
         if claim in defects:
             continue

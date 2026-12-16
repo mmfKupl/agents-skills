@@ -43,5 +43,9 @@ Return every claim, one problem each:
 - `how_to_check`: the test, command or request that would show it;
 - `fix_direction`: one or two sentences.
 
+Set `visible_change` to true when a user can see the change: a screen, a dialog, a
+message, or what a page shows changes. A change only an API caller, a job or a test sees
+is false. When it is true, the run records the change's scenarios on a stand after you.
+
 Return an empty list when you find nothing; a review that invents a claim to have one
 wastes the verifier's run.

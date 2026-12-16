@@ -89,8 +89,8 @@ Remove the worktree and temporary files when done, after the inspection.
 
 ## Verify what you captured
 
-Static frame inspection by a separate LLM misses dynamic loading states, layout jank,
-and timing bugs. Instead, verify the walkthrough deterministically and visually:
+Frames looked at later miss dynamic loading states, layout jank, and timing bugs, so
+the walkthrough is verified deterministically and visually while it runs:
 
 - **Assertions inside the scratch Playwright spec:** assert every key visible state from
   your expected list (text, enabled/disabled, loading/empty/error states, expected API
@@ -109,9 +109,14 @@ and timing bugs. Instead, verify the walkthrough deterministically and visually:
 - **Defect handling:** any failed assertion or visible regression goes back through the
   calling workflow's fix path (in `develop-task`), becomes a finding (in `review-task`),
   or is reported directly to the developer with the video and screenshots.
-- **No separate `visual-review` LLM call:** post the recorded video, before/after
-  screenshots, and Playwright assertion summary directly so the developer can judge
-  real motion and UX in seconds.
+- **A watcher of the frames only compares states:** the Playwright assertions stay
+  mandatory, and nothing replaces them. A workflow may add one job that looks at frames
+  cut from the video and at the screenshots, as `review-task` does after its evidence
+  step, but only to compare what they show with the requirements and the expected states;
+  it never judges timing, smoothness, flicker, or animation, and what it claims is
+  verified like any other finding. Post the recorded video, before/after screenshots,
+  and the Playwright assertion summary directly so the developer can judge real motion
+  and UX in seconds.
 
 ## Storybook & Delivery
 

@@ -350,6 +350,110 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
 
 
+def frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cut = [(out_dir / f"frame-{seconds:05.1f}s.png", seconds) for seconds in (1.0, 4.5, 12.0)]
+    for path, _ in cut:
+        path.write_bytes(b"png")
+    return cut, ""
+
+
+class EvidenceTest(ReviewRunCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.answers["review"]["output"]["visible_change"] = True
+        self.answers["watch"] = done("watch", {"claims": [{**claim("The second value is not shown", severity="P2"),
+                                                           "where": "", "media": "evidence/save.webm @ 00:04"}]})
+        self.answers["verify-F3"] = self.answers["verify-F1"]
+        patcher = mock.patch.object(common, "video_frames", side_effect=frames)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def status(self, folder: Path, name: str) -> str:
+        run = scheme.open_run(folder)
+        index, step = next((index, step) for index, step in enumerate(run.scheme.steps) if step.name == name)
+        return scheme.record_of(run, index, step).get("status", "")
+
+    def record(self, folder: Path, video: str = "evidence/save.webm") -> None:
+        (folder / "evidence").mkdir(exist_ok=True)
+        for name in ("save.webm", "after.png"):
+            (folder / "evidence" / name).write_bytes(b"media")
+        (folder / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump({"status": "done", "scenarios": [{
+            "name": "Save twice", "expected": ["the second value shows"], "video": video,
+            "screenshots": ["evidence/after.png"], "assertions": [{"check": "the value is the second", "result": "failed"}],
+        }]}), encoding="utf-8")
+
+    def test_the_change_is_recorded_only_for_a_visible_change_of_a_review_for_the_developer(self) -> None:
+        folder = self.create()
+        _code, printed = self.drive(folder)
+        self.assertIn("## Step evidence", printed)
+        self.assertNotIn("verify-F1", self.prompts)
+        for name, options in (("develop", {"for_develop": True}), ("secondary", {"pair_role": "secondary"})):
+            other = self.create(name, **options)
+            _code, printed = self.drive(other)
+            self.assertEqual(self.status(other, "evidence"), "skipped")
+            self.assertNotIn("## Step evidence", printed)
+        self.answers["review"]["output"]["visible_change"] = False
+        hidden = self.create("hidden")
+        _code, printed = self.drive(hidden)
+        self.assertEqual(self.status(hidden, "evidence"), "skipped")
+        self.assertIn("# Write the review report", printed)
+
+    def test_a_skipped_recording_does_not_stop_the_run(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\n", encoding="utf-8")
+        _code, printed = self.drive(folder)
+        self.assertIn("a skipped recording needs its reason", printed)
+        (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: no stand is free\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("# Write the review report", printed)
+        self.assertEqual(self.status(folder, "watch"), "skipped")
+        self.assertNotIn("watch", self.prompts)
+        self.assertIn(str(folder / steps_review.EVIDENCE_FILE), printed)
+
+    def test_the_recording_is_watched_its_claims_checked_on_its_frames_and_a_reused_review_carries_it(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        self.record(folder, "checkout/save.webm")
+        (folder / "checkout" / "save.webm").write_bytes(b"media")
+        _code, printed = self.drive(folder)
+        self.assertIn("outside checkout/", printed)
+        self.record(folder)
+        self.drive(folder)
+        self.assertIn("(00:04.5)", self.prompts["watch"])
+        self.assertIn(str(folder / steps_review.EVIDENCE_FILE), self.prompts["watch"])
+        self.assertIn("claims-review.yaml", self.prompts["watch"])
+        self.assertEqual(self.read_dirs["watch"], [str(folder)])
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "F3"
+        self.assertEqual(sorted(path.name for path in (inputs / "frames").iterdir()),
+                         ["save-frame-001.0s.png", "save-frame-004.5s.png"])
+        self.assertEqual([path.name for path in (inputs / "screenshots").iterdir()], ["evidence-after.png"])
+        self.assertTrue((inputs / steps_review.EVIDENCE_FILE).is_file())
+        self.assertIn("Seen in the recording: evidence/save.webm @ 00:04", self.prompts["verify-F3"])
+        self.assertFalse((folder / steps_review.VERIFIER_INPUTS_DIR / "F1" / "frames").exists())
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("seen in the recording at evidence/save.webm @ 00:04", blocks)
+        video = folder / "evidence" / "save.webm"
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks).replace("---\n\n### Verdict", f"### Visual evidence\n\n{video}\n\n---\n\n### Verdict"),
+            encoding="utf-8")
+        self.drive(folder)
+        self.prompts.clear()
+        second = self.create("b")
+        self.drive(second)
+        self.assertEqual(self.prompts, {})
+        self.assertTrue((second / "evidence" / "save.webm").is_file())
+        self.assertTrue((second / steps_review.EVIDENCE_FILE).is_file())
+        self.assertIn(str(second / "evidence" / "save.webm"), (second / scheme.REPORT_FILE).read_text())
+
+    def test_the_review_key_differs_by_pair_role(self) -> None:
+        keys = {steps_review._key(scheme.open_run(self.create(role, pair_role=role)), {"diff": "x"})
+                for role in ("primary", "secondary")}
+        self.assertEqual(len(keys), 2)
+
+
 class TestsStepTest(ReviewRunCase):
     def test_each_check_is_one_line_and_the_first_failure_stays_whole(self) -> None:
         noise = "print('\\n'.join(f'ok {n}' for n in range(3000)))"

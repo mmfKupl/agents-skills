@@ -1,0 +1,36 @@
+# Watch the recording
+
+A user can see this change, and its scenarios were recorded on a stand. Look at the
+recordings and say where what they show differs from the request and from the states
+each scenario expected.
+
+You get the request, the diff, the change checked out as your working folder, each
+video as frames named by their second, the screenshots, and `evidence.yaml` with what
+each scenario expected and the Playwright assertions it ran. Open every frame and
+screenshot you rely on.
+
+What to compare:
+
+- each state the request or the scenario's `expected` names: is it on screen, with the
+  right text, element and state;
+- what must stay as it was, when the request says so;
+- a failed Playwright assertion, and what the frames show at that point.
+
+Do not judge timing, smoothness, flicker or animation: the frames are seconds apart and
+cannot show them. A state you cannot see on any frame is not a defect; leave it out.
+
+Return each difference as a claim with `kind: defect`:
+
+- `title`: what the user sees wrong, in plain words;
+- `severity`: `P0` critical, `P1` blocks the merge, `P2` should be fixed, `P3` minor;
+- `media`: where it shows, `<video file> @ mm:ss` from the frame's name, or the
+  screenshot's file;
+- `where`: the file and line in the checked-out change that renders it, when you can
+  find it; empty when you cannot;
+- `what_happens`: what the frame shows and what it should show;
+- `why_it_matters`: the requirement or expected state it breaks;
+- `how_to_check`: the frame or screenshot to open and what to look for;
+- `fix_direction`: one or two sentences.
+
+When a difference is one the review already claimed, still return it with `same_as` set
+to that review claim's number (`R2`). Return an empty list when the recordings match.

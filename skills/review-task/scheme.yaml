@@ -19,6 +19,19 @@ steps:
     sizes:
       standard: {tier: T3, effort: high}
       hard: {tier: T3, effort: high}
+  - name: evidence
+    chat: true
+    when: needs_evidence
+    unless: reused
+    artifact: evidence.yaml
+  - name: watch
+    agent: reader
+    when: evidence_media
+    unless: reused
+    sizes:
+      small: {tier: T2, effort: medium}
+      standard: {tier: T2, effort: high}
+      hard: {tier: T2, effort: high}
   - name: verify-findings
     agent: finding-verifier
     unless: reused

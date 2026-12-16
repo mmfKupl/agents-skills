@@ -278,6 +278,47 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertIn("## Step closeout", printed)
 
 
+class DevelopMediaTest(DevelopRunCase):
+    def implement_prompt(self, folder: Path) -> str:
+        prompts: dict[str, str] = {}
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            prompts[name] = prompt
+            self.assertEqual(kwargs["read_dirs"], [str(folder)])
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.drive(folder)
+        return prompts["implement"]
+
+    def media_run(self) -> Path:
+        folder = self.create("small")
+        self.drive(folder)
+        (folder / "media").mkdir()
+        (folder / "media" / "design.png").write_bytes(b"png")
+        (folder / "media" / "bug.webm").write_bytes(b"webm")
+        self.contract(folder, media=["media/design.png", "media/bug.webm"])
+        return folder
+
+    def test_the_worker_gets_the_ticket_media_with_a_video_as_its_frames(self) -> None:
+        folder = self.media_run()
+        frame = folder / steps_develop.MEDIA_FRAMES_DIR / "2-bug" / "frame-004.5s.png"
+        with mock.patch.object(common, "video_frames", return_value=([(frame, 4.5)], "")) as cut:
+            prompt = self.implement_prompt(folder)
+        cut.assert_called_once_with(folder.resolve() / "media" / "bug.webm", folder / steps_develop.MEDIA_FRAMES_DIR / "2-bug")
+        media = prompt.split("## Ticket media", 1)[1]
+        self.assertIn(f"- {folder.resolve() / 'media' / 'design.png'}", media)
+        self.assertIn(f"  - {frame} (4.5 s)", media)
+        self.assertNotIn(f"- {folder.resolve() / 'media' / 'bug.webm'}\n", media)
+
+    def test_without_ffmpeg_the_packet_says_the_video_could_not_be_split(self) -> None:
+        folder = self.media_run()
+        with mock.patch.object(common.shutil, "which", return_value=None):
+            prompt = self.implement_prompt(folder)
+        self.assertIn("bug.webm: the video could not be split into frames (ffmpeg is not installed)", prompt)
+
+
 class DevelopVerifyTest(DevelopRunCase):
     def test_failing_checks_go_back_to_the_worker_twice_then_stop(self) -> None:
         self.worker_value = "still bad"

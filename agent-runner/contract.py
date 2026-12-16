@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-KEYS = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "wait", "visible_change")
+KEYS = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "wait", "visible_change", "media")
 REQUIRED = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "visible_change")
 PR_KEYS = ("title", "body_file", "draft")
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "cmd.exe", "powershell", "pwsh")
@@ -49,6 +49,7 @@ class Contract:
     pr: PullRequest
     wait: tuple[str, ...] | None
     visible_change: bool
+    media: tuple[Path, ...] = ()
 
 
 def _strings(value: Any, key: str) -> tuple[str, ...]:
@@ -107,6 +108,23 @@ def _pr(value: Any, run_dir: Path) -> PullRequest:
     return PullRequest(_text(value.get("title"), "pr.title"), body, bool(value.get("draft", False)))
 
 
+def _media(value: Any, run_dir: Path) -> tuple[Path, ...]:
+    """The ticket's screenshots, videos and designs the chat saved into the run folder."""
+    if value is None:
+        return ()
+    run_dir = run_dir.resolve()
+    paths = []
+    for item in _strings(value, "media"):
+        path = Path(item).expanduser()
+        path = (path if path.is_absolute() else run_dir / path).resolve()
+        if run_dir not in path.parents:
+            raise ContractError(f"media {item} is outside the run folder; save it under {run_dir}")
+        if not path.is_file():
+            raise ContractError(f"media {item} does not exist")
+        paths.append(path)
+    return tuple(paths)
+
+
 def parse(data: Any, repo: Path, run_dir: Path) -> Contract:
     if not isinstance(data, dict):
         raise ContractError("the contract must be a mapping")
@@ -132,7 +150,7 @@ def parse(data: Any, repo: Path, run_dir: Path) -> Contract:
         criteria=_strings(data["criteria"], "criteria"), owned_paths=owned, verify=verify,
         commit_message=_text(data["commit_message"], "commit_message"), branch=branch, base=base,
         pr=_pr(data["pr"], run_dir), wait=None if wait is None else _argv(wait, "wait"),
-        visible_change=data["visible_change"],
+        visible_change=data["visible_change"], media=_media(data.get("media"), run_dir),
     )
 
 

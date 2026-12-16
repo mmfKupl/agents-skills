@@ -7,6 +7,9 @@ You get the contract, the request, the plan or the Scope it follows, and the cri
 the change will be reviewed by: the simplicity rules and the test rules. Follow them
 while you write, not after; the review checks the change against them.
 
+When the packet has a Ticket media section, open each file before you write and make the
+change match what they show; say in the report where it does not and why.
+
 A good change:
 
 - meets every line of the contract's `criteria`, and nothing beyond it;

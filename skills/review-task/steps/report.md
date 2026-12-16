@@ -4,8 +4,9 @@ The jobs are done: a reviewer read the change, an independent approach was compa
 with it, and a verifier checked every claim. Turn that into the report the developer
 reads, and add what only this chat can check.
 
-You get the request, the diff, the test output, the approach, the rendered blocks of
-the verified claims, and the review-task skill, whose Output section is the format.
+You get the request, the diff, the test output, the approach, the recording of the
+change in `evidence.yaml` when one was made, the rendered blocks of the verified claims,
+and the review-task skill, whose Output section is the format.
 
 What this step adds:
 
@@ -17,6 +18,11 @@ What this step adds:
   not have. A defect that a failed Playwright assertion reproduces here is a finding
   without a verifier; any other new claim of wrong behaviour goes to Needs from you as
   unverified, never to Findings;
+- the recording: under `### Visual evidence`, each video with the scenario it shows and
+  each screenshot from `evidence.yaml`, each finding seen in the recording with its
+  `<video> @ mm:ss`, and, when the recording was skipped, its reason. To re-check a
+  finding seen in the recording live, take a stand of your own and show it with a failing
+  Playwright assertion; a look alone does not change a verdict;
 - the three sections a reader uses to remember the task, unless the launch says the
   report is for develop-task;
 - Simpler code and tests, from the verified simplification and test claims;

@@ -77,6 +77,17 @@ class ContractTest(unittest.TestCase):
         self.refused("does not exist", pr={"title": "t", "body_file": "missing.md", "draft": False})
         self.refused("true or false", visible_change="yes")
 
+    def test_media_are_files_inside_the_run_folder(self) -> None:
+        (self.run_dir / "media").mkdir()
+        (self.run_dir / "media" / "design.png").write_bytes(b"png")
+        (self.temp / "outside.png").write_bytes(b"png")
+        self.assertEqual(self.parse().media, ())
+        self.assertEqual(self.parse(media=["media/design.png"]).media, (self.run_dir.resolve() / "media" / "design.png",))
+        self.refused("does not exist", media=["media/missing.png"])
+        self.refused("outside the run folder", media=["../outside.png"])
+        self.refused("outside the run folder", media=[str(self.temp / "outside.png")])
+        self.refused("non-empty list of strings", media="media/design.png")
+
     def test_load_reports_a_missing_file(self) -> None:
         with self.assertRaises(C.ContractError):
             C.load(self.run_dir / "contract.yaml", self.repo)

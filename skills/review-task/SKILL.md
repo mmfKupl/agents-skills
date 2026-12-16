@@ -26,7 +26,9 @@ When this skill's `references/` holds a file named after the repository, read it
 The review is a scheme, [`scheme.yaml`](scheme.yaml), that the runner walks step by
 step. Python does what needs no model (context, a checkout of the change, its tests),
 read-only jobs read the change, and this chat writes the report at the last step.
-Start it from this chat:
+When the reviewer says a user can see the change, this chat first records it on a stand
+(the evidence step), a job watches the recording, and its claims are verified with the
+rest. Start it from this chat:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR|ref> \
@@ -67,7 +69,7 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
 - `--cross` runs two full reviews, one per vendor, and a chat that compares them; it
   is what the cross-review skill starts.
 
-The command prints the run folder and, when it reaches the report step, the packet
+The command prints the run folder and, when it reaches the evidence or the report step, the packet
 for this chat: the step text, the files to read, and the command that continues the
 run (`agent-review next <run folder>`). Write the artifact, run that command, and
 repeat while it prints a packet. `agent-review status <run folder>` shows the steps.
@@ -107,14 +109,26 @@ Stay read-only: no product code fixes, no commits, pushes, PR edits, or tracker
 updates. Ask before anything expensive, destructive, or externally mutating, except a
 run of the change's own tests.
 
-A change a user can see in the UI is checked on a running build and captured as
-[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes, at every size,
-also when the author attached media: theirs show what they meant, not this review's
-check. Reach each new control on a fresh load and after moving to it from other
-screens with no reload. Keep the media local and give their paths under Visual evidence;
-never upload them, edit the ticket, or post comments. Take a local stand only as the
-repository's instructions say, and release it when the check is over. In the
-secondary run of a pair, skip the gallery but still use the stand for a check.
+## What this chat does at the evidence step
+
+When the reviewer marks the change as one a user can see, the run stops at the evidence
+step before the verifiers. This chat starts a stand from the run's `checkout/` as the
+repository's instructions say, walks the change's scenarios with Playwright assertions,
+and records a video and screenshots as
+[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes, also when the
+author attached media: theirs show what they meant, not this review's check. Reach each
+new control on a fresh load and after moving to it from other screens with no reload.
+It saves the media under `evidence/` in the run folder, writes `evidence.yaml` with the
+expected states and the assertions of each scenario, and releases the stand. When no
+stand can be had, `evidence.yaml` says `skipped` with the reason and the review goes on.
+The media stay local: never upload them, edit the ticket, or post comments. The step is
+left out for develop-task, for the second run of a pair, and for a reused review.
+
+Then a cheap job looks at the recording's frames and screenshots against the request and
+the expected states, not at timing or animation, and returns what differs as claims
+with the moment they show at; the verifiers check them on those frames. At the report
+step, this chat re-checks such a claim live only on a stand of its own and only with a
+failing Playwright assertion.
 
 ## Tests of the change
 
@@ -158,10 +172,10 @@ field is missing.
 
 ### Findings
 #### <P0 | P1 | P2 | P3> [<claim id, such as F1>] — <what goes wrong, in plain words>
-- **Also found by** — <only on a card that stands for two claims: the other claim's id and who found it>
+- **Also found by** — <only on a card that stands for several claims: the other claims' ids and who found them>
 - **What happens** — <the steps or input, what the user or caller gets, and what they should get>
 - **Why it matters** — <who is affected and how badly>
-- **Where and since when** — <file and line; new in this PR, older and made reachable or worse by it, or older and stops a named requirement from holding>
+- **Where and since when** — <file and line; new in this PR, older and made reachable or worse by it, or older and stops a named requirement from holding; for a claim the watch job found, seen in the recording at `<video> @ mm:ss`>
 - **How it was confirmed** — <the check that was run and its result; or the code path that was traced, and why no check was run>
 - **Fix direction** — <one or two sentences, not a full plan unless asked; when the fix is the developer's choice, each option with what it costs and what it leaves, and which one you recommend>
 
@@ -170,7 +184,7 @@ field is missing.
 - **Tests:** <each added test that is duplicate, brittle, tied to the implementation, or would pass if the changed code did nothing, and each requested behavior no test proves, with its claim id: file and line, and what to do; or none>
 
 ### Visual evidence
-<the screenshots and videos of the change in the running build, with their local paths and what each shows; or `none: <why>`, such as "none: no UI change">
+<each video of the change in the running build with the scenario it shows, each screenshot, with their local paths, and each finding seen in the recording with its `<video> @ mm:ss`; or `none: <why>`, such as "none: no UI change" or the reason the recording was skipped>
 
 ### Needs from you
 <nothing, or each decision no finding card carries, as a numbered question: what the code does, the options, and a recommendation that a plain "yes" accepts; a choice of how to fix a finding names its card by id, such as [F1], and gives only the options in a few words each and the recommendation>

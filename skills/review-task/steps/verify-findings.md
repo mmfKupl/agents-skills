@@ -23,6 +23,13 @@ the tests. Set `regression_missed` to true only when every test still passes wit
 break in place; a claim whose break a test catches, or that names no break, keeps at
 most the lowest priority.
 
+A claim seen in the recording names its moment as `<video file> @ mm:ss`. It is checked
+on the copies you get: the frames around that moment, the screenshots, and
+`evidence.yaml` with the expected states and the Playwright assertions; there is no stand
+for you. It holds when a frame or screenshot shows what the claim says against a state the
+request or the scenario expected; when the line it names can be read, say whether that
+code explains it.
+
 A deviation from the request that the pull request description, the notes or the
 ticket names as deliberate is `needs_a_decision` when the code does what the claim
 says: the author chose it, and the owner decides whether it stays. When

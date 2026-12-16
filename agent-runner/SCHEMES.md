@@ -199,7 +199,7 @@ push → checks → evidence → closeout`
 
 ## review-task
 
-`context → checkout → tests → review ‖ approach → verify-findings → report`
+`context → checkout → tests → review → approach → evidence → watch → verify-findings → report`
 
 | Step | Kind | small | standard | hard |
 |---|---|---|---|---|
@@ -208,22 +208,44 @@ push → checks → evidence → closeout`
 | tests | python: runs the change's tests, attaches the output | on | on | on |
 | review | agent reader, the run's vendor | T2 high | T3 high | T3 xhigh |
 | approach | agent reader, blind to the diff, at the base | off | T3 high | T3 high |
+| evidence | chat (visual-evidence skill), `when: needs_evidence`, `unless: reused` | on | on | on |
+| watch | agent reader on the recording's frames, `when: evidence_media`, `unless: reused` | T2 medium | T2 high | T2 high |
 | verify-findings | python → finding-verifier jobs | T2 high | T3 high | T3 high |
 | report | chat | on | on | on |
 
 - One run = one reviewer on the run's own vendor + its own verifier.
 - `review` returns numbered claims by JSON schema: `title`, `severity`, `where`, `what
-  happens`, `why it matters`, `how to check`, `fix direction`.
+  happens`, `why it matters`, `how to check`, `fix direction`, and `visible_change`:
+  whether a user can see the change.
+- `evidence` (chat) runs only when `visible_change` is true, and not for develop-task, the
+  secondary run of a pair, or a reused review. It takes a stand from the run's
+  `checkout/`, records each scenario with Playwright assertions, a video and screenshots,
+  writes `evidence.yaml` (`status: done | skipped` + `reason`, and per scenario `name`,
+  `expected`, `video`, `screenshots`, `assertions`), and releases the stand. No stand is
+  `skipped`, never a question.
+- `watch` runs when `evidence.yaml` has media. Python cuts each video into frames
+  (`steps_common.video_frames`, ffmpeg: scene changes, at least every 2 s, at most 24);
+  the job compares the frames and screenshots with the request and the expected states,
+  never timing or animation, and returns `defect` claims with `media: <video> @ mm:ss`,
+  `where` as file:line or empty, and `same_as` for a review claim. The verifier of such a
+  claim gets the frames around that moment, the screenshots and `evidence.yaml` in its
+  inputs, and no stand.
 - `approach` gets the requirement and the base, not the diff, and says how it would solve
   the task; a material difference from the diff becomes a claim.
 - `findings.py` owns the findings: assigns ids, strips severity, builds one verifier
   packet per claim, validates one verdict per id (`confirmed | did_not_hold_up |
   needs_a_decision | could_not_check`), renders the Findings block the board parses, and
   refuses to file a report while an id has no result.
+- Claims of review, approach and watch at one place, or named by `same_as`, share one
+  card that says who found it.
 - `report` (chat): runtime, stand and visual checks that jobs cannot run, and the human
-  parts of the report. A defect reproduced by a failed Playwright assertion in this step
-  needs no verifier.
-- A review is keyed by the diff hash: the same diff is not reviewed twice.
+  parts of the report, with each video and its scenario and each watch finding with its
+  moment under Visual evidence. A defect reproduced by a failed Playwright assertion in
+  this step needs no verifier; a watch claim is re-checked live only on the chat's own
+  stand with a failing assertion.
+- A reused review carries `evidence.yaml` and its media.
+- A review is keyed by the diff hash, the inputs, the size, the vendor and the pair role: the
+  same diff is not reviewed twice.
 - Pair: `--pair-role primary|secondary`, `--no-analysis`, the comparing run, `second:
   true` in a trigger and the cross-review skill stay as launch properties.
 

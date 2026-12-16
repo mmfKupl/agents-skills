@@ -37,6 +37,7 @@ REQUEST_FILE = "request.md"
 WORKER_REQUEST_FILE = "worker-request.md"
 CHECKS_FILE = "checks.yaml"
 CHECKS_DIR = "checks"
+MEDIA_FRAMES_DIR = "media-frames"
 REVIEW_DIRS = ("review", "review-main")
 RECHECK_DIR = "recheck-review"
 VERIFY_ROUNDS = 2
@@ -223,12 +224,29 @@ def _worker(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
     raise common.StepFailed(f"the worker failed ({summary.get('execution_status') or 'not run'}): {str(said).strip()[:600]}")
 
 
+def _media_section(run: scheme.Run) -> list[str]:
+    """The ticket's media for the worker to open; a video is given as its frames."""
+    lines: list[str] = []
+    for number, path in enumerate(_contract(run).media, 1):
+        if path.suffix.lower() not in common.VIDEO_SUFFIXES:
+            lines.append(f"- {path}")
+            continue
+        frames, reason = common.video_frames(path, run.dir / MEDIA_FRAMES_DIR / f"{number}-{path.stem}")
+        if not frames:
+            lines.append(f"- {path}: the video could not be split into frames ({reason})")
+            continue
+        lines.append(f"- {path}, as frames:")
+        lines += [f"  - {frame} ({seconds:.1f} s)" for frame, seconds in frames]
+    return ["## Ticket media\n\nOpen each file and match it.\n\n" + "\n".join(lines)] if lines else []
+
+
 def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     guide = run.dir / ("scope.md" if _state(run).get("fresh_scope") else "plan.md")
     parts = [job.text.read_text(encoding="utf-8").strip(),
              f"## The contract\n\n```yaml\n{_read(run.dir / CONTRACT_FILE)}\n```",
              f"## The request\n\nRead {run.dir / WORKER_REQUEST_FILE}.",
              *([f"## The {guide.stem}\n\n{_read(guide)}"] if guide.is_file() else []),
+             *_media_section(run),
              *(_read(path) for path in _criteria_files())]
     return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
 

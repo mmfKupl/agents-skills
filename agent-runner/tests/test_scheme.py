@@ -159,15 +159,36 @@ class LoopTest(SchemeCase):
         self.drive(folder)
         self.assertEqual(self.calls, ["prepare", "between"])
 
-    def test_a_changed_step_text_runs_the_step_again(self) -> None:
-        folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},
-                            {"name": "between"}])
+    def test_a_mid_run_skill_edit_keeps_finished_steps_done_and_updates_pending_steps(self) -> None:
+        folder = self.start([{"name": "prepare"}, {"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T3", "effort": "high"}}},
+                            {"name": "write", "chat": True, "artifact": "out.md"}, {"name": "between"}], size="small")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Do write.", printed)
+        self.assertEqual(self.records(folder), {"prepare": "done", "look": "skipped", "write": "waiting"})
+        self.assertEqual(self.calls, ["prepare"])
+        # Edit step text, edit step spec, and insert an earlier skipped step mid-run.
+        (self.skills / SKILL / "steps" / "write.md").write_text("Write v2.\n", encoding="utf-8")
+        (self.skills / SKILL / "steps" / "polish.md").write_text("Polish v2.\n", encoding="utf-8")
+        self.write_scheme([
+            {"name": "ask", "when": "never"},
+            {"name": "prepare", "sizes": ["small", "standard"]},
+            {"name": "look", "agent": "reader", "sizes": {"small": {"tier": "T2", "effort": "high"}, "standard": {"tier": "T3", "effort": "high"}}},
+            {"name": "write", "chat": True, "artifact": "out.md"},
+            {"name": "polish", "chat": True, "artifact": "polish.md"},
+            {"name": "between"},
+        ])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Write v2.", printed)
+        self.assertIn("Polish v2.", printed)
+        self.assertEqual(self.calls, ["prepare"])
         (folder / "out.md").write_text("written\n", encoding="utf-8")
-        self.drive(folder)
-        self.write_scheme([{"name": "prepare", "sizes": ["small", "standard"]},
-                           {"name": "write", "chat": True, "artifact": "out.md"}, {"name": "between"}])
-        self.drive(folder)
-        self.assertEqual(self.calls, ["prepare", "between", "prepare", "between"])
+        (folder / "polish.md").write_text("polished\n", encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.calls, ["prepare", "between"])
+        self.assertEqual(self.records(folder)["look"], "skipped")
 
     def test_a_stop_files_a_report_with_the_question(self) -> None:
         folder = self.start([{"name": "prepare"}, {"name": "ask"}, {"name": "between"}])

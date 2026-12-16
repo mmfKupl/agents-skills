@@ -99,9 +99,9 @@ One module (`scheme.py`) for all three skills. Commands: `agent-dev`, `agent-rev
     continues it with `run_chat.resume`. No chat process exists while jobs run or while
     Python waits for CI. A chat never parents a long step.
 - One record per step: `steps/NN-name.yaml` with `status` (`done | skipped | failed |
-  needs_user_input`), `started`, `finished`, `head_sha`, `input_hash`, `usage`, `jobs`,
+  needs_user_input`), `started`, `finished`, `head_sha`, `usage`, `jobs`,
   `question`. `next` resumes from the first step without a `done`/`skipped` record; a
-  `done` step whose input hash changed is run again.
+  step recorded as `done` or `skipped` stays so even if the skill's files change mid-run.
 - The run folder holds: `run.yaml`, `steps/`, `ticket.md` (the request and the
   context), `contract.yaml`, `findings.yaml`, `report.md`, the manifest the runner needs,
   and job folders.

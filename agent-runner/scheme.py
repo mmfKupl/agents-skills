@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import importlib
-import json
 import os
 import subprocess
 import sys
@@ -247,7 +245,13 @@ def validate(file: Path, module: ModuleType) -> Scheme:
 
 
 def _record_path(run: Run, index: int, step: Step) -> Path:
-    return run.dir / STEPS_DIR / f"{index + 1:02d}-{step.name}.yaml"
+    folder = run.dir / STEPS_DIR
+    if folder.is_dir():
+        for path in sorted(folder.glob(f"*-{step.name}.yaml")):
+            prefix, _, name = path.stem.partition("-")
+            if prefix.isdigit() and name == step.name:
+                return path
+    return folder / f"{index + 1:02d}-{step.name}.yaml"
 
 
 def record_of(run: Run, index: int, step: Step) -> dict[str, Any]:
@@ -273,13 +277,6 @@ def _took(record: dict[str, Any]) -> str:
     seconds = int((datetime.fromisoformat(str(record["finished"]).replace("Z", "+00:00"))
                    - datetime.fromisoformat(str(record["started"]).replace("Z", "+00:00"))).total_seconds())
     return f" in {seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f" in {seconds}s"
-
-
-def _input_hash(run: Run, step: Step, previous: str) -> str:
-    text = run.scheme.text(step)
-    body = text.read_text(encoding="utf-8") if text.is_file() else ""
-    payload = json.dumps([step.spec, body, run.size, previous], sort_keys=True, default=str)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _head_sha(workspace: str) -> str:
@@ -537,18 +534,17 @@ def _guarded(run: Run, step: Step) -> Any:
 
 def advance(run: Run, headless: bool) -> str:
     """Run steps from the first one not done; returns `waiting` or `completed`."""
-    index, previous = 0, ""
+    index = 0
     while index < len(run.scheme.steps):
         group = _group(run, index)
         pending: list[int] = []
         for position in group:
             step = run.scheme.steps[position]
-            digest = _input_hash(run, step, previous)
             record = record_of(run, position, step)
-            if record.get("status") in ("done", "skipped") and record.get("input_hash") == digest:
+            if record.get("status") in ("done", "skipped"):
                 continue
             if not _active(run, step):
-                _write_record(run, position, step, {"status": "skipped", "input_hash": digest, "finished": wctx.utc_now()})
+                _write_record(run, position, step, {"status": "skipped", "finished": wctx.utc_now()})
                 continue
             pending.append(position)
         if pending:
@@ -573,7 +569,7 @@ def advance(run: Run, headless: bool) -> str:
                     step = run.scheme.steps[position]
                     _write_record(run, position, step, {
                         "status": "done", "started": started, "finished": wctx.utc_now(),
-                        "head_sha": _head_sha(run.workspace), "input_hash": _input_hash(run, step, previous), **outcome,
+                        "head_sha": _head_sha(run.workspace), **outcome,
                     })
                     continue
                 errors.append(outcome)
@@ -582,8 +578,6 @@ def advance(run: Run, headless: bool) -> str:
                 if isinstance(worst, common.Waiting):
                     return "waiting"
                 raise worst
-        for position in group:
-            previous = _input_hash(run, run.scheme.steps[position], previous)
         index = group[-1] + 1
     return "completed"
 
@@ -631,7 +625,9 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
 
 
 def finish(run: Run, status: str, text: str = "") -> None:
-    run.data.update(status=status, finished=wctx.utc_now())
+    run.data["status"] = status
+    if status != "waiting":
+        run.data["finished"] = wctx.utc_now()
     if status in ("completed", "failed", "needs_user_input"):
         report = _complete_report(run, status, text)
         run.data["report_path"] = str(report)
@@ -652,7 +648,7 @@ def drive(run: Run) -> int:
     if ended in ("needs_user_input", "failed") and (run.dir / REPORT_FILE).is_file():
         # The report of the stop would pass for the report step's own artifact.
         (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
-    run.data.update(status="running", question=None, error=None, report_path=None)
+    run.data.update(status="running", finished=None, question=None, error=None, report_path=None)
     run.save()
     try:
         state = advance(run, headless)
@@ -683,18 +679,13 @@ def promote(run: Run, size: str) -> None:
         raise SchemeError(f"{run.dir} is running")
     names = [step.name for step in run.scheme.steps]
     run.data["size"] = size
-    previous = ""
     for index, step in enumerate(run.scheme.steps):
-        path = _record_path(run, index, step)
-        if index >= names.index(start):
-            path.unlink(missing_ok=True)
-            artifact = run.dir / str(step.spec.get("artifact") or "")
-            if step.kind == "chat" and artifact.is_file():
-                artifact.rename(common.unique_path(run.dir, f"{artifact.stem}-{draft}", artifact.suffix))
+        if index < names.index(start):
             continue
-        previous = _input_hash(run, step, previous)
-        if path.is_file():
-            _write_record(run, index, step, {**record_of(run, index, step), "input_hash": previous})
+        _record_path(run, index, step).unlink(missing_ok=True)
+        artifact = run.dir / str(step.spec.get("artifact") or "")
+        if step.kind == "chat" and artifact.is_file():
+            artifact.rename(common.unique_path(run.dir, f"{artifact.stem}-{draft}", artifact.suffix))
     hook = getattr(run.module, "promoted", None)
     if hook:
         hook(run, draft)

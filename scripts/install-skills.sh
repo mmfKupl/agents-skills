@@ -53,6 +53,9 @@ install_agent_runner() {
     return 1
   fi
 
+  # setuptools copies build/lib into the wheel, so a module deleted from the source
+  # would come back from an earlier build.
+  rm -rf "${source_dir}/build" "${source_dir}"/*.egg-info
   "${python_bin}" -m venv "${target_venv}"
   "${target_venv}/bin/python" -m pip install \
     --disable-pip-version-check \

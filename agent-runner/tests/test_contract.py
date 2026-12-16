@@ -46,11 +46,13 @@ class ContractTest(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_a_valid_contract_loads(self) -> None:
-        agreed = self.parse(wait=["node", "scripts/wait.js", "--pr", "7"])
+        agreed = self.parse(wait=["node", "scripts/wait.js", "--pr", "7"], setup=["npm", "ci"])
         self.assertEqual(agreed.verify[0].argv, ("python", "-m", "unittest"))
         self.assertEqual(agreed.pr.body_file, self.run_dir / "pr-body.md")
         self.assertEqual(agreed.wait, ("node", "scripts/wait.js", "--pr", "7"))
+        self.assertEqual(agreed.setup, ("npm", "ci"))
         self.assertIsNone(self.parse().wait)
+        self.assertIsNone(self.parse().setup)
 
     def test_commands_are_argv_lists_and_never_a_shell(self) -> None:
         self.refused("not a shell line", verify=[{"name": "t", "cwd": ".", "argv": "npm test && rm -rf /"}])
@@ -58,6 +60,7 @@ class ContractTest(unittest.TestCase):
         self.refused("starts a shell", verify=[{"name": "t", "cwd": ".", "argv": ["/usr/bin/env", "FOO=1", "sh", "-c", "x"]}])
         self.refused("starts a shell", wait=["zsh", "-c", "sleep 1"])
         self.refused("not a shell line", wait="gh pr checks --watch")
+        self.refused("not a shell line", setup="npm ci && npm run build")
 
     def test_paths_stay_inside_the_repository(self) -> None:
         self.refused("leaves the repository", verify=[{"name": "t", "cwd": "../elsewhere", "argv": ["make"]}])

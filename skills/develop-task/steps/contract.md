@@ -29,9 +29,10 @@ branch: <the branch the work goes to>
 base: origin/<the branch the pull request targets>
 pr:
   title: "<the repository's format>"
-  body_file: pr-body.md   # relative to the run folder; write it too
+  body_file: pr-body.md   # relative to the run folder; write it too, empty when the repository's rules want no body
   draft: false
 wait: [<the repository's own wait command, as argv>]   # optional
+setup: [<the repository's install command, as argv>]   # optional: runs once in a new worktree, from its root
 visible_change: true      # whether a user can see the change
 media:                    # optional: the ticket's media saved in the run folder
   - media/<file>
@@ -58,6 +59,8 @@ A good contract:
 - keeps an existing branch and pull request when the request names one;
 - sets `wait` only when the repository has its own command to wait for the pull
   request's checks; without it the run polls `gh pr checks`;
+- sets `setup` when a new worktree cannot run `verify` or the commit hooks before the
+  repository's dependencies are installed;
 - sets `visible_change` true only when a user could see the difference in a UI or a
   response.
 

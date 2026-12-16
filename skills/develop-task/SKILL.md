@@ -54,7 +54,7 @@ Sizes, from the request and the code it touches:
   review and fix; everything that touches the remote and the tracker is done the way
   the repository's own rules say.
 - **checks** (only when the contract has a `wait` command): read the command's output
-  and answer `wait`, `fix`, `done` or `stop`.
+  and answer `wait`, `fix`, `sync`, `done` or `stop`.
 - **evidence** (only when the contract says `visible_change: true`): follow
   [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the preview or a local
   stand and write `evidence.md`.
@@ -66,7 +66,8 @@ Sizes, from the request and the code it touches:
 At any chat step, when the run cannot go on without the developer, write the question to
 the file the packet names instead. Ask only about a costly requirement, a conflict
 between requirements or a real blocker; take the recommended option for the rest and say
-so under `Needs from you`. Never ask for leave to do side actions; put them under
+so under `Needs from you`. Never ask for leave to do side actions: do the ones the
+repository's rules require, such as the issues they say to file, and put the rest under
 `Follow-ups` with ready-to-post text.
 
 Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type

@@ -36,6 +36,8 @@ CONTRACT_FILE = "contract.yaml"
 REQUEST_FILE = "request.md"
 WORKER_REQUEST_FILE = "worker-request.md"
 CHECKS_FILE = "checks.yaml"
+SETUP_FILE = "setup.md"
+CONTRACT_DECISIONS_FILE = "contract-criteria.md"
 CHECKS_DIR = "checks"
 MEDIA_FRAMES_DIR = "media-frames"
 REVIEW_DIRS = ("review", "review-main")
@@ -48,7 +50,7 @@ MAX_POLLS = 30
 EMPTY_POLLS = 3
 DEADLINE_MINUTES = 120
 MAX_WAIT_EXITS = 6
-DECISIONS = ("wait", "fix", "done", "stop")
+DECISIONS = ("wait", "fix", "sync", "done", "stop")
 RED_BUCKETS = ("fail", "cancel")
 REPORT_SECTIONS = ("What changed", "How to see it", "Needs from you", "Follow-ups", "Final review",
                    "Not checked", "Accepted risks", "State", "Details", "Suggestions")
@@ -177,6 +179,11 @@ def _work(run: scheme.Run) -> Path:
             _git(repo, "worktree", "add", "-b", agreed.branch, str(work), f"origin/{agreed.branch}")
         else:
             _git(repo, "worktree", "add", "-b", agreed.branch, str(work), agreed.base)
+        if agreed.setup:
+            ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
+            (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
+            if not ok:
+                run.warn([f"the contract's setup command failed in the new worktree; see {run.dir / SETUP_FILE}"])
         try:
             steps_review.run_dispatch.populate_worktree_dependencies(Path(repo), work, hardlink=True)
         except Exception as error:
@@ -344,10 +351,19 @@ def _checks_file(run: scheme.Run) -> Path:
     return path
 
 
+def _contract_decisions(run: scheme.Run) -> Path:
+    path = run.dir / CONTRACT_DECISIONS_FILE
+    path.write_text("The contract this change was built to; the developer's request is its goal. A claim that asks "
+                    "to undo one of these criteria does not hold up; when a criterion itself goes against the request, "
+                    "the claim is a question for the developer.\n\n"
+                    + "\n".join(f"- {line}" for line in _contract(run).criteria) + "\n", encoding="utf-8")
+    return path
+
+
 def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
     agreed = _contract(run)
     options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / REQUEST_FILE),
-               "notes_file": None, "decisions_file": None, "pair_role": None, "for_develop": True,
+               "notes_file": None, "decisions_file": str(_contract_decisions(run)), "pair_role": None, "for_develop": True,
                "ticket": run.data.get("ticket")}
     vendors = [("review", run.vendor("second"))] + ([("review-main", run.vendor())] if run.size == "hard" else [])
     return [{"folder": folder, "vendor": vendor, "target": None, "workspace": str(_work(run)), "options": options}
@@ -537,6 +553,39 @@ def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
     return jobs
 
 
+def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
+    """Merges the base into the branch with the repository's hooks, runs the contract's
+    checks and pushes. Conflicts go to the worker; a merge that still fails stops the run."""
+    work, agreed = _work(run), _contract(run)
+    _catch_up(run, work, agreed.branch)
+    base = f"origin/{_base_branch(agreed.base)}"
+    _git(work, "fetch", "--quiet", "origin", _base_branch(agreed.base), check=False)
+    done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
+                          capture_output=True, text=True, check=False)
+    jobs: list[dict[str, Any]] = []
+    if done.returncode != 0:
+        conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
+        if not conflicted:
+            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+            raise common.Stop(f"merging {base} failed:\n\n{(done.stdout + done.stderr)[-OUTPUT_TAIL:]}")
+        jobs.append(_worker(run, "sync-conflicts",
+                            f"{base} was merged into the branch ({reason}) and these files conflict. "
+                            "Resolve the conflict markers so that both sides' intent holds; do not commit.\n\n"
+                            + "\n".join(f"- {path}" for path in conflicted) + "\n"))
+        _git(work, "add", "--", *conflicted, check=False)
+        markers = _git(work, "grep", "-n", "-E", "^(<<<<<<<|>>>>>>>) ", "--", *conflicted, check=False).strip()
+        done = (subprocess.run(["git", "-C", str(work), "commit", "--no-edit"], capture_output=True, text=True, check=False)
+                if not markers else None)
+        if done is None or done.returncode != 0:
+            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+            said = markers or (done.stdout + done.stderr)[-OUTPUT_TAIL:]
+            raise common.Stop(f"the merge of {base} could not be finished:\n\n{said}")
+    jobs += _verify_until_green(run, "sync-verify")
+    jobs += _commit(run, "sync-fix").get("jobs", [])
+    _push(run)
+    return jobs
+
+
 def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
     jobs: list[dict[str, Any]] = []
     deadline, empty = time.monotonic() + DEADLINE_MINUTES * 60, 0
@@ -565,7 +614,7 @@ def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
 def _check_decision(path: Path) -> None:
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or value.get("decision") not in DECISIONS or not str(value.get("reason") or "").strip():
-        raise ValueError(f"write {{decision: {' | '.join(DECISIONS)}, reason: <one line>}}")
+        raise ValueError(f"write {{decision: {' | '.join(DECISIONS)}, reason: \"<one line>\"}}")
 
 
 def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int) -> Path:
@@ -602,6 +651,8 @@ def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> di
             raise common.Stop(str(decision["reason"]))
         if decision["decision"] == "fix":
             jobs += _red_round(run, f"{decision['reason']}\n\nThe wait command's output: {output}")
+        if decision["decision"] == "sync":
+            jobs += _sync(run, str(decision["reason"]))
 
 
 def checks(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:

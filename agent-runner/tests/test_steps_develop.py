@@ -166,6 +166,18 @@ class DevelopRunCase(unittest.TestCase):
     def status(self, folder: Path) -> str:
         return scheme.open_run(folder).data["status"]
 
+    def push_elsewhere(self, file: str, branch: str = "fix/latest", start: str = "main") -> None:
+        other = self.temp / f"other-{file}"
+        subprocess.run(["git", "clone", "-q", str(self.temp / "origin.git"), str(other)], check=True, capture_output=True)
+        git(other, "config", "user.email", "o@example.com")
+        git(other, "config", "user.name", "O")
+        has_branch = git(other, "ls-remote", "--heads", "origin", branch).strip()
+        git(other, "checkout", "-q", "-B", branch, f"origin/{branch}" if has_branch else start)
+        (other / file).write_text("from someone else\n", encoding="utf-8")
+        git(other, "add", file)
+        git(other, "commit", "-qm", f"someone adds {file}")
+        git(other, "push", "-q", "origin", branch)
+
 
 class DevelopFlowTest(DevelopRunCase):
     def test_standard_reviews_before_the_push_and_finishes_after_the_report(self) -> None:
@@ -190,18 +202,6 @@ class DevelopFlowTest(DevelopRunCase):
         files = git(self.temp / "origin.git", "diff", "--name-only", "main", "fix/latest").split()
         self.assertEqual(files, ["value.txt"])
         self.assertTrue(any("__pycache__/" in mark for mark in scheme.open_run(folder).data["marks"]))
-
-    def push_elsewhere(self, file: str, branch: str = "fix/latest", start: str = "main") -> None:
-        other = self.temp / f"other-{file}"
-        subprocess.run(["git", "clone", "-q", str(self.temp / "origin.git"), str(other)], check=True, capture_output=True)
-        git(other, "config", "user.email", "o@example.com")
-        git(other, "config", "user.name", "O")
-        has_branch = git(other, "ls-remote", "--heads", "origin", branch).strip()
-        git(other, "checkout", "-q", "-B", branch, f"origin/{branch}" if has_branch else start)
-        (other / file).write_text("from someone else\n", encoding="utf-8")
-        git(other, "add", file)
-        git(other, "commit", "-qm", f"someone adds {file}")
-        git(other, "push", "-q", "origin", branch)
 
     def test_a_local_branch_behind_origin_is_brought_up_first(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")
@@ -496,6 +496,12 @@ class DevelopChecksTest(DevelopRunCase):
         code, printed = self.drive(folder)
         self.assertIn("The last attempt was refused", printed)
 
+        (folder / "checks" / "decision-1.yaml").write_text("decision: done\nreason: e2e: flaky, see #12\n",
+                                                           encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("not valid YAML", printed)
+
         (folder / "checks" / "decision-1.yaml").write_text("decision: fix\nreason: lint fails\n", encoding="utf-8")
         code, printed = self.drive(folder)
         self.assertEqual(self.events.count("worker:checks-fix"), 1)
@@ -506,6 +512,85 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
         self.assertEqual(self.record(folder, "checks")["wait_exits"], 2)
+
+    def sync_run(self) -> Path:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=[sys.executable, "-c", "print('base moved')"])
+        self.drive(folder)
+        (folder / "checks" / "decision-1.yaml").write_text('{decision: sync, reason: "the base moved"}\n',
+                                                           encoding="utf-8")
+        return folder
+
+    def test_sync_merges_the_base_runs_the_checks_and_pushes(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("base.txt", branch="main")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn(str(folder / "checks" / "wait-2.txt"), printed)
+        self.assertTrue((folder / "sync-verify.md").is_file())
+        files = git(self.temp / "origin.git", "diff", "--name-only", "main", "fix/latest").split()
+        self.assertEqual(files, ["value.txt"])
+        parents = git(self.temp / "origin.git", "log", "-1", "--format=%P", "fix/latest").split()
+        self.assertEqual(len(parents), 2)
+
+    def test_sync_conflicts_go_to_the_worker(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("value.txt", branch="main")
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "sync-conflicts":
+                self.assertIn("- value.txt", prompt)
+                (folder / steps_develop.WORK_DIR / "value.txt").write_text("good\n", encoding="utf-8")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("worker:sync-conflicts", self.events)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:value.txt"), "good\n")
+        self.assertEqual(len(git(self.temp / "origin.git", "log", "-1", "--format=%P", "fix/latest").split()), 2)
+
+    def test_sync_with_markers_left_stops_and_aborts_the_merge(self) -> None:
+        folder = self.sync_run()
+        self.push_elsewhere("value.txt", branch="main")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("could not be finished", scheme.open_run(folder).data["question"])
+        self.assertEqual(git(folder / steps_develop.WORK_DIR, "diff", "--name-only", "--diff-filter=U"), "")
+        self.assertNotIn("worker:sync-conflicts-hooks", self.events)
+
+
+class DevelopSetupAndPullRequestTest(DevelopRunCase):
+    def test_setup_runs_once_in_a_new_worktree_and_is_logged(self) -> None:
+        setup = [sys.executable, "-c", "import pathlib; p = pathlib.Path('setup.log'); "
+                                       "p.write_text(p.read_text() + 'x' if p.exists() else 'x'); print('installed')"]
+        folder = self.to_closeout("small", setup=setup)
+        self.assertEqual((folder / steps_develop.WORK_DIR / "setup.log").read_text(), "x")
+        self.assertIn("installed", (folder / steps_develop.SETUP_FILE).read_text(encoding="utf-8"))
+
+    def test_a_failed_setup_is_a_warning(self) -> None:
+        folder = self.to_closeout("small", setup=[sys.executable, "-c", "raise SystemExit(3)"])
+        self.assertIn("exit 3", (folder / steps_develop.SETUP_FILE).read_text(encoding="utf-8"))
+        self.assertTrue(any("setup command failed" in line for line in scheme.open_run(folder).data["warnings"]))
+
+    def test_an_existing_pull_request_keeps_its_body(self) -> None:
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN"}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        (folder / "pr-body.md").write_text("", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual([event for event in self.events if event.startswith("gh:pr") and event != "gh:pr view"
+                          and event != "gh:pr checks"], [])
+        self.assertEqual(self.record(folder, "push")["pr"], 5)
+
+    def test_the_review_gets_the_contract_criteria_as_decisions(self) -> None:
+        self.to_closeout("small")
+        decisions = Path(self.launches["review"]["options"]["decisions_file"]).read_text(encoding="utf-8")
+        self.assertIn("- the latest value wins", decisions)
 
 
 class DevelopLaunchTest(unittest.TestCase):

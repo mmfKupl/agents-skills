@@ -174,7 +174,8 @@ push → checks → evidence → closeout`
   `verify` (list of `{name, cwd, argv}`; argv lists only, no shell, cwd inside the
   repository; includes the existing specs of the files to change), `commit_message`,
   `branch`, `base`, `pr` (`title`, `body_file`, `draft`), `wait` (optional argv of the
-  repository's own wait command), `visible_change`. Before writing it the chat reads the
+  repository's own wait command), `setup` (optional argv run once in a new worktree),
+  `visible_change`. Before writing it the chat reads the
   repository's rules. One precedence sentence governs: our skill owns implement, verify,
   review and fix; everything that touches the remote and the tracker is done the way the
   repository says. `contract.py` validates the file.
@@ -193,7 +194,8 @@ push → checks → evidence → closeout`
 - `checks`: python waits at zero tokens with a deadline and a cap on wake-ups. With no
   `wait` command it polls `gh pr checks` and decides itself. With a repository `wait`
   command each exit's raw output is handed to the chat, which answers
-  `wait | fix | done | stop`. Red checks → one fix round → stop.
+  `wait | fix | sync | done | stop`. Red checks → one fix round → stop. `sync` merges
+  `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn.
 - `evidence`: chat step with the visual-evidence skill, when something is visible to the
   eye. After `checks`, before handoff.
 - `closeout`: the report goes to a file and to the chat always; plus whatever the

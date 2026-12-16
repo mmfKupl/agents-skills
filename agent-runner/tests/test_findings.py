@@ -146,6 +146,8 @@ class ReportTest(unittest.TestCase):
             findings.check_report(result, report("not ready", "#### P1 [F1] — x") + needs
                                   + "\n### Not checked\n- F31 is another claim\n")
         findings.check_report(result, report("not ready", "#### **P1** [F1] — Сохранение теряется") + needs + checked)
+        old_heading = "\n### Checked and not checked\n- [F3] needs a stand\n"
+        findings.check_report(result, report("not ready", "#### P1 [F1] — x") + needs + old_heading)
 
     def test_a_simplification_claim_tells_the_verifier_to_apply_the_cut(self) -> None:
         result: dict[str, object] = {"claims": []}

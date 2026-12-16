@@ -488,24 +488,30 @@ def _kept_claims(folder: Path) -> list[dict[str, Any]]:
     return claims
 
 
-def _claims(run: scheme.Run, summary: dict[str, Any], file: str, folder: Path | None = None) -> int:
+def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folder: Path | None = None) -> int:
+    partial = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
+    unread = list(summary.get("warnings") or []) if partial else []
+    if partial:
+        # What a job stopped at its limit lists is what it did not read, not a problem of the harness.
+        summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
     kept = _kept_claims(folder) if folder and problem else []
     if kept:
         # A reader that stopped at its limit, or whose last answer broke, still hands on
         # what it found up to then.
         run.warn(common.warnings_of([summary]))
-        run.mark(f"The {summary.get('job')} job stopped at the limit; its claims are the ones up to that point "
-                 f"({len(kept)}): {problem}.")
+        if not partial:
+            run.mark(f"The {step} step stopped early; its claims are the ones up to that point ({len(kept)}): {problem}.")
         claims = kept
     else:
         try:
             claims = F.validate_claims(_output(run, summary))
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
-    if kept or summary.get("stopped_at_limit"):
-        unread = "; ".join(summary.get("warnings") or []) or "the job did not list what it skipped"
-        run.mark(f"Partial review: the {summary.get('job')} job stopped at its context limit; not read: {unread}.")
+    if partial:
+        run.mark(f"Partial review: the {step} step stopped at its context limit"
+                 + (f" ({len(kept)} claims kept)" if kept else "") + "; not read: "
+                 + ("; ".join(unread) or "the job did not list what it skipped") + ".")
         run.data["partial_review"] = True
         run.save()
     # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
@@ -526,7 +532,7 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True, reader=job.tracker),
                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
                               claims_dir=folder)
-    claims = _claims(run, summary, CLAIM_FILES[0][1], folder)
+    claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folder)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
                     if isinstance(output, dict) and isinstance(output.get("visible_change"), bool)), None)
     if visible is None:
@@ -565,7 +571,7 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
                                workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)],
                                claims_dir=folder)
     return {"jobs": [common.job_record(blind), common.job_record(compared)],
-            "claims": _claims(run, compared, CLAIM_FILES[1][1], folder)}
+            "claims": _claims(run, "approach-compare", compared, CLAIM_FILES[1][1], folder)}
 
 
 def _clock(seconds: float) -> str:
@@ -604,7 +610,7 @@ def watch(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]
                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.WATCH_SCHEMA, read_dirs=[str(run.dir)],
                               claims_dir=folder)
     try:
-        claims = _claims(run, summary, CLAIM_FILES[2][1], folder)
+        claims = _claims(run, "watch", summary, CLAIM_FILES[2][1], folder)
     except common.StepFailed as error:
         run.warn([f"nobody watched the recordings: {error}"])
         return {"jobs": [common.job_record(summary)], "skipped": str(error)}

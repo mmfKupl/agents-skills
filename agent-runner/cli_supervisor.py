@@ -75,6 +75,9 @@ def supervise_cli(
     step_usages: dict[str, dict[str, int]] = {}
     session: str | None = None
     peak, steered_at, stopped, stopped_at, finished = 0, None, None, None, False
+    # A steer counts only once the model took a step after it: one sent on the last step
+    # before the result changed nothing.
+    stepped_after_steer = False
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
@@ -124,6 +127,8 @@ def supervise_cli(
                             session = step_session or session
                             if said:
                                 text.append(said)
+                            if steered_at is not None and not finished and (context is not None or said):
+                                stepped_after_steer = True
                             if final and not finished:
                                 finished = True
                                 # A steer that the run had no time to read would start
@@ -165,7 +170,7 @@ def supervise_cli(
     return CliRun(
         stdout="".join(output), stderr=stderr, returncode=process.returncode,
         stopped=None if stopped == "done" else stopped, session=session, context_peak=peak,
-        text=vendor.TEXT_JOIN.join(text), steered=steered_at is not None,
+        text=vendor.TEXT_JOIN.join(text), steered=steered_at is not None and (stepped_after_steer or not finished),
         usage=_sum_step_usage(step_usages),
     )
 

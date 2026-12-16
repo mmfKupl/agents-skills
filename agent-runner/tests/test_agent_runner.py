@@ -1103,7 +1103,7 @@ class CliSupervisionTests(RunnerTestCase):
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
         checkpoint = worker_output("checkpoint", summary="what I read", result={"claims": [{"title": "a.py:3"}]})
         invocation, result, calls = self.run_script("claude-opus-5-5", [
-            [claude_step(65), "read", claude_response(checkpoint)],
+            [claude_step(65), "read", claude_step(66), claude_response(checkpoint)],
             [claude_response()],
         ], output_schema=schema)
         self.assertEqual(invocation.status, "completed")
@@ -1112,6 +1112,15 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(result["outcome"]["result"], {"claims": [{"title": "a.py:3"}]})
         self.assertTrue(result["attempts"][0]["steered"])
         self.assertIn("nothing resumes it", calls[0]["argv"][calls[0]["argv"].index("--append-system-prompt") + 1])
+
+    def test_a_steer_sent_on_the_last_step_before_the_result_does_not_count(self) -> None:
+        schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
+        invocation, result, calls = self.run_script("claude-opus-5-5", [
+            [claude_step(65), "read", claude_response(worker_output(result={"claims": []}))],
+        ], output_schema=schema)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result["attempts"][0].get("steered"))
 
     def test_a_read_only_checkpoint_without_a_whole_result_ends_the_job(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}

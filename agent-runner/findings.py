@@ -388,6 +388,9 @@ def check_report(findings: dict[str, Any], report: str) -> None:
         if claim in defects:
             continue
         home = _home(claim)
+        if home == "Not checked" and not re.search(r"^###\s+Not checked\s*$", report, re.M):
+            # A report written before the section was renamed keeps its old heading.
+            home = "Checked and not checked" if re.search(r"^###\s+Checked and not checked\s*$", report, re.M) else home
         if not _names(_section(report, home), claim["id"]):
             problems.append(f"[{claim['id']}] ({_verdict(claim)}) is missing under ### {home}: `{claim['title']}`")
     written = _written_verdict(report)

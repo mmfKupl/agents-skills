@@ -185,8 +185,10 @@ class ReviewFlowTest(ReviewRunCase):
         result = findings.load(folder / steps_review.FINDINGS_FILE)
         self.assertEqual([item["title"] for item in result["claims"] if item["source"] == "review"],
                          ["Second save is lost", "The first value leaks into later saves"])
-        self.assertIn("stopped at the limit; its claims are the ones up to that point (2)",
-                      " ".join(scheme.open_run(folder).data["marks"]))
+        marks = scheme.open_run(folder).data["marks"]
+        self.assertEqual([mark for mark in marks if "stopped" in mark], [
+            "Partial review: the review step stopped at its context limit (2 claims kept); not read: "
+            "the job did not list what it skipped."])
 
     def test_the_review_reads_every_criteria_file_and_brainstorm_shares_the_list(self) -> None:
         import steps_brainstorm
@@ -198,10 +200,11 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual([path.name for path in steps_brainstorm._criteria_files()], list(steps_review.CRITERIA))
 
     def test_a_review_stopped_at_its_context_limit_is_marked_partial_and_the_verdict_says_so(self) -> None:
-        self.answers["review"] = {**self.answers["review"], "stopped_at_limit": True, "warnings": ["the spec diffs"]}
+        self.answers["review"] = {**self.answers["review"], "job": "reader", "stopped_at_limit": True,
+                                  "warnings": ["the spec diffs"]}
         folder = self.create()
         _, printed = self.drive(folder)
-        banner = "> Partial review: the review job stopped at its context limit; not read: the spec diffs."
+        banner = "> Partial review: the review step stopped at its context limit; not read: the spec diffs."
         self.assertIn(banner, printed)
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
         (folder / scheme.REPORT_FILE).write_text(placed(blocks), encoding="utf-8")
@@ -212,8 +215,8 @@ class ReviewFlowTest(ReviewRunCase):
         self.drive(folder)
         report = (folder / scheme.REPORT_FILE).read_text()
         self.assertTrue(report.startswith(banner))
-        self.assertIn("### Details\n", report.partition("- The harness: review: the spec diffs")[0])
-        self.assertNotIn("The harness", report.partition("### Suggestions")[2])
+        self.assertNotIn("The harness", report)
+        self.assertEqual(report.count("stopped at its context limit"), 1)
 
     def test_a_reader_that_finished_is_taken_from_its_output_not_its_notes(self) -> None:
         self.kept["review"] = [claim("A note only")]

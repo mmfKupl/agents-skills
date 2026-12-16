@@ -327,7 +327,8 @@ class RunChatTests(unittest.TestCase):
         script, calls = self.root / "script.json", self.root / "scripted.jsonl"
         # The deep budget: a checkpoint is asked for at 210000 tokens of context.
         script.write_text(json.dumps([
-            [claude_step(215000, session="session-1"), "read", result("CHECKPOINT\nreviewed a.py", "session-1")],
+            [claude_step(215000, session="session-1"), "read", claude_step(215000, session="session-1"),
+             result("CHECKPOINT\nreviewed a.py", "session-1")],
             [result("the final review", "session-2")],
             [result("answer to the next message", "session-2")],
         ]))

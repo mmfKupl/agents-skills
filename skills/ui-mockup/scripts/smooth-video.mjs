@@ -115,7 +115,8 @@ export function createCursorController(page, startPos = { x: 40, y: 40 }) {
     curY = targetY;
   }
 
-  async function centerOf(locator) {
+  async function centerOf(target) {
+    const locator = typeof target === 'string' ? page.locator(target) : target;
     const box = await locator.boundingBox();
     if (!box) throw new Error('smooth-video: target locator has no visible boundingBox');
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

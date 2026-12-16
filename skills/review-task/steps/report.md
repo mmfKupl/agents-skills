@@ -11,8 +11,8 @@ and the review-task skill, whose Output section is the format.
 What this step adds:
 
 - the change's own tests, when `tests.md` shows no passed run of them on the reviewed
-  head. A suite that passed in CI on that head is not run again: it goes under Reused
-  from CI with its job and result;
+  head. A suite that passed in CI on that head is not run again: it goes on the Checks
+  line in Details with its job and result;
 - checks the jobs could not run: a run on a local stand or a preview, a look at the
   rendered UI with screenshots when no recording was made, a test that needs credentials
   or a network the jobs did not have. A defect that a failed Playwright assertion reproduces here is a finding

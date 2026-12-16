@@ -25,9 +25,7 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   Neon + Claude Opus) with a comparison run for an ordinary one; and a pair on `T4 high`
   (Gemini 4 Neon `xhigh` + Claude Fable) for a hard one.
 - Development runs as `$develop-task <ticket>`. In UI Bakery, the host chat of
-  `$develop-task` loads the full `$develop-please` skill per `SKILL_DIR` priority
-  (`~/.local/share/uibakery-develop-please-override`, else `.agents/skills/develop-please`,
-  else `.codex/skills/develop-please`) as
+  `$develop-task` loads the full `$develop-please` skill from where
   [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)
   says; `$develop-please` owns the ticket's status, the pull request, and the
   `$develop-please:` thread reports in Linear (with the overrides in `ui-bakery.md`).

@@ -4,8 +4,8 @@ Make the change the contract describes, in the worktree you are given. You are t
 writer; later turns of this same session fix what the checks and the review find.
 
 You get the contract, the request, the plan or the Scope it follows, and the criteria
-the change will be reviewed by: the simplicity rules and the test rules. Follow them
-while you write, not after; the review checks the change against them.
+the change will be reviewed by: the simplicity rules, the test rules and the cost rules.
+Follow them while you write, not after; the review checks the change against them.
 
 When the packet has a Ticket media section, open each file before you write and make the
 change match what they show; say in the report where it does not and why.

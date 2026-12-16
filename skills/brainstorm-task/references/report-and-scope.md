@@ -6,7 +6,7 @@ report explains, and the Scope holds the lists: the requirements, the validation
 full technical approach. The run files the Scope in the repository's `.agent-reports/`,
 where develop-task and post-scope find it; a question with no Scope has no file.
 
-**The report in the chat.** Write it from this condensed 6-section template so the
+**The report in the chat.** Write it from this condensed 5-section template so the
 developer can read and decide in a single pass without the same mechanism being retold
 across four overlapping blocks. Keep every heading in English as written, in this exact
 order (`### Verdict` first, answer-first!), with the body in the developer's language, and

@@ -22,7 +22,7 @@ Take the scope in this order and say which one you took:
    `.agent-reports/`;
 3. in a project chat, the canonical `.agent-reports/...-scope.md` file linked inside the
    last brainstorm report of the ticket (`agent-projects board <project> <ticket>` prints
-   the report path — follow its scope link; never post the 6-section chat summary).
+   the report path — follow its scope link; never post the 5-section chat summary).
 
 Post the whole canonical scope, with its Technical approach: never a summary of it.
 When the scope is the agent's conclusion in autopilot and the developer has not

@@ -16,10 +16,10 @@ start other agents: the run does what touches the remote, and it commits your wo
 
 The contract's criteria and the request are the requirement. Do not drop or reshape a
 requirement to fit the code you find, and do not add what no criterion needs: the
-review measures the change against the simplicity and test rules in the packet. When
-the task cannot be done inside the owned paths, or needs a decision the contract does
-not make (a new dependency, a changed public contract, a different behaviour for the
-user), stop and say why instead of widening the change.
+review measures the change against the simplicity, test and cost rules in the packet.
+When the task cannot be done inside the owned paths, or needs a decision the contract
+does not make (a new dependency, a changed public contract, a different behaviour for
+the user), stop and say why instead of widening the change.
 
 A check you cannot run, for example because the sandbox has no network or Docker, does
 not stop the work: finish the edits and report the check as not run, with the error.

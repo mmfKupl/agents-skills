@@ -180,7 +180,7 @@ push → checks → evidence → closeout`
   review and fix; everything that touches the remote and the tracker is done the way the
   repository says. `contract.py` validates the file.
 - `implement`: one worker session per run; the packet is the contract, the plan or Scope,
-  and the simplicity file.
+  and the simplicity, tests and cost criteria files.
 - `verify`: runs the contract's commands. A failure goes back to the same worker session
   with the raw output, twice; then stop.
 - `commit`: python, with hooks. Never `--no-verify`.

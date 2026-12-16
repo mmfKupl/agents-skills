@@ -127,6 +127,8 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
             self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-5")
             self.assertEqual(agent_models.model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
+            for known in agent_models.BY_ID:
+                self.assertEqual(agent_models.model_id(f"{known}-tiered-xhigh"), known)
 
     def test_claude_takes_fable_for_opus_xhigh_within_the_ceiling(self) -> None:
         adaptive = agent_models.ceiling_policy(None)

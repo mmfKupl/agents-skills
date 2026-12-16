@@ -520,6 +520,12 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(call["runner_job"], "1")
         sandbox = json.loads(self.option(argv, "--settings"))["sandbox"]
         self.assertEqual(sandbox["filesystem"], {"denyWrite": [str(self.workspace.resolve())]})
+        permissions = json.loads(self.option(argv, "--settings"))["permissions"]
+        self.assertEqual(permissions["allow"], ["Bash(helm template:*)", "Bash(awk:*)", "Bash(sed -n:*)",
+                                                "Bash(git archive:*)", "Bash(gh api:*)"])
+        self.assertIn("Bash(gh api -X*)", permissions["deny"])
+        self.assertIn("Bash(gh api * --method*)", permissions["deny"])
+        self.assertIn("Bash(gh api * -f*)", permissions["deny"])
         self.assertTrue(sandbox["failIfUnavailable"])
         self.assertFalse(sandbox["allowUnsandboxedCommands"])
         self.assertTrue(sandbox["autoAllowBashIfSandboxed"])
@@ -589,7 +595,8 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertIn("mcp__linear__whoami", permissions["allow"])
         # An allow rule from the user's or the project's settings never opens a write: deny wins.
         self.assertEqual(permissions["deny"][:3], ["mcp__linear__*diff*", "mcp__linear__save*", "mcp__linear__create*"])
-        self.assertEqual(len(permissions["deny"]), 1 + len(vendor_claude.LINEAR_WRITES))
+        self.assertEqual(len(permissions["deny"]), 1 + len(vendor_claude.LINEAR_WRITES) + len(vendor_claude.READER_DENY))
+        self.assertIn("Bash(helm template:*)", permissions["allow"])
         self.assertEqual(result["effective_configuration"]["claude"]["tracker"], "linear")
 
         # A worker, a verifier and a project check are built with tracker_access none.
@@ -600,7 +607,8 @@ class ClaudeEngineTests(RunnerTestCase):
             with self.subTest(sandbox_mode=sandbox_mode):
                 self.assertNotIn("--mcp-config", call["argv"])
                 self.assertNotIn("ToolSearch", self.option(call["argv"], "--tools"))
-                self.assertNotIn("permissions", json.loads(self.option(call["argv"], "--settings")))
+                permissions = json.loads(self.option(call["argv"], "--settings")).get("permissions", {"allow": []})
+                self.assertFalse([rule for rule in permissions["allow"] if rule.startswith("mcp__")])
 
         # The server name comes from the environment, and the synced plugin's file serves when ~/.claude.json has none.
         (self.home / ".claude.json").unlink()
@@ -1139,7 +1147,7 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash,Write")
         self.assertEqual(argv[argv.index("--add-dir", argv.index("--settings")) + 1], str(folder))
         settings = json.loads(argv[argv.index("--settings") + 1])
-        self.assertEqual(settings["permissions"]["allow"], [f"Edit(/{folder}/**)"])
+        self.assertEqual(settings["permissions"]["allow"], [*vendor_claude.READER_ALLOW, f"Edit(/{folder}/**)"])
         self.assertIn("denyWrite", settings["sandbox"]["filesystem"])
         self.assertIn(f"in {folder}, named 1.json", calls[0]["message"]["message"]["content"])
         _, _, calls = self.run_script("gemini-4-carbon", [[agy_result(worker_output())]],

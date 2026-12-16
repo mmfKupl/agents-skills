@@ -58,7 +58,8 @@ MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
 ADAPTIVE = {"mode": "adaptive", "maximum_model": None}
 
 _ALIASES = {model.alias: model.id for model in MODELS if model.alias}
-_EFFORT_SUFFIX = re.compile(r"-(?:low|medium|high|xhigh)$")
+# Antigravity writes some models with a `-tiered` part before the effort.
+_EFFORT_SUFFIX = re.compile(r"(?:-tiered)?-(?:low|medium|high|xhigh)$")
 
 
 def model_id(value: str | None) -> str | None:

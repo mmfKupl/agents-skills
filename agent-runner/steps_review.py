@@ -513,10 +513,11 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     return findings
 
 
-def _verifier_inputs(run: scheme.Run) -> Path:
-    """The verifier reads only these copies: the run folder also holds the claims with their severity."""
-    inputs = run.dir / VERIFIER_INPUTS_DIR
-    inputs.mkdir(exist_ok=True)
+def _verifier_inputs(run: scheme.Run, claim_id: str) -> Path:
+    """The verifier reads only these copies: the run folder also holds the claims with their severity.
+    Each verifier gets a folder of its own: parallel sandboxes that mount one folder race on it."""
+    inputs = run.dir / VERIFIER_INPUTS_DIR / claim_id
+    inputs.mkdir(parents=True, exist_ok=True)
     for name in ("diff.patch", "launch.md", "tests.md"):
         if (run.dir / name).is_file():
             shutil.copyfile(run.dir / name, inputs / name)
@@ -531,12 +532,12 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any], inpu
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     findings = _merged(run)
     pending = [claim for claim in findings["claims"] if claim["id"] in F.unverified(findings)]
-    inputs = _verifier_inputs(run)
+    inputs = {claim["id"]: _verifier_inputs(run, claim["id"]) for claim in pending}
     summaries = common.dispatch_many([
         lambda claim=claim: common.dispatch(
-            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim, inputs),
+            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim, inputs[claim["id"]]),
             workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
-            read_dirs=[str(inputs)])
+            read_dirs=[str(inputs[claim["id"]])])
         for claim in pending])
     stopped: list[str] = []
     run.warn(common.warnings_of(summaries))

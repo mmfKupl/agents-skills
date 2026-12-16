@@ -35,6 +35,10 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
   [--pr <PR URL>]
 ```
 
+- Launch at once: do not read the runner's sources or the scheme's step files before
+  `start`, take the size the rules below give without raising it unasked, and leave
+  `--vendor` out unless the user names a vendor; the run picks it and moves to the
+  other one itself when a limit needs it.
 - Size: `standard` by default, with an independent approach: after the review, one job
   solves the request from the ticket alone, without the diff, the pull request
   description, or the notes, and a second job turns each material difference from the

@@ -221,9 +221,11 @@ class ReviewFlowTest(ReviewRunCase):
         folder = self.create()
         self.drive(folder)
         inputs = folder / steps_review.VERIFIER_INPUTS_DIR
-        self.assertEqual(self.read_dirs["verify-F1"], [str(inputs)])
-        self.assertEqual(sorted(path.name for path in inputs.iterdir()), ["diff.patch", "launch.md", "tests.md"])
-        self.assertIn(str(inputs / "diff.patch"), self.prompts["verify-F1"])
+        self.assertEqual(self.read_dirs["verify-F1"], [str(inputs / "F1")])
+        self.assertEqual(self.read_dirs["verify-F2"], [str(inputs / "F2")])
+        self.assertEqual(sorted(path.name for path in inputs.iterdir()), ["F1", "F2"])
+        self.assertEqual(sorted(path.name for path in (inputs / "F1").iterdir()), ["diff.patch", "launch.md", "tests.md"])
+        self.assertIn(str(inputs / "F1" / "diff.patch"), self.prompts["verify-F1"])
 
     def test_the_approach_job_does_not_see_the_diff(self) -> None:
         self.drive(self.create())

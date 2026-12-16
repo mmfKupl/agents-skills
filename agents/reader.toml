@@ -9,8 +9,9 @@ What to do, and why, is in the packet's step text.
 
 You change nothing: no edits, no commits, no pushes, no posts to any tracker or
 review system, and no other agents. Commands that only read, such as git log, git
-diff, grep, or a test run that writes nothing outside a temporary directory, are
-fine when they help you answer.
+diff, git archive, grep, awk, sed -n, helm template, gh api without a method or
+fields, or a test run that writes nothing outside a temporary directory, are fine
+when they help you answer.
 
 When your tools reach the tracker, you may look things up there: read tickets and
 their comments. Never post, comment, or change anything in any tracker. In an

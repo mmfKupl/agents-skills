@@ -448,6 +448,15 @@ def _credential_free(entry: dict[str, Any]) -> bool:
     return not (parts.username or parts.password or parts.query)
 
 
+# Read-only commands that the sandbox's own check sends to an approval prompt, which a job
+# cannot answer. `gh api` stays a read: a method, a field or an input file is denied wherever
+# it stands. Reaching GitHub still depends on the sandbox's network rules.
+READER_COMMANDS = ("helm template", "awk", "sed -n", "git archive", "gh api")
+GH_API_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+READER_ALLOW = [f"Bash({command}:*)" for command in READER_COMMANDS]
+READER_DENY = [rule for flag in GH_API_WRITE_FLAGS for rule in (f"Bash(gh api {flag}*)", f"Bash(gh api * {flag}*)")]
+
+
 def _tracker_permissions(name: str) -> dict[str, list[str]]:
     return {"allow": ["ToolSearch", *(f"mcp__{name}__{tool}" for tool in TRACKER_READS)],
             "deny": [f"mcp__{name}__*diff*", *(f"mcp__{name}__{verb}*" for verb in LINEAR_WRITES)]}
@@ -465,11 +474,16 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         sandbox["network"] = {"allowAllUnixSockets": True}
         sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
     settings: dict[str, Any] = {"sandbox": sandbox} if sandbox else {}
+    if sandbox_mode == "read_only":
+        settings["permissions"] = {"allow": list(READER_ALLOW), "deny": list(READER_DENY)}
     tools, tracker = permissions["tools"], None
     if task["permissions"].get("tracker_access") == "read_only" and _tracker_entry(tracker_server()):
         tracker = tracker_server()
         tools += ",ToolSearch"
-        settings["permissions"] = _tracker_permissions(tracker)
+        allowed = settings.setdefault("permissions", {"allow": [], "deny": []})
+        tracker_rules = _tracker_permissions(tracker)
+        allowed["allow"] = [*tracker_rules["allow"], *allowed["allow"]]
+        allowed["deny"] = [*tracker_rules["deny"], *allowed["deny"]]
     claims_dir = task["job"].get("claims_dir")
     if claims_dir:
         # The shell cannot write a file under the read-only sandbox, so a job keeps its

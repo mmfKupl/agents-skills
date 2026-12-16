@@ -263,6 +263,26 @@ class BrainstormApproveTest(BrainstormRunCase):
         self.assertIn("## Step report", printed)
 
 
+class BrainstormStopReportTest(BrainstormRunCase):
+    def test_research_reads_the_criteria_files(self) -> None:
+        run = scheme.open_run(self.create())
+        self.assertEqual(steps_brainstorm.CHAT_FILES["research"](run)[-len(steps_brainstorm._criteria_files()):],
+                         steps_brainstorm._criteria_files())
+
+    def test_a_failed_run_keeps_one_line_in_the_verdict_and_harness_lines_in_suggestions(self) -> None:
+        run = scheme.open_run(self.create())
+        run.warn(["the approaches job ran on a fallback model"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            scheme.finish(run, "failed", "git fetch failed\nfatal: could not read from remote\nmore output")
+        report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
+        verdict = report.partition("### Verdict")[2].partition("\n### ")[0]
+        self.assertIn("ended as failed before its report: git fetch failed.", verdict)
+        self.assertNotIn("fatal", verdict)
+        suggestions = report.partition("### Suggestions")[2]
+        self.assertIn("- The harness: the approaches job ran on a fallback model", suggestions)
+        self.assertNotIn("### Details", report)
+
+
 class BrainstormLaunchTest(unittest.TestCase):
     def test_project_master_starts_brainstorm_on_the_scheme(self) -> None:
         temp = Path(tempfile.mkdtemp(prefix="brainstorm-launch-"))

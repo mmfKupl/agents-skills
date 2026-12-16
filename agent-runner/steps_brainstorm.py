@@ -263,7 +263,7 @@ VALIDATORS = {"research": _check_research, "scope": _check_scope, "approve": _ch
 CHAT_FILES = {
     "goal": lambda run: [run.dir / "context.md", run.dir / "ticket.md", run.dir / BASELINE_FILE,
                          *_interactive(run)],
-    "research": lambda run: [run.dir / "context.md", run.dir / "ticket.md", run.dir / "goal.md"],
+    "research": lambda run: [run.dir / "context.md", run.dir / "ticket.md", run.dir / "goal.md", *_criteria_files()],
     "mockup": lambda run: [run.dir / "goal.md", run.dir / "research.md", run.dir / "approaches.md",
                            run.scheme.root.parent / "ui-mockup" / "SKILL.md"],
     "scope": lambda run: [run.dir / "context.md", run.dir / "ticket.md", run.dir / "goal.md", run.dir / "research.md",
@@ -283,7 +283,7 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     scope = _state(run).get("scope_path") if (run.dir / SCOPE_FILE).is_file() else None
     sections = {
         "Verdict": f"cannot tell: the run ended as {status} before its report"
-                   + ("" if question != "none" or not text else f": {text}")
+                   + ("" if question != "none" or not text.strip() else f": {text.strip().splitlines()[0]}")
                    + (f"; the Scope so far is {scope}" if scope else "") + ".",
         "Problem and how it will work": "none",
         "Why this way": "none",

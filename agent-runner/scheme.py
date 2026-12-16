@@ -620,7 +620,9 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
         report = _add_to_section(report, "Needs from you", [run.data["question"]])
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
-        report = _add_to_section(report, "Details", [f"- The harness: {line}" for line in warnings])
+        # A report with no Details section, such as brainstorm's, keeps them under Suggestions.
+        home = "Details" if "### Details" in report else "Suggestions"
+        report = _add_to_section(report, home, [f"- The harness: {line}" for line in warnings])
     marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
     if marks:
         report = "\n".join(marks) + "\n\n" + report

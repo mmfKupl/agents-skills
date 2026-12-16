@@ -206,6 +206,22 @@ class SamePlaceTest(unittest.TestCase):
                            (self.at("F", "P2", "The retry loop  in save()"), "approach"))
         self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(equal)], [["F1", "F2"]])
 
+    def test_an_approach_claim_that_names_a_review_claim_shares_its_card_wherever_it_points(self) -> None:
+        result = self.found((self.at("A", "P2", "app/search.py:10"), "review"),
+                            (self.at("B", "P3", "app/search.py:10"), "review"),
+                            ({**self.at("A again", "P1", "the loop in search()"), "same_as": "F1"}, "approach"),
+                            ({**self.at("Not B", "P2", "app/search.py:10"), "same_as": "F9"}, "approach"))
+        self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)],
+                         [["F3", "F1"], ["F2"], ["F4"]])
+
+    def test_same_as_is_an_optional_claim_field(self) -> None:
+        checked = findings.validate_claims({"claims": [{**claim("A"), "same_as": " R1 "}, claim("B")]})
+        self.assertEqual(checked[0]["same_as"], "R1")
+        self.assertNotIn("same_as", checked[1])
+        self.assertNotIn("same_as", findings.CLAIMS_SCHEMA["properties"]["claims"]["items"]["required"])
+        packet = findings.verifier_packet({"id": "F2", **checked[0]})
+        self.assertNotIn("R1", packet)
+
 
 if __name__ == "__main__":
     unittest.main()

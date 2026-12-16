@@ -15,7 +15,15 @@ A material difference is one of these:
 A different but equally good shape is not a claim. Neither is the approach's own
 mistake: when the approach is wrong and the change is right, say nothing.
 
+The review ran first, and its claims are listed for you. When a difference is one the
+review already claimed, still return it, with `same_as` set to that review claim's
+number (`R2`); the verifier checks both, and the report shows them as one finding
+found by both. A difference the review did not claim has no `same_as`.
+
 Return claims in the same shape as a review: `kind`, `title`, `severity`, `where`,
-`what_happens`, `why_it_matters`, `how_to_check`, `fix_direction`. A missing behaviour
-or weaker tests are a `defect`; a cut that keeps the behaviour is `simpler` and names
-the exact cut and why behaviour stays the same. Return an empty list when nothing material differs.
+`what_happens`, `why_it_matters`, `how_to_check`, `fix_direction`, and `same_as` when it
+applies. A missing behaviour or weaker tests are a `defect`; a cut that keeps the
+*requested* behaviour is `simpler` and names the exact cut and why the requested
+behaviour stays the same. Behaviour the request did not ask for, such as an option, a
+fallback, or a case nobody named, can be cut. Return an empty list when nothing
+material differs.

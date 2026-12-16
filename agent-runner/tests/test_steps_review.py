@@ -230,6 +230,35 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertNotIn("diff.patch", self.prompts["approach"])
         self.assertIn("Return the value unchanged.", self.prompts["approach-compare"])
 
+    def test_the_approach_sees_only_the_request_and_runs_after_the_review(self) -> None:
+        notes, decisions, request = (self.temp / name for name in ("notes.md", "decisions.md", "request.md"))
+        notes.write_text("Author note: I chose a fallback.", encoding="utf-8")
+        decisions.write_text("Owner accepted the fallback.", encoding="utf-8")
+        request.write_text("Save the latest value.", encoding="utf-8")
+        order: list[str] = []
+        dispatch = self.dispatch
+        with mock.patch.object(common, "dispatch", side_effect=lambda *args, **kwargs: order.append(args[2]) or dispatch(*args, **kwargs)):
+            self.drive(self.create(notes_file=str(notes), decisions_file=str(decisions), request_file=str(request)))
+        self.assertEqual(order[:3], ["review", "approach", "approach-compare"])
+        self.assertIn("Save the latest value.", self.prompts["approach"])
+        self.assertNotIn("Author note", self.prompts["approach"])
+        self.assertNotIn("Owner accepted", self.prompts["approach"])
+        self.assertIn("Author note", self.prompts["review"])
+        self.assertIn("claims-review.yaml", self.prompts["approach-compare"])
+
+    def test_a_compare_claim_that_repeats_a_review_claim_shares_its_card(self) -> None:
+        self.answers["approach-compare"] = done("approach-compare", {"claims": [
+            {**claim("The latest save is dropped", severity="P2"), "where": "save()", "same_as": "R1"},
+            {**claim("Unknown twin", severity="P2"), "where": "other.py:1", "same_as": "R7"}]})
+        self.answers["verify-F3"] = self.answers["verify-F4"] = self.answers["verify-F1"]
+        folder = self.create()
+        self.drive(folder)
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        self.assertEqual(result["claims"][2]["same_as"], "F1")
+        self.assertNotIn("same_as", result["claims"][3])
+        self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)],
+                         [["F1", "F3"], ["F4"]])
+
     def test_the_report_must_keep_every_verified_claim(self) -> None:
         folder = self.create()
         self.drive(folder)

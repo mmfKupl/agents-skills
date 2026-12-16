@@ -9,7 +9,6 @@ steps:
   - name: review
     agent: reader
     unless: reused
-    parallel_with: approach
     sizes:
       small: {tier: T2, effort: high}
       standard: {tier: T3, effort: high}

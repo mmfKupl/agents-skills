@@ -35,8 +35,11 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
   [--pr <PR URL>]
 ```
 
-- Size: `standard` by default; `small` for a short low-risk change (no independent
-  approach, a lower tier); `hard` when the user asks for a very detailed review or the
+- Size: `standard` by default, with an independent approach: after the review, one job
+  solves the request from the ticket alone, without the diff, the pull request
+  description, or the notes, and a second job turns each material difference from the
+  change into a claim, marked when the review already made it; `small` for a short
+  low-risk change (no independent approach, a lower tier); `hard` when the user asks for a very detailed review or the
   change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
 - Without a target the current local diff is reviewed against the base branch.
 - With a ticket as the target the run reviews the ticket's open pull request: it looks

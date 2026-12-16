@@ -5,7 +5,9 @@ A second, independent solution shows where the change took a longer road, missed
 existing helper, or skipped part of the request; a reviewer who reads the diff first
 tends to accept its shape.
 
-You get the request and the repository at its base revision. You do not get the diff.
+You get the request and the repository at its base revision. You do not get the diff,
+the pull request description, or the author's notes: they would steer you to the
+shape the change took.
 
 A good answer:
 

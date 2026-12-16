@@ -38,6 +38,7 @@ PAIR_DIRS = (("first", "primary"), ("second", "secondary"))
 COMPARE_DIR = "compare"
 PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
+BLIND_REQUEST_FILE = "approach-request.md"
 BLOCKS_FILE = "findings-blocks.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md")
@@ -157,17 +158,21 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
             "diff": _git(repo, "diff", base)}
 
 
-def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any]) -> str:
+def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any], *, blind: bool = False) -> str:
+    """The request as the jobs read it. The blind copy, for the independent approach, keeps only what was
+    asked: the author's notes, the decisions and the pull request description would steer it to the change."""
     parts = ["# The request"]
-    for title, name in (("Request", "request_file"), ("Notes", "notes_file"), ("Decisions already taken", "decisions_file")):
+    sources = (("Request", "request_file"),) if blind else (
+        ("Request", "request_file"), ("Notes", "notes_file"), ("Decisions already taken", "decisions_file"))
+    for title, name in sources:
         text = _read(run.option(name))
         if text:
             parts.append(f"## {title}\n\n{text}")
     info = change["pr_info"]
     if info:
         parts.append(f"## Pull request #{change['pr']}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
-                     f"into {info.get('baseRefName', '')}.\n\n"
-                     + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
+                     f"into {info.get('baseRefName', '')}."
+                     + ("" if blind else "\n\n" + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description")))
     elif change["branch"]:
         parts.append(change["branch"])
     if ticket:
@@ -254,6 +259,8 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     (run.dir / "diff.patch").write_text(change["diff"], encoding="utf-8")
     ticket = target.get("ticket")
     (run.dir / "ticket.md").write_text(_ticket_text(run, run.option("ticket") or ticket, change), encoding="utf-8")
+    (run.dir / BLIND_REQUEST_FILE).write_text(_ticket_text(run, run.option("ticket") or ticket, change, blind=True),
+                                              encoding="utf-8")
     (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
     key = _key(run, change)
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
@@ -369,8 +376,8 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 
 
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
-            inputs: Path | None = None, reader: bool = True) -> str:
-    request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
+            inputs: Path | None = None, reader: bool = True, request_file: str = "ticket.md") -> str:
+    request = (run.dir / request_file).read_text(encoding="utf-8").strip()
     parts = [text.read_text(encoding="utf-8").strip(), request if reader else wctx.without_tracker(request)]
     if scheme.answers_text(run):
         parts.append(scheme.answers_text(run))
@@ -451,7 +458,8 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
 
 def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     review_data = run.data["review"]
-    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach", _prompt(run, job.text, diff=False, criteria=False, reader=job.tracker),
+    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach",
+                            _prompt(run, job.text, diff=False, criteria=False, reader=job.tracker, request_file=BLIND_REQUEST_FILE),
                             workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"],
                             output_schema=APPROACH_SCHEMA)
     try:
@@ -461,7 +469,11 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
     (run.dir / "approach.md").write_text(text.strip() + "\n", encoding="utf-8")
     compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
-    prompt = _prompt(run, compare_job.text, diff=True, criteria=True, extra=[f"## The independent approach\n\n{text.strip()}"],
+    review_claims = run.dir / CLAIM_FILES[0][1]
+    known = (f"## Claims the review already made\n\nThe review's claims are {review_claims}, numbered from R1 in "
+             "their order. When a difference is one of them, still return it and set `same_as` to its number.")
+    prompt = _prompt(run, compare_job.text, diff=True, criteria=True,
+                     extra=[f"## The independent approach\n\n{text.strip()}", *([known] if review_claims.is_file() else [])],
                      reader=compare_job.tracker)
     folder = _claims_dir(run, "approach-compare")
     compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
@@ -471,6 +483,16 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
             "claims": _claims(run, compared, CLAIM_FILES[1][1], folder)}
 
 
+def _resolve_same_as(claim: dict[str, Any], review_ids: list[str]) -> None:
+    """The compare job names a review claim as R<n>, by its place in the review's list; the report knows it by its id."""
+    match = re.fullmatch(r"R(\d+)", claim[F.SAME_AS], re.I)
+    number = int(match.group(1)) if match else 0
+    if claim.get("source") == "approach" and 0 < number <= len(review_ids):
+        claim[F.SAME_AS] = review_ids[number - 1]
+    else:
+        del claim[F.SAME_AS]
+
+
 def _merged(run: scheme.Run) -> dict[str, Any]:
     sources = {source: F.load(run.dir / file) for source, file in CLAIM_FILES if (run.dir / file).is_file()}
     digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -478,8 +500,14 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     findings = F.load(path)
     if findings.get("from") != digest:
         findings = {"from": digest, "claims": []}
+        review_ids: list[str] = []
         for source, value in sources.items():
-            F.add_claims(findings, value["claims"], source)
+            added = F.add_claims(findings, value["claims"], source)
+            if source == "review":
+                review_ids = [claim["id"] for claim in added]
+            for claim in added:
+                if F.SAME_AS in claim:
+                    _resolve_same_as(claim, review_ids)
         F.save(path, findings)
     return findings
 

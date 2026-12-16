@@ -20,6 +20,8 @@ CLAIM_FIELDS = (
     "kind", "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
 )
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
+# An approach claim that repeats a review claim names it here, so both share one card.
+SAME_AS = "same_as"
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
 PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?")
 # A card's heading: `#### P2 [F1] — title`, its priority first, then the ids it stands for.
@@ -41,6 +43,7 @@ CLAIMS_SCHEMA: dict[str, Any] = {
                 "required": list(CLAIM_FIELDS),
                 "properties": {
                     **{name: _TEXT for name in CLAIM_FIELDS},
+                    SAME_AS: _TEXT,
                     "kind": {"type": "string", "enum": list(KINDS)},
                     "severity": {"type": "string", "enum": list(SEVERITIES)},
                 },
@@ -93,7 +96,9 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
             raise FindingsError(f"claim {number} has kind {claim['kind']!r}")
         if claim["severity"] not in SEVERITIES:
             raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
-        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS})
+        same = claim.get(SAME_AS)
+        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS}
+                       | ({SAME_AS: same.strip()} if isinstance(same, str) and same.strip() else {}))
     return checked
 
 
@@ -173,16 +178,21 @@ def same_place(first: dict[str, Any], second: dict[str, Any]) -> bool:
     return bool(one and two and one[0] == two[0] and one[1] <= two[2] and two[1] <= one[2])
 
 
+def _twins(claim: dict[str, Any], other: dict[str, Any]) -> bool:
+    return other.get(SAME_AS) == claim["id"] if other.get(SAME_AS) else same_place(claim, other)
+
+
 def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """The confirmed new defects, one card each; a review claim and an approach claim at the same place share
-    one card, led by the higher severity."""
+    """The confirmed new defects, one card each; a review claim and an approach claim that names it, or that sits
+    at the same place, share one card, led by the higher severity."""
     defects = _new_defects(findings)
     paired: dict[str, dict[str, Any]] = {}
     for claim in defects:
         if claim.get("source") != "review":
             continue
-        twin = next((other for other in defects if other.get("source") == "approach"
-                     and other["id"] not in paired and same_place(claim, other)), None)
+        candidates = [other for other in defects if other.get("source") == "approach" and other["id"] not in paired]
+        twin = next((other for other in candidates if other.get(SAME_AS) == claim["id"]), None) or next(
+            (other for other in candidates if _twins(claim, other)), None)
         if twin:
             paired[claim["id"]], paired[twin["id"]] = twin, claim
     groups: list[list[dict[str, Any]]] = []
@@ -223,12 +233,17 @@ def _card(group: list[dict[str, Any]]) -> str:
     ])
 
 
+def _same(claim: dict[str, Any]) -> str:
+    return f" (same as [{claim[SAME_AS]}])" if claim.get(SAME_AS) else ""
+
+
 def _line(claim: dict[str, Any]) -> str:
-    return f"- [{claim['id']}] {claim['severity']} {claim['title']}: {claim['result']['evidence']}"
+    return f"- [{claim['id']}] {claim['severity']} {claim['title']}{_same(claim)}: {claim['result']['evidence']}"
 
 
 def _cut_line(claim: dict[str, Any]) -> str:
-    return f"- [{claim['id']}] {claim['where']}: {claim['title']}. {claim['fix_direction']} ({claim['result']['evidence']})"
+    return (f"- [{claim['id']}] {claim['where']}: {claim['title']}{_same(claim)}. {claim['fix_direction']} "
+            f"({claim['result']['evidence']})")
 
 
 def ready_word(findings: dict[str, Any]) -> str:

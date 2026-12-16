@@ -15,12 +15,14 @@ Write `approve.yaml`:
 
 ```yaml
 holes:                 # every guess id from guesses.yaml
-  G1: <how the Scope closes it now, or why it stays with the builder>
+  G1: "<how the Scope closes it now, or why it stays with the builder>"
 decisions:             # what the run decided for the developer
-  - {decision: ..., why: ..., settled_by: <the developer | the code | the blind approach | autopilot default>}
+  - {decision: "...", why: "...", settled_by: <the developer | the code | the blind approach | autopilot default>}
 questions:             # what only the developer can decide
-  - {question: ..., answer: ...}
+  - {question: "...", answer: "..."}
 ```
+
+Quote every text value: a `: ` or ` #` inside an unquoted one breaks the YAML.
 
 In autopilot, decide every open product choice with the smallest independently useful
 default, mark it under Assumptions in the Scope, list it in `decisions`, and put it to

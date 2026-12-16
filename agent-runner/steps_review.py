@@ -268,12 +268,13 @@ def _reserve(run: scheme.Run) -> None:
     low = common.below_reserve(job.vendor, job.model)
     if not low:
         return
+    fallback = run.option("main_vendor") or agent_vendors.home_vendor()
     if run.option("pair_role") == "secondary":
         run.data.update(vendor=common.other_vendor(job.vendor), lower_models=True)
         run.mark(f"Second review of the pair on {agent_vendors.label(run.vendor())} with a lower model, "
                  f"not on {agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
-    elif not run.option("pair_role") and job.vendor != agent_vendors.home_vendor():
-        run.data["vendor"] = agent_vendors.home_vendor()
+    elif not run.option("pair_role") and job.vendor != fallback:
+        run.data["vendor"] = fallback
         run.mark(f"Review on {agent_vendors.label(run.vendor())} in a clean session, not on "
                  f"{agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
     run.save()

@@ -368,12 +368,21 @@ def _contract_notes(run: scheme.Run) -> Path:
 
 def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
     agreed = _contract(run)
-    options = {"base": agreed.base, "checks_file": str(_checks_file(run)), "request_file": str(run.dir / REQUEST_FILE),
-               "notes_file": str(_contract_notes(run)), "decisions_file": None, "pair_role": None, "for_develop": True,
-               "ticket": run.data.get("ticket")}
-    vendors = [("review", run.vendor("second"))] + ([("review-main", run.vendor())] if run.size == "hard" else [])
-    return [{"folder": folder, "vendor": vendor, "target": None, "workspace": str(_work(run)), "options": options}
-            for folder, vendor in vendors]
+    base_options = {"base": agreed.base, "checks_file": str(_checks_file(run)),
+                    "request_file": str(run.dir / REQUEST_FILE), "notes_file": str(_contract_notes(run)),
+                    "decisions_file": None, "pair_role": None, "for_develop": True,
+                    "ticket": run.data.get("ticket"), "main_vendor": run.vendor()}
+    work = str(_work(run))
+    if run.size == "hard":
+        return [
+            {"folder": "review", "vendor": run.vendor("second"), "target": None, "workspace": work,
+             "options": {**base_options, "pair_role": "secondary"}},
+            {"folder": "review-main", "vendor": run.vendor(), "target": None, "workspace": work,
+             "options": base_options},
+        ]
+    review_size = step.tier(run.size)["size"]
+    review_vendor, _, _ = run.second_model("review", "T2" if review_size == "small" else "T3", "high")
+    return [{"folder": "review", "vendor": review_vendor, "target": None, "workspace": work, "options": base_options}]
 
 
 def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[dict[str, Any]]:
@@ -421,8 +430,7 @@ def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 
 
 def _verifier_job(run: scheme.Run) -> common.Job:
-    vendor = run.vendor("second")
-    model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high", run.data.get("ceiling"))
+    vendor, model, effort = run.second_model("recheck", "T2" if run.size == "small" else "T3", "high")
     text = scheme.load("review-task").root / "steps" / "verify-findings.md"
     return common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
 
@@ -465,11 +473,13 @@ def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         request = run.dir / "recheck-request.md"
         request.write_text(_read(run.dir / "fix.md") + "\n\nReview only the fix: the diff from the reviewed head "
                            f"{state['reviewed_head']}, and the callers of the code it changes.\n", encoding="utf-8")
+        review_vendor, _, _ = run.second_model("recheck-review", "T2", "high")
         result = scheme.nested(run, "review-task", "small", {
-            "folder": RECHECK_DIR, "vendor": run.vendor("second"), "target": None, "workspace": str(work),
+            "folder": RECHECK_DIR, "vendor": review_vendor, "target": None, "workspace": str(work),
             "options": {"base": state["reviewed_head"], "checks_file": str(_checks_file(run)),
                         "request_file": str(request), "notes_file": str(_contract_notes(run)), "decisions_file": None,
-                        "pair_role": None, "for_develop": True, "ticket": run.data.get("ticket")}})
+                        "pair_role": None, "for_develop": True, "ticket": run.data.get("ticket"),
+                        "main_vendor": run.vendor()}})
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the review of the fix did not finish: {result['question'] or result['error']}")
         still += [f"{claim['id']} {claim['title']}: new in the fix" for claim in _confirmed(run, (RECHECK_DIR,))]

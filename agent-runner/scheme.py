@@ -121,10 +121,24 @@ class Run:
         main = self.data["vendor"]
         return main if which == "main" else common.other_vendor(main)
 
+    def second_model(self, label: str, tier: str, effort: str) -> tuple[str, str, str]:
+        vendor = self.vendor("second")
+        model, resolved_effort = common.model_for(vendor, tier, effort, self.data.get("ceiling"))
+        low = common.below_reserve(vendor, model)
+        if low:
+            vendor = self.vendor("main")
+            model, resolved_effort = common.model_for(vendor, tier, effort, self.data.get("ceiling"))
+            self.mark(f"{label} ran on {agent_vendors.label(vendor)} in a clean session, not on "
+                      f"{agent_vendors.label(low['vendor'])}: {common.reserve_words(low)}.")
+        return vendor, model, resolved_effort
+
     def job(self, step: Step) -> common.Job:
         tier = step.tier(self.size)
-        vendor = self.vendor(step.spec.get("vendor", "main"))
-        model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
+        if step.spec.get("vendor", "main") == "second":
+            vendor, model, effort = self.second_model(step.name, tier["tier"], tier["effort"])
+        else:
+            vendor = self.vendor("main")
+            model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
         if self.data.get("lower_models"):
             model = common.lower_model(model) or model
         profile = common.SIZE_PROFILES.get(self.size, "standard")

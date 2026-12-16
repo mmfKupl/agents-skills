@@ -135,6 +135,20 @@ class LoopTest(SchemeCase):
         self.drive(folder)
         self.assertEqual(self.calls, ["look:claude-opus-5-5"])
 
+    def test_a_second_vendor_step_falls_back_to_main_below_reserve_even_when_headless(self) -> None:
+        self.write_scheme([{"name": "look", "agent": "reader", "vendor": "second",
+                            "sizes": {"standard": {"tier": "T3", "effort": "high"}}}])
+        folder = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="gemini",
+                               ceiling=None, headless=True, run_dir=str(self.temp / "run-reserve"), project=None,
+                               options={})
+        low = {"vendor": "claude", "left": 8.0, "reserve": 15}
+        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "claude" else None), \
+                mock.patch.object(scheme.agent_vendors, "home_vendor", return_value="claude"):
+            self.drive(folder)
+        self.assertEqual(self.calls, ["look:gemini-4-neon"])
+        marks = scheme.open_run(folder).data["marks"]
+        self.assertTrue(any("look ran on Antigravity" in mark and "under the reserve of 15%" in mark for mark in marks))
+
     def test_a_chat_step_is_done_only_when_its_artifact_exists(self) -> None:
         folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},
                             {"name": "between"}])

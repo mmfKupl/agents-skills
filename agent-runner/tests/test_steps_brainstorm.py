@@ -153,6 +153,15 @@ class BrainstormFlowTest(BrainstormRunCase):
         self.assertEqual(self.record(folder, "approaches")["status"], "skipped")
         self.assertEqual(self.record(folder, "challenge")["status"], "skipped")
 
+    def test_approaches_and_challenge_fall_back_to_main_vendor_below_reserve(self) -> None:
+        low = {"vendor": "gemini", "left": 5.0, "reserve": 15}
+        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "gemini" else None):
+            folder = self.to_approve()
+        self.assertEqual(self.events, ["dispatch:approaches:claude", "dispatch:challenge:claude"])
+        marks = scheme.open_run(folder).data["marks"]
+        self.assertTrue(any("approaches ran on Claude" in mark for mark in marks))
+        self.assertTrue(any("challenge ran on Claude" in mark for mark in marks))
+
     def test_the_blind_approaches_see_only_the_request_and_the_goal(self) -> None:
         self.to_scope()
         self.assertIn("an edit is never lost", self.prompts["approaches"])

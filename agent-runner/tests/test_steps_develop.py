@@ -263,12 +263,42 @@ class DevelopFlowTest(DevelopRunCase):
         folder = self.to_closeout("hard")
         self.assertIn("nested:review:hard:gemini", self.events)
         self.assertIn("nested:review-main:hard:claude", self.events)
+        self.assertEqual(self.launches["review"]["options"]["pair_role"], "secondary")
+        self.assertEqual(self.launches["review"]["options"]["main_vendor"], "claude")
         fix = (folder / "fix.md").read_text(encoding="utf-8")
         self.assertIn("review/F1: The old value wins", fix)
         self.assertIn("review-main/F1: A second save is dropped", fix)
         self.assertIn("dispatch:recheck-review-F1", self.events)
         self.assertIn("dispatch:recheck-review-main-F1", self.events)
         self.assertLess(self.events.index("worker:fix"), self.events.index("gh:pr create"))
+
+    def test_second_vendor_steps_fall_back_to_main_below_reserve(self) -> None:
+        seen_vendors: dict[str, str] = {}
+        original = self.dispatch
+
+        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            seen_vendors[name] = job.vendor
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        low = {"vendor": "claude", "left": 6.0, "reserve": 15}
+        folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="standard", vendor="gemini",
+                               ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "reserve-gemini"),
+                               project=None, options={"request_file": None, "notes_file": None})
+        with mock.patch.object(common, "dispatch", side_effect=capture), \
+                mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "claude" else None):
+            code, _ = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_DONE)
+            self.contract(folder)
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(seen_vendors["plan"], "gemini")
+        self.assertEqual(seen_vendors["recheck-review-F1"], "gemini")
+        self.assertEqual(self.launches["review"]["vendor"], "gemini")
+        self.assertEqual(self.launches["recheck-review"]["vendor"], "gemini")
+        marks = scheme.open_run(folder).data["marks"]
+        for step_name in ("plan", "review", "recheck", "recheck-review"):
+            self.assertTrue(any(f"{step_name} ran on Antigravity" in mark for mark in marks), (step_name, marks))
 
     def test_draft_opens_a_draft_pr_and_promote_reviews_before_making_it_ready(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}

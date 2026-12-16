@@ -636,6 +636,14 @@ class ReserveTest(ReviewRunCase):
         self.assertFalse(run.data.get("lower_models"))
         self.assertIn("clean session", run.data["marks"][0])
 
+    def test_a_nested_review_uses_its_main_vendor_option_when_headless(self) -> None:
+        folder = self.create("headless-nested", vendor="claude", main_vendor="gemini")
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            run = scheme.open_run(folder)
+            steps_review._reserve(run)
+        self.assertEqual(run.vendor(), "gemini")
+        self.assertIn("clean session", run.data["marks"][0])
+
     def test_the_mark_reaches_the_report(self) -> None:
         folder = self.create(vendor="gemini", pair_role="secondary")
         with mock.patch.object(common, "below_reserve", side_effect=self.low):

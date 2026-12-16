@@ -315,9 +315,11 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
                                               encoding="utf-8")
     (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
     key = _key(run, change)
+    pr_info = {field: change["pr_info"][field] for field in ("headRefOid", "url", "baseRefName", "headRefName")
+               if change["pr_info"].get(field)}
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
         "repo": snap["repo_root"], "base": change["base"], "head": change["head"], "pr": change["pr"],
-        "local": change["local"], "key": key})
+        "pr_info": pr_info, "local": change["local"], "key": key})
     earlier = _earlier(run, key)
     if earlier:
         for name in REUSED_FILES:

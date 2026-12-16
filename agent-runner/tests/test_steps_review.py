@@ -678,6 +678,9 @@ class TicketPrTest(ReviewRunCase):
         real_run = subprocess.run
 
         def fake_run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            if argv[:3] == ["gh", "pr", "checks"]:
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps([{"name": "FrontJob", "state": "SUCCESS", "bucket": "pass"}]), "")
             if argv[:3] != ["gh", "pr", "list"]:
                 return real_run(argv, *args, **kwargs)
             self.gh_calls.append(argv)
@@ -740,7 +743,8 @@ class TicketPrTest(ReviewRunCase):
         git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
         folder = self.create(target="UIB-6915", pr=PR_URL)
         info = self.info()
-        info["pr"].update(headRefName="codex/uib-6915-web-search", baseRefName="main")
+        info["pr"].update(headRefName="codex/uib-6915-web-search", baseRefName="main", headRefOid=head,
+                          body="long PR body", files=[{"path": "app.py"}])
         with mock.patch.object(wctx, "fetch_github_pr_context", return_value=info) as context, \
                 mock.patch.object(wctx, "fetch_pr_head_ref", return_value=head) as fetched:
             code, printed = self.drive(folder)
@@ -751,6 +755,11 @@ class TicketPrTest(ReviewRunCase):
         self.assertEqual(fetched.call_args.kwargs["pr_repo"], "acme/app")
         run = scheme.open_run(folder)
         self.assertEqual((run.data["target"], run.data["ticket"], run.data["review"]["pr"]), ("UIB-6915", "UIB-6915", 7798))
+        self.assertEqual(run.data["review"]["pr_info"]["headRefOid"], head)
+        self.assertNotIn("body", run.data["review"]["pr_info"])
+        self.assertNotIn("files", run.data["review"]["pr_info"])
+        self.assertIn(f"On the reviewed head {head[:12]}: a check that passed here need not run again.",
+                      (folder / "tests.md").read_text())
         self.assertIn("Ticket UIB-6915", (folder / "ticket.md").read_text())
         self.assertIn("Pull request #7798", (folder / "ticket.md").read_text())
         self.assertIn("Branch codex/uib-6915-web-search into main.", (folder / "ticket.md").read_text())

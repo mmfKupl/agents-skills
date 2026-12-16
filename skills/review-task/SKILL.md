@@ -113,8 +113,11 @@ secondary run of a pair, skip the gallery but still use the stand for a check.
 A test the change adds or changes needs a passed run on the head that you can read:
 a CI job whose log names it, a recorded run with command, commit, and result, or your
 own run. A green job that does not run it, or a sentence that it passed, is not such a
-run. When you find none, run it alone, by file or name, in the background while you
-write; a failure of the code or the test is a candidate, a failure of the environment
+run. `tests.md` in the run folder gives one line per command the run was given, with
+the path of its full output, the first failure whole, and the pull request's checks in
+CI with the head they ran on. A suite that passed in CI on the reviewed head is not run
+again: name it under Reused from CI with the job and its result. When you find no run,
+run the test alone, by file or name, in the background while you write; a failure of the code or the test is a candidate, a failure of the environment
 is retried once. When a run is impossible, say under Not checked what you tried, the
 error, and what would make it possible. A validation bar in the requirements, such as
 `10/10 focused reruns`, is part of the contract: meet it, or report what blocked it.

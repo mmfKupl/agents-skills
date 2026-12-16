@@ -304,6 +304,64 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
 
 
+class TestsStepTest(ReviewRunCase):
+    def test_each_check_is_one_line_and_the_first_failure_stays_whole(self) -> None:
+        noise = "print('\\n'.join(f'ok {n}' for n in range(3000)))"
+        failing = ("import sys; print('\\n'.join(f'ok {n}' for n in range(2000))); "
+                   "print('=' * 70); print('FAIL: test_save (app_test.SaveTest)'); print('-' * 70); "
+                   "print('\\n'.join(f'  frame {n}' for n in range(150))); print('AssertionError: first != second'); "
+                   "print('=' * 70); print('ERROR: test_other'); print('later failure'); sys.exit(1)")
+        checks = self.temp / "checks.yaml"
+        checks.write_text(yaml.safe_dump([{"name": "unit fast", "argv": [sys.executable, "-c", noise]},
+                                          {"name": "unit", "argv": [sys.executable, "-c", failing]}]), encoding="utf-8")
+        folder = self.create(checks_file=str(checks))
+        self.drive(folder)
+        text = (folder / "tests.md").read_text()
+        logs = folder / steps_review.TESTS_OUTPUT_DIR
+        self.assertIn(f"- unit fast: passed, exit 0; ", text)
+        self.assertIn(f"full output: {logs / '1-unit-fast.log'}", text)
+        self.assertIn(f"- unit: failed, exit 1; ", text)
+        self.assertIn("ok 2999", (logs / "1-unit-fast.log").read_text())
+        block = text.split("## First failure: unit", 1)[1]
+        self.assertIn("FAIL: test_save (app_test.SaveTest)", block)
+        self.assertIn("  frame 0\n", block)
+        self.assertIn("AssertionError: first != second", block)
+        self.assertNotIn("ERROR: test_other", block)
+        self.assertNotIn("ok 1999", text)
+
+    def test_a_failure_with_no_known_start_gives_the_end_of_the_output(self) -> None:
+        output = "\n".join(f"line {n}" for n in range(200)) + "\nsegfault"
+        block = steps_review._first_failure(output)
+        self.assertTrue(block.endswith("segfault"))
+        self.assertNotIn("line 100\n", block)
+        self.assertIn("____ test_x ____", steps_review._first_failure("x\n____ test_x ____\nE  assert 1\n____ test_y ____\n"))
+        self.assertNotIn("test_y", steps_review._first_failure("x\n____ test_x ____\nE  assert 1\n____ test_y ____\n"))
+
+    def test_the_pull_requests_checks_are_read_also_with_a_checks_file_and_name_their_head(self) -> None:
+        review = {"pr": 7, "repo": str(self.repo), "head": "a" * 40, "pr_info": {"headRefOid": "a" * 40}}
+        listed = json.dumps([{"name": "FrontJob", "state": "SUCCESS", "bucket": "pass", "link": "https://ci/1"}])
+        with mock.patch.object(steps_review.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, listed, "")) as ran:
+            same = steps_review._pr_checks(review)
+            other = steps_review._pr_checks({**review, "pr_info": {"headRefOid": "b" * 40}})
+        self.assertEqual(ran.call_args.args[0][:4], ["gh", "pr", "checks", "7"])
+        self.assertIn("On the reviewed head aaaaaaaaaaaa: a check that passed here need not run again.", same)
+        self.assertIn("- FrontJob: pass (https://ci/1)", same)
+        self.assertIn("none of them counts for this review", other)
+        checks = self.temp / "checks.yaml"
+        checks.write_text(yaml.safe_dump([{"name": "ok", "argv": [sys.executable, "-c", "pass"]}]), encoding="utf-8")
+        folder = self.create(checks_file=str(checks))
+        run = scheme.open_run(folder)
+        steps = {step.name: step for step in run.scheme.steps}
+        with mock.patch.object(steps_review, "_pr_checks", return_value="- FrontJob: pass") as read:
+            steps_review.context(run, steps["context"])
+            run.data["review"]["pr"] = 7
+            steps_review.checkout(run, steps["checkout"])
+            steps_review.tests(run, steps["tests"])
+        read.assert_called_once()
+        self.assertIn("## Checks of the pull request\n\n- FrontJob: pass", (folder / "tests.md").read_text())
+
+
 class ReserveTest(ReviewRunCase):
     def low(self, vendor: str, model: str) -> dict[str, Any]:
         return {"vendor": vendor, "left": 9.0, "reserve": 15}

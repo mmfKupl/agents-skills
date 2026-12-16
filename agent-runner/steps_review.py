@@ -44,7 +44,13 @@ CRITERIA = ("simplicity.md", "tests.md")
 CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"))
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", re.I)
 CHECK_TIMEOUT_SECONDS = 1800
-OUTPUT_TAIL = 4000
+TESTS_OUTPUT_DIR = "tests-output"
+# Where a failure begins in the output of a test runner (unittest, pytest, jest, go, a plain error), and where the
+# next one, or the summary after them, begins.
+FAILURE_START = re.compile(r"^\s*(?:FAIL(?:ED)?\b|ERROR\b|Error:|[●✗✕×]\s|_{3,} \S.* _{3,}$|--- FAIL)")
+FAILURE_END = re.compile(r"^(?:={10,}|_{3,} \S.* _{3,})\s*$|^\s*●\s|^--- FAIL|^=+ .*(?:short test summary|failed|passed)")
+# With no line that starts a failure, the end of the output stands for it.
+FAILURE_TAIL_LINES = 80
 APPROACH_SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False, "required": ["approach"],
     "properties": {"approach": {"type": "string"}},
@@ -291,7 +297,7 @@ def _checks(path: str) -> list[dict[str, Any]]:
     return value
 
 
-def _run_check(folder: Path, check: dict[str, Any]) -> str:
+def _run_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
     cwd = folder / str(check.get("cwd") or ".")
     argv = [str(item) for item in check["argv"]]
     try:
@@ -299,20 +305,62 @@ def _run_check(folder: Path, check: dict[str, Any]) -> str:
         code, output = str(done.returncode), done.stdout + done.stderr
     except (OSError, subprocess.TimeoutExpired) as error:
         code, output = "not run", str(error)
-    return f"## {check.get('name') or argv[0]}: exit {code}\n\n`{shlex.join(argv)}` in `{cwd}`\n\n```\n{output[-OUTPUT_TAIL:]}\n```"
+    return {"name": str(check.get("name") or argv[0]), "command": f"`{shlex.join(argv)}` in `{cwd}`",
+            "code": code, "output": output}
+
+
+def _first_failure(output: str) -> str:
+    """The first failure in a runner's output, whole: from the line that starts it to the line that starts the next."""
+    lines = output.splitlines()
+    start = next((index for index, line in enumerate(lines) if FAILURE_START.match(line)), None)
+    if start is None:
+        return "\n".join(lines[-FAILURE_TAIL_LINES:])
+    end = next((index for index in range(start + 1, len(lines)) if FAILURE_END.match(lines[index])), len(lines))
+    return "\n".join(lines[start:end]).rstrip()
+
+
+def _pr_checks(review: dict[str, Any]) -> str:
+    """The pull request's checks in CI, one line each, and whether they ran on the reviewed head."""
+    done = subprocess.run(["gh", "pr", "checks", str(review["pr"]), "--json", "name,state,bucket,link"],
+                          cwd=review["repo"], capture_output=True, text=True, check=False)
+    try:
+        checks = json.loads(done.stdout or "null")
+    except json.JSONDecodeError:
+        checks = None
+    if not isinstance(checks, list):
+        return f"`gh pr checks {review['pr']}` gave no list: {(done.stderr or done.stdout).strip()[:500] or 'no output'}"
+    ci_head = str((review.get("pr_info") or {}).get("headRefOid") or "")
+    same = bool(ci_head) and ci_head == review["head"]
+    lines = [f"On the reviewed head {review['head'][:12]}: a check that passed here need not run again."
+             if same else f"On the pull request's head {ci_head[:12] or 'unknown'}, not the reviewed head "
+                          f"{review['head'][:12]}: none of them counts for this review."]
+    lines += [f"- {item.get('name')}: {item.get('bucket') or item.get('state')}"
+              + (f" ({item['link']})" if item.get("link") else "") for item in checks] or ["none"]
+    return "\n".join(lines)
 
 
 def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     folder, review = run.dir / CHECKOUT_DIR, run.data["review"]
     parts = ["# Tests of the change"]
     if run.option("checks_file"):
-        parts += [_run_check(folder, check) for check in _checks(run.option("checks_file"))]
+        logs = run.dir / TESTS_OUTPUT_DIR
+        logs.mkdir(exist_ok=True)
+        results = [_run_check(folder, check) for check in _checks(run.option("checks_file"))]
+        lines = []
+        for number, result in enumerate(results, 1):
+            log = logs / f"{number}-{re.sub(r'[^A-Za-z0-9_.-]+', '-', result['name']).strip('-') or 'check'}.log"
+            log.write_text(result["output"], encoding="utf-8")
+            outcome = "passed" if result["code"] == "0" else "failed"
+            lines.append(f"- {result['name']}: {outcome}, exit {result['code']}; {result['command']}; full output: {log}")
+        parts.append("## Commands given to the run\n\n" + "\n".join(lines))
+        failed = next((result for result in results if result["code"] != "0"), None)
+        if failed:
+            parts.append(f"## First failure: {failed['name']}\n\n```\n{_first_failure(failed['output'])}\n```")
     else:
-        parts.append("No commands were given to the run; the report step runs the tests the change needs.")
-        if review["pr"]:
-            done = subprocess.run(["gh", "pr", "checks", str(review["pr"]), "--json", "name,state,link"],
-                                  cwd=review["repo"], capture_output=True, text=True, check=False)
-            parts.append("## Checks of the pull request\n\n```\n" + (done.stdout or done.stderr).strip()[:OUTPUT_TAIL] + "\n```")
+        parts.append("No commands were given to the run; the report step runs the tests the change needs, "
+                     "except those that passed in CI on the reviewed head.")
+    if review["pr"]:
+        parts.append("## Checks of the pull request\n\n" + _pr_checks(review))
     names = _git(folder, "diff", "--name-only", review["base"], check=False).split()
     changed = [name for name in names if TEST_NAME.search(name)]
     parts.append("## Test files the change touches\n\n" + ("\n".join(f"- {name}" for name in changed) or "none"))

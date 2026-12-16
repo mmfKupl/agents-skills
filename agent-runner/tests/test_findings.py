@@ -166,6 +166,18 @@ class ReportTest(unittest.TestCase):
         findings.check_report(result, report("not ready: P1", body))
         findings.check_report(result, report("cannot tell: requirement open", body))
 
+    def test_partial_review_forbids_ready_but_allows_stricter_verdicts(self) -> None:
+        clean = {"claims": []}
+        self.assertEqual(findings.ready_word(clean, partial=True), "cannot tell")
+        self.assertTrue(findings.render(clean, partial=True).rstrip().endswith("Verdict from the verified claims: cannot tell"))
+        with self.assertRaisesRegex(findings.FindingsError, "cannot be `ready` on a partial review"):
+            findings.check_report(clean, report("ready: looks fine", "none"), partial=True)
+        for verdict_line in ("cannot tell: partial", "ready after fixes: live check failed", "not ready: live P1"):
+            findings.check_report(clean, report(verdict_line, "none"), partial=True)
+        with_p2 = verified((claim("Lost save", "P2"), verdict("confirmed")))
+        self.assertEqual(findings.ready_word(with_p2, partial=True), "ready after fixes")
+        findings.check_report(with_p2, report("ready after fixes", "#### P2 [F1] — Lost save"), partial=True)
+
 
 class TestClaimsTest(unittest.TestCase):
     def test_a_test_claim_keeps_its_priority_only_when_the_regression_slipped_through(self) -> None:

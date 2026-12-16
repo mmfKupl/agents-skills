@@ -40,6 +40,7 @@ developer's language, but a card keeps its `[Fn]` id and its priority, and a que
 about a card names it by its id instead of retelling it. You do not drop, merge away
 or soften a verified claim, and the verdict is never milder than the one the blocks
 give. The run refuses a report that does. When the packet shows a `Partial review`
-line above the report, the Verdict says `partial review: not read <what>`.
+line above the report, the Verdict cannot be `ready` (use `cannot tell`, `ready after fixes`,
+or `not ready`) and says `partial review: not read <what>`.
 
 Write the report to `report.md` in the run folder.

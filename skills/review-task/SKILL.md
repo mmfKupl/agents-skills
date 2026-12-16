@@ -215,8 +215,8 @@ field is missing.
 The ticket, the PR and the head in the verdict line are links, in the report and in the chat.
 
 When a review job stopped at its context limit, the run puts a `> Partial review: ...`
-line above the report and refuses a Verdict that does not say
-`partial review: not read <what>`.
+line above the report, forbids verdict `ready` (use `cannot tell`, `ready after fixes`,
+or `not ready`), and refuses a Verdict that does not say `partial review: not read <what>`.
 
 The reply in the chat has the same sections in the same order, except that `Details`
 and `Suggestions` give way to one line with the path of `report.md`.
@@ -248,7 +248,7 @@ the developer asks for that when they want it.
 Severity is `P0` critical, `P1` blocks the merge, `P2` should be fixed, or `P3`
 minor; order findings by it. The verdict follows from them: `not ready` with any
 `P0` or `P1`, `ready after fixes` with `P2` findings and nothing higher, `ready`
-with no findings or only `P3`, and `cannot tell` when a missing requirement or an
+with no findings or only `P3` (never on a partial review), and `cannot tell` when a missing requirement, a partial review, or an
 unchecked risk decides the answer. With no findings, write `none` under Findings
 and still fill in the other sections. Simpler code and tests does not enter the
 verdict, except a test claim at `P2` or higher: it keeps that priority only when the

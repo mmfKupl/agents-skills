@@ -510,10 +510,11 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
             claims = F.validate_claims(_output(run, summary))
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
-    if partial:
-        run.mark(f"Partial review: the {step} step stopped at its context limit"
-                 + (f" ({len(kept)} claims kept)" if kept else "") + "; not read: "
-                 + ("; ".join(unread) or "the job did not list what it skipped") + ".")
+    if partial or kept:
+        if partial:
+            run.mark(f"Partial review: the {step} step stopped at its context limit"
+                     + (f" ({len(kept)} claims kept)" if kept else "") + "; not read: "
+                     + ("; ".join(unread) or "the job did not list what it skipped") + ".")
         run.data["partial_review"] = True
         run.save()
     # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
@@ -735,15 +736,16 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
     F.save(run.dir / FINDINGS_FILE, findings)
     if stopped:
         raise common.Stop("the verifier stopped on " + "; ".join(stopped))
-    (run.dir / BLOCKS_FILE).write_text(F.render(findings), encoding="utf-8")
+    (run.dir / BLOCKS_FILE).write_text(F.render(findings, partial=bool(run.data.get("partial_review"))), encoding="utf-8")
     return {"jobs": [common.job_record(summary) for summary in summaries], "claims": len(findings["claims"])}
 
 
 def _check_report(run: scheme.Run) -> None:
     findings = F.load(run.dir / FINDINGS_FILE)
     report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
-    F.check_report(findings, report)
-    if run.data.get("partial_review") and "partial review" not in report.partition("### Verdict")[2].lower():
+    partial = bool(run.data.get("partial_review"))
+    F.check_report(findings, report, partial=partial)
+    if partial and "partial review" not in report.partition("### Verdict")[2].lower():
         raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
 
 
@@ -816,7 +818,8 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     findings_path = run.dir / FINDINGS_FILE
     if status == "completed" and run.option("for_develop") and findings_path.is_file():
         findings = F.load(findings_path)
-        return f"{F.render(findings)}\n---\n\n### Verdict\n\n{F.ready_word(findings)}\n"
+        partial = bool(run.data.get("partial_review"))
+        return f"{F.render(findings, partial=partial)}\n---\n\n### Verdict\n\n{F.ready_word(findings, partial=partial)}\n"
     question = text if status == "needs_user_input" else "none"
     reason = "" if status == "needs_user_input" else text
     return "\n".join([

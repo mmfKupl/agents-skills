@@ -298,16 +298,16 @@ def _test_line(claim: dict[str, Any]) -> str:
             f"{claim['fix_direction']} ({claim['result']['evidence']}{lowered})")
 
 
-def ready_word(findings: dict[str, Any]) -> str:
+def ready_word(findings: dict[str, Any], *, partial: bool = False) -> str:
     severities = {claim["severity"] for claim in _new_defects(findings) + _missed_regressions(findings)}
     if severities & {"P0", "P1"}:
         return "not ready"
     if "P2" in severities:
         return "ready after fixes"
-    return "ready"
+    return "cannot tell" if partial else "ready"
 
 
-def render(findings: dict[str, Any]) -> str:
+def render(findings: dict[str, Any], *, partial: bool = False) -> str:
     """The blocks of the report that Python owns, for the chat to place as they are."""
     require_complete(findings)
     claims = findings["claims"]
@@ -332,7 +332,7 @@ def render(findings: dict[str, Any]) -> str:
         "\n".join(_line(claim) for claim in where("confirmed", on_base=True)) or "none",
         "### For Details, Dropped claims (did_not_hold_up)",
         "\n".join(_line(claim) for claim in where("did_not_hold_up")) or "none",
-        f"Verdict from the verified claims: {ready_word(findings)}",
+        f"Verdict from the verified claims: {ready_word(findings, partial=partial)}",
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -363,7 +363,7 @@ def _home(claim: dict[str, Any]) -> str:
     return SECTION_OF[_verdict(claim)]
 
 
-def check_report(findings: dict[str, Any], report: str) -> None:
+def check_report(findings: dict[str, Any], report: str, *, partial: bool = False) -> None:
     """Refuse a report that drops a verified claim or changes what the verdicts decided. A claim is found by its id,
     its priority and its section, so the chat may write the titles in the developer's language."""
     require_complete(findings)
@@ -399,5 +399,7 @@ def check_report(findings: dict[str, Any], report: str) -> None:
         problems.append(f"### Verdict must start with one of: {', '.join(READY_WORDS)}")
     elif written != "cannot tell" and READY_WORDS.index(written) < READY_WORDS.index(expected):
         problems.append(f"### Verdict says `{written}`, milder than `{expected}` that the verified claims give")
+    elif partial and written == "ready":
+        problems.append("### Verdict cannot be `ready` on a partial review; use `cannot tell`, `ready after fixes`, or `not ready`")
     if problems:
         raise FindingsError("; ".join(problems))

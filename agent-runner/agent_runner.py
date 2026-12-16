@@ -66,10 +66,12 @@ earlier file. Your final output still lists every claim.
 """
 
 READER_STOP_STEER = """\
+Automatic runner stop: this session reached its context budget (not a user request).
 Stop new work now and return the required structured output with status "completed",
 built from what you have already read. List the areas you did not check in warnings.
 """
 CHECKPOINT_STEER = """\
+Automatic runner stop: this session reached its context budget (not a user request).
 Stop new work now. Finish any operation that cannot safely be left half-applied, then
 return the required structured output. If what you have already done answers the task,
 return status "completed" and list what you did not check in warnings. Otherwise return

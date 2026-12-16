@@ -218,6 +218,27 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertNotIn("The harness", report)
         self.assertEqual(report.count("stopped at its context limit"), 1)
 
+    def test_a_partial_review_with_no_findings_cannot_have_verdict_ready(self) -> None:
+        self.answers["review"] = {**done("review", {"claims": [], "visible_change": False}),
+                                  "stopped_at_limit": True, "warnings": ["the spec diffs"]}
+        folder = self.create("partial-empty")
+        self.drive(folder)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("Verdict from the verified claims: cannot tell", blocks)
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks, "ready: partial review: not read the spec diffs"), encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("cannot be `ready` on a partial review", printed)
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, "cannot tell: partial review: not read the spec diffs"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
+
+        dev_folder = self.create("partial-develop", for_develop=True)
+        code, _ = self.drive(dev_folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("### Verdict\n\ncannot tell\n", (dev_folder / scheme.REPORT_FILE).read_text())
+
     def test_a_reader_that_finished_is_taken_from_its_output_not_its_notes(self) -> None:
         self.kept["review"] = [claim("A note only")]
         folder = self.create()

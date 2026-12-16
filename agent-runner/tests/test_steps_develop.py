@@ -469,6 +469,17 @@ class DevelopRecheckTest(DevelopRunCase):
         self.assertNotIn("worker:fix", self.events)
         self.assertEqual(self.record(folder, "recheck")["skipped"], "the review confirmed nothing to fix")
 
+    def test_duplicate_confirmed_defects_share_one_fix_card_and_one_recheck(self) -> None:
+        first = {**confirmed("F1", "The old value wins"), "source": "review"}
+        second = {**confirmed("F2", "Latest value is dropped"), "source": "approach", "severity": "P2"}
+        self.review_claims = {"review": [first, second]}
+        folder = self.to_closeout("small")
+        fix = (folder / "fix.md").read_text(encoding="utf-8")
+        self.assertIn("### review/F1 (also review/F2): The old value wins (defect)", fix)
+        self.assertNotIn("### review/F2:", fix)
+        self.assertEqual([event for event in self.events if event.startswith("dispatch:recheck-")],
+                         ["dispatch:recheck-review-F1"])
+
 
 class DevelopChecksTest(DevelopRunCase):
     def test_polling_waits_until_the_checks_finish(self) -> None:

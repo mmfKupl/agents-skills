@@ -242,7 +242,7 @@ push → checks → evidence → closeout`
   packet per claim, validates one verdict per id (`confirmed | did_not_hold_up |
   needs_a_decision | could_not_check`), renders the Findings block the board parses, and
   refuses to file a report while an id has no result.
-- Claims of review, approach and watch at one place, or named by `same_as`, share one
+- Claims of review, approach and watch at one place, or a watch claim named by `same_as`, share one
   card that says who found it.
 - `report` (chat): runtime, stand and visual checks that jobs cannot run, and the human
   parts of the report, with each video and its scenario and each watch finding with its

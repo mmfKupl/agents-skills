@@ -23,7 +23,7 @@ HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 # A test claim above P3 names a regression that no test catches; it keeps its priority only when the
 # verifier made that breaking change and the tests stayed green.
 TEST_FLOOR = "P3"
-# An approach or watch claim that repeats a review claim names it here, so they share one card.
+# A watch claim that repeats a review claim names it here, so they share one card.
 SAME_AS = "same_as"
 # Where a watch claim shows in the recording: `<video file> @ mm:ss`.
 MEDIA = "media"
@@ -51,8 +51,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
                     "required": list(CLAIM_FIELDS),
                     "properties": {
                         **{name: _TEXT for name in CLAIM_FIELDS},
-                        SAME_AS: _TEXT,
-                        **({MEDIA: _TEXT} if media else {}),
+                        **({SAME_AS: _TEXT, MEDIA: _TEXT} if media else {}),
                         "kind": {"type": "string", "enum": list(kinds)},
                         "severity": {"type": "string", "enum": list(SEVERITIES)},
                     },
@@ -262,6 +261,8 @@ def _since(group: list[dict[str, Any]]) -> str:
 
 def _card(group: list[dict[str, Any]]) -> str:
     claim, others = group[0], group[1:]
+    primary = _confirmation(claim)
+    confirmations = [primary, *(f"[{item['id']}]: {_confirmation(item)}" for item in others if _confirmation(item) != primary)]
     return "\n".join([
         heading(claim),
         "",
@@ -271,8 +272,7 @@ def _card(group: list[dict[str, Any]]) -> str:
         f"- **What happens** — {claim['what_happens']}",
         f"- **Why it matters** — {claim['why_it_matters']}",
         f"- **Where and since when** — {_since(group)}",
-        f"- **How it was confirmed** — " + "; ".join(
-            [_confirmation(claim), *(f"[{item['id']}]: {_confirmation(item)}" for item in others)]),
+        f"- **How it was confirmed** — " + "; ".join(confirmations),
         f"- **Fix direction** — {claim['fix_direction']}",
     ])
 

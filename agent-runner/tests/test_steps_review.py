@@ -295,18 +295,22 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("The owner accepted the fallback.", self.prompts["verify-F1"])
         self.assertIn("Verdict from the verified claims: ready after fixes", (folder / steps_review.BLOCKS_FILE).read_text())
 
-    def test_a_compare_claim_that_repeats_a_review_claim_shares_its_card(self) -> None:
+    def test_a_compare_claim_that_repeats_a_review_claim_is_dropped_and_not_verified(self) -> None:
         self.answers["approach-compare"] = done("approach-compare", {"claims": [
             {**claim("The latest save is dropped", severity="P2"), "where": "save()", "same_as": "R1"},
             {**claim("Unknown twin", severity="P2"), "where": "other.py:1", "same_as": "R7"}]})
-        self.answers["verify-F3"] = self.answers["verify-F4"] = self.answers["verify-F1"]
+        self.answers["verify-F3"] = self.answers["verify-F1"]
         folder = self.create()
         self.drive(folder)
+        self.assertIn("Skip any difference already covered there", self.prompts["approach-compare"])
+        self.assertNotIn("same_as", self.prompts["approach-compare"])
         result = findings.load(folder / steps_review.FINDINGS_FILE)
-        self.assertEqual(result["claims"][2]["same_as"], "F1")
-        self.assertNotIn("same_as", result["claims"][3])
+        self.assertEqual([item["id"] for item in result["claims"]], ["F1", "F2", "F3"])
+        self.assertEqual(result["claims"][2]["title"], "Unknown twin")
+        self.assertNotIn("same_as", result["claims"][2])
+        self.assertNotIn("verify-F4", self.prompts)
         self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)],
-                         [["F1", "F3"], ["F4"]])
+                         [["F1"], ["F3"]])
 
     def test_the_report_must_keep_every_verified_claim(self) -> None:
         folder = self.create()

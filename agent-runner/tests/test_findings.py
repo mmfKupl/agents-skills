@@ -249,13 +249,23 @@ class SamePlaceTest(unittest.TestCase):
         self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)],
                          [["F3", "F1"], ["F2"], ["F4"]])
 
-    def test_same_as_is_an_optional_claim_field(self) -> None:
+    def test_same_as_is_watch_only_in_schema_and_optional_in_validation(self) -> None:
         checked = findings.validate_claims({"claims": [{**claim("A"), "same_as": " R1 "}, claim("B")]})
         self.assertEqual(checked[0]["same_as"], "R1")
         self.assertNotIn("same_as", checked[1])
-        self.assertNotIn("same_as", findings.CLAIMS_SCHEMA["properties"]["claims"]["items"]["required"])
+        self.assertNotIn("same_as", findings.CLAIMS_SCHEMA["properties"]["claims"]["items"]["properties"])
+        watch_props = findings.WATCH_SCHEMA["properties"]["claims"]["items"]["properties"]
+        self.assertIn("same_as", watch_props)
+        self.assertNotIn("same_as", findings.WATCH_SCHEMA["properties"]["claims"]["items"]["required"])
         packet = findings.verifier_packet({"id": "F2", **checked[0]})
         self.assertNotIn("R1", packet)
+
+    def test_shared_card_does_not_duplicate_identical_confirmation_evidence(self) -> None:
+        result = self.found((self.at("A", "P2", "app/search.py:10"), "review"),
+                            (self.at("A again", "P2", "app/search.py:10"), "approach"))
+        cards = findings.render(result).split("### Findings", 1)[1].split("### For", 1)[0]
+        self.assertIn("- **How it was confirmed** — confirmed by a test (`pytest -k save`)\n", cards)
+        self.assertNotIn("[F2]: confirmed by a test", cards)
 
     def test_a_watch_claim_carries_its_moment_and_may_name_no_line(self) -> None:
         schema = findings.WATCH_SCHEMA["properties"]["claims"]["items"]

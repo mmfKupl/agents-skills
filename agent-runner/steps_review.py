@@ -544,12 +544,15 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     return {"jobs": [common.job_record(summary)], "claims": claims, "visible_change": run.data["visible_change"]}
 
 
-def _known_review_claims(run: scheme.Run) -> list[str]:
+def _known_review_claims(run: scheme.Run, *, repeat: bool = False) -> list[str]:
     review_claims = run.dir / CLAIM_FILES[0][1]
     if not review_claims.is_file():
         return []
-    return [f"## Claims the review already made\n\nThe review's claims are {review_claims}, numbered from R1 in "
-            "their order. When a claim is one of them, still return it and set `same_as` to its number."]
+    if repeat:
+        return [f"## Claims the review already made\n\nThe review's claims are {review_claims}, numbered from R1 in "
+                "their order. When a claim is one of them, still return it and set `same_as` to its number."]
+    return [f"## Claims the review already made\n\nThe review's claims are {review_claims}. "
+            "Skip any difference already covered there; return only what the review did not claim."]
 
 
 def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -607,7 +610,8 @@ def watch(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]
                        f"The change is checked out at {run.dir / CHECKOUT_DIR}."])
     folder = _claims_dir(run, "watch")
     summary = common.dispatch(run.dir / JOBS_DIR, job, "watch",
-                              _prompt(run, job.text, diff=True, criteria=False, extra=[media, *_known_review_claims(run)],
+                              _prompt(run, job.text, diff=True, criteria=False,
+                                      extra=[media, *_known_review_claims(run, repeat=True)],
                                       reader=job.tracker),
                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.WATCH_SCHEMA, read_dirs=[str(run.dir)],
                               claims_dir=folder)
@@ -619,11 +623,16 @@ def watch(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]
     return {"jobs": [common.job_record(summary)], "claims": claims}
 
 
-def _resolve_same_as(claim: dict[str, Any], review_ids: list[str]) -> None:
-    """The compare job names a review claim as R<n>, by its place in the review's list; the report knows it by its id."""
-    match = re.fullmatch(r"R(\d+)", claim[F.SAME_AS], re.I)
+def _review_ref(value: Any, count: int) -> int:
+    match = re.fullmatch(r"R(\d+)", str(value or ""), re.I)
     number = int(match.group(1)) if match else 0
-    if claim.get("source") in ("approach", "watch") and 0 < number <= len(review_ids):
+    return number if 0 < number <= count else 0
+
+
+def _resolve_same_as(claim: dict[str, Any], review_ids: list[str]) -> None:
+    """A watch claim names a review claim as R<n>, by its place in the review's list; the report knows it by its id."""
+    number = _review_ref(claim.get(F.SAME_AS), len(review_ids))
+    if claim.get("source") == "watch" and number:
         claim[F.SAME_AS] = review_ids[number - 1]
     else:
         del claim[F.SAME_AS]
@@ -638,7 +647,10 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
         findings = {"from": digest, "claims": []}
         review_ids: list[str] = []
         for source, value in sources.items():
-            added = F.add_claims(findings, value["claims"], source)
+            incoming = value["claims"]
+            if source == "approach":
+                incoming = [item for item in incoming if not _review_ref(item.get(F.SAME_AS), len(review_ids))]
+            added = F.add_claims(findings, incoming, source)
             if source == "review":
                 review_ids = [claim["id"] for claim in added]
             for claim in added:

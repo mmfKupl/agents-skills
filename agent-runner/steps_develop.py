@@ -382,16 +382,22 @@ def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[
     for folder in folders:
         path = run.dir / folder / steps_review.FINDINGS_FILE
         found = F.load(path).get("claims") or [] if path.is_file() else []
-        for claim in found:
-            result = claim.get("result") or {}
-            if result.get("verdict") == "confirmed" and not (claim["kind"] == "defect" and result.get("on_base")):
+        confirmed = [claim for claim in found if (claim.get("result") or {}).get("verdict") == "confirmed"]
+        for group in F.defect_groups({"claims": confirmed}):
+            lead = {**group[0], "id": f"{folder}/{group[0]['id']}"}
+            if len(group) > 1:
+                lead["also_ids"] = [f"{folder}/{item['id']}" for item in group[1:]]
+            claims.append(lead)
+        for claim in confirmed:
+            if claim["kind"] != "defect":
                 claims.append({**claim, "id": f"{folder}/{claim['id']}"})
     return claims
 
 
 def _card(claim: dict[str, Any]) -> str:
     result = claim.get("result") or {}
-    return "\n".join([f"### {claim['id']}: {claim['title']} ({claim['kind']})", "",
+    also = f" (also {', '.join(claim['also_ids'])})" if claim.get("also_ids") else ""
+    return "\n".join([f"### {claim['id']}{also}: {claim['title']} ({claim['kind']})", "",
                       f"- Where: {claim.get('where', '')}", f"- What happens: {claim.get('what_happens', '')}",
                       f"- Fix direction: {claim.get('fix_direction', '')}",
                       f"- The verifier's check: {result.get('check') or claim.get('how_to_check', '')}",

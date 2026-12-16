@@ -246,6 +246,21 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("Author note", self.prompts["review"])
         self.assertIn("claims-review.yaml", self.prompts["approach-compare"])
 
+    def test_a_test_claim_drops_to_p3_unless_the_verifier_shows_the_regression(self) -> None:
+        self.answers["review"] = done("review", {"claims": [claim("No test catches a lost save", "test", "P2"),
+                                                            claim("No test for an empty value", "test", "P2")]})
+        self.answers["verify-F2"] = done("verify-F2", {"verdict": "confirmed", "evidence": "tests stay green",
+                                                       "on_base": False, "check": "pytest", "regression_missed": True})
+        decisions = self.temp / "decisions.md"
+        decisions.write_text("The owner accepted the fallback.", encoding="utf-8")
+        folder = self.create(decisions_file=str(decisions))
+        self.drive(folder)
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        self.assertEqual([item["severity"] for item in result["claims"]], ["P3", "P2"])
+        self.assertIn("regression_missed", self.prompts["verify-F1"])
+        self.assertIn("The owner accepted the fallback.", self.prompts["verify-F1"])
+        self.assertIn("Verdict from the verified claims: ready after fixes", (folder / steps_review.BLOCKS_FILE).read_text())
+
     def test_a_compare_claim_that_repeats_a_review_claim_shares_its_card(self) -> None:
         self.answers["approach-compare"] = done("approach-compare", {"claims": [
             {**claim("The latest save is dropped", severity="P2"), "where": "save()", "same_as": "R1"},

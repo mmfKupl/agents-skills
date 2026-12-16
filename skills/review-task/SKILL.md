@@ -56,7 +56,8 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
   `--request-file` that names the other pull requests of the ticket, so that each review
   checks its part against the rest. Then give one answer that covers every pull
   request.
-- `--decisions-file` holds what the developer already decided or accepted as a risk;
+- `--decisions-file` holds only what the owner of the task already decided or accepted
+  as a risk, not the author's own explanations, which go in `--notes-file`;
   the review names those as decided and does not reopen them. A finding that an
   earlier post-findings comment lists as not posted, with the reason, is such a line.
 - `--cross` runs two full reviews, one per vendor, and a chat that compares them; it
@@ -82,7 +83,7 @@ with the change, and a verifier tried to disprove every claim. The run hands thi
 chat the verified blocks (`findings-blocks.md`) and the run's files. This chat:
 
 - places every verified block with its claim id: each card under `### Findings`, each
-  confirmed cut under `### Simpler code and tests`, each `needs_a_decision` line under
+  confirmed cut and test claim under `### Simpler code and tests`, each `needs_a_decision` line under
   `### Needs from you`, each older problem and dropped claim under `### Details`, each
   `could_not_check` line under Not checked. The main chat never drops, merges away, or
   softens a reviewer's finding itself, and the verdict is never milder than the blocks
@@ -226,7 +227,10 @@ minor; order findings by it. The verdict follows from them: `not ready` with any
 with no findings or only `P3`, and `cannot tell` when a missing requirement or an
 unchecked risk decides the answer. With no findings, write `none` under Findings
 and still fill in the other sections. Simpler code and tests does not enter the
-verdict.
+verdict, except a test claim at `P2` or higher: it keeps that priority only when the
+verifier made the breaking change it names and every test still passed. A deviation
+the author named in the pull request or the ticket goes to Needs from you as a question
+for the owner, not to Findings.
 
 The first three sections are what the developer reads to remember the task, so
 write them for someone who knows the product but has not seen this code and does

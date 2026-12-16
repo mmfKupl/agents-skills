@@ -61,7 +61,8 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--request-file", {"help": "the requirement the change answers"}),
     ("--notes-file", {"help": "notes from whoever started the review"}),
     ("--checks-file", {"help": "YAML list of {name, cwd, argv}: the commands that test the change"}),
-    ("--decisions-file", {"help": "decisions already taken, which the review does not reopen"}),
+    ("--decisions-file", {"help": "decisions the task's owner already took or accepted as a risk, which the review does not "
+                                    "reopen; the author's own explanations go in --notes-file"}),
     ("--pair-role", {"choices": ("primary", "secondary")}),
     ("--cross", {"action": "store_true", "help": "two runs, one per vendor, and a comparing chat"}),
     ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),

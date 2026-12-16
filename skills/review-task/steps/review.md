@@ -19,14 +19,23 @@ A good review:
   a style preference with no failure behind it, a failure that needs an input nothing
   can produce, and what a linter, type check or existing test already catches;
 - turns each way the change can be smaller, by the simplicity criteria, into a claim
-  that names the exact cut and why behaviour stays the same.
+  that names the exact cut and why behaviour stays the same;
+- turns each test the tests criteria find missing or weak into a claim;
+- claims a deviation from the request that the pull request description, the notes or
+  the ticket names as deliberate like any other, and says in `what_happens` where the
+  author named it: the verifier turns it into a question for the owner, not a finding.
+  What `Decisions already taken` lists is the owner's answer; do not reopen it.
 
 Return every claim, one problem each:
 
-- `kind`: `defect` for wrong behaviour, `simpler` for a cut that keeps the behaviour;
+- `kind`: `defect` for wrong behaviour, `simpler` for a cut that keeps the requested
+  behaviour, `test` for a test that is missing, weak, duplicate or brittle;
 - `title`: what goes wrong, in plain words a user of the product would understand;
 - `severity`: `P0` critical, `P1` blocks the merge, `P2` should be fixed, `P3` minor; a
-  `simpler` claim never changes the verdict, so give it the size of the gain;
+  `simpler` claim never changes the verdict, so give it the size of the gain; a `test`
+  claim is `P3` unless it names a concrete regression, a change to the code that breaks
+  a requested behaviour while every test still passes, and then `how_to_check` names that
+  change;
 - `where`: file and line;
 - `what_happens`: the input or state, what the user or caller gets, and what they
   should get;

@@ -19,13 +19,13 @@ What this step adds:
   unverified, never to Findings;
 - the three sections a reader uses to remember the task, unless the launch says the
   report is for develop-task;
-- Simpler code and tests, from the verified simplification claims;
+- Simpler code and tests, from the verified simplification and test claims;
 - a search of the tracker for a ticket that already covers each confirmed finding and
   each older problem, when you have the tracker's tools.
 
 The verified blocks are placed with their claim ids, in the order of the Output
 section: every card under `### Findings`, each confirmed cut under
-`### Simpler code and tests`, the screenshots and videos under `### Visual evidence`,
+`### Simpler code and tests` (each confirmed test claim under its Tests line), the screenshots and videos under `### Visual evidence`,
 each `needs_a_decision` line as a question under `### Needs from you`, each
 `could_not_check` line under Not checked, each older problem and each dropped claim
 under `### Details`, and `### Verdict` last. You may write titles and text in the

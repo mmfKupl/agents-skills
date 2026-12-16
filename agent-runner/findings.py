@@ -15,11 +15,14 @@ import yaml
 
 SEVERITIES = ("P0", "P1", "P2", "P3")
 VERDICTS = ("confirmed", "did_not_hold_up", "needs_a_decision", "could_not_check")
-KINDS = ("defect", "simpler")
+KINDS = ("defect", "simpler", "test")
 CLAIM_FIELDS = (
     "kind", "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
 )
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
+# A test claim above P3 names a regression that no test catches; it keeps its priority only when the
+# verifier made that breaking change and the tests stayed green.
+TEST_FLOOR = "P3"
 # An approach claim that repeats a review claim names it here, so both share one card.
 SAME_AS = "same_as"
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
@@ -60,6 +63,7 @@ VERDICT_SCHEMA: dict[str, Any] = {
         "evidence": _TEXT,
         "on_base": {"type": "boolean"},
         "check": _TEXT,
+        "regression_missed": {"type": "boolean"},
     },
 }
 
@@ -119,6 +123,9 @@ def verifier_packet(claim: dict[str, Any]) -> str:
         f"## Claim {claim['id']}: {shown['title']}",
         *(["- Kind: the change can be smaller; apply the cut in your copy and run the tests"]
           if shown["kind"] == "simpler" else []),
+        *(["- Kind: a test is missing or weak; when How to check names a change that would break the code, make it "
+           "in your copy and run the tests, and set `regression_missed` to true only when they all still pass"]
+          if shown["kind"] == "test" else []),
         f"- Where: {shown['where']}",
         f"- What happens: {shown['what_happens']}",
         f"- What it would break: {shown['why_it_matters']}",
@@ -138,6 +145,19 @@ def record_verdict(findings: dict[str, Any], claim_id: str, value: Any) -> None:
         "verdict": value["verdict"], "evidence": value["evidence"].strip(),
         "on_base": bool(value.get("on_base")), "check": str(value.get("check") or "").strip(),
     }
+    if claim["kind"] == "test":
+        claim["result"]["regression_missed"] = bool(value.get("regression_missed"))
+        _floor_test_claim(claim)
+
+
+def _floor_test_claim(claim: dict[str, Any]) -> None:
+    """A test claim keeps a priority above P3 only when the verifier showed the regression it names slips through."""
+    severity = claim.get("claimed_severity", claim["severity"])
+    if SEVERITIES.index(severity) >= SEVERITIES.index(TEST_FLOOR) or claim["result"]["regression_missed"]:
+        claim["severity"] = severity
+        claim.pop("claimed_severity", None)
+    else:
+        claim["claimed_severity"], claim["severity"] = severity, TEST_FLOOR
 
 
 def unverified(findings: dict[str, Any]) -> list[str]:
@@ -159,8 +179,13 @@ def _new_defects(findings: dict[str, Any]) -> list[dict[str, Any]]:
             and _verdict(claim) == "confirmed" and not claim["result"]["on_base"]]
 
 
-def _cuts(findings: dict[str, Any]) -> list[dict[str, Any]]:
-    return [claim for claim in findings["claims"] if claim["kind"] == "simpler" and _verdict(claim) == "confirmed"]
+def _cuts(findings: dict[str, Any], kind: str = "simpler") -> list[dict[str, Any]]:
+    return [claim for claim in findings["claims"] if claim["kind"] == kind and _verdict(claim) == "confirmed"]
+
+
+def _missed_regressions(findings: dict[str, Any]) -> list[dict[str, Any]]:
+    return [claim for claim in _cuts(findings, "test") if not claim["result"]["on_base"]
+            and SEVERITIES.index(claim["severity"]) < SEVERITIES.index(TEST_FLOOR)]
 
 
 def _place(where: str) -> tuple[str, int, int] | None:
@@ -246,8 +271,15 @@ def _cut_line(claim: dict[str, Any]) -> str:
             f"({claim['result']['evidence']})")
 
 
+def _test_line(claim: dict[str, Any]) -> str:
+    lowered = (f"; asked as {claim['claimed_severity']}, the verifier did not show the regression slip through"
+               if claim.get("claimed_severity") else "")
+    return (f"- [{claim['id']}] {claim['severity']} {claim['where']}: {claim['title']}{_same(claim)}. "
+            f"{claim['fix_direction']} ({claim['result']['evidence']}{lowered})")
+
+
 def ready_word(findings: dict[str, Any]) -> str:
-    severities = {claim["severity"] for claim in _new_defects(findings)}
+    severities = {claim["severity"] for claim in _new_defects(findings) + _missed_regressions(findings)}
     if severities & {"P0", "P1"}:
         return "not ready"
     if "P2" in severities:
@@ -262,7 +294,7 @@ def render(findings: dict[str, Any]) -> str:
 
     def where(verdict: str, *, on_base: bool | None = None) -> list[dict[str, Any]]:
         return [claim for claim in claims if _verdict(claim) == verdict
-                and not (claim["kind"] == "simpler" and verdict == "confirmed")
+                and not (claim["kind"] != "defect" and verdict == "confirmed")
                 and (on_base is None or claim["result"]["on_base"] == on_base)]
 
     blocks = [
@@ -270,6 +302,8 @@ def render(findings: dict[str, Any]) -> str:
         "\n\n".join(_card(group) for group in defect_groups(findings)) or "none",
         "### For Simpler code and tests (confirmed cuts)",
         "\n".join(_cut_line(claim) for claim in _cuts(findings)) or "none",
+        "### For Simpler code and tests, Tests (confirmed test gaps)",
+        "\n".join(_test_line(claim) for claim in _cuts(findings, "test")) or "none",
         "### For Needs from you (needs_a_decision)",
         "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
         "### For Checked and not checked, Not checked (could_not_check)",

@@ -165,6 +165,39 @@ class ReportTest(unittest.TestCase):
         findings.check_report(result, report("cannot tell: requirement open", body))
 
 
+class TestClaimsTest(unittest.TestCase):
+    def test_a_test_claim_keeps_its_priority_only_when_the_regression_slipped_through(self) -> None:
+        shown = {**verdict("confirmed"), "regression_missed": True}
+        result = verified((claim("No test catches a dropped save", "P2", "test"), shown),
+                          (claim("Save test is weak", "P1", "test"), verdict("confirmed")),
+                          (claim("Duplicate test", "P3", "test"), verdict("confirmed")))
+        self.assertEqual([item["severity"] for item in result["claims"]], ["P2", "P3", "P3"])
+        self.assertEqual(result["claims"][1]["claimed_severity"], "P1")
+        self.assertEqual(findings.ready_word(result), "ready after fixes")
+        text = findings.render(result)
+        tests = text.split("### For Simpler code and tests, Tests", 1)[1].split("### For", 1)[0]
+        self.assertIn("- [F1] P2 app/save.py:12: No test catches a dropped save.", tests)
+        self.assertIn("asked as P1, the verifier did not show the regression slip through", tests)
+        self.assertNotIn("[F", text.split("### For Simpler code and tests, Tests", 1)[0].split("### For", 1)[1])
+        findings.record_verdict(result, "F2", shown)
+        self.assertEqual(result["claims"][1]["severity"], "P1")
+        self.assertNotIn("claimed_severity", result["claims"][1])
+
+    def test_test_claims_belong_under_simpler_code_and_tests(self) -> None:
+        result = verified((claim("No test for the empty list", "P3", "test"), verdict("confirmed")),
+                          (claim("Retry test is flaky", "P3", "test"), verdict("did_not_hold_up")))
+        self.assertEqual(findings.ready_word(result), "ready")
+        body = "none\n\n### Simpler code and tests\n- **Tests:** [F1] add one"
+        findings.check_report(result, report("ready", body, details="- [F2] dropped"))
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F1\].*Simpler code and tests"):
+            findings.check_report(result, report("ready", "none", details="- [F1] [F2]"))
+
+    def test_the_verifier_packet_asks_for_the_breaking_change(self) -> None:
+        packet = findings.verifier_packet({"id": "F1", **claim("No test catches it", "P2", "test")})
+        self.assertIn("regression_missed", packet)
+        self.assertNotIn("P2", packet)
+
+
 class SamePlaceTest(unittest.TestCase):
     def found(self, *items: tuple[dict[str, str], str]) -> dict[str, object]:
         result: dict[str, object] = {"claims": []}

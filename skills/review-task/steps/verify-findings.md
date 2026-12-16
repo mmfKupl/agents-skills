@@ -17,6 +17,17 @@ A claim that the change can be smaller is checked by applying the cut in the cop
 running the tests that cover the code: it holds when the tests still pass and the
 requested behaviour stays.
 
+A claim that a test is missing or weak is checked the same way: when it names a change
+to the code that breaks a requested behaviour, make that change in the copy and run
+the tests. Set `regression_missed` to true only when every test still passes with the
+break in place; a claim whose break a test catches, or that names no break, keeps at
+most the lowest priority.
+
+A deviation from the request that the pull request description, the notes or the
+ticket names as deliberate is `needs_a_decision` when the code does what the claim
+says: the author chose it, and the owner decides whether it stays. When
+`Decisions already taken` accepts it, it is `did_not_hold_up`.
+
 Answer with one verdict:
 
 - `confirmed`: you reproduced it or traced the exact failing path;

@@ -12,12 +12,24 @@ not touch Linear"). Only the chat that runs develop-task reads it; workers, revi
 the other skills read this file only for `## Dev Stands`, `## Validation Hints` or the
 Linear language rule.
 
-Find it in this order: `~/.local/share/uibakery-develop-please-override`,
-`.agents/skills/develop-please`, `.codex/skills/develop-please` (or
-`git show origin/dev:.agents/skills/develop-please/<file>`). Read its `SKILL.md` and
-`references/linear.md`, and `references/e2e-preview.md`, `references/validation.md` and
-`references/e2e-auto.md` when their conditions apply. Its `scripts/pr-facts.cjs --pr <N>
---wait <minutes>` is the repository's wait command for the contract's `wait`.
+Read it from the task branch's `.agents/skills/develop-please`; when the branch does not
+have that folder yet, from `git show origin/dev:.agents/skills/develop-please/<file>`.
+Never read the older `.codex/skills/develop-please` copy. Until that folder reaches
+`origin/dev` (uibakery PR #7788), read the same files from
+`~/.local/share/uibakery-develop-please-override`; drop this sentence after the merge.
+Read its `SKILL.md` and `references/linear.md`, and `references/e2e-preview.md`,
+`references/validation.md` and `references/e2e-auto.md` when their conditions apply.
+
+The contract's `wait` is its `pr-facts.cjs`, which finds the PR from the branch:
+`[node, .agents/skills/develop-please/scripts/pr-facts.cjs, --wait, <minutes>]`. On a
+branch without that folder, save the script from where you read the skill into the run
+folder (`git show origin/dev:.agents/skills/develop-please/scripts/pr-facts.cjs >
+<run folder>/pr-facts.cjs`) and put its absolute path into `wait`; it uses the
+`.github/scripts` helpers every branch has.
+
+The contract's `setup` is `[npm, ci]`: it installs the dependencies and the Husky hooks
+in the new worktree, which the commit needs. `pr-body.md` stays empty: `$develop-please`
+opens the PR without a body, and the run never edits the body of an existing PR.
 
 The exceptions to `$develop-please` when it runs under develop-task:
 
@@ -35,6 +47,8 @@ The exceptions to `$develop-please` when it runs under develop-task:
   or `- **Ticket:**` line. `### Needs from you` stays in the chat, never in Linear.
 - **Delegation:** develop-task's workers and reviews are allowed, despite
   `$develop-please`'s "Do not use subagents".
+- **Dev stand:** start `run-bakery-dev-in-docker` only through `agent-projects stand take`
+  and end it with `stand done` (`## Dev Stands`), never directly as `$develop-please` says.
 - **Previews:** `*.pr.uibakery.dev` and `test.uibakery.io` need the VPN or an allowlisted
   VM IP; `next.uibakery.io` is public. Run remote e2e with `/suggest-e2e run` or
   `/e2e-preview projects/e2e/tests/<dir-or-spec>`. For visual evidence use the preview when

@@ -500,15 +500,17 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     findings_path = run.dir / FINDINGS_FILE
     if status == "completed" and run.option("for_develop") and findings_path.is_file():
         findings = F.load(findings_path)
-        return f"### Verdict\n\n{F.ready_word(findings)}\n\n{F.render(findings)}"
+        return f"{F.render(findings)}\n---\n\n### Verdict\n\n{F.ready_word(findings)}\n"
     question = text if status == "needs_user_input" else "none"
     reason = "" if status == "needs_user_input" else text
     return "\n".join([
-        "### Verdict", "", f"cannot tell: the review run ended as {status} before its report.", "",
-        "### Needs from you", "", question, "",
         "### Findings", "", "none", "",
+        "### Needs from you", "", question, "",
+        "---", "",
         "### Checked and not checked", "", f"**Not checked:** the review did not finish. {reason}".rstrip(), "",
         "### Details", "", f"**How the review ran:** {scheme.status_text(run)}", "",
+        "---", "",
+        "### Verdict", "", f"cannot tell: the review run ended as {status} before its report.", "",
     ])
 
 

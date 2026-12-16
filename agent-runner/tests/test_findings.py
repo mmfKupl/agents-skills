@@ -30,8 +30,8 @@ def verified(*pairs: tuple[dict[str, str], dict[str, object]]) -> dict[str, obje
     return result
 
 
-def report(verdict_line: str, body: str) -> str:
-    return f"### Verdict\n{verdict_line}\n\n### Findings\n{body}\n\n### Details\nnone\n"
+def report(verdict_line: str, body: str, details: str = "none") -> str:
+    return f"### Findings\n{body}\n\n---\n\n### Details\n{details}\n\n---\n\n### Verdict\n{verdict_line}\n"
 
 
 class ClaimsTest(unittest.TestCase):
@@ -100,12 +100,12 @@ class ReportTest(unittest.TestCase):
         )
         text = findings.render(result)
         cards = text.split("### Findings", 1)[1].split("### For", 1)[0]
-        self.assertIn("#### P1 — New defect", cards)
+        self.assertIn("#### P1 [F1] — New defect", cards)
         self.assertIn("- **How it was confirmed** — confirmed by a test (`pytest -k save`)", cards)
         self.assertNotIn("Old defect", cards)
-        self.assertIn("Verdict from the verified claims: not ready", text)
-        for title in ("Old defect", "Wrong claim", "Open question", "Unchecked"):
-            self.assertIn(title, text)
+        self.assertTrue(text.rstrip().endswith("Verdict from the verified claims: not ready"))
+        for line in ("- [F2] P1 Old defect", "- [F3] P2 Wrong claim", "- [F4] P2 Open question", "- [F5] P2 Unchecked"):
+            self.assertIn(line, text)
 
     def test_ready_word_follows_new_confirmed_defects_only(self) -> None:
         self.assertEqual(findings.ready_word(verified((claim("a", "P3"), verdict("confirmed")))), "ready")
@@ -115,11 +115,12 @@ class ReportTest(unittest.TestCase):
 
     def test_check_report_refuses_a_dropped_card(self) -> None:
         result = verified((claim("Lost save", "P2"), verdict("confirmed")), (claim("Ghost"), verdict("did_not_hold_up")))
-        with self.assertRaisesRegex(findings.FindingsError, "F1 is a confirmed new defect"):
-            findings.check_report(result, report("ready after fixes: one P2", "none\n\nGhost was wrong"))
-        with self.assertRaisesRegex(findings.FindingsError, "F2 .* missing"):
-            findings.check_report(result, report("ready after fixes", "#### P2 — Lost save\n- text"))
-        findings.check_report(result, report("ready after fixes", "#### P2 — Lost save\n- text\n\nGhost: dropped"))
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F1\] is a confirmed new defect"):
+            findings.check_report(result, report("ready after fixes: one P2", "none", "[F2] Ghost was wrong"))
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F2\] \(did_not_hold_up\) is missing under ### Details"):
+            findings.check_report(result, report("ready after fixes", "#### P2 [F1] — Lost save\n- text, unlike [F2]"))
+        findings.check_report(result, report("ready after fixes", "#### P2 [F1] — Потерянное сохранение\n- text",
+                                             "- [F2] Призрак: опровергнут"))
 
     def test_a_confirmed_cut_goes_to_simpler_code_and_not_to_the_verdict(self) -> None:
         result = verified((claim("Inline the one-use helper", "P2", "simpler"), verdict("confirmed")))
@@ -128,9 +129,23 @@ class ReportTest(unittest.TestCase):
         cards = text.split("### Findings", 1)[1].split("### For", 1)[0]
         self.assertNotIn("Inline the one-use helper", cards)
         self.assertIn("app/save.py:12: Inline the one-use helper", text.split("### For Simpler code and tests", 1)[1])
-        with self.assertRaisesRegex(findings.FindingsError, "F1 .* missing"):
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F1\] .* missing under ### Simpler code and tests"):
             findings.check_report(result, report("ready", "none"))
-        findings.check_report(result, report("ready", "none") + "\n### Simpler code and tests\n- Inline the one-use helper\n")
+        findings.check_report(result, report("ready", "none") + "\n### Simpler code and tests\n- [F1] Inline the helper\n")
+
+    def test_check_report_finds_a_claim_by_id_priority_and_section(self) -> None:
+        result = verified((claim("Lost save", "P1"), verdict("confirmed")), (claim("Which limit"), verdict("needs_a_decision")),
+                          (claim("Needs a stand"), verdict("could_not_check")))
+        needs = "\n### Needs from you\n1. [F2] Which limit?\n"
+        checked = "\n### Checked and not checked\n- **Not checked:** [F3] needs a stand\n"
+        with self.assertRaisesRegex(findings.FindingsError, r"the card of \[F1\] says P2; the verified claim is P1"):
+            findings.check_report(result, report("not ready", "#### P2 [F1] — Сохранение теряется") + needs + checked)
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F2\] \(needs_a_decision\) is missing under ### Needs from you"):
+            findings.check_report(result, report("not ready", "#### P1 [F1] — x", "[F2]") + checked)
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F12\]|\[F3\] \(could_not_check\) is missing"):
+            findings.check_report(result, report("not ready", "#### P1 [F1] — x") + needs
+                                  + "\n### Checked and not checked\n- F31 is another claim\n")
+        findings.check_report(result, report("not ready", "#### **P1** [F1] — Сохранение теряется") + needs + checked)
 
     def test_a_simplification_claim_tells_the_verifier_to_apply_the_cut(self) -> None:
         result: dict[str, object] = {"claims": []}
@@ -141,7 +156,7 @@ class ReportTest(unittest.TestCase):
 
     def test_check_report_refuses_a_milder_verdict(self) -> None:
         result = verified((claim("Lost save", "P1"), verdict("confirmed")))
-        body = "#### P1 — Lost save\n- text"
+        body = "#### P1 [F1] — Lost save\n- text"
         with self.assertRaisesRegex(findings.FindingsError, "milder than `not ready`"):
             findings.check_report(result, report("**ready after fixes**: P1 is small", body))
         with self.assertRaisesRegex(findings.FindingsError, "must start with one of"):
@@ -168,14 +183,18 @@ class SamePlaceTest(unittest.TestCase):
         text = findings.render(result)
         cards = text.split("### Findings", 1)[1].split("### For", 1)[0]
         self.assertEqual(cards.count("#### "), 2)
-        self.assertIn("#### P1 — Continuation is dropped", cards)
-        self.assertNotIn("#### P2 — Search stops early", cards)
-        self.assertIn("- **Found by both review and approach** — F2 P1 `Continuation is dropped`, "
-                      "F1 P2 `Search stops early`", cards)
-        self.assertIn("#### P2 — Other bug", cards)
-        findings.check_report(result, report("not ready", "#### P1 — Continuation is dropped\n\n#### P2 — Other bug"))
-        with self.assertRaisesRegex(findings.FindingsError, "F2 and F1 are one confirmed new defect"):
-            findings.check_report(result, report("not ready", "#### P2 — Search stops early\n\n#### P2 — Other bug"))
+        self.assertIn("#### P1 [F2] — Continuation is dropped", cards)
+        self.assertNotIn("Search stops early\n", cards)
+        self.assertIn("- **Also found by** — the review as [F1] P2 `Search stops early`; found by both review and approach",
+                      cards)
+        self.assertIn("#### P2 [F3] — Other bug", cards)
+        findings.check_report(result, report("not ready", "#### P1 [F2] — Continuation is dropped\n- also [F1]\n\n"
+                                                          "#### P2 [F3] — Other bug"))
+        findings.check_report(result, report("not ready", "#### P1 [F2, F1] — Continuation\n\n#### P2 [F3] — Other"))
+        with self.assertRaisesRegex(findings.FindingsError, r"\[F2\] and \[F1\] are one confirmed new defect"):
+            findings.check_report(result, report("not ready", "#### P2 [F1] — Search stops early\n\n#### P2 [F3] — Other"))
+        with self.assertRaisesRegex(findings.FindingsError, "does not name F1"):
+            findings.check_report(result, report("not ready", "#### P1 [F2] — Continuation\n\n#### P2 [F3] — Other"))
 
     def test_distinct_places_and_same_source_claims_keep_their_cards(self) -> None:
         result = self.found((self.at("A", "P2", "app/search.py:10"), "review"),

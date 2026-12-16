@@ -20,11 +20,15 @@ What this step adds:
 - a search of the tracker for a ticket that already covers each confirmed finding and
   each older problem, when you have the tracker's tools.
 
-The verified blocks are placed as they are: every card goes under `### Findings`
-unchanged, each `needs_a_decision` line becomes a question under `### Needs from you`,
-each older problem and each dropped claim goes under `### Details`, and each
-`could_not_check` line under Not checked. You do not drop, merge away or soften a
-verified claim, and the verdict is never milder than the one the blocks give. The run
-refuses a report that does.
+The verified blocks are placed with their claim ids, in the order of the Output
+section: every card under `### Findings`, each confirmed cut under
+`### Simpler code and tests`, the screenshots and videos under `### Visual evidence`,
+each `needs_a_decision` line as a question under `### Needs from you`, each
+`could_not_check` line under Not checked, each older problem and each dropped claim
+under `### Details`, and `### Verdict` last. You may write titles and text in the
+developer's language, but a card keeps its `[Fn]` id and its priority, and a question
+about a card names it by its id instead of retelling it. You do not drop, merge away
+or soften a verified claim, and the verdict is never milder than the one the blocks
+give. The run refuses a report that does.
 
 Write the report to `report.md` in the run folder.

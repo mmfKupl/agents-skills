@@ -89,8 +89,10 @@ The two reports may also come from two models of one agent, when a trigger gave 
 review a `second` model: the analysis is the same, and each review is named by its
 model.
 
-Read both reports, and check against the code each point where they
-part: a finding that only one raised, a finding that one disproved, or verdicts that
+Read both reports. Each gives its verdict in its last section, `### Verdict`, and
+names each finding by an id, such as `[F1]`; name a finding by its review and its id,
+such as "Antigravity [F2]", and never retell a card. Check against the code each point
+where they part: a finding that only one raised, a finding that one disproved, or verdicts that
 differ. Run a check yourself when a few minutes settle it; otherwise say what would.
 Then write, in the developer's language and at most about fifteen lines, under these
 headings, kept in English:

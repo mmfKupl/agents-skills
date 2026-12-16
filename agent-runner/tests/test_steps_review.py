@@ -42,6 +42,17 @@ def done(name: str, output: Any, status: str = "completed") -> dict[str, Any]:
             "output": output}
 
 
+def placed(blocks: str, verdict: str = "not ready") -> str:
+    """The verified blocks placed in a report as the chat places them, with the verdict last."""
+    for block, section in (("For Simpler code and tests (confirmed cuts)", "Simpler code and tests"),
+                           ("For Needs from you (needs_a_decision)", "Needs from you"),
+                           ("For Checked and not checked, Not checked (could_not_check)", "Checked and not checked"),
+                           ("For Details, Older problems (confirmed, already on the base)", "Details")):
+        blocks = blocks.replace(f"### {block}", f"### {section}")
+    blocks = blocks.replace("### For Details, Dropped claims (did_not_hold_up)", "**Dropped claims:**")
+    return f"{blocks}\n---\n\n### Verdict\n\n{verdict}\n"
+
+
 class ReviewRunCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = Path(tempfile.mkdtemp(prefix="review-test-"))
@@ -117,7 +128,7 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual(sorted(self.prompts), ["approach", "approach-compare", "review", "verify-F1", "verify-F2"])
         result = findings.load(folder / steps_review.FINDINGS_FILE)
         self.assertEqual([item["result"]["verdict"] for item in result["claims"]], ["confirmed", "could_not_check"])
-        self.assertIn("#### P1 — Second save is lost", (folder / steps_review.BLOCKS_FILE).read_text())
+        self.assertIn("#### P1 [F1] — Second save is lost", (folder / steps_review.BLOCKS_FILE).read_text())
 
     def test_without_a_given_ticket_the_readers_find_it_and_the_verifiers_are_not_told_to(self) -> None:
         git(self.repo, "checkout", "-qb", "uib-6915-fix")
@@ -226,10 +237,11 @@ class ReviewFlowTest(ReviewRunCase):
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("The last attempt was refused", printed)
-        self.assertIn("card `#### P1 — Second save is lost` is missing", printed)
+        self.assertIn("card `#### P1 [F1] — …` is missing under ### Findings", printed)
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
         (folder / scheme.REPORT_FILE).write_text(
-            "### Verdict\n\nnot ready: a save is lost\n\n" + blocks.replace("### For ", "### Details "), encoding="utf-8")
+            placed(blocks.replace("Second save is lost", "Второе сохранение теряется"), "not ready: a save is lost"),
+            encoding="utf-8")
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertEqual(scheme.open_run(folder).data["status"], "completed")
@@ -254,6 +266,7 @@ class ReviewFlowTest(ReviewRunCase):
         report = (folder / scheme.REPORT_FILE).read_text()
         self.assertIn("### Needs from you\n\nthe verifier stopped on verify-F1: blocked", report)
         self.assertIn("cannot tell", report)
+        self.assertTrue(report.rstrip().split("\n### ")[-1].startswith("Verdict\n\ncannot tell"))
         self.assertTrue((folder / steps_review.CHECKOUT_DIR).is_dir())
 
     def test_a_malformed_review_fails_the_run(self) -> None:
@@ -279,7 +292,7 @@ class ReviewFlowTest(ReviewRunCase):
         first = self.create("a")
         self.drive(first)
         blocks = (first / steps_review.BLOCKS_FILE).read_text()
-        (first / scheme.REPORT_FILE).write_text("### Verdict\n\nnot ready\n\n" + blocks, encoding="utf-8")
+        (first / scheme.REPORT_FILE).write_text(placed(blocks), encoding="utf-8")
         self.drive(first)
         self.prompts.clear()
         second = self.create("b")
@@ -322,7 +335,7 @@ class ReserveTest(ReviewRunCase):
         with mock.patch.object(common, "below_reserve", side_effect=self.low):
             self.drive(folder)
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
-        (folder / scheme.REPORT_FILE).write_text("### Verdict\n\nnot ready\n\n" + blocks, encoding="utf-8")
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks), encoding="utf-8")
         self.drive(folder)
         self.assertTrue((folder / scheme.REPORT_FILE).read_text().startswith("> Second review of the pair"))
 

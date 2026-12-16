@@ -78,11 +78,12 @@ The jobs are done: a reviewer listed claims, an independent approach was compare
 with the change, and a verifier tried to disprove every claim. The run hands this
 chat the verified blocks (`findings-blocks.md`) and the run's files. This chat:
 
-- places every verified block as it is: each card under `### Findings`, each
-  `needs_a_decision` line under `### Needs from you`, each older problem and dropped
-  claim under `### Details`, each `could_not_check` line under Not checked. The main
-  chat never drops, merges away, or softens a reviewer's finding itself, and the
-  verdict is never milder than the blocks give; the run refuses a report that does;
+- places every verified block with its claim id: each card under `### Findings`, each
+  confirmed cut under `### Simpler code and tests`, each `needs_a_decision` line under
+  `### Needs from you`, each older problem and dropped claim under `### Details`, each
+  `could_not_check` line under Not checked. The main chat never drops, merges away, or
+  softens a reviewer's finding itself, and the verdict is never milder than the blocks
+  give; the run refuses a report that does;
 - runs what the jobs could not: the change's own tests when no run of them on this
   head is readable, a look at the rendered UI, a check that needs a stand, a preview,
   credentials, or a network. A defect that a failed Playwright assertion reproduces
@@ -102,7 +103,7 @@ A change a user can see in the UI is checked on a running build and captured as
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes, at every size,
 also when the author attached media: theirs show what they meant, not this review's
 check. Reach each new control on a fresh load and after moving to it from other
-screens with no reload. Keep the media local and give their paths in the report;
+screens with no reload. Keep the media local and give their paths under Visual evidence;
 never upload them, edit the ticket, or post comments. Take a local stand only as the
 repository's instructions say, and release it when the check is over. In the
 secondary run of a pair, skip the gallery but still use the stand for a check.
@@ -121,12 +122,14 @@ error, and what would make it possible. A validation bar in the requirements, su
 ## Output
 
 Write the report from this template. Keep every heading and field in this order and
-write `none` where a section has nothing. When the request says `For: develop-task`,
-omit the three explanatory PR sections (`What this PR does`, `Why it is needed`, and
-`How it works`) and start directly with `### Verdict`: the run that reads the report
-wrote the change, and every line of it is read in full there. Keep the
-headings and field names in English exactly as written, whatever language the
-text under them is in. Before sending, check that no heading or field is missing.
+write `none` where a section has nothing. The findings come first and the verdict
+last, so that the developer reads what to do before the conclusion. When the request
+says `For: develop-task`, omit the three explanatory PR sections (`What this PR does`,
+`Why it is needed`, and `How it works`) and their rule, and start directly with
+`### Findings`: the run that reads the report wrote the change, and every line of it
+is read in full there. Keep the headings and field names in English exactly as written,
+whatever language the text under them is in. Before sending, check that no heading or
+field is missing.
 
 ```markdown
 ### What this PR does
@@ -140,14 +143,11 @@ text under them is in. Before sending, check that no heading or field is missing
 
 **Not obvious:** <what a reader would not guess: a constraint, an order, a special case, a trade-off; or none>
 
-### Verdict
-<ready | ready after fixes | not ready | cannot tell>: <the reason and the remaining risk, in one or two sentences>
-
-### Needs from you
-<nothing, or each decision as a numbered question: what the code does, the options, and a recommendation that a plain "yes" accepts; for a choice of how to fix a finding, only the finding's title, the options in a few words each, and the recommendation>
+---
 
 ### Findings
-#### <P0 | P1 | P2 | P3> — <what goes wrong, in plain words>
+#### <P0 | P1 | P2 | P3> [<claim id, such as F1>] — <what goes wrong, in plain words>
+- **Also found by** — <only on a card that stands for two claims: the other claim's id and who found it>
 - **What happens** — <the steps or input, what the user or caller gets, and what they should get>
 - **Why it matters** — <who is affected and how badly>
 - **Where and since when** — <file and line; new in this PR, older and made reachable or worse by it, or older and stops a named requirement from holding>
@@ -155,22 +155,45 @@ text under them is in. Before sending, check that no heading or field is missing
 - **Fix direction** — <one or two sentences, not a full plan unless asked; when the fix is the developer's choice, each option with what it costs and what it leaves, and which one you recommend>
 
 ### Simpler code and tests
-- **Code:** <each place the change can be smaller or simpler: file and line, what to delete, merge, inline, or replace with which existing helper, and about how many lines go; or none>
-- **Tests:** <each added test that is duplicate, brittle, tied to the implementation, or would pass if the changed code did nothing, and each requested behavior no test proves: file and line, and what to do; or none>
+- **Code:** <each place the change can be smaller or simpler, with its claim id: file and line, what to delete, merge, inline, or replace with which existing helper, and about how many lines go; or none>
+- **Tests:** <each added test that is duplicate, brittle, tied to the implementation, or would pass if the changed code did nothing, and each requested behavior no test proves, with its claim id: file and line, and what to do; or none>
+
+### Visual evidence
+<the screenshots and videos of the change in the running build, with their local paths and what each shows; or `none: <why>`, such as "none: no UI change">
+
+### Needs from you
+<nothing, or each decision no finding card carries, as a numbered question: what the code does, the options, and a recommendation that a plain "yes" accepts; a choice of how to fix a finding names its card by id, such as [F1], and gives only the options in a few words each and the recommendation>
+
+---
 
 ### Checked and not checked
 - **Run in this review:** <checks and their results>
-- **Reused:** <passed checks cited, with commit and result>
-- **Not checked:** <what, why, and what would check it>
+- **Reused from CI:** <checks that passed in CI on this head, with the job and its result; this review did not run them again>
+- **Not checked:** <what, why, and what would check it; each `could_not_check` claim by its id>
 
 ### Details
-- **Dropped claims:** <each rejected claim and what rejected it: a verifier and its reason, or your own check with the command and its output; one item each>
-- **Older problems:** <each confirmed problem that was there before this PR and where, one line each; follow-ups only>
-- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback>
+- **Dropped claims:** <each rejected claim by its id and what rejected it: a verifier and its reason, or your own check with the command and its output; one item each>
+- **Older problems:** <each confirmed problem that was there before this PR, by its id and where, one line each; follow-ups only>
+- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback; a job that stopped at its limit; warnings of the environment and the tools>
 
 ### Suggestions
 <each thing this review showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>
+
+---
+
+### Verdict
+<ready | ready after fixes | not ready | cannot tell>: <the reason and the remaining risk, in one sentence>
+
+**Ticket:** <ticket id, or none> · **PR:** <#number, or the branch> · **Head:** <short commit> · **Findings:** <count by priority, such as 1 P1, 2 P2; or none> · **Needs from you:** <number of questions>
 ```
+
+The reply in the chat has the same sections in the same order, except that `Details`
+and `Suggestions` give way to one line with the path of `report.md`.
+
+Every verified claim keeps its id (`F1`, `F2`, …) wherever it is placed, and a card
+keeps the priority the verifier left it. Titles and text may be rewritten in the
+developer's language; the run finds each claim by its id, its priority, and its
+section, and refuses a report that drops one.
 
 Suggestions are only for friction this review showed in the workflow and the tooling: a
 command or context that was hard to find, an instruction that was wrong or stale, a
@@ -184,11 +207,10 @@ has the full rules.
 
 Needs from you and Findings never tell the same thing twice. When the developer has
 to choose how to fix a finding, the finding keeps what happens, the evidence, and each
-option with its cost under Fix direction; the question names the finding by its title
-and gives only the options in a few words and the recommendation. For example: "How to
-fix P1 «At 64 actions at once the datasource process runs out of memory»: (a) go back to
-8 actions and 32 in the queue; (b) keep 64 and admit actions by the size of their data.
-I recommend (a); the finding says why." A decision that is no finding, such as an open
+option with its cost under Fix direction; the question names the card by its id and
+gives only the options in a few words and the recommendation. For example: "How to
+fix [F1]: (a) go back to 8 actions and 32 in the queue; (b) keep 64 and admit actions
+by the size of their data. I recommend (a); the card says why." A decision that is no finding, such as an open
 requirement, is told in full under Needs from you. Never ask whether to post the review:
 the developer asks for that when they want it.
 

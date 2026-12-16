@@ -31,8 +31,8 @@ your own and add no finding the report does not have.
 - Every item of `Simpler code and tests`, code first, then tests.
 - When the developer names some of them ("only P1", "without the tests"), only those.
 - When some are left out, by the developer's word or because they were settled
-  already, one line at the end names each by priority and title and says why, such as
-  "Not posted: P2 — role lost after refresh, deferred to UIB-123 by the developer". A
+  already, one line at the end names each by priority, id, and title and says why, such as
+  "Not posted: P2 [F3] — role lost after refresh, deferred to UIB-123 by the developer". A
   finding left out with no word on it came back in the next review as a new question.
 
 Nothing else goes in: not what the change does, the verdict, `Needs from you`, the
@@ -83,7 +83,7 @@ code and tests is one fold as a whole: the author opens it after the findings.
 
 ### Findings
 
-**<P0 | P1 | P2 | P3> — <the finding's title, as in the report>**
+**<P0 | P1 | P2 | P3> [<its id, as in the report>] — <the finding's title, as in the report>**
 <Why it matters: who is affected and how badly, in one or two sentences>
 
 <fold "Details">

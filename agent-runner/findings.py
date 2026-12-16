@@ -22,6 +22,10 @@ CLAIM_FIELDS = (
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
 PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?")
+# A card's heading: `#### P2 [F1] — title`, its priority first, then the ids it stands for.
+CARD = re.compile(r"^#{2,6}\s*[*_`]*(P[0-3])[*_`]*\s*\[([^\]]+)\]", re.M)
+# Where a claim that is no new defect goes, by its verdict; the chat may reword it but keeps its id.
+SECTION_OF = {"needs_a_decision": "Needs from you", "did_not_hold_up": "Details", "could_not_check": "Checked and not checked"}
 
 _TEXT = {"type": "string"}
 CLAIMS_SCHEMA: dict[str, Any] = {
@@ -194,7 +198,7 @@ def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
 
 
 def heading(claim: dict[str, Any]) -> str:
-    return f"#### {claim['severity']} — {claim['title']}"
+    return f"#### {claim['severity']} [{claim['id']}] — {claim['title']}"
 
 
 def _confirmation(claim: dict[str, Any]) -> str:
@@ -207,23 +211,24 @@ def _card(group: list[dict[str, Any]]) -> str:
     return "\n".join([
         heading(claim),
         "",
-        *([f"- **Found by both review and approach** — "
-           + ", ".join(f"{item['id']} {item['severity']} `{item['title']}`" for item in group)] if others else []),
+        *([f"- **Also found by** — " + ", ".join(f"the {item['source']} as [{item['id']}] {item['severity']} `{item['title']}`"
+                                              for item in others) + "; found by both review and approach"]
+          if others else []),
         f"- **What happens** — {claim['what_happens']}",
         f"- **Why it matters** — {claim['why_it_matters']}",
         f"- **Where and since when** — {claim['where']}; new in this change",
         f"- **How it was confirmed** — " + "; ".join(
-            [_confirmation(claim), *(f"{item['id']}: {_confirmation(item)}" for item in others)]),
+            [_confirmation(claim), *(f"[{item['id']}]: {_confirmation(item)}" for item in others)]),
         f"- **Fix direction** — {claim['fix_direction']}",
     ])
 
 
 def _line(claim: dict[str, Any]) -> str:
-    return f"- {claim['id']} {claim['severity']} {claim['title']}: {claim['result']['evidence']}"
+    return f"- [{claim['id']}] {claim['severity']} {claim['title']}: {claim['result']['evidence']}"
 
 
 def _cut_line(claim: dict[str, Any]) -> str:
-    return f"- {claim['id']} {claim['where']}: {claim['title']}. {claim['fix_direction']} ({claim['result']['evidence']})"
+    return f"- [{claim['id']}] {claim['where']}: {claim['title']}. {claim['fix_direction']} ({claim['result']['evidence']})"
 
 
 def ready_word(findings: dict[str, Any]) -> str:
@@ -246,19 +251,19 @@ def render(findings: dict[str, Any]) -> str:
                 and (on_base is None or claim["result"]["on_base"] == on_base)]
 
     blocks = [
-        f"Verdict from the verified claims: {ready_word(findings)}",
         "### Findings",
         "\n\n".join(_card(group) for group in defect_groups(findings)) or "none",
         "### For Simpler code and tests (confirmed cuts)",
         "\n".join(_cut_line(claim) for claim in _cuts(findings)) or "none",
         "### For Needs from you (needs_a_decision)",
         "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
+        "### For Checked and not checked, Not checked (could_not_check)",
+        "\n".join(_line(claim) for claim in where("could_not_check")) or "none",
         "### For Details, Older problems (confirmed, already on the base)",
         "\n".join(_line(claim) for claim in where("confirmed", on_base=True)) or "none",
         "### For Details, Dropped claims (did_not_hold_up)",
         "\n".join(_line(claim) for claim in where("did_not_hold_up")) or "none",
-        "### For Checked and not checked, Not checked (could_not_check)",
-        "\n".join(_line(claim) for claim in where("could_not_check")) or "none",
+        f"Verdict from the verified claims: {ready_word(findings)}",
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -273,24 +278,49 @@ def _written_verdict(report: str) -> str | None:
     return next((word for word in sorted(READY_WORDS, key=len, reverse=True) if text.startswith(word)), None)
 
 
+def _cards(block: str) -> list[tuple[str, set[str]]]:
+    return [(match.group(1), {part.strip() for part in match.group(2).split(",")}) for match in CARD.finditer(block)]
+
+
+def _names(text: str, claim_id: str) -> bool:
+    return re.search(rf"(?<![\w]){re.escape(claim_id)}(?!\d)", text) is not None
+
+
+def _home(claim: dict[str, Any]) -> str:
+    if claim["kind"] != "defect" and _verdict(claim) == "confirmed":
+        return "Simpler code and tests"
+    if _verdict(claim) == "confirmed":
+        return "Details"
+    return SECTION_OF[_verdict(claim)]
+
+
 def check_report(findings: dict[str, Any], report: str) -> None:
-    """Refuse a report that drops a verified claim or changes what the verdicts decided."""
+    """Refuse a report that drops a verified claim or changes what the verdicts decided. A claim is found by its id,
+    its priority and its section, so the chat may write the titles in the developer's language."""
     require_complete(findings)
     problems: list[str] = []
     findings_block = _section(report, "Findings")
+    cards = _cards(findings_block)
     defects = _new_defects(findings)
     for group in defect_groups(findings):
-        if heading(group[0]) in findings_block:
-            continue
-        if len(group) == 1:
-            problems.append(f"{group[0]['id']} is a confirmed new defect; its card `{heading(group[0])}` is missing under ### Findings")
-        else:
-            problems.append(f"{' and '.join(item['id'] for item in group)} are one confirmed new defect found by both review "
-                            f"and approach; its card `{heading(group[0])}` is missing under ### Findings")
+        lead = group[0]
+        ids = " and ".join(f"[{item['id']}]" for item in group)
+        card = next((card for card in cards if lead["id"] in card[1]), None)
+        if card is None:
+            what = ("is a confirmed new defect" if len(group) == 1
+                    else "are one confirmed new defect found by both review and approach")
+            problems.append(f"{ids} {what}; its card `#### {lead['severity']} [{lead['id']}] — …` is missing under ### Findings")
+        elif card[0] != lead["severity"]:
+            problems.append(f"the card of [{lead['id']}] says {card[0]}; the verified claim is {lead['severity']}")
+        missing = [item["id"] for item in group[1:] if not _names(findings_block, item["id"])]
+        if card is not None and missing:
+            problems.append(f"the card of [{lead['id']}] does not name {', '.join(missing)}, found by both")
     for claim in findings["claims"]:
-        if claim not in defects:
-            if claim["title"] not in report:
-                problems.append(f"{claim['id']} ({_verdict(claim)}) is missing from the report: `{claim['title']}`")
+        if claim in defects:
+            continue
+        home = _home(claim)
+        if not _names(_section(report, home), claim["id"]):
+            problems.append(f"[{claim['id']}] ({_verdict(claim)}) is missing under ### {home}: `{claim['title']}`")
     written = _written_verdict(report)
     expected = ready_word(findings)
     if written is None:

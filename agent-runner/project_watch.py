@@ -84,7 +84,7 @@ SECTIONS = {
     "why this way", "verdict", "needs from you", "findings",
     "simpler code and tests", "checked and not checked", "accepted risks",
     "state", "details", "suggestions", "what changed", "how to see it",
-    "what works", "limits",
+    "what works", "limits", "visual evidence",
 }
 WHO = ("current_user", "not_current_user")
 STATUS, COMMENT, PULL = "status_changed", "comment_added", "pr_review_or_comment"

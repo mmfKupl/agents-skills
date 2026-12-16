@@ -2284,9 +2284,14 @@ run:
             self.assertEqual(self.news()[:2], [
                 "[`UIB-2`](https://linear.app/x/UIB-2) _urgent_ — new, review running — _Parallel chat requests spend more…_",
                 "[`UIB-1`](https://linear.app/x/UIB-1) — new, review running — _Title of UIB-1_"])
-            written = ("### Verdict\nnot ready: it breaks.\n\n### Needs from you\n1. One?\n2. Two?\n\n### Findings\n"
-                       "#### P1 — It breaks\n- x\n#### P2 — Slow\n- y\n#### P2 — Odd\n- z\n")
-            minor = "### Verdict\nready\n\n### Findings\n#### P3 — A name\n- x\n"
+            # The review report's order: findings first, the questions after them, the verdict last.
+            written = ("### What this PR does\nIt adds limits.\n\n---\n\n### Findings\n"
+                       "#### P1 [F1] — It breaks\n- x\n#### P2 [F2] — Slow\n- y\n#### P2 [F4] — Odd\n- z\n\n"
+                       "### Simpler code and tests\n**Code:** none\n\n### Visual evidence\nnone: no UI change\n\n"
+                       "### Needs from you\n1. [F1] Which fix?\n2. Two?\n\n---\n\n### Details\nnone\n\n---\n\n"
+                       "### Verdict\nnot ready: it breaks.\n\n"
+                       "**Ticket:** UIB-1 · **PR:** #7 · **Head:** abc123 · **Findings:** 1 P1, 2 P2 · **Needs from you:** 2\n")
+            minor = "### Findings\n#### P3 [F1] — A name\n- x\n\n---\n\n### Verdict\nready\n"
             for ticket in ("UIB-1", "UIB-2"):
                 with patch.object(sys, "stdin", io.StringIO(written if ticket == "UIB-1" else minor)):
                     self.ok("report", "add", "--project", "billing", "--ticket", ticket, "--kind", "review")
@@ -2683,6 +2688,8 @@ run:
         self.assertEqual(project_watch._section(text, "Needs from you"), "none")
         self.assertFalse(project_watch._says_something(project_watch._section(text, "Needs from you")))
         self.assertEqual(project_watch._section(text, "Findings"), "")
+        later = "### Findings\n#### P2 [F1] — x\n\n**Visual evidence**\nnone: no UI change\n"
+        self.assertEqual(project_watch._section(later, "Findings"), "#### P2 [F1] — x")
 
     def test_words_for_the_developer_come_from_a_file_and_a_broken_text_is_left_out(self) -> None:
         ready = READY_TRIGGERS.parent / "messages.yaml"

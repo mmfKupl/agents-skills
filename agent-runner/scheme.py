@@ -622,7 +622,7 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
     if warnings:
         # A report with no Details section, such as brainstorm's, keeps them under Suggestions.
         home = "Details" if "### Details" in report else "Suggestions"
-        report = _add_to_section(report, home, [f"- The harness: {line}" for line in warnings])
+        report = _add_to_section(report, home, ["- The harness: " + line.replace("\n", "\n  ") for line in warnings])
     marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
     if marks:
         report = "\n".join(marks) + "\n\n" + report

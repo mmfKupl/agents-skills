@@ -271,7 +271,7 @@ class BrainstormStopReportTest(BrainstormRunCase):
 
     def test_a_failed_run_keeps_one_line_in_the_verdict_and_harness_lines_in_suggestions(self) -> None:
         run = scheme.open_run(self.create())
-        run.warn(["the approaches job ran on a fallback model"])
+        run.warn(["the approaches job ran on a fallback model", "the setup failed:\nnpm ERR! missing script"])
         with contextlib.redirect_stdout(io.StringIO()):
             scheme.finish(run, "failed", "git fetch failed\nfatal: could not read from remote\nmore output")
         report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
@@ -280,6 +280,8 @@ class BrainstormStopReportTest(BrainstormRunCase):
         self.assertNotIn("fatal", verdict)
         suggestions = report.partition("### Suggestions")[2]
         self.assertIn("- The harness: the approaches job ran on a fallback model", suggestions)
+        self.assertIn("- The harness: the setup failed:\n  npm ERR! missing script", suggestions)
+        self.assertEqual(project_watch._suggestion_count(suggestions.partition("\n### ")[0]), 0)
         self.assertNotIn("### Details", report)
 
 

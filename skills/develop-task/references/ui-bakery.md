@@ -3,6 +3,8 @@
 Load this reference only after repository evidence identifies the UI Bakery
 monorepo. Verify every starting assumption against current code.
 
+Tickets use the prefix `UIB`, so `6709` means `UIB-6709`.
+
 ## The repository's rules for develop-task
 
 In UI Bakery the repository's own rules for the remote and the tracker are the

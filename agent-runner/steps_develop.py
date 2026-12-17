@@ -95,16 +95,12 @@ def _visible_change(run: scheme.Run) -> bool:
     return _contract(run).visible_change
 
 
-def _request_text(run: scheme.Run, pr: int | None, info: dict[str, Any]) -> str:
+def _request_text(run: scheme.Run) -> str:
     parts = ["# The request"]
     for title, name in (("Request", "request_file"), ("Notes", "notes_file")):
         text = _read(run.option(name))
         if text:
             parts.append(f"## {title}\n\n{text}")
-    if pr:
-        parts.append(f"## Pull request #{pr}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
-                     f"into {info.get('baseRefName', '')}.\n\n"
-                     + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description"))
     return "\n\n".join(parts) + "\n"
 
 
@@ -119,14 +115,13 @@ def _ticket_section(ticket: str | None, *, reader: bool) -> str:
 
 
 def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
-    target = wctx.parse_target(run.data.get("target"))
     try:
+        target = wctx.parse_target(run.data.get("target"))
         snap = wctx.git_snapshot(run.workspace)
     except ValueError as error:
         raise common.StepFailed(str(error)) from error
-    ticket, pr = target.get("ticket"), target.get("pr")
-    info = wctx.fetch_github_pr_context(pr, repo=target.get("repo"), cwd=snap["repo_root"]).get("pr") or {} if pr else {}
-    request = _request_text(run, pr, info)
+    ticket = target.get("ticket")
+    request = _request_text(run)
     # The nested review gets the request without the ticket and adds the ticket itself; the
     # worker is not told to read the tracker.
     (run.dir / REQUEST_FILE).write_text(request, encoding="utf-8")

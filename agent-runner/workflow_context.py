@@ -19,7 +19,8 @@ import agent_projects as projects
 INLINE_BUNDLE_BUDGET = 40_000
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 PR_URL_RE = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/([0-9]+)/?$")
-PR_NUM_RE = re.compile(r"^#?([0-9]+)$")
+PR_URL_TARGET_RE = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+)/pull/([0-9]+)(?:[/?#].*)?$")
+BARE_NUM_RE = re.compile(r"^#?([0-9]+)$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 FOR_CHAT_MARKER = "=== for the chat, not for the developer ==="
 TICKET_READING = ("If your tools reach the tracker, read it, its comments, and only the tickets it directly links to "
@@ -53,29 +54,28 @@ def validate_safe_token(value: str, label: str = "target") -> str:
     return stripped
 
 
+def parse_pr_url(url: str | None) -> tuple[int, str] | None:
+    """Parse a GitHub pull request URL into `(number, 'owner/repo')`, or None."""
+    match = PR_URL_RE.fullmatch((url or "").strip())
+    if not match:
+        return None
+    owner, repo, num = match.groups()
+    return int(num), f"{owner}/{repo}"
+
+
 def parse_target(target: str | None) -> dict[str, Any]:
-    """Classify a workflow target into ticket, pr, ref, or local diff safely."""
+    """Classify a workflow target into ticket, ref, or local diff safely."""
     raw = (target or "").strip()
     if not raw or raw.lower() in ("local", "diff", "head", "."):
-        return {"kind": "local", "raw": raw or "local", "ticket": None, "pr": None, "repo": None, "ref": None}
+        return {"kind": "local", "raw": raw or "local", "ticket": None, "ref": None}
     validate_safe_token(raw, "target")
     if TICKET_RE.fullmatch(raw):
-        return {"kind": "ticket", "raw": raw, "ticket": raw.upper(), "pr": None, "repo": None, "ref": None}
-    pr_url = PR_URL_RE.fullmatch(raw)
-    if pr_url:
-        owner, repo, num = pr_url.groups()
-        return {
-            "kind": "pr",
-            "raw": raw,
-            "ticket": None,
-            "pr": int(num),
-            "repo": f"{owner}/{repo}",
-            "ref": None,
-        }
-    pr_num = PR_NUM_RE.fullmatch(raw)
-    if pr_num:
-        return {"kind": "pr", "raw": raw, "ticket": None, "pr": int(pr_num.group(1)), "repo": None, "ref": None}
-    return {"kind": "ref", "raw": raw, "ticket": None, "pr": None, "repo": None, "ref": raw}
+        return {"kind": "ticket", "raw": raw, "ticket": raw.upper(), "ref": None}
+    if PR_URL_TARGET_RE.fullmatch(raw):
+        raise ValueError("the target is a ticket: pass the ticket and, if the run cannot find its pull request, --pr <URL>")
+    if BARE_NUM_RE.fullmatch(raw):
+        raise ValueError("a bare number is a ticket number: pass it with the tracker's prefix, e.g. UIB-7763")
+    return {"kind": "ref", "raw": raw, "ticket": None, "ref": raw}
 
 
 def fence_untrusted(text: str, label: str = "untrusted external evidence") -> str:

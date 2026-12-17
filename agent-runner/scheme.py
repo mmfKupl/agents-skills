@@ -842,6 +842,10 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
     scheme = load(skill)
     if size not in scheme.sizes:
         raise SchemeError(f"{skill} has no size {size}; sizes: {', '.join(scheme.sizes)}")
+    try:
+        wctx.parse_target(target)
+    except ValueError as error:
+        raise SchemeError(str(error)) from error
     module = module_of(skill)
     slug = target or Path(workspace).name
     folder = common.make_run_dir(skill, slug, run_dir)
@@ -960,6 +964,10 @@ def main(skill: str, argv: list[str] | None = None) -> int:
             run = open_run(Path(args.run_dir).expanduser().resolve())
             promote(run, args.size)
             return drive(run)
+        try:
+            wctx.parse_target(args.target)
+        except ValueError as error:
+            raise SchemeError(str(error)) from error
         launched = getattr(module, "launch", lambda _args: None)(args)
         if launched is not None:
             return launched

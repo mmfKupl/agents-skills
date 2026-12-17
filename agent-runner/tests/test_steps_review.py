@@ -1043,23 +1043,40 @@ class TicketPrTest(ReviewRunCase):
                              "start with --workspace <path to a clone of acme/self-hosted>")
             self.open_prs = [listed(113, "uib-6915-fix", repo="acme/self-hosted")]
             self.assertIn("PR is in acme/self-hosted, workspace is acme/app", self.change_error("b"))
+            self.open_prs = [{"number": 113, "headRefName": "uib-6915-fix", "title": "Some change", "url": ""}]
+            self.assertIn("PR is in acme/self-hosted, workspace is acme/app", self.change_error("c"))
 
-    def test_a_bare_pr_number_is_checked_against_the_workspace_too(self) -> None:
-        git(self.repo, "remote", "add", "origin", "https://github.com/acme/app.git")
-        run = scheme.open_run(self.create(target="113"))
-        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=self.info(repo="acme/self-hosted")), \
-                self.assertRaises(common.StepFailed) as caught:
-            steps_review._change(run, wctx.parse_target("113"), wctx.git_snapshot(self.repo))
-        self.assertIn("PR is in acme/self-hosted, workspace is acme/app", str(caught.exception))
+    def test_bare_number_and_pr_url_targets_fail_fast(self) -> None:
+        bare_msg = "a bare number is a ticket number: pass it with the tracker's prefix, e.g. UIB-7763"
+        pr_msg = "the target is a ticket: pass the ticket and, if the run cannot find its pull request, --pr <URL>"
+        cases = (
+            ("review", scheme.main_review, []),
+            ("review-cross", scheme.main_review, ["--cross"]),
+            ("develop", scheme.main_develop, []),
+            ("brainstorm", scheme.main_brainstorm, []),
+        )
+        for label, entry, extra in cases:
+            for target, expected in (("7763", bare_msg), ("#7763", bare_msg), (PR_URL, pr_msg)):
+                run_dir = self.temp / f"rejected-{label}-{abs(hash(target))}"
+                err = io.StringIO()
+                with self.subTest(label=label, target=target), contextlib.redirect_stderr(err):
+                    code = entry(["start", target, "--workspace", str(self.repo), "--run-dir", str(run_dir), *extra])
+                self.assertEqual(code, 2)
+                self.assertEqual(err.getvalue().strip(), f"error: {expected}")
+                self.assertFalse(run_dir.exists())
 
     def test_pr_option_needs_a_ticket_and_a_full_url(self) -> None:
-        def args(target: str | None, pr: str) -> argparse.Namespace:
+        def args(target: str | None, pr: str | None) -> argparse.Namespace:
             return argparse.Namespace(target=target, pr=pr, cross=False, request_file=None, notes_file=None,
                                       checks_file=None, decisions_file=None)
         with self.assertRaisesRegex(scheme.SchemeError, "full URL"):
             steps_review.launch(args("UIB-6915", "7798"))
         with self.assertRaisesRegex(scheme.SchemeError, "goes with a ticket target"):
             steps_review.launch(args(None, PR_URL))
+        with self.assertRaisesRegex(scheme.SchemeError, "a bare number is a ticket number"):
+            steps_review.launch(args("7763", None))
+        with self.assertRaisesRegex(scheme.SchemeError, "the target is a ticket"):
+            steps_review.launch(args(PR_URL, None))
         self.assertIsNone(steps_review.launch(args("UIB-6915", PR_URL)))
 
 

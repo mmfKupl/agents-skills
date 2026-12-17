@@ -173,15 +173,20 @@ def _ticket_pr(repo: str, ticket: str) -> tuple[int, str | None]:
     if len(found) > 1:
         names = "; ".join(f"{item.get('url') or '#' + str(item['number'])} ({item.get('headRefName')})" for item in found)
         raise common.StepFailed(f"several open PRs match {ticket}: {names}; start one run per PR, each with --pr <URL>")
-    return int(found[0]["number"]), wctx.parse_target(str(found[0].get("url") or "")).get("repo")
+    parsed = wctx.parse_pr_url(str(found[0].get("url") or ""))
+    return int(found[0]["number"]), (parsed[1] if parsed else None)
 
 
 def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
     repo = snap["repo_root"]
-    pr, pr_repo, given = target.get("pr"), target.get("repo"), run.option("pr")
+    pr: int | None = None
+    pr_repo: str | None = None
+    given = run.option("pr")
     if given:
-        chosen = wctx.parse_target(given)
-        pr, pr_repo = chosen["pr"], chosen["repo"]
+        parsed = wctx.parse_pr_url(given)
+        if not parsed:
+            raise common.StepFailed(f"--pr needs the full URL of the pull request, got {given!r}")
+        pr, pr_repo = parsed
     elif target["kind"] == "ticket":
         pr, pr_repo = _ticket_pr(repo, target["ticket"])
     if pr:
@@ -191,7 +196,9 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
         info = fetched.get("pr") or {}
         if given and str(info.get("state") or "").upper() != "OPEN":
             raise common.StepFailed(f"pull request {given} is {str(info.get('state')).lower()}: pass the URL of an open PR")
-        pr_repo = pr_repo or wctx.parse_target(str(info.get("url") or "")).get("repo")
+        if not pr_repo:
+            parsed_info = wctx.parse_pr_url(str(info.get("url") or ""))
+            pr_repo = parsed_info[1] if parsed_info else None
         try:
             head = wctx.fetch_pr_head_ref(repo, pr, pr_repo=pr_repo)
         except ValueError as error:
@@ -308,8 +315,8 @@ def _earlier(run: scheme.Run, key: str) -> Path | None:
 
 
 def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
-    target = wctx.parse_target(run.data.get("target"))
     try:
+        target = wctx.parse_target(run.data.get("target"))
         snap = wctx.git_snapshot(run.workspace, run.option("base"))
     except ValueError as error:
         raise common.StepFailed(str(error)) from error
@@ -940,11 +947,15 @@ def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
 
 
 def _check_pr_option(args: argparse.Namespace) -> None:
+    try:
+        target = wctx.parse_target(args.target)
+    except ValueError as error:
+        raise scheme.SchemeError(str(error)) from error
     if not args.pr:
         return
-    if wctx.parse_target(args.target)["kind"] != "ticket":
+    if target["kind"] != "ticket":
         raise scheme.SchemeError("--pr goes with a ticket target: agent-review start <ticket> --pr <URL>")
-    if not wctx.PR_URL_RE.fullmatch(args.pr.strip()):
+    if not wctx.parse_pr_url(args.pr):
         raise scheme.SchemeError(f"--pr needs the full URL of the pull request, got {args.pr!r}")
     args.pr = args.pr.strip()
 

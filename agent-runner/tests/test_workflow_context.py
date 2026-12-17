@@ -36,15 +36,40 @@ class WorkflowContextTests(unittest.TestCase):
         )
 
     def test_parse_target_classifies_and_blocks_flag_injection(self) -> None:
-        self.assertEqual(wctx.parse_target("uib-123")["ticket"], "UIB-123")
-        self.assertEqual(wctx.parse_target("#7788")["pr"], 7788)
-        url = wctx.parse_target("https://github.com/uibakery/uibakery/pull/7788")
-        self.assertEqual(url["kind"], "pr")
-        self.assertEqual(url["pr"], 7788)
-        self.assertEqual(url["repo"], "uibakery/uibakery")
+        ticket = wctx.parse_target("uib-123")
+        self.assertEqual(ticket["kind"], "ticket")
+        self.assertEqual(ticket["ticket"], "UIB-123")
+        self.assertNotIn("pr", ticket)
+        self.assertNotIn("repo", ticket)
+        ref = wctx.parse_target("feature/uib-123")
+        self.assertEqual(ref["kind"], "ref")
+        self.assertEqual(ref["ref"], "feature/uib-123")
         self.assertEqual(wctx.parse_target("local")["kind"], "local")
+        self.assertEqual(wctx.parse_target(None)["kind"], "local")
         with self.assertRaises(ValueError):
             wctx.parse_target("--exec=evil")
+
+    def test_parse_target_rejects_bare_number_and_pr_url(self) -> None:
+        bare_msg = "a bare number is a ticket number: pass it with the tracker's prefix, e.g. UIB-7763"
+        for value in ("7763", "#7763", "6709", "#7788"):
+            with self.subTest(value=value), self.assertRaises(ValueError) as caught:
+                wctx.parse_target(value)
+            self.assertEqual(str(caught.exception), bare_msg)
+        pr_msg = "the target is a ticket: pass the ticket and, if the run cannot find its pull request, --pr <URL>"
+        for value in (
+            "https://github.com/uibakery/uibakery/pull/7788",
+            "https://github.com/uibakery/uibakery/pull/7788/",
+            "https://github.com/uibakery/uibakery/pull/7788/files",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError) as caught:
+                wctx.parse_target(value)
+            self.assertEqual(str(caught.exception), pr_msg)
+
+    def test_parse_pr_url_extracts_number_and_repo(self) -> None:
+        self.assertEqual(wctx.parse_pr_url("https://github.com/uibakery/uibakery/pull/7788"), (7788, "uibakery/uibakery"))
+        self.assertEqual(wctx.parse_pr_url("https://github.com/uibakery/uibakery/pull/7788/"), (7788, "uibakery/uibakery"))
+        self.assertIsNone(wctx.parse_pr_url("7788"))
+        self.assertIsNone(wctx.parse_pr_url(None))
 
     def test_write_context_bundle_fences_untrusted_and_spills_oversized_sections(self) -> None:
         run_dir = self.root / "run"

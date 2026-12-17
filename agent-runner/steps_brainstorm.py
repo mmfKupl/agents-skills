@@ -99,8 +99,8 @@ def _context_text(run: scheme.Run, snap: dict[str, Any], scope_path: Path, basel
 
 
 def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
-    target = wctx.parse_target(run.data.get("target"))
     try:
+        target = wctx.parse_target(run.data.get("target"))
         snap = wctx.git_snapshot(run.workspace)
     except ValueError as error:
         raise common.StepFailed(str(error)) from error

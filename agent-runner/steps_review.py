@@ -520,7 +520,7 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         # what it found up to then.
         run.warn(common.warnings_of([summary]))
         if not partial:
-            run.mark(f"The {step} step stopped early; its claims are the ones up to that point ({len(kept)}): {problem}.")
+            run.mark(f"Partial review: the {step} step stopped early; its claims are the ones up to that point ({len(kept)}): {problem}.")
         claims = kept
     else:
         try:

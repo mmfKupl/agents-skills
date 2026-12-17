@@ -190,6 +190,17 @@ class ReviewFlowTest(ReviewRunCase):
             "Partial review: the review step stopped at its context limit (2 claims kept); not read: "
             "the job did not list what it skipped."])
 
+    def test_a_reader_that_failed_early_with_kept_claims_gets_a_partial_review_mark(self) -> None:
+        self.answers["review"] = done("review", None, "failed")
+        self.kept["review"] = [claim("Second save is lost")]
+        folder = self.create("failed-kept")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        run = scheme.open_run(folder)
+        self.assertTrue(run.data.get("partial_review"))
+        self.assertIn("> Partial review: the review step stopped early;", printed)
+        self.assertTrue(any(mark.startswith("Partial review: the review step stopped early;") for mark in run.data["marks"]))
+
     def test_the_review_reads_every_criteria_file_and_brainstorm_shares_the_list(self) -> None:
         import steps_brainstorm
         self.drive(self.create())

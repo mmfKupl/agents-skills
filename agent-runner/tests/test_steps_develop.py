@@ -239,6 +239,33 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
         self.assertNotIn("dispatch:recheck-review-F1", self.events)
         self.assertNotIn("gh:pr create", self.events)
+        # Adding the file to owned_paths (or reverting it) and resuming must not rerun the fix worker.
+        self.contract(folder, owned_paths=["value.txt", "app.py"])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(self.events.count("worker:fix"), 1)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'latest'\n")
+
+    def test_worker_staged_unowned_file_is_caught_before_commit(self) -> None:
+        original = self.worker
+
+        def stage_unowned(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                (work / "app.py").write_text("VALUE = 'staged-unowned'\n", encoding="utf-8")
+                git(work, "add", "app.py")
+            return result
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=stage_unowned):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
+        self.assertNotIn("nested:review:small:gemini", self.events)
+        self.assertNotIn("gh:pr create", self.events)
 
     def test_a_local_branch_behind_origin_is_brought_up_first(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")
@@ -654,6 +681,22 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
         self.assertEqual(self.record(folder, "checks")["wait_exits"], 2)
+
+    def test_resuming_checks_fix_after_unowned_stop_does_not_rerun_worker(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"], wait=[sys.executable, "-c", "print('lint failed')"])
+        self.drive(folder)
+        (folder / "checks" / "decision-1.yaml").write_text("decision: fix\nreason: lint fails\n", encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
+        work = folder / steps_develop.WORK_DIR
+        git(work, "checkout", "--", "app.py")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("wait-2.txt", printed)
+        self.assertEqual(self.events.count("worker:checks-fix"), 1)
 
     def test_wait_limit_counts_only_real_waits_and_resets_on_answer(self) -> None:
         wait = [sys.executable, "-c",

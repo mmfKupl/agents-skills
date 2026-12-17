@@ -338,6 +338,8 @@ def verify(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 def _stage_owned(work: Path, owned: tuple[str, ...]) -> bool:
     """Stages the changes under the contract's owned paths only, so that what the checks
     leave behind, such as `__pycache__`, stays out of the commit. True when something is staged."""
+    if not _merging(work):
+        _git(work, "reset", "--quiet", check=False)
     for path in owned:
         _git(work, "add", "-A", "--", path, check=False)
     return subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet"], check=False).returncode != 0
@@ -485,7 +487,8 @@ def _card(claim: dict[str, Any]) -> str:
 
 def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     state, claims = _state(run), _confirmed(run)
-    state["reviewed_head"] = _git(_work(run), "rev-parse", "HEAD").strip()
+    head = _git(_work(run), "rev-parse", "HEAD").strip()
+    state.setdefault("reviewed_head", head)
     run.save()
     if not claims:
         return {"claims": 0}
@@ -493,9 +496,15 @@ def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             "a cut means removing the code or test it names. Change nothing else.\n\n"
             + "\n\n".join(_card(claim) for claim in claims) + "\n")
     (run.dir / "fix.md").write_text(text, encoding="utf-8")
-    jobs = [_worker(run, "fix", text + f"\nThe contract is {run.dir / CONTRACT_FILE}.\n")]
+    jobs: list[dict[str, Any]] = []
+    if state.get("fix_applied") != state["reviewed_head"]:
+        jobs.append(_worker(run, "fix", text + f"\nThe contract is {run.dir / CONTRACT_FILE}.\n"))
+        state["fix_applied"] = state["reviewed_head"]
+        run.save()
     jobs += _verify_until_green(run, "fix-verify")
     committed = _commit(run, "fix")
+    state.pop("fix_applied", None)
+    run.save()
     return {"claims": len(claims), "jobs": jobs + committed.get("jobs", []), "commit": committed["commit"]}
 
 
@@ -646,11 +655,15 @@ def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
     if state.get("checks_fixed"):
         raise common.Stop(f"the pull request's checks are red again after one fix round:\n\n{what}")
     jobs = _finish_open_merge(run, _work(run))
-    jobs += [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
-                                       f"(`gh run view --log-failed` reads them) and fix it.\n\n{what}\n")]
+    if not state.get("checks_fix_applied"):
+        jobs += [_worker(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
+                                           f"(`gh run view --log-failed` reads them) and fix it.\n\n{what}\n")]
+        state["checks_fix_applied"] = True
+        run.save()
     jobs += _verify_until_green(run, "checks-verify")
     jobs += _commit(run, "checks-fix").get("jobs", [])
     _push(run)
+    state.pop("checks_fix_applied", None)
     state["checks_fixed"] = True
     run.save()
     return jobs
@@ -928,7 +941,8 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data["pr"]["draft"] = False
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     state = _state(run)
-    for key in ("checks_fixed", "wait_exits", "real_waits", "wait_answers", "reviewed_head", "report_copy"):
+    for key in ("checks_fixed", "checks_fix_applied", "wait_exits", "real_waits", "wait_answers",
+                "reviewed_head", "fix_applied", "report_copy"):
         state.pop(key, None)
 
 

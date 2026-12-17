@@ -61,7 +61,8 @@ decides the sections; these rules decide the text inside them.
   abbreviations.
 - Write chat answers, local reports, and ticket-record history in Russian by default
   (including when my prompt has no Russian words, such as a bare slash command and ticket
-  or PR ID like `/brainstorm-task UIB-123`, `/develop-task UIB-123`, or `/review-task 7763`;
+  ID like `/brainstorm-task UIB-123`, `/develop-task UIB-123`, `/review-task UIB-6709`, or
+  `/review-task 6709` where `6709` is a ticket number;
   switch to another language only when I write a prose request in that language). For
   external tracker tickets, comments, and PR text, repository/team language rules take
   precedence (for example, UI Bakery Linear issues/comments and PR text stay in English).

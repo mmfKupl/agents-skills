@@ -395,6 +395,80 @@ class LoopTest(SchemeCase):
                 if stream is not None:
                     stream.close()
 
+    def test_sigterm_stops_parallel_nested_runs_without_advancing_to_next_step(self) -> None:
+        pids_dir = self.temp / "pids"
+        pids_dir.mkdir()
+        advanced = self.temp / "advanced"
+        fake_runner = self.temp / "fake-runner-nested.py"
+        fake_runner.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))\n"
+            f"pathlib.Path({str(pids_dir)!r}, f'{{os.getpid()}}.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_runner.chmod(0o755)
+        self.write_scheme([{"name": "prepare"}, {"name": "between"}])
+        parent = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                               ceiling=None, headless=True, run_dir=str(self.temp / "parent"), project=None, options={})
+        driver = self.temp / "nested-driver.py"
+        runner_root = Path(__file__).resolve().parents[1]
+        driver.write_text(
+            f"import os, pathlib, sys, types\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import run_dispatch, scheme, steps_common as common\n"
+            f"mod = types.ModuleType({MODULE!r})\n"
+            f"prompt = pathlib.Path({str(self.temp / 'np.md')!r})\n"
+            f"prompt.write_text('hello\\n', encoding='utf-8')\n"
+            f"def prepare(run, _step):\n"
+            f"    if run.dir.name == 'parent':\n"
+            f"        common.dispatch_many([\n"
+            f"            lambda name=name: scheme.nested(run, {SKILL!r}, 'standard', "
+            f"{{'folder': name, 'vendor': 'claude', 'target': None, 'workspace': {str(self.temp)!r}, 'options': {{}}}})\n"
+            f"            for name in ('child-a', 'child-b')\n"
+            f"        ])\n"
+            f"        return {{}}\n"
+            f"    run_dispatch.dispatch(role='reader', profile='fast', prompt_file=str(prompt), "
+            f"workspace={str(self.temp)!r}, vendor='claude', runner={str(fake_runner)!r})\n"
+            f"    return {{}}\n"
+            f"def between(run, _step):\n"
+            f"    pathlib.Path({str(advanced)!r}).write_text(run.dir.name, encoding='utf-8')\n"
+            f"    return {{}}\n"
+            f"mod.STEPS = {{'prepare': prepare, 'between': between}}\n"
+            f"sys.modules[{MODULE!r}] = mod\n"
+            f"scheme.REGISTRY[{SKILL!r}] = {MODULE!r}\n"
+            f"os.environ[scheme.SKILLS_ENV] = {str(self.skills)!r}\n"
+            f"raise SystemExit(scheme.drive(scheme.open_run(pathlib.Path({str(parent)!r}))))\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10.0
+            while len(list(pids_dir.glob("*.pid"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid_files = sorted(pids_dir.glob("*.pid"))
+            self.assertEqual(len(pid_files), 2, f"children did not start; stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+            child_pids = [int(p.read_text(encoding="utf-8").strip()) for p in pid_files]
+            proc.terminate()
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            self.assertFalse(advanced.exists(), "worker thread advanced to the next step after SIGTERM")
+            for pid in child_pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            for run_dir in (parent, parent / "child-a", parent / "child-b"):
+                data = yaml.safe_load((run_dir / scheme.RUN_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "stopped", run_dir)
+                self.assertEqual(self.records(run_dir)["prepare"], "stopped", run_dir)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
 
 class ChatModelHintTest(SchemeCase):
     def start_from_cli(self, *extra: str) -> str:

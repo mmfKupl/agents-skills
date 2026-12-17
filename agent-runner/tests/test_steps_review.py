@@ -251,6 +251,15 @@ class ReviewFlowTest(ReviewRunCase):
         code, _ = self.drive(self.create())
         self.assertEqual(code, scheme.EXIT_STOP)
 
+    def test_an_interrupted_reader_does_not_rescue_kept_claims(self) -> None:
+        self.answers["review"] = done("review", None, "interrupted")
+        self.kept["review"] = [claim("Partial claim before kill")]
+        folder = self.create("interrupted-kept")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertFalse((folder / steps_review.CLAIM_FILES[0][1]).exists())
+        self.assertNotIn("approach", self.prompts)
+
     def test_a_request_file_spares_the_readers_the_ticket_reading_and_the_launch_counts_lines(self) -> None:
         request = self.temp / "request.md"
         request.write_text("Keep the last saved value.", encoding="utf-8")
@@ -715,6 +724,79 @@ class PairTest(ReviewRunCase):
         runs = [yaml.safe_load((self.temp / "pair" / name / scheme.RUN_FILE).read_text())
                 for name, _role in steps_review.PAIR_DIRS]
         self.assertEqual([(data["target"], data["options"]["pr"]) for data in runs], [("UIB-6915", PR_URL)] * 2)
+
+    def test_sigterm_on_cross_review_pair_stops_detached_chat_clis_and_marks_runs_stopped(self) -> None:
+        import time
+        pids_dir = self.temp / "cli-pids"
+        pids_dir.mkdir()
+        fake_cli = self.temp / "fake-cli.py"
+        fake_cli.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys, time\n"
+            f"pathlib.Path({str(pids_dir)!r}, f'{{os.getpid()}}.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_cli.chmod(0o755)
+        pair_dir = self.temp / "pair-kill"
+        runner_root = Path(__file__).resolve().parents[1]
+        driver = self.temp / "pair-driver.py"
+        driver.write_text(
+            f"import argparse, os, pathlib, sys\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import steps_common as common, steps_review\n"
+            f"def fake_dispatch(jobs_dir, job, name, prompt, **kwargs):\n"
+            f"    return {{'code': 0, 'job': name, 'role': job.role, 'execution_status': 'completed', "
+            f"'output': {{'claims': [], 'visible_change': False}}}}\n"
+            f"common.dispatch = fake_dispatch\n"
+            f"common.below_reserve = lambda *a, **kw: None\n"
+            f"common.release_stands = lambda *a, **kw: None\n"
+            f"steps_review.run_dispatch.populate_worktree_dependencies = lambda *a, **kw: None\n"
+            f"os.environ['AGENT_SCHEME_SKILLS'] = {str(SKILLS)!r}\n"
+            f"os.environ['AGENT_RUNNER_CLAUDE_BIN'] = {str(fake_cli)!r}\n"
+            f"os.environ['AGENT_RUNNER_ANTIGRAVITY_BIN'] = {str(fake_cli)!r}\n"
+            f"args = argparse.Namespace(target=None, workspace={str(self.repo)!r}, size='small', vendor='claude', "
+            f"tier_ceiling=None, run_dir={str(pair_dir)!r}, project=None, request_file=None, notes_file=None, "
+            f"checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=True, "
+            f"for_develop=False, base=None, pr=None)\n"
+            f"code, _ = steps_review.run_pair(args)\n"
+            f"raise SystemExit(code)\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 15.0
+            while len(list(pids_dir.glob("*.pid"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid_files = sorted(pids_dir.glob("*.pid"))
+            self.assertEqual(len(pid_files), 2, f"CLIs never started; stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+            cli_pids = [int(p.read_text(encoding="utf-8").strip()) for p in pid_files]
+            proc.terminate()
+            proc.wait(timeout=15)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            for pid in cli_pids:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            for name, _role in steps_review.PAIR_DIRS:
+                data = yaml.safe_load((pair_dir / name / scheme.RUN_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "stopped", name)
+        finally:
+            for p in pids_dir.glob("*.pid"):
+                with contextlib.suppress(ValueError, ProcessLookupError, OSError):
+                    os.kill(int(p.read_text(encoding="utf-8").strip()), 9)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
 
 
 PR_URL = "https://github.com/acme/app/pull/7798"

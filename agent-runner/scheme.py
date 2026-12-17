@@ -64,6 +64,12 @@ class _Stopped(BaseException):
 
 
 _SIGNAL_DEPTH = 0
+_STOP_REASON: str | None = None
+
+
+def _check_stopping() -> None:
+    if run_dispatch.is_stopping():
+        raise _Stopped(_STOP_REASON or "stopped by signal")
 
 
 @dataclass(frozen=True)
@@ -436,6 +442,7 @@ def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Cal
     turns: list[dict[str, Any]] = []
     problem = _artifact_problem(artifact, check)
     while problem:
+        _check_stopping()
         question = _question(run)
         if question:
             raise common.Stop(question)
@@ -497,6 +504,8 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
     finally:
         prompt.unlink(missing_ok=True)
     summary = yaml.safe_load(output) or {}
+    if summary.get("status") == "stopped" or run_dispatch.is_stopping():
+        raise _Stopped(_STOP_REASON or str(summary.get("error") or "stopped by signal"))
     if summary.get("status") in ("timed_out", "context_exhausted"):
         raise common.Stop(f"the run's chat ended with {summary['status']}; continue the run with `next`")
     if summary.get("status") != "completed":
@@ -509,6 +518,7 @@ def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] |
     turns: list[dict[str, Any]] = []
     errors = _chat_errors(run, steps)
     while errors:
+        _check_stopping()
         question = _question(run)
         if question:
             raise common.Stop(question)
@@ -559,6 +569,7 @@ def advance(run: Run, headless: bool) -> str:
     """Run steps from the first one not done; returns `waiting` or `completed`."""
     index = 0
     while index < len(run.scheme.steps):
+        _check_stopping()
         group = _group(run, index)
         pending: list[int] = []
         for position in group:
@@ -576,6 +587,7 @@ def advance(run: Run, headless: bool) -> str:
                 step = run.scheme.steps[position]
                 _write_record(run, position, step, {"status": "running", "started": started})
             outcomes = _execute(run, pending, headless)
+            _check_stopping()
             if outcomes is None:
                 _end_records(run, pending, started, "waiting")
                 return "waiting"
@@ -686,18 +698,22 @@ def _stop_tree(run: Run, reason: str) -> None:
 
 @contextlib.contextmanager
 def _capture_signals() -> Any:
-    global _SIGNAL_DEPTH
+    global _SIGNAL_DEPTH, _STOP_REASON
     if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
         yield
         return
     _SIGNAL_DEPTH += 1
     installed: dict[signal.Signals, Any] = {}
     if _SIGNAL_DEPTH == 1:
+        _STOP_REASON = None
+
         def handler(signum: int, _frame: Any) -> None:
+            global _STOP_REASON
             name = signal.Signals(signum).name
+            _STOP_REASON = f"stopped by {name}"
             run_chat.request_stop(name)
             run_dispatch.terminate_active()
-            raise _Stopped(f"stopped by {name}")
+            raise _Stopped(_STOP_REASON)
 
         for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
             sig = getattr(signal, sig_name, None)
@@ -711,7 +727,9 @@ def _capture_signals() -> Any:
             signal.signal(sig, old)
         _SIGNAL_DEPTH -= 1
         if _SIGNAL_DEPTH == 0:
+            _STOP_REASON = None
             run_chat.clear_stop()
+            run_dispatch.clear_stop()
 
 
 def finish(run: Run, status: str, text: str = "") -> None:
@@ -758,6 +776,8 @@ def drive(run: Run) -> int:
         _stop_tree(run, reason)
         if nested_call:
             raise
+        run_dispatch.clear_stop()
+        run_chat.clear_stop()
         return EXIT_FAILED
     except common.Stop as stop:
         run.data["question"] = stop.question

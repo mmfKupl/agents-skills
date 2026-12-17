@@ -242,10 +242,20 @@ def _next_job_id(jobs: list[dict[str, Any]], role: str) -> str:
 
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_CHILDREN: set[subprocess.Popen[str]] = set()
+_STOPPING = threading.Event()
+
+
+def is_stopping() -> bool:
+    return _STOPPING.is_set()
+
+
+def clear_stop() -> None:
+    _STOPPING.clear()
 
 
 def terminate_active() -> None:
     with _ACTIVE_LOCK:
+        _STOPPING.set()
         children = list(_ACTIVE_CHILDREN)
     for child in children:
         if child.poll() is None:
@@ -748,6 +758,8 @@ def dispatch(
     print_report: bool = False, respect_reserve: bool = False,
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
 ) -> tuple[int, str]:
+    if _STOPPING.is_set():
+        raise agent_models.RunnerError("stopped by signal")
     base_prompt = Path(prompt_file).read_text(encoding="utf-8")
     if (model or effort) and not (model and effort and reason):
         raise agent_models.RunnerError("--model and --effort need each other and a --reason")
@@ -934,8 +946,10 @@ def dispatch(
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
 
-        proc = subprocess.Popen([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
         with _ACTIVE_LOCK:
+            if _STOPPING.is_set():
+                raise agent_models.RunnerError("stopped by signal")
+            proc = subprocess.Popen([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
             _ACTIVE_CHILDREN.add(proc)
         try:
             stdout, _ = proc.communicate()

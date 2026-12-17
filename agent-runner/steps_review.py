@@ -512,7 +512,9 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         # What a job stopped at its limit lists is what it did not read, not a problem of the harness.
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
-    kept = _kept_claims(folder) if folder and problem else []
+    kept = (_kept_claims(folder)
+            if folder and problem and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+            else [])
     if kept:
         # A reader that stopped at its limit, or whose last answer broke, still hands on
         # what it found up to then.
@@ -577,6 +579,8 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
                             _prompt(run, job.text, diff=False, criteria=False, reader=job.tracker, request_file=BLIND_REQUEST_FILE),
                             workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"],
                             output_schema=APPROACH_SCHEMA)
+    if run_dispatch.is_stopping():
+        raise common.StepFailed("stopped by signal")
     try:
         text = str(_output(run, blind)["approach"])
     except common.StepFailed as error:
@@ -734,6 +738,8 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
             workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
             read_dirs=[str(inputs[claim["id"]])])
         for claim in pending])
+    if run_dispatch.is_stopping():
+        raise common.StepFailed("stopped by signal")
     stopped: list[str] = []
     run.warn(common.warnings_of(summaries))
     for claim, summary in zip(pending, summaries):
@@ -900,10 +906,25 @@ def _compare(parent: Path, target: str, runs: list[scheme.Run]) -> str | None:
 
 def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
     parent, folders = _pair(args)
-    codes = common.dispatch_many([lambda folder=folder: scheme.drive(scheme.open_run(folder)) for folder in folders])
-    runs = [scheme.open_run(folder) for folder in folders]
-    done = [run for run in runs if run.data.get("status") == "completed"]
-    analysis = _compare(parent, args.target or "local", done) if len(done) == 2 and not args.no_analysis else None
+    nested_call = scheme._SIGNAL_DEPTH > 0
+    try:
+        with scheme._capture_signals():
+            codes = common.dispatch_many([lambda folder=folder: scheme.drive(scheme.open_run(folder)) for folder in folders])
+            runs = [scheme.open_run(folder) for folder in folders]
+            done = [run for run in runs if run.data.get("status") == "completed"]
+            analysis = _compare(parent, args.target or "local", done) if len(done) == 2 and not args.no_analysis else None
+    except (scheme._Stopped, KeyboardInterrupt) as stopped:
+        reason = str(stopped) or "stopped by KeyboardInterrupt"
+        run_dispatch.terminate_active()
+        for folder in folders:
+            run = scheme.open_run(folder)
+            if run.data.get("status") == "running":
+                scheme._stop_tree(run, reason)
+        if nested_call:
+            raise
+        run_dispatch.clear_stop()
+        run_chat.clear_stop()
+        return scheme.EXIT_FAILED, parent / scheme.REPORT_FILE
     parts = [analysis] if analysis else []
     for run in runs:
         body = Path(run.data["report_path"]).read_text(encoding="utf-8").strip() if run.data.get("report_path") else ""
@@ -934,5 +955,6 @@ def launch(args: argparse.Namespace) -> int | None:
     if not args.cross:
         return None
     code, report = run_pair(args)
-    print(f"review pair finished: {report}")
+    if report.is_file():
+        print(f"review pair finished: {report}")
     return code

@@ -124,6 +124,8 @@ def _supervised(
     last_usage: dict[str, int] | None = None
     handoff: dict[str, Any] | None = None
     for number in range(1, attempts + 1):
+        if _STOP_SIGNAL:
+            return None, "", None, rotated, "stopped", last_usage
         # A session after the first one runs in the worktree the first one made.
         made = Path(record["cwd"]) != Path(record["workspace"])
         run = cli_supervisor.supervise_cli(

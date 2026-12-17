@@ -98,6 +98,11 @@ def supervise_cli(
     # before the result changed nothing. Claude writes one event per block of a message, so
     # the blocks of the message the steer was sent on are not a new step.
     stepped_after_steer, steered_on = False, None
+    if signal_name():
+        return CliRun(
+            stdout="", stderr="", returncode=None, stopped="signal", session=None,
+            context_peak=0, text="", steered=False, usage=None,
+        )
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,

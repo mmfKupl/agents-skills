@@ -238,45 +238,60 @@ def _turn(
                                 **{name: str(path) for name, path in files.items()}}
         record["turns"].append(turn)
         record["status"] = "running"
+        record.pop("finished", None)
+        record.pop("error", None)
         _save(record_path, record)
 
-        code, text, session, rotated, ended, step_usage = _supervised(
-            record, agent_vendors.binary(record["vendor"]), first, prompt, files, timeout_minutes * 60,
-            extra_env=extra_env,
-        )
-        parsed = vendor.parse_chat(text)
-        if not parsed.get("usage") and step_usage is not None:
-            parsed["usage"] = {
-                key: step_usage.get(key, 0)
-                for key in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
-            }
-        if ended == "stopped":
-            status, error = "stopped", f"stopped by {_STOP_SIGNAL or 'signal'}"
-        elif ended == "timed_out":
-            status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
-        elif ended == "context_exhausted":
-            status, error = "context_exhausted", f"every one of {len(rotated)} sessions reached the context budget"
-        elif code != 0 or parsed["error"]:
-            tail = files["stderr"].read_text(encoding="utf-8", errors="replace").strip()[-500:]
-            # What the application wrote on its way out says why, for example a lost login.
-            reason = parsed["error"] or f"exit code {code}"
-            status, error = "failed", f"{reason}: {tail}" if code and tail else reason
-        else:
-            status, error = "completed", None
-        # A session the runner stopped printed no result, but a later turn continues it.
-        parsed["session"] = parsed.get("session") or session
-        if parsed.get("session"):
-            parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
-        full_report = parsed.get("result") or ""
-        files["result"].write_text(full_report, encoding="utf-8")
-        if parsed.get("session"):
-            record["session"] = parsed["session"]
-        if rotated:
-            turn["rotated"] = rotated
-        turn.update(finished=_now(), status=status, exit_code=code, usage=parsed.get("usage"),
-                    cost_usd=parsed.get("cost_usd"), error=error)
-        record["status"] = status
-        _save(record_path, record)
+        try:
+            code, text, session, rotated, ended, step_usage = _supervised(
+                record, agent_vendors.binary(record["vendor"]), first, prompt, files, timeout_minutes * 60,
+                extra_env=extra_env,
+            )
+            parsed = vendor.parse_chat(text)
+            if not parsed.get("usage") and step_usage is not None:
+                parsed["usage"] = {
+                    key: step_usage.get(key, 0)
+                    for key in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+                }
+            if ended == "stopped":
+                status, error = "stopped", f"stopped by {_stop_signal() or 'signal'}"
+            elif ended == "timed_out":
+                status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
+            elif ended == "context_exhausted":
+                status, error = "context_exhausted", f"every one of {len(rotated)} sessions reached the context budget"
+            elif code != 0 or parsed["error"]:
+                tail = files["stderr"].read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                # What the application wrote on its way out says why, for example a lost login.
+                reason = parsed["error"] or f"exit code {code}"
+                status, error = "failed", f"{reason}: {tail}" if code and tail else reason
+            else:
+                status, error = "completed", None
+            # A session the runner stopped printed no result, but a later turn continues it.
+            parsed["session"] = parsed.get("session") or session
+            if parsed.get("session"):
+                parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
+            full_report = parsed.get("result") or ""
+            files["result"].write_text(full_report, encoding="utf-8")
+            if parsed.get("session"):
+                record["session"] = parsed["session"]
+            if rotated:
+                turn["rotated"] = rotated
+            finished = _now()
+            turn.update(finished=finished, status=status, exit_code=code, usage=parsed.get("usage"),
+                        cost_usd=parsed.get("cost_usd"), error=error)
+            record["status"] = status
+            if status == "stopped":
+                record.update(finished=finished, error=error)
+            _save(record_path, record)
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                finished = _now()
+                sig = _stop_signal() or ("SIGINT" if isinstance(exc, KeyboardInterrupt) else "signal")
+                error = f"stopped by {sig}"
+                turn.update(finished=finished, status="stopped", error=error)
+                record.update(status="stopped", finished=finished, error=error)
+                _save(record_path, record)
+            raise
     shown_report = full_report
     truncated = False
     if not print_report and len(full_report) > REPORT_STDOUT_LIMIT:

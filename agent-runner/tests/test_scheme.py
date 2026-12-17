@@ -683,6 +683,89 @@ class HeadlessTest(SchemeCase):
         self.assertEqual(len(prompts), scheme.CHAT_TURNS)
         self.assertIn("The last attempt was refused: Findings block missing", prompts[1])
 
+    def test_sigterm_during_headless_chat_saves_stopped_chat_and_next_starts_fresh(self) -> None:
+        cli_pid_file = self.temp / "chat-cli.pid"
+        fake_cli = self.temp / "fake-chat-cli.py"
+        fake_cli.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys, time\n"
+            f"pathlib.Path({str(cli_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_cli.chmod(0o755)
+        folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}], headless=True)
+        driver = self.temp / "headless-chat-driver.py"
+        runner_root = Path(__file__).resolve().parents[1]
+        driver.write_text(
+            f"import os, pathlib, sys, types\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import scheme\n"
+            f"mod = types.ModuleType({MODULE!r})\n"
+            f"sys.modules[{MODULE!r}] = mod\n"
+            f"scheme.REGISTRY[{SKILL!r}] = {MODULE!r}\n"
+            f"os.environ[scheme.SKILLS_ENV] = {str(self.skills)!r}\n"
+            f"os.environ['AGENT_RUNNER_CLAUDE_BIN'] = {str(fake_cli)!r}\n"
+            f"raise SystemExit(scheme.drive(scheme.open_run(pathlib.Path({str(folder)!r}))))\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10.0
+            while not cli_pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(
+                cli_pid_file.is_file(),
+                f"chat CLI never started; stderr={proc.stderr.read() if proc.poll() is not None else ''}",
+            )
+            cli_pid = int(cli_pid_file.read_text(encoding="utf-8").strip())
+            proc.terminate()
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(cli_pid, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+        self.assertEqual(wctx_status(folder), "stopped")
+        self.assertEqual(self.records(folder), {"write": "stopped"})
+        chat_record = yaml.safe_load((folder / scheme.CHAT_DIR / "chat.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(chat_record["status"], "stopped")
+        self.assertTrue(chat_record.get("finished"))
+        self.assertEqual(chat_record["error"], "stopped by SIGTERM")
+        self.assertIsNone(chat_record["session"])
+        self.assertEqual(chat_record["turns"][-1]["status"], "stopped")
+        self.assertTrue(chat_record["turns"][-1].get("finished"))
+        self.assertEqual(chat_record["turns"][-1]["error"], "stopped by SIGTERM")
+
+        calls: list[str] = []
+
+        def start(**kwargs: Any) -> tuple[int, str]:
+            calls.append("start")
+            Path(kwargs["run_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["run_dir"]) / "chat.yaml").write_text("session: s-fresh\n", encoding="utf-8")
+            (folder / "out.md").write_text("written\n", encoding="utf-8")
+            return 0, "status: completed\nvendor: claude\n"
+
+        def resume(**_kwargs: Any) -> tuple[int, str]:
+            calls.append("resume")
+            raise AssertionError("resume must not be called for a sessionless chat")
+
+        with mock.patch.object(scheme.run_chat, "start", side_effect=start), \
+                mock.patch.object(scheme.run_chat, "resume", side_effect=resume):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(calls, ["start"])
+        self.assertEqual(wctx_status(folder), "completed")
+        self.assertTrue((folder / "chat-stopped" / "chat.yaml").is_file())
+        self.assertEqual(yaml.safe_load((folder / scheme.CHAT_DIR / "chat.yaml").read_text(encoding="utf-8"))["session"],
+                         "s-fresh")
+
 
 class TreeTest(SchemeCase):
     def test_run_tree_and_chat_dirs_find_nested_runs(self) -> None:

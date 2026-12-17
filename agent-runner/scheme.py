@@ -496,10 +496,13 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
     chat_dir = run.dir / CHAT_DIR
     env = {RUN_ENV: str(run.dir)}
     try:
-        if (chat_dir / "chat.yaml").is_file():
+        chat_file = chat_dir / "chat.yaml"
+        if chat_file.is_file() and wctx.load_yaml_mapping(chat_file).get("session"):
             _code, output = run_chat.resume(run_dir=str(chat_dir), prompt_file=str(prompt),
                                             timeout_minutes=CHAT_TIMEOUT_MINUTES, extra_env=env)
         else:
+            if chat_file.is_file():
+                chat_dir.rename(common.unique_path(run.dir, f"{CHAT_DIR}-stopped", ""))
             vendor = run.vendor()
             model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high",
                                              run.data.get("ceiling"))

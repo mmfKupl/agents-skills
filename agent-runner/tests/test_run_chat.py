@@ -554,6 +554,62 @@ class RunChatTests(unittest.TestCase):
         self.assertFalse(copy_path.exists())
         self.assertTrue((self.workspace / "front" / "node_modules" / "karma" / "index.js").is_file())
 
+    def test_turn_interrupted_by_stop_saves_stopped_chat_yaml_before_reraising(self) -> None:
+        class FakeStopped(BaseException):
+            pass
+
+        def reset_stop() -> None:
+            run_chat._STOP_SIGNAL = None
+            run_chat.run_dispatch._STOPPING.clear()
+
+        self.addCleanup(reset_stop)
+
+        kb_dir = self.root / "chat-kb"
+        with patch.object(run_chat, "_supervised", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.start(run_dir=str(kb_dir))
+        record = yaml.safe_load((kb_dir / "chat.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "stopped")
+        self.assertTrue(record.get("finished"))
+        self.assertEqual(record["error"], "stopped by SIGINT")
+        self.assertEqual(record["turns"][-1]["status"], "stopped")
+        self.assertTrue(record["turns"][-1].get("finished"))
+        self.assertEqual(record["turns"][-1]["error"], "stopped by SIGINT")
+
+        term_dir = self.root / "chat-term"
+
+        def stop_with_sigterm(*_args: object, **_kwargs: object) -> object:
+            run_chat.request_stop("SIGTERM")
+            raise FakeStopped("stopped by SIGTERM")
+
+        with patch.object(run_chat, "_supervised", side_effect=stop_with_sigterm):
+            with self.assertRaises(FakeStopped):
+                self.start(run_dir=str(term_dir))
+        record = yaml.safe_load((term_dir / "chat.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "stopped")
+        self.assertTrue(record.get("finished"))
+        self.assertEqual(record["error"], "stopped by SIGTERM")
+        self.assertEqual(record["turns"][-1]["status"], "stopped")
+        self.assertTrue(record["turns"][-1].get("finished"))
+        self.assertEqual(record["turns"][-1]["error"], "stopped by SIGTERM")
+        reset_stop()
+
+        # A resumed chat whose second turn is interrupted can continue later without stale stop fields.
+        code, _ = self.start()
+        self.assertEqual(code, 0)
+        with patch.object(run_chat, "_supervised", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("turn 2", "t2.md"))
+        record = yaml.safe_load((self.run_dir / "chat.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "stopped")
+        self.assertEqual(record["turns"][-1]["status"], "stopped")
+        code, output = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("turn 3", "t3.md"))
+        self.assertEqual((code, yaml.safe_load(output)["status"]), (0, "completed"))
+        record = yaml.safe_load((self.run_dir / "chat.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(record["status"], "completed")
+        self.assertNotIn("error", record)
+        self.assertNotIn("finished", record)
+
 
 if __name__ == "__main__":
     unittest.main()

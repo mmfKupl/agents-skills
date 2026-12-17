@@ -75,6 +75,13 @@ Every packet names the files to read. A question with no Scope still ends with a
 the Verdict says what was found and recommended. Revising an existing Scope and cutting
 a task into slices follow [`references/revision-and-slices.md`](references/revision-and-slices.md).
 Every text the developer reads follows [`references/explaining.md`](references/explaining.md).
+When post-report discussion or `ui-mockup` rounds in this chat change or settle any
+requirement, visual choice, or open item after the run ends, update the filed
+`.agent-reports/...-scope.md` (and `run.dir/scope.md` if present) in that same turn
+before `$post-scope` or `$develop-task` — never promise to update it later. Keep
+`Base-SHA:`, `Owning-modules:`, and `Fresh-plan-checked:` valid at the top, and flip
+`Fresh-plan-checked: no` if the changes add modules or alter architecture beyond what
+`approaches` and `challenge` checked.
 
 ## Report
 

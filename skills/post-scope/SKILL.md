@@ -37,7 +37,11 @@ nothing else. With no ticket known, ask where to post. Never create a ticket.
 
 Read the ticket first: its description, its documents, and its comments. A newer
 decision of the developer in a comment that the scope does not have is a conflict:
-say so and post nothing until the developer decides.
+say so and post nothing until the developer decides. Also check this chat's messages
+after the filed `.agent-reports/...-scope.md` was written (such as mockup rounds or
+design changes): if the developer changed or settled anything not yet in that file,
+update the filed `.agent-reports/...-scope.md` (and `run.dir/scope.md` if present) first
+when this chat ran the brainstorm, or stop on conflict; never post a stale scope.
 
 ## In a tracker by default
 

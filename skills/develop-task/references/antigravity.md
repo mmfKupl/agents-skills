@@ -29,10 +29,15 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
   (detecting main's model for `--mode main_ceiling` and reporting `main` token usage).
   Pass `--main-model <model id>` only as a fallback if no transcript file exists on disk.
 - Run long-running commands (`agent-dev`, `agent-review`, `agent-brainstorm`, a
-  repository wait command) with `run_command` and `NotificationTimeoutSeconds` of at least
-  the command's expected length, 3600 by default. The command's end wakes the chat anyway;
-  a short timeout only adds turns that reread the whole chat to say it is still waiting.
-  Never poll in a loop.
+  repository wait command) with `run_command` and `NotificationTimeoutSeconds: 900` (15
+  minutes). The command's end wakes the chat immediately; if it is still running at 15
+  minutes, the notification wakes the chat so the developer does not sit through an hour
+  of silence. On that wake-up, read the latest `[HH:MM:SS]` step line (call `manage_task`
+  `status` once, or `agent-* status <run folder>`), post one short progress line in the
+  developer's language (which step or job is running and how long so far), arm one
+  one-shot `schedule(DurationSeconds=900, TimerCondition="<task_id>", ...)` timer if the
+  command is still running, and end your turn. The timer cancels itself as soon as the
+  command finishes. Never poll in a loop.
 - Antigravity's own `invoke_subagent` and `define_subagent` are not used: they take no
   effort and cannot pick a role.
 - When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,

@@ -39,6 +39,12 @@ COMPARE_DIR = "compare"
 PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
+BLIND_TICKET_READING = (
+    "Read the ticket in the tracker for the problem, goal, requirements, and any linked Scope/spec only. "
+    "Ignore any `Solution` or implementation section, PR links, and earlier review findings; do not read "
+    "ticket comments unless the description has no requirements or explicitly points to a requirement decision "
+    "in comments."
+)
 BLOCKS_FILE = "findings-blocks.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md", "cost.md")
@@ -228,12 +234,13 @@ def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any], *,
     elif change["branch"]:
         parts.append(change["branch"])
     if ticket:
-        record = wctx.ticket_record_context(ticket)
         # The request file already holds the ticket, so the job need not read it from the tracker.
-        reading = "" if run.option("request_file") else f"\n\n{wctx.TICKET_READING}"
+        reading = "" if run.option("request_file") else f"\n\n{BLIND_TICKET_READING if blind else wctx.TICKET_READING}"
         parts.append(f"## Ticket {ticket}{reading}")
-        if record.get("available") and record.get("content"):
-            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+        if not blind:
+            record = wctx.ticket_record_context(ticket)
+            if record.get("available") and record.get("content"):
+                parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     else:
         parts.append(wctx.TICKET_FINDING)
     return "\n\n".join(parts) + "\n"
@@ -252,8 +259,9 @@ def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
         f"- Size: {run.size}; vendor: {agent_vendors.label(run.vendor())}",
         f"- Pair role: {run.option('pair_role') or 'none, a single review'}",
         f"- For: {'develop-task' if run.option('for_develop') else 'the developer'}",
+        f"- Repository: {run.workspace}",
         f"- Base {change['base']}, head {change['head']}" + (" with the uncommitted changes" if change["local"] else ""),
-        f"- The diff: {run.dir / 'diff.patch'}; the change checked out: {run.dir / CHECKOUT_DIR}",
+        f"- The diff: {run.dir / 'diff.patch'}; disposable checkout (deleted on finish, never link to it in report.md): {run.dir / CHECKOUT_DIR}",
         "", "## Changed files", "", *(f"- {name}" for name in names),
     ]
     return "\n".join(lines) + "\n"
@@ -752,6 +760,7 @@ def _check_report(run: scheme.Run) -> None:
     report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
     partial = bool(run.data.get("partial_review"))
     F.check_report(findings, report, partial=partial)
+    common.check_no_disposable_links(report, run.dir, (CHECKOUT_DIR,))
     if partial and "partial review" not in report.partition("### Verdict")[2].lower():
         raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
 

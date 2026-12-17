@@ -43,4 +43,6 @@ give. The run refuses a report that does. When the packet shows a `Partial revie
 line above the report, the Verdict cannot be `ready` (use `cannot tell`, `ready after fixes`,
 or `not ready`) and says `partial review: not read <what>`.
 
-Write the report to `report.md` in the run folder.
+Write the report to `report.md` in the run folder. Never link into `checkout/`, which is
+deleted when the run finishes: link PR files on GitHub at the reviewed head SHA, or in
+the main repository checkout for local-only diffs.

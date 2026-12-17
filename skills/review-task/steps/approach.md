@@ -7,7 +7,11 @@ tends to accept its shape.
 
 You get the request and the repository at its base revision. You do not get the diff,
 the pull request description, or the author's notes: they would steer you to the
-shape the change took.
+shape the change took. When you read the ticket in the tracker, use only the problem,
+goal, requirements, and any linked Scope/spec. Ignore any `Solution` or implementation
+summary in the description, PR links, and earlier review findings; do not read ticket
+comments unless the description has no requirements or explicitly points to a
+requirement decision in comments.
 
 A good answer:
 

@@ -268,6 +268,19 @@ class DevelopFlowTest(DevelopRunCase):
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("the report has no section How to see it", printed)
+        for bad_link, name in ((f"[app.py](file://{folder / steps_develop.WORK_DIR / 'app.py'}#L1)", "worktree/"),
+                               (f"[app.py](file://{folder / 'review' / 'checkout' / 'app.py'}#L1)", "review/checkout/")):
+            (folder / scheme.REPORT_FILE).write_text(
+                REPORT.replace("### What changed\n\nnone", f"### What changed\n\n{bad_link}"), encoding="utf-8")
+            code, printed = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_DONE)
+            self.assertIn(f"report links into {name}", printed)
+        good_link = f"[item.py](file://{self.repo / 'src' / 'worktree' / 'item.py'}#L1)"
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### What changed\n\nnone", f"### What changed\n\n{good_link}"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
 
     def test_a_partial_review_must_be_named_in_the_details(self) -> None:
         folder = self.to_closeout()

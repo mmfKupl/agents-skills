@@ -301,6 +301,17 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("Author note", self.prompts["review"])
         self.assertIn("claims-review.yaml", self.prompts["approach-compare"])
 
+    def test_blind_approach_skips_solution_and_local_ticket_record_history(self) -> None:
+        record = {"available": True, "content": "Prior develop run touched app.py"}
+        with mock.patch.object(wctx, "ticket_record_context", return_value=record):
+            self.drive(self.create("blind-ticket", ticket="ABC-7"))
+        self.assertIn("Ignore any `Solution` or implementation section", self.prompts["approach"])
+        self.assertNotIn(wctx.TICKET_READING, self.prompts["approach"])
+        self.assertNotIn("Prior develop run touched app.py", self.prompts["approach"])
+        self.assertIn(wctx.TICKET_READING, self.prompts["review"])
+        self.assertIn("Prior develop run touched app.py", self.prompts["review"])
+        self.assertIn(wctx.TICKET_READING, self.prompts["approach-compare"])
+
     def test_a_test_claim_drops_to_p3_unless_the_verifier_shows_the_regression(self) -> None:
         self.answers["review"] = done("review", {"claims": [claim("No test catches a lost save", "test", "P2"),
                                                             claim("No test for an empty value", "test", "P2")]})
@@ -342,8 +353,17 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("The last attempt was refused", printed)
         self.assertIn("card `#### P1 [F1] — …` is missing under ### Findings", printed)
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        for bad_link in (f"[app.py](file://{folder / steps_review.CHECKOUT_DIR / 'app.py'}#L2)",
+                         "[app.py](checkout/app.py)"):
+            (folder / scheme.REPORT_FILE).write_text(
+                placed(blocks, f"not ready: see {bad_link}"), encoding="utf-8")
+            code, printed = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_DONE)
+            self.assertIn("report links into checkout/", printed)
+        good_link = f"[cart.ts](file://{self.repo / 'src' / 'checkout' / 'cart.ts'}#L5)"
         (folder / scheme.REPORT_FILE).write_text(
-            placed(blocks.replace("Second save is lost", "Второе сохранение теряется"), "not ready: a save is lost"),
+            placed(blocks.replace("Second save is lost", "Второе сохранение теряется"),
+                   f"not ready: a save is lost ({good_link})"),
             encoding="utf-8")
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)

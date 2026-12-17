@@ -22,4 +22,6 @@ A good report:
 - gives the pull request, the branch and the ticket under `State`.
 
 Write `report.md` in the run folder; the run copies it to the repository's report
-folder. Then give the short chat report from the skill.
+folder. Never link into `worktree/` or `review/checkout/`, which are deleted when the
+run finishes: link PR files on GitHub at the pushed commit SHA, or in the main repository
+checkout for local-only diffs. Then give the short chat report from the skill.

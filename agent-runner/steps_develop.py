@@ -825,6 +825,9 @@ def _check_report(run: scheme.Run) -> None:
     missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
     if missing:
         raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")
+    common.check_no_disposable_links(
+        report, run.dir, (WORK_DIR, *(f"{folder}/{steps_review.CHECKOUT_DIR}" for folder in (*REVIEW_DIRS, RECHECK_DIR)))
+    )
     partial = [folder for folder in (*REVIEW_DIRS, RECHECK_DIR) if (run.dir / folder / scheme.RUN_FILE).exists()
                and wctx.load_yaml_mapping(run.dir / folder / scheme.RUN_FILE).get("partial_review")]
     details = report.partition("### Details")[2].partition("\n### ")[0]

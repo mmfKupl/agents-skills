@@ -233,6 +233,18 @@ def warnings_of(summaries: list[dict[str, Any]]) -> list[str]:
     return [f"{summary.get('job')}: {text}" for summary in summaries for text in summary.get("warnings") or []]
 
 
+def check_no_disposable_links(report: str, run_dir: Path, names: tuple[str, ...]) -> None:
+    for name in names:
+        folder = run_dir / name
+        needles = {f"{folder}/", f"{folder.resolve()}/", f"{run_dir.name}/{name}/"}
+        relative = re.search(rf"\]\((?:file://)?(?:\./)?{re.escape(name)}/", report)
+        if relative or any(needle in report for needle in needles):
+            raise ValueError(
+                f"report links into {name}/, which is deleted on finish; "
+                "link PR files on GitHub at the reviewed/pushed commit SHA, or in the main repo for local diffs"
+            )
+
+
 def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
     """The frames of a video an agent can look at: at each scene change and at least every few seconds,
     at most MAX_FRAMES, no wider than FRAME_WIDTH, named by their second (`frame-004.5s.png`). With no

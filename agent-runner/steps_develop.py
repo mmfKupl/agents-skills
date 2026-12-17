@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -792,13 +793,22 @@ def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int
     if output.is_file():
         return output
     output.parent.mkdir(parents=True, exist_ok=True)
+    state, agreed = _state(run), _contract(run)
+    pr = state.get("pr")
+    resolved = [
+        arg.replace("{branch}", agreed.branch).replace("{pr}", str(pr)) if pr is not None
+        else arg.replace("{branch}", agreed.branch)
+        for arg in argv
+    ]
+    env = {**os.environ, "AGENT_DEV_BRANCH": agreed.branch,
+           **({"AGENT_DEV_PR": str(pr)} if pr is not None else {})}
     try:
-        done = subprocess.run(list(argv), cwd=work, capture_output=True, text=True,
+        done = subprocess.run(resolved, cwd=work, env=env, capture_output=True, text=True,
                               timeout=DEADLINE_MINUTES * 60, check=False)
         code, text = str(done.returncode), _tail(done.stdout, done.stderr, OUTPUT_TAIL * 2)
     except (OSError, subprocess.TimeoutExpired) as error:
         code, text = "not run", str(error)[-OUTPUT_TAIL * 2:]
-    output.write_text(f"$ {shlex.join(argv)}\nexit {code}\n\n{text}\n", encoding="utf-8")
+    output.write_text(f"$ {shlex.join(resolved)}\nexit {code}\n\n{text}\n", encoding="utf-8")
     return output
 
 

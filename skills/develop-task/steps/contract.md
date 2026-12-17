@@ -31,7 +31,7 @@ pr:
   title: "<the repository's format>"
   body_file: pr-body.md   # relative to the run folder; write it too, empty when the repository's rules want no body
   draft: false
-wait: [<the repository's own wait command, as argv>]   # optional
+wait: [<the repository's own wait command, as argv>]   # optional; "{pr}" and "{branch}" are substituted at checks
 setup: [<the repository's install command, as argv>]   # optional: runs once in a new worktree, from its root
 visible_change: true      # whether a user can see the change
 media:                    # optional: the ticket's media saved in the run folder

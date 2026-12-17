@@ -1038,6 +1038,23 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:base.txt"), "from someone else\n")
         self.assertEqual(git(sibling, "rev-parse", "HEAD").strip(), sibling_head)
 
+    def test_wait_command_substitutes_pr_and_branch_and_exports_env_on_detached_worktree(self) -> None:
+        sibling = self.temp / "other-wt-wait"
+        git(self.repo, "worktree", "add", "-q", "-b", "fix/latest", str(sibling), "main")
+        wait = [
+            sys.executable, "-c",
+            "import os, sys; print('ARGS:', *sys.argv[1:], 'ENV:', os.environ.get('AGENT_DEV_BRANCH'), os.environ.get('AGENT_DEV_PR'))",
+            "--pr", "{pr}", "--branch", "{branch}",
+        ]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=wait)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        wait_text = (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8")
+        self.assertIn("--pr 7 --branch fix/latest", wait_text)
+        self.assertIn("ARGS: --pr 7 --branch fix/latest ENV: fix/latest 7", wait_text)
+
     def test_existing_pr_reviews_only_this_runs_changes_from_start_head(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")
         self.push_elsewhere("prior.txt")

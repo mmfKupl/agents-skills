@@ -20,9 +20,11 @@ Never read the older `.codex/skills/develop-please` copy. Until that folder reac
 Read its `SKILL.md` and `references/linear.md`, and `references/e2e-preview.md`,
 `references/validation.md` and `references/e2e-auto.md` when their conditions apply.
 
-The contract's `wait` is its `pr-facts.cjs`, which finds the PR from the branch:
-`[node, .agents/skills/develop-please/scripts/pr-facts.cjs, --wait, <minutes>]`. On a
-branch without that folder, save the script from where you read the skill into the run
+The contract's `wait` is its `pr-facts.cjs` with `--pr "{pr}"` (the runner substitutes the
+opened PR number at `checks`, so it also works on a detached `HEAD` when the branch is
+checked out in another worktree; `pr-facts.cjs` takes `--pr <number>`, not `--branch`):
+`[node, .agents/skills/develop-please/scripts/pr-facts.cjs, --pr, "{pr}", --wait, "<minutes>"]`.
+On a branch without that folder, save the script from where you read the skill into the run
 folder (`git show origin/dev:.agents/skills/develop-please/scripts/pr-facts.cjs >
 <run folder>/pr-facts.cjs`) and put its absolute path into `wait`; it uses the
 `.github/scripts` helpers every branch has.

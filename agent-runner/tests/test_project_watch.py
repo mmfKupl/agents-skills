@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_models
 import agent_projects
+import agent_vendors
 import project_messages
 import project_watch
 import scheme
@@ -217,7 +218,7 @@ class ProjectWatchTests(unittest.TestCase):
         fake_agy.write_text(FAKE_SCHEME_AGY.format(python=sys.executable))
         fake_agy.chmod(0o755)
         environment = {key: value for key, value in os.environ.items()
-                       if key not in ("CLAUDE_CODE_SESSION_ID", "FAKE_MODE")}
+                       if key not in (*agent_vendors.SESSION_VARS, "FAKE_MODE")}
         environment.update({
             agent_projects.HOME_VARIABLE: str(self.home), "CLAUDE_CODE_SESSION_ID": "project-chat",
             project_watch.KEY_VARIABLE: str(self.key), project_watch.TRIGGERS_VARIABLE: str(READY_TRIGGERS),

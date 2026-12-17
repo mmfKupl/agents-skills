@@ -252,6 +252,7 @@ def _worker(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
         text = f"{text}\n\n{scheme.answers_text(run)}"
     summary = common.dispatch_worker(run.dir / JOBS_DIR, job, name, text, manifest=_manifest(run, work),
                                      resume_job=state.get("worker_job"), read_dirs=[str(run.dir)])
+    scheme._check_stopping()
     run.warn(common.warnings_of([summary]))
     if summary.get("code") == 0 and summary.get("execution_status") == "completed":
         state["worker_job"] = summary.get("job")

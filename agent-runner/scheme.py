@@ -60,16 +60,27 @@ class SchemeError(ValueError):
 
 
 class _Stopped(BaseException):
-    """Raised on the main thread when a termination signal arrives."""
+    """Raised when a termination signal or process stop is requested."""
 
 
-_SIGNAL_DEPTH = 0
+_CAPTURING = False
 _STOP_REASON: str | None = None
 
 
 def _check_stopping() -> None:
     if run_dispatch.is_stopping():
         raise _Stopped(_STOP_REASON or "stopped by signal")
+
+
+def _is_nested_stop() -> bool:
+    return _CAPTURING or threading.current_thread() is not threading.main_thread()
+
+
+def _reset_stop_for_tests() -> None:
+    global _STOP_REASON
+    _STOP_REASON = None
+    run_dispatch._STOPPING.clear()
+    run_chat._STOP_SIGNAL = None
 
 
 @dataclass(frozen=True)
@@ -594,6 +605,7 @@ def advance(run: Run, headless: bool) -> str:
             # A step that ended with a result is done even when its parallel partner was not.
             errors: list[Exception] = []
             for position, outcome in zip(pending, outcomes):
+                _check_stopping()
                 if isinstance(outcome, common.Stop):
                     _end_records(run, [position], started, "needs_user_input", question=outcome.question)
                 elif isinstance(outcome, common.Waiting):
@@ -609,11 +621,13 @@ def advance(run: Run, headless: bool) -> str:
                     continue
                 errors.append(outcome)
             if errors:
+                _check_stopping()
                 worst = min(errors, key=lambda error: (isinstance(error, common.Waiting), isinstance(error, common.Stop)))
                 if isinstance(worst, common.Waiting):
                     return "waiting"
                 raise worst
         index = group[-1] + 1
+    _check_stopping()
     return "completed"
 
 
@@ -698,38 +712,34 @@ def _stop_tree(run: Run, reason: str) -> None:
 
 @contextlib.contextmanager
 def _capture_signals() -> Any:
-    global _SIGNAL_DEPTH, _STOP_REASON
-    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+    global _CAPTURING
+    if _CAPTURING or threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
         yield
         return
-    _SIGNAL_DEPTH += 1
+    _CAPTURING = True
     installed: dict[signal.Signals, Any] = {}
-    if _SIGNAL_DEPTH == 1:
-        _STOP_REASON = None
 
-        def handler(signum: int, _frame: Any) -> None:
-            global _STOP_REASON
-            name = signal.Signals(signum).name
-            _STOP_REASON = f"stopped by {name}"
-            run_chat.request_stop(name)
-            run_dispatch.terminate_active()
-            raise _Stopped(_STOP_REASON)
+    def handler(signum: int, _frame: Any) -> None:
+        global _STOP_REASON
+        if run_dispatch.is_stopping():
+            return
+        name = signal.Signals(signum).name
+        _STOP_REASON = f"stopped by {name}"
+        run_chat.request_stop(name)
+        run_dispatch.terminate_active()
+        raise _Stopped(_STOP_REASON)
 
-        for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
-            sig = getattr(signal, sig_name, None)
-            if sig is not None:
-                installed[sig] = signal.getsignal(sig)
-                signal.signal(sig, handler)
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            installed[sig] = signal.getsignal(sig)
+            signal.signal(sig, handler)
     try:
         yield
     finally:
         for sig, old in installed.items():
             signal.signal(sig, old)
-        _SIGNAL_DEPTH -= 1
-        if _SIGNAL_DEPTH == 0:
-            _STOP_REASON = None
-            run_chat.clear_stop()
-            run_dispatch.clear_stop()
+        _CAPTURING = False
 
 
 def finish(run: Run, status: str, text: str = "") -> None:
@@ -757,36 +767,35 @@ def finish(run: Run, status: str, text: str = "") -> None:
 
 def drive(run: Run) -> int:
     headless = run.data.get("mode") == "headless"
-    if run.data.get("status") == "needs_user_input" and (run.dir / QUESTION_FILE).is_file():
-        answered = common.unique_path(run.dir, "question-answered")
-        (run.dir / QUESTION_FILE).rename(answered)
-    ended = run.data.get("status")
-    if ended in ("needs_user_input", "failed", "stopped") and (run.dir / REPORT_FILE).is_file():
-        # The report of the stop would pass for the report step's own artifact.
-        (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
-    run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None, report_path=None)
-    run.save()
-    nested_call = _SIGNAL_DEPTH > 0
-    try:
-        with _capture_signals():
+    nested_call = _is_nested_stop()
+    with _capture_signals():
+        try:
+            _check_stopping()
+            if run.data.get("status") == "needs_user_input" and (run.dir / QUESTION_FILE).is_file():
+                answered = common.unique_path(run.dir, "question-answered")
+                (run.dir / QUESTION_FILE).rename(answered)
+            ended = run.data.get("status")
+            if ended in ("needs_user_input", "failed", "stopped") and (run.dir / REPORT_FILE).is_file():
+                # The report of the stop would pass for the report step's own artifact.
+                (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
+            run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None, report_path=None)
+            run.save()
             state = advance(run, headless)
-    except (_Stopped, KeyboardInterrupt) as stopped:
-        reason = str(stopped) or "stopped by KeyboardInterrupt"
-        run_dispatch.terminate_active()
-        _stop_tree(run, reason)
-        if nested_call:
-            raise
-        run_dispatch.clear_stop()
-        run_chat.clear_stop()
-        return EXIT_FAILED
-    except common.Stop as stop:
-        run.data["question"] = stop.question
-        finish(run, "needs_user_input", stop.question)
-        return EXIT_STOP
-    except Exception as error:
-        run.data["error"] = f"{type(error).__name__}: {error}" if not isinstance(error, common.StepFailed) else str(error)
-        finish(run, "failed", run.data["error"])
-        return EXIT_FAILED
+        except (_Stopped, KeyboardInterrupt) as stopped:
+            reason = str(stopped) or "stopped by KeyboardInterrupt"
+            run_dispatch.terminate_active()
+            _stop_tree(run, reason)
+            if nested_call:
+                raise
+            return EXIT_FAILED
+        except common.Stop as stop:
+            run.data["question"] = stop.question
+            finish(run, "needs_user_input", stop.question)
+            return EXIT_STOP
+        except Exception as error:
+            run.data["error"] = f"{type(error).__name__}: {error}" if not isinstance(error, common.StepFailed) else str(error)
+            finish(run, "failed", run.data["error"])
+            return EXIT_FAILED
     finish(run, state)
     if state == "completed" and not headless:
         print(f"{run.scheme.skill} finished: {run.data['report_path']}")

@@ -825,6 +825,88 @@ class PairTest(ReviewRunCase):
             for name, _role in steps_review.PAIR_DIRS:
                 data = yaml.safe_load((pair_dir / name / scheme.RUN_FILE).read_text(encoding="utf-8"))
                 self.assertEqual(data["status"], "stopped", name)
+            self.assertFalse((pair_dir / scheme.REPORT_FILE).exists())
+        finally:
+            for p in pids_dir.glob("*.pid"):
+                with contextlib.suppress(ValueError, ProcessLookupError, OSError):
+                    os.kill(int(p.read_text(encoding="utf-8").strip()), 9)
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def test_second_signal_on_cross_review_pair_keeps_both_runs_stopped(self) -> None:
+        import signal
+        import time
+        pids_dir = self.temp / "cli-pids-second"
+        pids_dir.mkdir()
+        got_int_dir = self.temp / "cli-int"
+        got_int_dir.mkdir()
+        fake_cli = self.temp / "fake-cli-slow.py"
+        fake_cli.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, signal, sys, time\n"
+            "def on_int(_s, _f):\n"
+            f"    pathlib.Path({str(got_int_dir)!r}, f'{{os.getpid()}}.int').write_text('1', encoding='utf-8')\n"
+            "    time.sleep(0.5)\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGINT, on_int)\n"
+            f"pathlib.Path({str(pids_dir)!r}, f'{{os.getpid()}}.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_cli.chmod(0o755)
+        pair_dir = self.temp / "pair-kill-second"
+        runner_root = Path(__file__).resolve().parents[1]
+        driver = self.temp / "pair-driver-second.py"
+        driver.write_text(
+            f"import argparse, os, pathlib, sys\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import steps_common as common, steps_review\n"
+            f"def fake_dispatch(jobs_dir, job, name, prompt, **kwargs):\n"
+            f"    return {{'code': 0, 'job': name, 'role': job.role, 'execution_status': 'completed', "
+            f"'output': {{'claims': [], 'visible_change': False}}}}\n"
+            f"common.dispatch = fake_dispatch\n"
+            f"common.below_reserve = lambda *a, **kw: None\n"
+            f"common.release_stands = lambda *a, **kw: None\n"
+            f"steps_review.run_dispatch.populate_worktree_dependencies = lambda *a, **kw: None\n"
+            f"os.environ['AGENT_SCHEME_SKILLS'] = {str(SKILLS)!r}\n"
+            f"os.environ['AGENT_RUNNER_CLAUDE_BIN'] = {str(fake_cli)!r}\n"
+            f"os.environ['AGENT_RUNNER_ANTIGRAVITY_BIN'] = {str(fake_cli)!r}\n"
+            f"args = argparse.Namespace(target=None, workspace={str(self.repo)!r}, size='small', vendor='claude', "
+            f"tier_ceiling=None, run_dir={str(pair_dir)!r}, project=None, request_file=None, notes_file=None, "
+            f"checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=True, "
+            f"for_develop=False, base=None, pr=None)\n"
+            f"code, _ = steps_review.run_pair(args)\n"
+            f"raise SystemExit(code)\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 15.0
+            while len(list(pids_dir.glob("*.pid"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid_files = sorted(pids_dir.glob("*.pid"))
+            self.assertEqual(len(pid_files), 2, f"CLIs never started; stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+            cli_pids = [int(p.read_text(encoding="utf-8").strip()) for p in pid_files]
+            proc.terminate()
+            deadline = time.monotonic() + 5.0
+            while not list(got_int_dir.glob("*.int")) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(list(got_int_dir.glob("*.int")), "CLIs never received SIGINT from first SIGTERM")
+            proc.terminate()
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=15)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            for pid in cli_pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            for name, _role in steps_review.PAIR_DIRS:
+                data = yaml.safe_load((pair_dir / name / scheme.RUN_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "stopped", name)
+            self.assertFalse((pair_dir / scheme.REPORT_FILE).exists())
         finally:
             for p in pids_dir.glob("*.pid"):
                 with contextlib.suppress(ValueError, ProcessLookupError, OSError):

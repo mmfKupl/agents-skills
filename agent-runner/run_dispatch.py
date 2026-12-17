@@ -240,7 +240,7 @@ def _next_job_id(jobs: list[dict[str, Any]], role: str) -> str:
         number += 1
 
 
-_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_LOCK = threading.RLock()
 _ACTIVE_CHILDREN: set[subprocess.Popen[str]] = set()
 _STOPPING = threading.Event()
 
@@ -249,13 +249,9 @@ def is_stopping() -> bool:
     return _STOPPING.is_set()
 
 
-def clear_stop() -> None:
-    _STOPPING.clear()
-
-
 def terminate_active() -> None:
+    _STOPPING.set()
     with _ACTIVE_LOCK:
-        _STOPPING.set()
         children = list(_ACTIVE_CHILDREN)
     for child in children:
         if child.poll() is None:

@@ -39,12 +39,12 @@ _STOP_SIGNAL: str | None = None
 
 def request_stop(name: str = "SIGTERM") -> None:
     global _STOP_SIGNAL
-    _STOP_SIGNAL = name
+    if _STOP_SIGNAL is None:
+        _STOP_SIGNAL = name
 
 
-def clear_stop() -> None:
-    global _STOP_SIGNAL
-    _STOP_SIGNAL = None
+def _stop_signal() -> str | None:
+    return _STOP_SIGNAL or ("signal" if run_dispatch.is_stopping() else None)
 CHECKPOINT_STEER = f"""\
 Stop new work now: this session has reached its context budget. Finish any operation that
 cannot safely be left half-applied, then reply with a message whose first line is
@@ -124,7 +124,7 @@ def _supervised(
     last_usage: dict[str, int] | None = None
     handoff: dict[str, Any] | None = None
     for number in range(1, attempts + 1):
-        if _STOP_SIGNAL:
+        if _stop_signal():
             return None, "", None, rotated, "stopped", last_usage
         # A session after the first one runs in the worktree the first one made.
         made = Path(record["cwd"]) != Path(record["workspace"])
@@ -132,7 +132,7 @@ def _supervised(
             vendor.chat_command(binary, {**record, "worktree": None} if made else record, first, access_of(record)),
             vendor=vendor,
             cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer,
-            signal_name=lambda: _STOP_SIGNAL, deadline=deadline,
+            signal_name=_stop_signal, deadline=deadline,
         )
         if run.usage is not None:
             last_usage = run.usage

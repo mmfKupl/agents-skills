@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -51,6 +52,7 @@ class SchemeCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(sys.modules.pop, MODULE, None)
+        self.addCleanup(scheme._reset_stop_for_tests)
 
     def prepare(self, run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         self.calls.append("prepare")
@@ -308,7 +310,9 @@ class LoopTest(SchemeCase):
         self.assertFalse((folder / scheme.REPORT_FILE).exists())
         self.assertEqual(self.records(folder), {"prepare": "done", "between": "stopped"})
         release.assert_called_once()
-        # Resuming with next runs the stopped step cleanly.
+        self.assertTrue(scheme.run_dispatch.is_stopping())
+        # Resuming with next runs the stopped step cleanly after resetting process-wide stop state.
+        scheme._reset_stop_for_tests()
         self.module.STEPS["between"] = self.between
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
@@ -468,6 +472,145 @@ class LoopTest(SchemeCase):
             for stream in (proc.stdout, proc.stderr):
                 if stream is not None:
                     stream.close()
+
+    def test_second_signal_during_pool_shutdown_does_not_abort_or_let_workers_advance(self) -> None:
+        pids_dir = self.temp / "pids-second"
+        pids_dir.mkdir()
+        termed_dir = self.temp / "termed"
+        termed_dir.mkdir()
+        advanced = self.temp / "advanced-second"
+        fake_runner = self.temp / "fake-runner-slow-stop.py"
+        fake_runner.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, signal, sys, time\n"
+            "def on_term(_s, _f):\n"
+            f"    pathlib.Path({str(termed_dir)!r}, f'{{os.getpid()}}.term').write_text('1', encoding='utf-8')\n"
+            "    time.sleep(0.5)\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, on_term)\n"
+            f"pathlib.Path({str(pids_dir)!r}, f'{{os.getpid()}}.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_runner.chmod(0o755)
+        self.write_scheme([{"name": "prepare"}, {"name": "between"}])
+        parent = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                               ceiling=None, headless=True, run_dir=str(self.temp / "parent-second"), project=None,
+                               options={})
+        driver = self.temp / "nested-second-driver.py"
+        runner_root = Path(__file__).resolve().parents[1]
+        driver.write_text(
+            f"import os, pathlib, sys, types\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import run_dispatch, scheme, steps_common as common\n"
+            f"mod = types.ModuleType({MODULE!r})\n"
+            f"prompt = pathlib.Path({str(self.temp / 'np2.md')!r})\n"
+            f"prompt.write_text('hello\\n', encoding='utf-8')\n"
+            f"def prepare(run, _step):\n"
+            f"    if run.dir.name == 'parent-second':\n"
+            f"        common.dispatch_many([\n"
+            f"            lambda name=name: scheme.nested(run, {SKILL!r}, 'standard', "
+            f"{{'folder': name, 'vendor': 'claude', 'target': None, 'workspace': {str(self.temp)!r}, 'options': {{}}}})\n"
+            f"            for name in ('child-a', 'child-b')\n"
+            f"        ])\n"
+            f"        return {{}}\n"
+            f"    run_dispatch.dispatch(role='reader', profile='fast', prompt_file=str(prompt), "
+            f"workspace={str(self.temp)!r}, vendor='claude', runner={str(fake_runner)!r})\n"
+            f"    return {{}}\n"
+            f"def between(run, _step):\n"
+            f"    pathlib.Path({str(advanced)!r}).write_text(run.dir.name, encoding='utf-8')\n"
+            f"    return {{}}\n"
+            f"mod.STEPS = {{'prepare': prepare, 'between': between}}\n"
+            f"sys.modules[{MODULE!r}] = mod\n"
+            f"scheme.REGISTRY[{SKILL!r}] = {MODULE!r}\n"
+            f"os.environ[scheme.SKILLS_ENV] = {str(self.skills)!r}\n"
+            f"raise SystemExit(scheme.drive(scheme.open_run(pathlib.Path({str(parent)!r}))))\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10.0
+            while len(list(pids_dir.glob("*.pid"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            pid_files = sorted(pids_dir.glob("*.pid"))
+            self.assertEqual(len(pid_files), 2, f"children did not start; stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+            child_pids = [int(p.read_text(encoding="utf-8").strip()) for p in pid_files]
+            proc.terminate()
+            deadline = time.monotonic() + 5.0
+            while not list(termed_dir.glob("*.term")) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(list(termed_dir.glob("*.term")), "children never received first SIGTERM")
+            # Send duplicate signals while ThreadPoolExecutor.__exit__ is waiting for worker threads.
+            proc.terminate()
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            self.assertFalse(advanced.exists(), "worker thread advanced to next step after duplicate signal")
+            for pid in child_pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            for run_dir in (parent, parent / "child-a", parent / "child-b"):
+                data = yaml.safe_load((run_dir / scheme.RUN_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(data["status"], "stopped", run_dir)
+                self.assertEqual(self.records(run_dir)["prepare"], "stopped", run_dir)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def test_terminate_active_stops_parallel_non_main_thread_children_without_clearing_stop(self) -> None:
+        self.write_scheme([{"name": "prepare"}, {"name": "between"}])
+        child_a = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                                ceiling=None, headless=True, run_dir=str(self.temp / "child-a"), project=None, options={})
+        child_b = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                                ceiling=None, headless=True, run_dir=str(self.temp / "child-b"), project=None, options={})
+        both_started = threading.Barrier(2, timeout=5.0)
+        advanced: list[str] = []
+
+        def prepare(run: scheme.Run, _step: scheme.Step) -> dict[str, Any]:
+            both_started.wait()
+            if run.dir.name == "child-a":
+                scheme.run_dispatch.terminate_active()
+                return {}
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if wctx_status(child_a) == "stopped":
+                    break
+                time.sleep(0.02)
+            return {}
+
+        def between(run: scheme.Run, _step: scheme.Step) -> dict[str, Any]:
+            advanced.append(run.dir.name)
+            return {}
+
+        self.module.STEPS["prepare"] = prepare
+        self.module.STEPS["between"] = between
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(scheme._Stopped):
+            common.dispatch_many([
+                lambda folder=folder: scheme.drive(scheme.open_run(folder))
+                for folder in (child_a, child_b)
+            ])
+        self.assertTrue(scheme.run_dispatch.is_stopping())
+        self.assertEqual(advanced, [])
+        for folder in (child_a, child_b):
+            self.assertEqual(wctx_status(folder), "stopped", folder)
+            self.assertEqual(self.records(folder), {"prepare": "stopped"}, folder)
+        # Process-wide stop stays set for any later run until explicitly reset in tests.
+        later = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude",
+                              ceiling=None, headless=True, run_dir=str(self.temp / "later"), project=None, options={})
+        self.module.STEPS["prepare"] = self.prepare
+        self.module.STEPS["between"] = self.between
+        code, _ = self.drive(later)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertEqual(wctx_status(later), "stopped")
+        self.assertEqual(self.calls, [])
+        scheme._reset_stop_for_tests()
+        code, _ = self.drive(later)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.calls, ["prepare", "between"])
 
 
 class ChatModelHintTest(SchemeCase):

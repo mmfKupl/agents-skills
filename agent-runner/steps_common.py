@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -233,16 +234,53 @@ def warnings_of(summaries: list[dict[str, Any]]) -> list[str]:
     return [f"{summary.get('job')}: {text}" for summary in summaries for text in summary.get("warnings") or []]
 
 
+_LINK_DEST = re.compile(
+    r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))"
+    r"|^[ \t]{0,3}\[[^\]]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))"
+    r"|<(file://[^>\s]+)>"
+    r"|(file://[^\s<>)\]]+)",
+    re.M,
+)
+
+
+def _strip_code(text: str) -> str:
+    kept: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if fence is None:
+            match = re.match(r"(`{3,}|~{3,})", stripped)
+            if match and (match.group(1)[0] == "~" or "`" not in stripped[match.end():]):
+                fence = (match.group(1)[0], len(match.group(1)))
+                continue
+            kept.append(line)
+        else:
+            char, length = fence
+            if re.match(rf"{re.escape(char)}{{{length},}}[ \t]*\r?\n?$", stripped):
+                fence = None
+    return re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", "".join(kept), flags=re.S)
+
+
+def _link_targets(report: str) -> list[str]:
+    return [next(group for group in match.groups() if group) for match in _LINK_DEST.finditer(_strip_code(report))]
+
+
 def check_no_disposable_links(report: str, run_dir: Path, names: tuple[str, ...]) -> None:
+    targets = _link_targets(report)
     for name in names:
         folder = run_dir / name
         needles = {f"{folder}/", f"{folder.resolve()}/", f"{run_dir.name}/{name}/"}
-        relative = re.search(rf"\]\((?:file://)?(?:\./)?{re.escape(name)}/", report)
-        if relative or any(needle in report for needle in needles):
-            raise ValueError(
-                f"report links into {name}/, which is deleted on finish; "
-                "link PR files on GitHub at the reviewed/pushed commit SHA, or in the main repo for local diffs"
-            )
+        for target in targets:
+            candidates = (target, urllib.parse.unquote(target))
+            if any(
+                candidate.removeprefix("file://").removeprefix("./").startswith(f"{name}/")
+                or any(needle in candidate for needle in needles)
+                for candidate in candidates
+            ):
+                raise ValueError(
+                    f"report links into {name}/, which is deleted on finish; "
+                    "link PR files on GitHub at the reviewed/pushed commit SHA, or in the main repo for local diffs"
+                )
 
 
 def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:

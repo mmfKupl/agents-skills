@@ -379,6 +379,33 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual(scheme.open_run(folder).data["status"], "completed")
         self.assertFalse((folder / steps_review.CHECKOUT_DIR).exists())
 
+    def test_disposable_paths_in_code_and_verifier_commands_are_allowed_while_links_are_rejected(self) -> None:
+        folder = self.create("code-vs-links")
+        checkout_test = folder / steps_review.CHECKOUT_DIR / "app_test.py"
+        self.answers["verify-F1"] = done("verify-F1", {
+            "verdict": "confirmed", "evidence": f"failed running {checkout_test}",
+            "on_base": False, "check": f"pytest {checkout_test}",
+        })
+        self.drive(folder)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text(encoding="utf-8")
+        self.assertIn(str(checkout_test), blocks)
+        for bad in (
+            f"[`app.py`](file://{checkout_test}#L2)",
+            f"[ref]: file://{checkout_test}\n\nsee [ref]",
+            f"<file://{checkout_test}>",
+            f"see file://{checkout_test}",
+            "[app.py](./checkout/app.py)",
+        ):
+            (folder / scheme.REPORT_FILE).write_text(placed(blocks, f"not ready: {bad}"), encoding="utf-8")
+            _, printed = self.drive(folder)
+            self.assertIn("report links into checkout/", printed, bad)
+        fenced = f"```\nFile \"{checkout_test}\", line 1\nfile://{checkout_test}\n```"
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, f"not ready: reproduced via `{checkout_test}`\n\n{fenced}"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
+
     def test_a_report_is_refused_while_a_claim_has_no_verdict(self) -> None:
         folder = self.create()
         self.drive(folder)

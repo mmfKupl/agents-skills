@@ -267,6 +267,161 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertNotIn("nested:review:small:gemini", self.events)
         self.assertNotIn("gh:pr create", self.events)
 
+    def test_worker_staged_new_file_and_deletion_outside_owned_paths_stop_without_resetting_them(self) -> None:
+        original = self.worker
+
+        def stage_new(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                (work / "extra.py").write_text("EXTRA = 1\n", encoding="utf-8")
+                git(work, "add", "extra.py")
+            return result
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=stage_new):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("outside owned_paths", question)
+        self.assertIn("A  extra.py", question)
+        self.assertNotIn("nested:review:small:gemini", self.events)
+        self.assertNotIn("gh:pr create", self.events)
+        work = folder / steps_develop.WORK_DIR
+        status_lines = git(work, "status", "--porcelain").splitlines()
+        self.assertIn("A  extra.py", status_lines)
+        self.assertIn(" M value.txt", status_lines)
+        # Adding the staged new file to owned_paths and resuming commits both files cleanly.
+        self.contract(folder, owned_paths=["value.txt", "extra.py"])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:extra.py"), "EXTRA = 1\n")
+
+        def stage_delete(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work_dir = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                git(work_dir, "rm", "-q", "app.py")
+            return result
+
+        folder_del = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small", vendor="claude",
+                                   ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "staged-del"),
+                                   project=None, options={"request_file": None, "notes_file": None})
+        self.drive(folder_del)
+        self.contract(folder_del, branch="fix/del", owned_paths=["value.txt"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=stage_delete):
+            code, _ = self.drive(folder_del)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder_del).data["question"]
+        self.assertIn("outside owned_paths", question)
+        self.assertIn("D  app.py", question)
+        self.assertIn("D  app.py", git(folder_del / steps_develop.WORK_DIR, "status", "--porcelain").splitlines())
+
+    def test_worker_staged_rename_checks_both_old_and_new_paths(self) -> None:
+        original = self.worker
+
+        # 1. Owned -> unowned rename is caught and can be resumed once new path is owned.
+        def rename_out(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                git(work, "mv", "app.py", "renamed_out.py")
+            return result
+
+        folder_out = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small", vendor="claude",
+                                   ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "rename-out"),
+                                   project=None, options={"request_file": None, "notes_file": None})
+        self.drive(folder_out)
+        self.contract(folder_out, branch="fix/rename-out", owned_paths=["value.txt", "app.py"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=rename_out):
+            code, _ = self.drive(folder_out)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder_out).data["question"]
+        self.assertIn("outside owned_paths", question)
+        self.assertIn("app.py -> renamed_out.py", question)
+        self.contract(folder_out, branch="fix/rename-out", owned_paths=["value.txt", "app.py", "renamed_out.py"])
+        code, printed = self.drive(folder_out)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/rename-out:renamed_out.py"), "VALUE = 'old'\n")
+
+        # 2. Unowned -> owned rename is also caught (old path is outside owned_paths).
+        def rename_in(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+            if name == "implement":
+                git(work, "mv", "app.py", "renamed_in.py")
+            return result
+
+        folder_in = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small", vendor="claude",
+                                  ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "rename-in"),
+                                  project=None, options={"request_file": None, "notes_file": None})
+        self.drive(folder_in)
+        self.contract(folder_in, branch="fix/rename-in", owned_paths=["value.txt", "renamed_in.py"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=rename_in):
+            code, _ = self.drive(folder_in)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder_in).data["question"]
+        self.assertIn("outside owned_paths", question)
+        self.assertIn("app.py -> renamed_in.py", question)
+
+    def test_pre_staged_user_hunks_and_squash_state_are_preserved_on_unowned_stop(self) -> None:
+        git(self.repo, "checkout", "-qb", "fix/latest")
+        (self.repo / "app.py").write_text("VALUE = 'staged-hunk'\n", encoding="utf-8")
+        git(self.repo, "add", "app.py")
+        (self.repo / "app.py").write_text("VALUE = 'worktree-edit'\n", encoding="utf-8")
+        (self.repo / "squashed.py").write_text("SQUASH = 1\n", encoding="utf-8")
+        git(self.repo, "add", "squashed.py")
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("outside owned_paths", question)
+        self.assertIn("MM app.py", question)
+        self.assertIn("A  squashed.py", question)
+        # Index outside owned_paths stays intact; only owned_paths was unstaged.
+        self.assertEqual(git(self.repo, "show", ":app.py"), "VALUE = 'staged-hunk'\n")
+        self.assertEqual((self.repo / "app.py").read_text(encoding="utf-8"), "VALUE = 'worktree-edit'\n")
+        self.assertEqual(git(self.repo, "show", ":squashed.py"), "SQUASH = 1\n")
+        status_lines = git(self.repo, "status", "--porcelain").splitlines()
+        self.assertIn("MM app.py", status_lines)
+        self.assertIn("A  squashed.py", status_lines)
+        self.assertIn(" M value.txt", status_lines)
+
+    def test_check_unowned_skips_staged_check_while_merging_but_catches_worktree_edits(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["value.txt"])
+        run = scheme.open_run(folder)
+        work = steps_develop._work(run)
+        (work / "value.txt").write_text("good\n", encoding="utf-8")
+        git(work, "add", "value.txt")
+        git(work, "commit", "-qm", "ours")
+        self.push_elsewhere("theirs.txt", branch="main")
+        self.push_elsewhere("value.txt", branch="main")
+        git(work, "fetch", "-q", "origin", "main")
+        merge = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", "origin/main"],
+                               capture_output=True, text=True, check=False)
+        self.assertNotEqual(merge.returncode, 0)
+        self.assertTrue(steps_develop._merging(work))
+        # Resolve only the owned conflict and leave theirs.txt staged from the merge + an untracked file.
+        (work / "value.txt").write_text("good\n", encoding="utf-8")
+        git(work, "add", "value.txt")
+        (work / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+        steps_develop._check_unowned(run, work)
+        self.assertTrue(any("?? scratch.txt" in mark for mark in run.data["marks"]))
+        # A worktree edit to an unowned file still stops even while merging, without resetting the merge index.
+        (work / "theirs.txt").write_text("dirty in worktree\n", encoding="utf-8")
+        with self.assertRaises(common.Stop) as caught:
+            steps_develop._check_unowned(run, work)
+        self.assertIn("outside owned_paths", caught.exception.question)
+        self.assertIn("AM theirs.txt", caught.exception.question)
+        self.assertEqual(git(work, "show", ":theirs.txt"), "from someone else\n")
+
     def test_a_local_branch_behind_origin_is_brought_up_first(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")
         self.push_elsewhere("theirs.txt")

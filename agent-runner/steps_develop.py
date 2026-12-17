@@ -8,8 +8,10 @@ The chat writes the contract, the visual evidence and the report; everything els
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -346,29 +348,75 @@ def verify(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 def _stage_owned(work: Path, owned: tuple[str, ...]) -> bool:
     """Stages the changes under the contract's owned paths only, so that what the checks
     leave behind, such as `__pycache__`, stays out of the commit. True when something is staged."""
-    if not _merging(work):
-        _git(work, "reset", "--quiet", check=False)
     for path in owned:
         _git(work, "add", "-A", "--", path, check=False)
-    return subprocess.run(["git", "-C", str(work), "diff", "--cached", "--quiet"], check=False).returncode != 0
+    diff = ["git", "-C", str(work), "diff", "--cached", "--quiet"]
+    if owned and not _merging(work):
+        diff += ["--", *owned]
+    return subprocess.run(diff, check=False).returncode != 0
 
 
 def _git_commit(work: Path, message: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(work), "commit", "-m", message], capture_output=True, text=True, check=False)
 
 
+def _path_owned(path: str, owned: tuple[str, ...]) -> bool:
+    target = posixpath.normpath(path.replace("\\", "/"))
+    for raw in owned:
+        spec = posixpath.normpath(raw.replace("\\", "/"))
+        if spec == "." or target == spec or target.startswith(f"{spec}/"):
+            return True
+        if any(ch in spec for ch in "*?[") and (
+            fnmatch.fnmatchcase(target, spec) or fnmatch.fnmatchcase(target, f"{spec}/*")
+        ):
+            return True
+    return False
+
+
+def _status_entries(work: Path) -> list[tuple[str, tuple[str, ...], str]]:
+    tokens = _git(work, "status", "--porcelain", "-z").split("\0")
+    entries: list[tuple[str, tuple[str, ...], str]] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if not token:
+            continue
+        xy, path = token[:2], token[3:]
+        if ("R" in xy or "C" in xy) and index < len(tokens):
+            orig = tokens[index]
+            index += 1
+            entries.append((xy, (orig, path), f"{xy} {orig} -> {path}"))
+        else:
+            entries.append((xy, (path,), f"{xy} {path}"))
+    return entries
+
+
 def _check_unowned(run: scheme.Run, work: Path, *, unstage: bool = True) -> None:
-    lines = [line for line in _git(work, "status", "--porcelain").splitlines() if line[1:2] != " "]
-    tracked = [line for line in lines if not line.startswith("?? ")]
-    untracked = [line for line in lines if line.startswith("?? ")]
+    owned = _contract(run).owned_paths
+    merging = _merging(work)
+    tracked: list[str] = []
+    untracked: list[str] = []
+    for xy, paths, display in _status_entries(work):
+        if xy == "??":
+            if not all(_path_owned(path, owned) for path in paths):
+                untracked.append(display)
+            continue
+        if xy == "!!":
+            continue
+        outside = any(not _path_owned(path, owned) for path in paths)
+        worktree_modified = xy[1] != " "
+        index_staged = not merging and xy[0] != " "
+        if outside and (worktree_modified or index_staged):
+            tracked.append(display)
     if untracked:
         run.mark(f"Left uncommitted, outside owned_paths, in {work}:\n" + "\n".join(untracked))
     if tracked:
-        if unstage:
-            _git(work, "reset", "--quiet", check=False)
+        if unstage and not merging:
+            _git(work, "reset", "--quiet", "--", *owned, check=False)
         raise common.Stop(
-            f"tracked files outside owned_paths in {work} were modified and not committed, so nothing was pushed. "
-            f"Add them to owned_paths in {run.dir / CONTRACT_FILE} or revert them:\n\n" + "\n".join(tracked)
+            f"tracked or staged files outside owned_paths in {work} were modified and not committed, so nothing was pushed. "
+            f"Add them to owned_paths in {run.dir / CONTRACT_FILE} or revert/unstage them:\n\n" + "\n".join(tracked)
         )
 
 

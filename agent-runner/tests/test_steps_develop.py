@@ -563,7 +563,8 @@ class DevelopRecheckTest(DevelopRunCase):
 
     def test_duplicate_confirmed_defects_share_one_fix_card_and_one_recheck(self) -> None:
         first = {**confirmed("F1", "The old value wins"), "source": "review"}
-        second = {**confirmed("F2", "Latest value is dropped"), "source": "approach", "severity": "P2"}
+        second = {**confirmed("F2", "Latest value is dropped"), "source": "watch", "severity": "P2",
+                  "where": "other.py:9", "same_as": "F1"}
         self.review_claims = {"review": [first, second]}
         folder = self.to_closeout("small")
         fix = (folder / "fix.md").read_text(encoding="utf-8")
@@ -571,6 +572,25 @@ class DevelopRecheckTest(DevelopRunCase):
         self.assertNotIn("### review/F2:", fix)
         self.assertEqual([event for event in self.events if event.startswith("dispatch:recheck-")],
                          ["dispatch:recheck-review-F1"])
+
+    def test_distinct_confirmed_defects_with_overlapping_where_keep_separate_fix_cards_and_rechecks(self) -> None:
+        first = {**confirmed("F1", "Missing signature check", "python check_sig.py"), "source": "review",
+                 "where": "app.py:40-65", "what_happens": "signature is ignored", "fix_direction": "verify signature"}
+        second = {**confirmed("F2", "Expired token accepted", "python check_exp.py"), "source": "approach",
+                  "severity": "P2", "where": "app.py:52", "what_happens": "exp == now passes",
+                  "fix_direction": "reject exp <= now"}
+        older = {**confirmed("F3", "Older issue on base"), "source": "review", "where": "app.py:10",
+                 "result": {"verdict": "confirmed", "evidence": "already on base", "on_base": True, "check": "py"}}
+        self.review_claims = {"review": [first, second, older]}
+        folder = self.to_closeout("small")
+        fix = (folder / "fix.md").read_text(encoding="utf-8")
+        self.assertIn("### review/F1: Missing signature check (defect)", fix)
+        self.assertIn("### review/F2: Expired token accepted (defect)", fix)
+        self.assertIn("exp == now passes", fix)
+        self.assertIn("reject exp <= now", fix)
+        self.assertNotIn("Older issue on base", fix)
+        self.assertEqual(sorted(event for event in self.events if event.startswith("dispatch:recheck-")),
+                         ["dispatch:recheck-review-F1", "dispatch:recheck-review-F2"])
 
 
 class DevelopChecksTest(DevelopRunCase):

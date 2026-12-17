@@ -451,10 +451,21 @@ def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[
         path = run.dir / folder / steps_review.FINDINGS_FILE
         found = F.load(path).get("claims") or [] if path.is_file() else []
         confirmed = [claim for claim in found if (claim.get("result") or {}).get("verdict") == "confirmed"]
-        for group in F.defect_groups({"claims": confirmed}):
-            lead = {**group[0], "id": f"{folder}/{group[0]['id']}"}
-            if len(group) > 1:
-                lead["also_ids"] = [f"{folder}/{item['id']}" for item in group[1:]]
+        defects = [claim for claim in confirmed
+                   if claim["kind"] == "defect" and not (claim.get("result") or {}).get("on_base")]
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for claim in sorted(defects, key=lambda item: bool(item.get(F.SAME_AS))):
+            target = claim.get(F.SAME_AS)
+            if target and target in groups:
+                groups[target].append(claim)
+            else:
+                groups[claim["id"]] = [claim]
+        order = {claim["id"]: position for position, claim in enumerate(defects)}
+        for group in sorted(groups.values(), key=lambda items: min(order[item["id"]] for item in items)):
+            ranked = sorted(group, key=lambda item: F.SEVERITIES.index(item["severity"]))
+            lead = {**ranked[0], "id": f"{folder}/{ranked[0]['id']}"}
+            if len(ranked) > 1:
+                lead["also_ids"] = [f"{folder}/{item['id']}" for item in ranked[1:]]
             claims.append(lead)
         for claim in confirmed:
             if claim["kind"] != "defect":

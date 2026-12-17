@@ -1067,6 +1067,55 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         self.assertIn(prior_head, request_text)
         self.assertIn("Review only this run's changes", request_text)
 
+    def test_existing_pr_start_head_uses_remote_head_not_unpushed_local_head(self) -> None:
+        self.push_elsewhere("prior.txt")
+        git(self.repo, "fetch", "-q", "origin", "fix/latest")
+        remote_head = git(self.temp / "origin.git", "rev-parse", "fix/latest").strip()
+        git(self.repo, "checkout", "-q", "-b", "fix/latest", "origin/fix/latest")
+        (self.repo / "local.txt").write_text("unpushed local commit\n", encoding="utf-8")
+        git(self.repo, "add", "local.txt")
+        git(self.repo, "commit", "-qm", "unpushed local")
+        local_head = git(self.repo, "rev-parse", "HEAD").strip()
+        self.assertNotEqual(local_head, remote_head)
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN",
+                   "headRefOid": remote_head}
+        self.to_closeout("small")
+        self.assertEqual(self.launches["review"]["options"]["base"], remote_head)
+
+    def test_promoting_pre_install_draft_run_reviews_draft_commit_from_base(self) -> None:
+        folder = self.to_closeout("draft")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        run = scheme.open_run(folder)
+        draft_commit = steps_develop._state(run)["commits"][0]
+        # Simulate a draft run created before start_head existed, with a draft PR already at draft_commit.
+        steps_develop._state(run).pop("start_head", None)
+        run.save()
+        assert self.pr is not None
+        self.pr["headRefOid"] = draft_commit
+        scheme.promote(run, "standard")
+        run.save()
+        # Simulate verify failing once after promote so verify-fix-1 adds a second commit before review.
+        self.contract(folder, verify=[
+            {"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
+            {"name": "app", "cwd": ".", "argv": [
+                sys.executable, "-c", "import pathlib, sys; sys.exit('promoted' not in pathlib.Path('app.py').read_text())"]},
+        ])
+        original = self.worker
+
+        def fix_on_verify(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            if name == "verify-fix-1":
+                work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+                (work / "app.py").write_text("VALUE = 'promoted'\n", encoding="utf-8")
+            return result
+
+        self.launches.clear()
+        with mock.patch.object(common, "dispatch_worker", side_effect=fix_on_verify):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(self.launches["review"]["options"]["base"], "main")
+
     def test_the_review_gets_the_contract_criteria_as_notes_not_decisions(self) -> None:
         self.to_closeout("small")
         options = self.launches["review"]["options"]

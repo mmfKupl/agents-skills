@@ -209,9 +209,15 @@ def _work(run: scheme.Run) -> Path:
         run.save()
         _catch_up(run, work, agreed.branch)
     if "start_head" not in state and not _merging(work):
-        head = _git(work, "rev-parse", "HEAD").strip()
-        base_sha = _git(work, "rev-parse", "--verify", "--quiet", agreed.base, check=False).strip()
-        state["start_head"] = head if head != base_sha and _pr_view(work, agreed.branch) else None
+        if state.get("commits"):
+            state["start_head"] = None
+        else:
+            remote_ref = _git(work, "rev-parse", "--verify", "--quiet",
+                              f"refs/remotes/origin/{agreed.branch}", check=False).strip()
+            base_sha = _git(work, "rev-parse", "--verify", "--quiet", agreed.base, check=False).strip()
+            pr = _pr_view(work, agreed.branch) if remote_ref and remote_ref != base_sha else None
+            remote_head = str((pr or {}).get("headRefOid") or "").strip() or remote_ref
+            state["start_head"] = remote_head if pr and remote_head and remote_head != base_sha else None
         run.save()
     if work != Path(repo) and agreed.setup and not state.get("set_up"):
         ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
@@ -581,7 +587,7 @@ def _gh(work: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _pr_view(work: Path, branch: str) -> dict[str, Any] | None:
-    done = _gh(work, "pr", "view", branch, "--json", "number,url,isDraft,state")
+    done = _gh(work, "pr", "view", branch, "--json", "number,url,isDraft,state,headRefOid")
     if done.returncode != 0:
         return None
     info = json.loads(done.stdout or "{}")

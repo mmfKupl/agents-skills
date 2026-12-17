@@ -610,6 +610,42 @@ class RunChatTests(unittest.TestCase):
         self.assertNotIn("error", record)
         self.assertNotIn("finished", record)
 
+    def test_start_and_resume_refuse_at_entry_when_stop_is_requested(self) -> None:
+        import usage_limits
+
+        def reset_stop() -> None:
+            run_chat._STOP_SIGNAL = None
+            run_chat.run_dispatch._STOPPING.clear()
+
+        self.addCleanup(reset_stop)
+
+        code, _ = self.start()
+        self.assertEqual(code, 0)
+        before_record = (self.run_dir / "chat.yaml").read_text(encoding="utf-8")
+
+        run_chat.request_stop("SIGTERM")
+        fresh_dir = self.root / "stopped-start"
+        with patch.object(usage_limits, "below_reserve", side_effect=AssertionError("reserve must not run")), \
+                patch.object(run_chat, "_make_worktree", side_effect=AssertionError("worktree must not be created")):
+            with self.assertRaisesRegex(agent_models.RunnerError, "stopped by SIGTERM"):
+                self.start(model="neon", worktree="wt-stopped", run_dir=str(fresh_dir), respect_reserve=True)
+            with self.assertRaisesRegex(agent_models.RunnerError, "stopped by SIGTERM"):
+                run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("more", "more.md"))
+        self.assertFalse(fresh_dir.exists())
+        self.assertFalse((self.run_dir / "prompt-2.md").exists())
+        self.assertEqual((self.run_dir / "chat.yaml").read_text(encoding="utf-8"), before_record)
+        self.assertEqual(len(self.calls()), 1)
+
+        reset_stop()
+        run_chat.run_dispatch.terminate_active()
+        fresh_dir_2 = self.root / "stopped-dispatch"
+        with self.assertRaisesRegex(agent_models.RunnerError, "stopped by signal"):
+            self.start(run_dir=str(fresh_dir_2))
+        with self.assertRaisesRegex(agent_models.RunnerError, "stopped by signal"):
+            run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("more", "more2.md"))
+        self.assertFalse(fresh_dir_2.exists())
+        self.assertEqual(len(self.calls()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

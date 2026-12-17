@@ -344,6 +344,9 @@ def start(
     respect_reserve: bool = False, ignore_reserve: bool = False,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
+    stopped = _stop_signal()
+    if stopped:
+        raise agent_models.RunnerError(f"stopped by {stopped}")
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     access = access or ("full" if unrestricted else "default")
     if access not in (*ACCESS, "default"):
@@ -428,6 +431,9 @@ def resume(
     *, run_dir: str, prompt_file: str, timeout_minutes: float = DEFAULT_TIMEOUT_MINUTES,
     print_report: bool = False, extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
+    stopped = _stop_signal()
+    if stopped:
+        raise agent_models.RunnerError(f"stopped by {stopped}")
     prompt = Path(prompt_file).read_text(encoding="utf-8")
     if not prompt.strip():
         raise agent_models.RunnerError("the prompt is empty")

@@ -68,8 +68,9 @@ _STOP_REASON: str | None = None
 
 
 def _check_stopping() -> None:
-    if run_dispatch.is_stopping():
-        raise _Stopped(_STOP_REASON or "stopped by signal")
+    stopped = run_chat._stop_signal()
+    if stopped or run_dispatch.is_stopping():
+        raise _Stopped(_STOP_REASON or f"stopped by {stopped or 'signal'}")
 
 
 def _is_nested_stop() -> bool:
@@ -502,6 +503,7 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
                                             timeout_minutes=CHAT_TIMEOUT_MINUTES, extra_env=env)
         else:
             if chat_file.is_file():
+                _check_stopping()
                 chat_dir.rename(common.unique_path(run.dir, f"{CHAT_DIR}-stopped", ""))
             vendor = run.vendor()
             model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high",
@@ -514,12 +516,14 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
                 timeout_minutes=CHAT_TIMEOUT_MINUTES, profile=common.SIZE_PROFILES.get(run.size, "standard"),
                 ignore_reserve=True, extra_env={**common.project_env(), **env})
     except agent_models.RunnerError as error:
+        _check_stopping()
         raise common.StepFailed(f"the chat did not start: {error}") from error
     finally:
         prompt.unlink(missing_ok=True)
     summary = yaml.safe_load(output) or {}
-    if summary.get("status") == "stopped" or run_dispatch.is_stopping():
+    if summary.get("status") == "stopped":
         raise _Stopped(_STOP_REASON or str(summary.get("error") or "stopped by signal"))
+    _check_stopping()
     if summary.get("status") in ("timed_out", "context_exhausted"):
         raise common.Stop(f"the run's chat ended with {summary['status']}; continue the run with `next`")
     if summary.get("status") != "completed":

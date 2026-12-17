@@ -766,6 +766,43 @@ class HeadlessTest(SchemeCase):
         self.assertEqual(yaml.safe_load((folder / scheme.CHAT_DIR / "chat.yaml").read_text(encoding="utf-8"))["session"],
                          "s-fresh")
 
+    def test_chat_turn_surfaces_stopped_runner_error_as_stop_not_failed_step(self) -> None:
+        folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}], headless=True)
+        real_packet = scheme.packet
+
+        def packet_then_stop(*args: Any, **kwargs: Any) -> str:
+            text = real_packet(*args, **kwargs)
+            scheme.run_chat.request_stop("SIGTERM")
+            scheme.run_dispatch.terminate_active()
+            return text
+
+        with mock.patch.object(scheme, "packet", side_effect=packet_then_stop):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertEqual(wctx_status(folder), "stopped")
+        self.assertEqual(self.records(folder), {"write": "stopped"})
+        self.assertFalse((folder / scheme.REPORT_FILE).exists())
+        self.assertFalse((folder / scheme.CHAT_DIR).exists())
+
+        # Direct _chat_turn on both start and resume paths surfaces _Stopped when only run_chat stop is set.
+        scheme._reset_stop_for_tests()
+        run = scheme.open_run(folder)
+        scheme.run_chat.request_stop("SIGTERM")
+        with self.assertRaises(scheme._Stopped):
+            scheme._chat_turn(run, "start prompt")
+        self.assertFalse((folder / scheme.CHAT_DIR).exists())
+
+        (folder / scheme.CHAT_DIR).mkdir()
+        (folder / scheme.CHAT_DIR / "chat.yaml").write_text("kind: agent-chat\nsession: s1\n", encoding="utf-8")
+        with self.assertRaises(scheme._Stopped):
+            scheme._chat_turn(run, "resume prompt")
+
+        # Unrelated RunnerError without a stop still fails the step.
+        scheme._reset_stop_for_tests()
+        with mock.patch.object(scheme.run_chat, "resume", side_effect=scheme.agent_models.RunnerError("missing binary")):
+            with self.assertRaisesRegex(common.StepFailed, "the chat did not start: missing binary"):
+                scheme._chat_turn(run, "resume prompt")
+
 
 class TreeTest(SchemeCase):
     def test_run_tree_and_chat_dirs_find_nested_runs(self) -> None:

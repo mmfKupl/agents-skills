@@ -15,9 +15,11 @@ import argparse
 import contextlib
 import importlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -55,6 +57,13 @@ RUN_ENV = "AGENT_SCHEME_RUN"
 
 class SchemeError(ValueError):
     """A scheme file that does not load; the message names the file and the step."""
+
+
+class _Stopped(BaseException):
+    """Raised on the main thread when a termination signal arrives."""
+
+
+_SIGNAL_DEPTH = 0
 
 
 @dataclass(frozen=True)
@@ -638,11 +647,86 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
     return path
 
 
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _stop_steps(run: Run) -> None:
+    folder = run.dir / STEPS_DIR
+    if not folder.is_dir():
+        return
+    for path in sorted(folder.glob("*.yaml")):
+        record = wctx.load_yaml_mapping(path)
+        if record.get("status") == "running":
+            record.update(status="stopped", finished=wctx.utc_now())
+            wctx.save_yaml_atomic(path, record)
+
+
+def _stop_tree(run: Run, reason: str) -> None:
+    for child_dir in run_tree(run.dir):
+        if child_dir == run.dir:
+            continue
+        data = wctx.load_yaml_mapping(child_dir / RUN_FILE)
+        if data.get("status") == "running":
+            with contextlib.suppress(SchemeError, KeyError):
+                child = Run(child_dir, data, load(data["skill"]), module_of(data["skill"]))
+                _stop_steps(child)
+                finish(child, "stopped", reason)
+    _stop_steps(run)
+    finish(run, "stopped", reason)
+
+
+@contextlib.contextmanager
+def _capture_signals() -> Any:
+    global _SIGNAL_DEPTH
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+    _SIGNAL_DEPTH += 1
+    installed: dict[signal.Signals, Any] = {}
+    if _SIGNAL_DEPTH == 1:
+        def handler(signum: int, _frame: Any) -> None:
+            name = signal.Signals(signum).name
+            run_chat.request_stop(name)
+            run_dispatch.terminate_active()
+            raise _Stopped(f"stopped by {name}")
+
+        for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                installed[sig] = signal.getsignal(sig)
+                signal.signal(sig, handler)
+    try:
+        yield
+    finally:
+        for sig, old in installed.items():
+            signal.signal(sig, old)
+        _SIGNAL_DEPTH -= 1
+        if _SIGNAL_DEPTH == 0:
+            run_chat.clear_stop()
+
+
 def finish(run: Run, status: str, text: str = "") -> None:
     run.data["status"] = status
+    run.data.pop("pid", None)
     if status != "waiting":
         run.data["finished"] = wctx.utc_now()
-    if status in ("completed", "failed", "needs_user_input"):
+    if status == "stopped":
+        if text:
+            run.data["error"] = text
+        common.release_stands(list(run.data.get("stand_dirs") or []))
+        hook = getattr(run.module, "finish", None)
+        if hook:
+            hook(run, status)
+    elif status in ("completed", "failed", "needs_user_input"):
         report = _complete_report(run, status, text)
         run.data["report_path"] = str(report)
         common.report_add(run.data.get("project"), run.data.get("ticket"), getattr(run.module, "REPORT_KIND", run.scheme.skill), report)
@@ -659,13 +743,22 @@ def drive(run: Run) -> int:
         answered = common.unique_path(run.dir, "question-answered")
         (run.dir / QUESTION_FILE).rename(answered)
     ended = run.data.get("status")
-    if ended in ("needs_user_input", "failed") and (run.dir / REPORT_FILE).is_file():
+    if ended in ("needs_user_input", "failed", "stopped") and (run.dir / REPORT_FILE).is_file():
         # The report of the stop would pass for the report step's own artifact.
         (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
-    run.data.update(status="running", finished=None, question=None, error=None, report_path=None)
+    run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None, report_path=None)
     run.save()
+    nested_call = _SIGNAL_DEPTH > 0
     try:
-        state = advance(run, headless)
+        with _capture_signals():
+            state = advance(run, headless)
+    except (_Stopped, KeyboardInterrupt) as stopped:
+        reason = str(stopped) or "stopped by KeyboardInterrupt"
+        run_dispatch.terminate_active()
+        _stop_tree(run, reason)
+        if nested_call:
+            raise
+        return EXIT_FAILED
     except common.Stop as stop:
         run.data["question"] = stop.question
         finish(run, "needs_user_input", stop.question)
@@ -733,7 +826,10 @@ def open_run(folder: Path) -> Run:
     data = wctx.load_yaml_mapping(folder / RUN_FILE)
     if data.get("kind") != RUN_KIND:
         raise SchemeError(f"{folder} holds no scheme run")
-    return Run(folder.resolve(), data, load(data["skill"]), module_of(data["skill"]))
+    run = Run(folder.resolve(), data, load(data["skill"]), module_of(data["skill"]))
+    if data.get("status") == "running" and data.get("pid") is not None and not _pid_alive(data["pid"]):
+        _stop_tree(run, f"process {data['pid']} is no longer running")
+    return run
 
 
 def status_text(run: Run) -> str:

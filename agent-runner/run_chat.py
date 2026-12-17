@@ -34,6 +34,17 @@ DEFAULT_TIMEOUT_MINUTES = 180.0
 DEFAULT_PROFILE = "deep"
 # A chat has no structured output, so its checkpoint is a reply that starts with this line.
 CHECKPOINT = "CHECKPOINT"
+_STOP_SIGNAL: str | None = None
+
+
+def request_stop(name: str = "SIGTERM") -> None:
+    global _STOP_SIGNAL
+    _STOP_SIGNAL = name
+
+
+def clear_stop() -> None:
+    global _STOP_SIGNAL
+    _STOP_SIGNAL = None
 CHECKPOINT_STEER = f"""\
 Stop new work now: this session has reached its context budget. Finish any operation that
 cannot safely be left half-applied, then reply with a message whose first line is
@@ -118,7 +129,8 @@ def _supervised(
         run = cli_supervisor.supervise_cli(
             vendor.chat_command(binary, {**record, "worktree": None} if made else record, first, access_of(record)),
             vendor=vendor,
-            cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer, deadline=deadline,
+            cwd=record["cwd"], env=environment, prompt=message, limits=(soft, hard, float(grace)), steer=steer,
+            signal_name=lambda: _STOP_SIGNAL, deadline=deadline,
         )
         if run.usage is not None:
             last_usage = run.usage
@@ -132,6 +144,8 @@ def _supervised(
             copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
             if copy.is_dir():
                 record["cwd"] = str(copy)
+        if run.stopped == "signal":
+            return run.returncode, run.stdout, run.session, rotated, "stopped", last_usage
         if run.stopped == "timeout":
             return None, run.stdout, run.session, rotated, "timed_out", last_usage
         carry: dict[str, Any] | None = None
@@ -234,7 +248,9 @@ def _turn(
                 key: step_usage.get(key, 0)
                 for key in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
             }
-        if ended == "timed_out":
+        if ended == "stopped":
+            status, error = "stopped", f"stopped by {_STOP_SIGNAL or 'signal'}"
+        elif ended == "timed_out":
             status, error = "timed_out", f"stopped after {timeout_minutes:g} minutes"
         elif ended == "context_exhausted":
             status, error = "context_exhausted", f"every one of {len(rotated)} sessions reached the context budget"

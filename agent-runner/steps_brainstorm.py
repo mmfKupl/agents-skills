@@ -313,6 +313,8 @@ def _file(run: scheme.Run) -> None:
 
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"brainstorm {status}", run.data.get("chat_id") or "")
+    if status == "stopped":
+        return
     try:
         _file(run)
     except OSError as error:

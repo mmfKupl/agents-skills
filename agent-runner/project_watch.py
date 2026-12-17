@@ -1668,7 +1668,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
             return f"{event['ticket']}: {reports[-1].get('kind')} report ready, {_by(event)}.{marks} {reports[-1].get('path')}"
         event["note"] = "the run ended without filing a report"
         return f"{label} ended without filing a report. Its last message: {last.get('result')}"
-    known = record.get("status") in ("failed", "timed_out", "blocked")
+    known = record.get("status") in ("failed", "timed_out", "blocked", "stopped")
     reason = str(record.get("error") or last.get("error") or "no reason recorded") if known else "the run stopped without a result"
     vendor = agent_vendors.stored_name(str(record.get("vendor") or "claude"))
     if known and _limit_reached(reason, vendor):

@@ -293,6 +293,14 @@ class BrainstormStopReportTest(BrainstormRunCase):
         self.assertEqual(project_watch._suggestion_count(suggestions.partition("\n### ")[0]), 0)
         self.assertNotIn("### Details", report)
 
+    def test_a_stopped_run_does_not_file_an_unchallenged_scope(self) -> None:
+        folder = self.to_scope()
+        self.scope(folder)
+        run = scheme.open_run(folder)
+        scheme.finish(run, "stopped", "stopped by SIGTERM")
+        self.assertEqual(self.status(folder), "stopped")
+        self.assertIsNone(wctx.find_local_scope_file(self.repo, "ABC-12"))
+
 
 class BrainstormLaunchTest(unittest.TestCase):
     def test_project_master_starts_brainstorm_on_the_scheme(self) -> None:

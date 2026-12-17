@@ -3,8 +3,11 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -292,6 +295,105 @@ class LoopTest(SchemeCase):
         folder = self.start([{"name": "prepare", "parallel_with": "between"}, {"name": "between"}])
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_FAILED)
         self.assertEqual(self.records(folder), {"prepare": "done", "between": "failed"})
+
+    def test_keyboard_interrupt_marks_run_and_active_step_stopped_without_writing_report(self) -> None:
+        self.module.STEPS["between"] = lambda run, step: (_ for _ in ()).throw(KeyboardInterrupt())
+        folder = self.start([{"name": "prepare"}, {"name": "between"}])
+        with mock.patch.object(common, "release_stands") as release:
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        data = yaml.safe_load((folder / scheme.RUN_FILE).read_text())
+        self.assertEqual(data["status"], "stopped")
+        self.assertNotIn("pid", data)
+        self.assertFalse((folder / scheme.REPORT_FILE).exists())
+        self.assertEqual(self.records(folder), {"prepare": "done", "between": "stopped"})
+        release.assert_called_once()
+        # Resuming with next runs the stopped step cleanly.
+        self.module.STEPS["between"] = self.between
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(wctx_status(folder), "completed")
+
+    def test_open_run_reconciles_dead_pid_running_run_to_stopped(self) -> None:
+        folder = self.start([{"name": "prepare"}])
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        run_path = folder / scheme.RUN_FILE
+        data = yaml.safe_load(run_path.read_text())
+        data.update(status="running", pid=dead.pid)
+        run_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        (folder / scheme.STEPS_DIR).mkdir(exist_ok=True)
+        (folder / scheme.STEPS_DIR / "01-prepare.yaml").write_text(
+            yaml.safe_dump({"status": "running", "started": "2026-12-16T00:00:00Z"}), encoding="utf-8")
+        with mock.patch.object(common, "release_stands") as release:
+            run = scheme.open_run(folder)
+        self.assertEqual(run.data["status"], "stopped")
+        self.assertNotIn("pid", run.data)
+        self.assertEqual(self.records(folder)["prepare"], "stopped")
+        release.assert_called_once()
+
+    def test_sigterm_on_scheme_process_kills_child_job_and_marks_run_stopped(self) -> None:
+        child_pid_file = self.temp / "child.pid"
+        fake_runner = self.temp / "fake-runner.py"
+        fake_runner.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys, time\n"
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_runner.chmod(0o755)
+        driver = self.temp / "run-driver.py"
+        runner_root = Path(__file__).resolve().parents[1]
+        folder = self.start([{"name": "prepare"}])
+        driver.write_text(
+            f"import os, pathlib, sys, types\n"
+            f"sys.path.insert(0, {str(runner_root)!r})\n"
+            f"import run_dispatch, scheme\n"
+            f"mod = types.ModuleType({MODULE!r})\n"
+            f"prompt = pathlib.Path({str(self.temp / 'p.md')!r})\n"
+            f"prompt.write_text('hello\\n', encoding='utf-8')\n"
+            f"def step(run, _step):\n"
+            f"    run_dispatch.dispatch(role='reader', profile='fast', prompt_file=str(prompt), "
+            f"workspace={str(self.temp)!r}, vendor='claude', runner={str(fake_runner)!r})\n"
+            f"    return {{}}\n"
+            f"mod.STEPS = {{'prepare': step}}\n"
+            f"sys.modules[{MODULE!r}] = mod\n"
+            f"scheme.REGISTRY[{SKILL!r}] = {MODULE!r}\n"
+            f"os.environ[scheme.SKILLS_ENV] = {str(self.skills)!r}\n"
+            f"raise SystemExit(scheme.drive(scheme.open_run(pathlib.Path({str(folder)!r}))))\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10.0
+            while not child_pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(child_pid_file.is_file(), f"child never started; stderr={proc.stderr.read() if proc.poll() is not None else ''}")
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            proc.terminate()
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, scheme.EXIT_FAILED)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child_pid, 0)
+            data = yaml.safe_load((folder / scheme.RUN_FILE).read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], "stopped")
+            self.assertNotIn("pid", data)
+            self.assertEqual(self.records(folder)["prepare"], "stopped")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
 
 
 class ChatModelHintTest(SchemeCase):

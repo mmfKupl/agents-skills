@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +238,19 @@ def _next_job_id(jobs: list[dict[str, Any]], role: str) -> str:
         if job_id not in taken:
             return job_id
         number += 1
+
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_CHILDREN: set[subprocess.Popen[str]] = set()
+
+
+def terminate_active() -> None:
+    with _ACTIVE_LOCK:
+        children = list(_ACTIVE_CHILDREN)
+    for child in children:
+        if child.poll() is None:
+            with contextlib.suppress(OSError):
+                child.terminate()
 
 
 def _runner_path(explicit: str | None) -> str:
@@ -920,7 +934,24 @@ def dispatch(
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
 
-        process = subprocess.run([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
+        proc = subprocess.Popen([runner_path, str(task_path)], stdout=subprocess.PIPE, text=True)
+        with _ACTIVE_LOCK:
+            _ACTIVE_CHILDREN.add(proc)
+        try:
+            stdout, _ = proc.communicate()
+        finally:
+            with _ACTIVE_LOCK:
+                _ACTIVE_CHILDREN.discard(proc)
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    proc.wait()
+        process = subprocess.CompletedProcess([runner_path, str(task_path)], proc.returncode, stdout, None)
 
     summary: dict[str, Any] = {
         "job": job_id, "role": role, "route": job_rule, "vendor": target,

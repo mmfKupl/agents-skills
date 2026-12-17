@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1466,6 +1468,68 @@ class AntigravityEngineTests(RunnerTestCase):
         message = json.loads(call["stdin"].splitlines()[0])["message"]["content"]
         self.assertIn("Apply reduction cuts.", message)
         self.assertNotIn("You are worker.", message)
+
+    @unittest.skipUnless(sys.platform == "linux", "PR_SET_PDEATHSIG is Linux-only")
+    def test_sigkill_on_parent_kills_agent_runner_and_its_detached_cli_child(self) -> None:
+        cli_pid_file = self.root / "cli.pid"
+        runner_pid_file = self.root / "runner.pid"
+        slow_cli = self.root / "slow-claude"
+        slow_cli.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(cli_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        slow_cli.chmod(0o755)
+        task_path = self.write_task(self.task_value())
+        parent_script = self.root / "parent.py"
+        runner_script = Path(__file__).resolve().parents[1] / "agent_runner.py"
+        parent_script.write_text(
+            f"import pathlib, subprocess, sys\n"
+            f"child = subprocess.Popen([sys.executable, {str(runner_script)!r}, {str(task_path)!r}])\n"
+            f"pathlib.Path({str(runner_pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
+            "child.wait()\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "AGENT_RUNNER_CLAUDE_BIN": str(slow_cli)}
+        parent = subprocess.Popen([sys.executable, str(parent_script)], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 10.0
+            while (not cli_pid_file.is_file() or not runner_pid_file.is_file()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(cli_pid_file.is_file())
+            cli_pid = int(cli_pid_file.read_text(encoding="utf-8").strip())
+            runner_pid = int(runner_pid_file.read_text(encoding="utf-8").strip())
+            parent.kill()
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                alive = []
+                for pid in (runner_pid, cli_pid):
+                    try:
+                        os.kill(pid, 0)
+                        alive.append(pid)
+                    except ProcessLookupError:
+                        pass
+                if not alive:
+                    break
+                time.sleep(0.05)
+            for pid in (runner_pid, cli_pid):
+                with self.assertRaises(ProcessLookupError, msg=f"pid {pid} survived parent SIGKILL"):
+                    os.kill(pid, 0)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait()
+            for stream in (parent.stdout, parent.stderr):
+                if stream is not None:
+                    stream.close()
+            for pid_file in (runner_pid_file, cli_pid_file):
+                if pid_file.is_file():
+                    with contextlib.suppress(ValueError, ProcessLookupError, OSError):
+                        os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGKILL)
 
 
 if __name__ == "__main__":

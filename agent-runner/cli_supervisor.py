@@ -8,11 +8,13 @@ through the module's `stream_message`, `stream_step`, `step_usage`, `stream_acti
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import queue
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -57,6 +59,23 @@ def _sum_step_usage(steps: dict[str, dict[str, int]]) -> dict[str, int] | None:
     return {key: sum(item.get(key, 0) for item in steps.values()) for key in keys}
 
 
+def _pdeathsig_preexec(sig: int) -> Any:
+    if sys.platform != "linux" or threading.active_count() != 1:
+        return None
+    try:
+        prctl = ctypes.CDLL(None).prctl
+    except (OSError, AttributeError):
+        return None
+    parent_pid = os.getpid()
+
+    def apply() -> None:
+        prctl(1, sig, 0, 0, 0)
+        if os.getppid() != parent_pid:
+            os.kill(os.getpid(), sig)
+
+    return apply
+
+
 def supervise_cli(
     command: list[str], *, vendor: ModuleType, cwd: str, env: dict[str, str] | None, prompt: str,
     limits: tuple[int, int, float], steer: str | None,
@@ -83,6 +102,7 @@ def supervise_cli(
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
             text=True, encoding="utf-8", errors="replace", start_new_session=True,
+            preexec_fn=_pdeathsig_preexec(int(signal.SIGKILL)),
         )
 
         def send(message: str, close: bool) -> None:

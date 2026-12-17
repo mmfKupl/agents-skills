@@ -19,13 +19,18 @@ contract: it lists that repository's exceptions.
 ## How to run
 
 ```bash
-agent-dev start <ticket | PR number | nothing> --workspace <repo> \
+agent-dev start <ticket | nothing> --workspace <repo> \
   [--size small|standard|hard|draft] [--vendor claude|gemini] [--tier-ceiling T2|T3|T4] \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-dev next <run folder>      # after writing what a chat step asked for
 agent-dev status <run folder>    # each step, its state, tier and usage
 agent-dev promote <run folder> [--size standard]   # a finished draft becomes a full run
 ```
+
+The target is a ticket (or omitted for the current branch), never a pull request. A bare
+number the developer writes is a ticket number, never a pull request: add the repository's
+ticket prefix from the repository's own skill or this skill's reference for it, and ask
+only when no prefix is known.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-dev next`. Exit 3 means the run needs the developer:

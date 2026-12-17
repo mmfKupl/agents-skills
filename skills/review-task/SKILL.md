@@ -1,6 +1,6 @@
 ---
 name: review-task
-description: "Deep read-only audit of an implemented task, diff, branch, PR, or ticket: find credible risks, inspect tests, and run focused checks. Use only when the user writes `$review-task` (or `/review-task` in Claude Code and Antigravity) or asks for a deep review of an implementation. Not for implementing fixes."
+description: "Deep read-only audit of an implemented task, ticket, branch, or diff: find credible risks, inspect tests, and run focused checks. Use only when the user writes `$review-task` (or `/review-task` in Claude Code and Antigravity) or asks for a deep review of an implementation. Not for implementing fixes."
 ---
 
 # Review Task
@@ -31,7 +31,7 @@ When the reviewer says a user can see the change, this chat first records it on 
 rest. Start it from this chat:
 
 ```bash
-${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR|ref> \
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|ref> \
   --workspace /absolute/repo --size <small|standard|hard> [--vendor claude|gemini] \
   [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
   [--pr <PR URL>]
@@ -48,6 +48,10 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|PR
   low-risk change (no independent approach, a lower tier); `hard` when the user asks for a very detailed review or the
   change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
 - Without a target the current local diff is reviewed against the base branch.
+- The target is a ticket (or a git ref), never a pull request. A bare number the
+  developer writes is a ticket number, never a pull request: add the repository's ticket
+  prefix from the repository's own skill or this skill's reference for it before calling
+  `start`, and ask only when no prefix is known.
 - With a ticket as the target the run reviews the ticket's open pull request: it looks
   for the ticket id in the branch names, then in the titles. The repository says where
   its tickets' pull requests are (its own skill or this skill's reference for it). When

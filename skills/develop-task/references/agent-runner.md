@@ -213,7 +213,7 @@ agent-run-manifest chat --workspace /absolute/repository --model <review model o
   meaning the home vendor (`auto` follows the model ID prefix, whereas `home` translates
   any model ID or tier `t1`–`t4` to the caller's own vendor).
 
-- The prompt is the review command and its target alone (`/review-task <PR or branch>`
+- The prompt is the review command and its target alone (`/review-task <ticket or branch>`
   for Claude Code and Antigravity), then
   `For: develop-task`, `Paired review: primary` (or `secondary`), and any settled
   `Decisions`.

@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: "Review a ticket, a pull request, or a diff twice at once, by Claude and by Antigravity, as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
+description: "Review a ticket, a branch, or a diff twice at once, by Claude and by Antigravity, as two independent reviews, and then analyse the two. Use only when the user writes `$cross-review` or `/cross-review`, or asks for a double review, such as «двойное ревью», «2 ревью», or «ревью от кодекса и от клода»."
 ---
 
 # Cross Review
@@ -23,6 +23,11 @@ Never pick a stronger model yourself: the developer asks for one when they want 
 The other agent is Antigravity, Google's `agy` command line (`gemini`). Codex is not
 implemented: when the developer asks for it, such as «ревью от кодекса и от клода», say
 so and run the pair on Claude and Antigravity.
+
+The target is a ticket (or a git ref), never a pull request. A bare number the developer
+writes is a ticket number, never a pull request: add the repository's ticket prefix from
+the repository's own skill or this skill's or `review-task`'s reference for it, and ask
+only when no prefix is known.
 
 ## In a project chat
 
@@ -56,8 +61,9 @@ and its own verifier, and then a run that compares the two reports. Start all of
 one command:
 
 ```bash
-${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <target> \
-  --workspace /absolute/repository --size <small|standard|hard> --cross [--no-analysis]
+${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|ref> \
+  --workspace /absolute/repository --size <small|standard|hard> --cross [--no-analysis] \
+  [--pr <PR URL>]
 ```
 
 With a ticket as the target, find its pull request as review-task says: when the run

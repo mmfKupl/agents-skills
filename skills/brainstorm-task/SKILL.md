@@ -34,6 +34,12 @@ agent-brainstorm next <run folder> --answer "<text>" | --answer-file <file>   # 
 agent-brainstorm status <run folder>   # each step, its state, tier and usage
 ```
 
+The target is a ticket (or a topic when there is no ticket), never a pull request. A bare
+number the developer writes is a ticket number, never a pull request: add the repository's
+ticket prefix from the repository's own skill or this skill's reference for it (or the
+repository reference in `../develop-task/references/`), and ask only when no prefix is
+known.
+
 If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the

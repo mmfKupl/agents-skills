@@ -1101,7 +1101,7 @@ class PreviewWaitTest(unittest.TestCase):
                 "review": {"repo": tmp, "head": head, "pr": 77, "pr_info": {"url": "https://github.com/acme/app/pull/77"}},
             }))
             def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
-                if args[:2] == ("pr", "view"): return self._ok({"title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
+                if args[:2] == ("pr", "view"): return self._ok({"state": "OPEN", "title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
                 if args[:2] == ("auth", "token"): return self._ok("tok")
                 if args[:2] == ("pr", "comment"): comments.append(args[-1]); return self._ok("")
                 if "deployments?sha=" in args[-1]: return self._ok([{"id": 10}, {"id": 11}])
@@ -1123,6 +1123,34 @@ class PreviewWaitTest(unittest.TestCase):
                 failed = steps_review.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, trigger_comment="/prev")
                 self.assertEqual((failed["status"], failed["fallback"], comments), ("failed", "stand", ["/prev"]))
                 self.assertEqual((steps_review.wait_for_preview(".", 77, workflow="p.yml")["url"],), ("https://live",))
+
+    def test_wait_preview_fails_fast_without_comment_when_pr_closed_or_head_moved(self) -> None:
+        h1, h2, comments = "a" * 40, "b" * 40, []
+        pr_doc: dict[str, Any] = {"state": "MERGED", "title": "feat: x", "headRefOid": h1, "url": "https://github.com/acme/app/pull/77"}
+        def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("pr", "view"):
+                fields = set(args[-1].split(","))
+                return self._ok({k: v for k, v in pr_doc.items() if k in fields})
+            if args[:2] == ("auth", "token"): return self._ok("tok")
+            if args[:2] == ("pr", "comment"): comments.append(args[-1]); return self._ok("")
+            return self._ok({"workflow_runs": [{"id": 9, "event": "issue_comment", "display_title": "feat: x", "status": "in_progress"}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            chk = Path(tmp) / "chk.py"
+            chk.write_text(f"import os,pathlib\npathlib.Path(os.environ['GITHUB_OUTPUT']).write_text('preview_state=stale\\nhead_sha={h2}\\n')\n")
+            cmd = f"{sys.executable} chk.py"
+            with mock.patch.object(steps_review, "_gh_run", side_effect=fake_gh), mock.patch.object(steps_review, "_preview_sleep") as slept:
+                closed = steps_review.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
+                pr_doc.update(state="OPEN", headRefOid=h2)
+                moved_before = steps_review.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
+                pr_doc["headRefOid"] = h1
+                moved_during = steps_review.wait_for_preview(tmp, 77, head=h1, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")
+        for res in (closed, moved_before, moved_during):
+            self.assertEqual((res["status"], res["fallback"], res["triggered"]), ("failed", "stand", False))
+        self.assertIn("merged", closed["reason"])
+        self.assertIn(h2[:12], moved_before["reason"])
+        self.assertIn(h2[:12], moved_during["reason"])
+        self.assertEqual(comments, [])
+        slept.assert_not_called()
 
 
 if __name__ == "__main__":

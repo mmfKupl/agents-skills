@@ -83,14 +83,12 @@ Handing captured media to `$develop-please` (development runs only — skip in r
   `.agents/skills/linear-issue-writing/SKILL.md` (fallback `.codex/skills/linear-issue-writing/SKILL.md`
   or `git show origin/dev:.agents/skills/linear-issue-writing/SKILL.md`): before screenshot
   under `Problem`, and video, after screenshots, and collected preview Storybook story
-  links under `Solution` (or at the end if those headings are absent). To prevent Linear
-  from duplicating video embeds on later `save_issue` patches (per `$develop-please`
-  `references/validation.md`), write
-  `<linear-embed node-type="video">{"uploadState":"finished","src":"<assetUrl>","title":"<filename>","size":<bytes>,"controls":true,"mimetype":"<contentType>"}</linear-embed>`
-  directly, or after saving `[Video](<assetUrl>)`, call `get_issue` and patch out the
-  exact signed Markdown link line (`[...](<https://uploads.linear.app/...?signature=...>)`)
-  so only the `<linear-embed>` remains. Keep media out of attachments, never post a
-  separate Linear or Storybook comment, and never edit the PR body.
+  links under `Solution` (or at the end if those headings are absent). For video
+  deduplication on later `save_issue` patches, follow `$develop-please`
+  (`references/validation.md`): after saving `[Video](<assetUrl>)`, call `get_issue` and
+  patch out the exact signed Markdown link line so only the `<linear-embed>` remains. Keep
+  media out of attachments, never post a separate Linear or Storybook comment, and never
+  edit the PR body.
 - Preserve the existing author text, `🤖 Agent status:` line, `Regression origin`, and any
   chat links untouched (on a later run, replace only the previous media/Storybook block
   instead of appending a duplicate copy).

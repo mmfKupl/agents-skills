@@ -319,9 +319,8 @@ def _scheme_run_data(root: Path, entry_id: str) -> dict[str, Any] | None:
         return None
     run_file = root / "scheme-runs" / entry_id.removeprefix("scheme-") / "run.yaml"
     with contextlib.suppress(OSError, yaml.YAMLError):
-        if run_file.is_file():
-            loaded = yaml.safe_load(run_file.read_text(encoding="utf-8"))
-            return loaded if isinstance(loaded, dict) else None
+        loaded = yaml.safe_load(run_file.read_text(encoding="utf-8")) if run_file.is_file() else None
+        return loaded if isinstance(loaded, dict) else None
     return None
 
 
@@ -445,6 +444,19 @@ def ticket_release(ticket: str, result: str | None, pull_request: str | None, ch
         return {"ticket": ticket, "released": False}
     chat = _chat(chat_id)
     reconciled = _reconcile_scheme_locks(root, path, ticket)
+    stopped_children = False
+    if chat_id is None:
+        with contextlib.suppress(ProjectsError, OSError):
+            meta0, _ = _load_ticket(path, ticket)
+            for entry in meta0.get("taken") or []:
+                eid = str(entry.get("id") or "")
+                data = _scheme_run_data(root, eid)
+                if data and data.get("parent_chat") == chat["id"] and data.get("status") not in ("completed", "stopped"):
+                    with contextlib.suppress(Exception):
+                        import scheme
+                        scheme.stop_run(root / "scheme-runs" / eid.removeprefix("scheme-"),
+                                        f"parent chat released {ticket}" + (f": {result}" if result else ""))
+                        stopped_children = True
     with _locked(path):
         meta, body = _load_ticket(path, ticket)
         before_count = len(meta["taken"])
@@ -463,7 +475,7 @@ def ticket_release(ticket: str, result: str | None, pull_request: str | None, ch
             who = _who(mine[0]) if mine else f"chat {chat['id']} ({chat['host']})"
             body = _event(body, f"released by {who}" + (f": {result}" if result else ""))
         _save_ticket(path, meta, body)
-    return {"ticket": ticket, "released": bool(mine) or reconciled or pruned, "file": str(path)}
+    return {"ticket": ticket, "released": bool(mine) or reconciled or pruned or stopped_children, "file": str(path)}
 
 
 def ticket_note(ticket: str, text: str) -> dict[str, Any] | str:

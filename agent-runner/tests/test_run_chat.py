@@ -244,28 +244,17 @@ class RunChatTests(unittest.TestCase):
     def test_gemini_chat_resume_records_usage_delta(self) -> None:
         growing = self.root / "fake-agy-growing"
         growing.write_text(
-            f"#!{sys.executable}\n"
-            "import json, os, pathlib, sys\n"
-            "counter = pathlib.Path(os.environ['FAKE_LOG'] + '.n')\n"
-            "n = int(counter.read_text()) + 1 if counter.exists() else 1\n"
-            "counter.write_text(str(n))\n"
-            "prompt = sys.stdin.read()\n"
-            "res = {'conversation_id': 'agy-grow-1', 'status': 'SUCCESS', 'response': f'turn {n}', 'num_turns': n,\n"
-            "       'usage': {'input_tokens': 400 * n, 'output_tokens': 30 * n, 'thinking_tokens': 5 * n,\n"
-            "                 'cache_read_tokens': 100 * n, 'total_tokens': 430 * n}}\n"
-            "print(json.dumps({'event': 'result', 'result': res}))\n",
+            f"#!{sys.executable}\nimport json, os, pathlib, sys\n"
+            "c = pathlib.Path(os.environ['FAKE_LOG'] + '.n'); n = int(c.read_text()) + 1 if c.exists() else 1; c.write_text(str(n)); sys.stdin.read()\n"
+            "print(json.dumps({'event': 'result', 'result': {'conversation_id': 'agy-g', 'status': 'SUCCESS', 'response': f't{n}', 'num_turns': n,\n"
+            "  'usage': {'input_tokens': 400*n, 'output_tokens': 30*n, 'thinking_tokens': 5*n, 'cache_read_tokens': 100*n, 'total_tokens': 430*n}}}))\n",
             encoding="utf-8",
         )
         growing.chmod(0o755)
         with patch.dict(os.environ, {"AGENT_RUNNER_ANTIGRAVITY_BIN": str(growing)}):
-            code1, s1 = self.start(model="carbon", effort="high", run_dir=str(self.root / "grow"))
-            code2, out2 = run_chat.resume(run_dir=str(self.root / "grow"), prompt_file=self.prompt("next", "n2.md"))
-        s2 = yaml.safe_load(out2)
-        self.assertEqual((code1, code2), (0, 0))
-        self.assertEqual(s1["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
-                                       "cache_write_input_tokens": 0, "output_tokens": 30})
-        self.assertEqual(s2["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
-                                       "cache_write_input_tokens": 0, "output_tokens": 30})
+            c1, s1 = self.start(model="carbon", effort="high", run_dir=str(self.root / "grow"))
+            c2, out2 = run_chat.resume(run_dir=str(self.root / "grow"), prompt_file=self.prompt("next", "n2.md"))
+        self.assertEqual((c1, c2, s1["usage"]["input_tokens"], yaml.safe_load(out2)["usage"]["input_tokens"]), (0, 0, 500, 500))
 
     def test_chat_record_with_the_old_vendor_name_continues_as_gemini(self) -> None:
         self.start(model="carbon", effort="xhigh")

@@ -270,15 +270,14 @@ def _turn(
             # A session the runner stopped printed no result, but a later turn continues it.
             parsed["session"] = parsed.get("session") or session
             if getattr(vendor, "CUMULATIVE_USAGE", False) and isinstance(parsed.get("usage"), dict):
-                raw_usage = {k: int(v) for k, v in parsed["usage"].items() if isinstance(v, int) and not isinstance(v, bool)}
-                cur_session = parsed.get("session")
-                totals = record.setdefault("session_usage", {})
-                prior_raw = totals.get(cur_session) if (not first and cur_session and cur_session == prev_session and not rotated) else None
-                if isinstance(prior_raw, dict):
-                    parsed["usage"] = {k: max(0, v - int(prior_raw.get(k, 0))) for k, v in raw_usage.items()}
-                if cur_session:
-                    existing = totals.get(cur_session) or {}
-                    totals[cur_session] = {k: max(v, int(existing.get(k, 0))) for k, v in raw_usage.items()}
+                raw = {k: int(v) for k, v in parsed["usage"].items() if isinstance(v, int) and not isinstance(v, bool)}
+                cur, totals = parsed.get("session"), record.setdefault("session_usage", {})
+                prior = totals.get(cur) if (not first and cur and cur == prev_session and not rotated) else None
+                if isinstance(prior, dict):
+                    parsed["usage"] = {k: max(0, v - int(prior.get(k, 0))) for k, v in raw.items()}
+                if cur:
+                    existing = totals.get(cur) or {}
+                    totals[cur] = {k: max(v, int(existing.get(k, 0))) for k, v in raw.items()}
             if parsed.get("session"):
                 parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
             full_report = parsed.get("result") or ""

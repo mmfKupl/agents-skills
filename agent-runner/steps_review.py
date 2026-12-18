@@ -140,9 +140,12 @@ def default_vendor() -> str:
     return vendor_routing.normalize_order()[0]
 
 
-def work_dir(run: scheme.Run) -> str:
+def head_sha(run: scheme.Run) -> str:
+    head = (run.data.get("review") or {}).get("head")
+    if head:
+        return str(head)
     folder = run.dir / CHECKOUT_DIR
-    return str(folder) if folder.is_dir() else run.workspace
+    return scheme._head_sha(str(folder) if folder.is_dir() else run.workspace)
 
 
 def _git(cwd: str | Path, *args: str, check: bool = True) -> str:

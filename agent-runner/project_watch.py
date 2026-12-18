@@ -898,6 +898,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
             path = projects._ticket_path(root, ticket)
             try:
                 fresh = _stamp(now - timedelta(hours=TAKEN_HOURS))
+                projects._reconcile_scheme_locks(root, path, ticket)
                 # A record with no time on it counts, as it always did.
                 holders = [projects._who(holder) for holder in projects._load_ticket(path, ticket)[0]["taken"]
                            if str(holder.get("since") or fresh) >= fresh]
@@ -1867,7 +1868,9 @@ def _where(state: dict[str, Any], root: Path, name: str, ticket: str, triggers: 
                 words = say("where_ready_link", step=_step(event, triggers), link=_copy(filed[-1]))
         return (say("where_open", where=words, chat=event["chat"]) if event.get("chat") else words), event
     try:
-        holders = [projects._who(holder) for holder in projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]["taken"]]
+        tpath = projects._ticket_path(root, ticket)
+        projects._reconcile_scheme_locks(root, tpath, ticket)
+        holders = [projects._who(holder) for holder in projects._load_ticket(tpath, ticket)[0]["taken"]]
     except (ProjectsError, KeyError):
         holders = []
     return (say("where_chat", chats=", ".join(holders)) if holders else say("where_nothing")), None
@@ -2626,7 +2629,9 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
               and not (event["state"] == "finished" and _quiet(event, triggers))]
     if not events:
         try:
-            holders = [projects._who(holder) for holder in projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]["taken"]]
+            tpath = projects._ticket_path(root, ticket)
+            projects._reconcile_scheme_locks(root, tpath, ticket)
+            holders = [projects._who(holder) for holder in projects._load_ticket(tpath, ticket)[0]["taken"]]
         except (ProjectsError, KeyError):
             holders = []
         return (say("status_chat", chats=", ".join(holders)) if holders else say("status_idle")), None

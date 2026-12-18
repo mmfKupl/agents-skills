@@ -897,55 +897,42 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue((target_with_fresh / "front" / "node_modules").is_symlink())
         self.assertEqual((target_with_fresh / "front" / "node_modules" / "marker.txt").read_text(encoding="utf-8"), "fresh")
 
-    def test_resolve_worker_resume_takes_max_cumulative_usage_across_all_session_jobs(self) -> None:
-        res1 = self.root / "res1.yaml"
-        res2 = self.root / "res2.yaml"
-        res1.write_text(yaml.safe_dump({
-            "attempts": [{"thread_id": "sess-a", "context_peak_tokens": 1000,
-                          "token_usage": {"last": {"input_tokens": 1000, "output_tokens": 50, "total_tokens": 1050},
-                                          "total": {"input_tokens": 1000, "output_tokens": 50, "total_tokens": 1050}}}],
-        }), encoding="utf-8")
-        res2.write_text(yaml.safe_dump({
-            "attempts": [{"thread_id": "sess-a", "context_peak_tokens": 2000,
-                          "token_usage": {"last": {"input_tokens": 2500, "output_tokens": 120, "total_tokens": 2620},
-                                          "total": {"input_tokens": 1500, "output_tokens": 70, "total_tokens": 1570}}}],
-        }), encoding="utf-8")
-        document = {
-            "jobs": [
-                {"id": "001-implementation", "role": "implementation-worker", "contract_revision": 1,
-                 "model": "gemini-4-carbon", "result_path": str(res1)},
-                {"id": "002-implementation", "role": "implementation-worker", "contract_revision": 1,
-                 "model": "gemini-4-carbon", "result_path": str(res2)},
-            ],
-        }
-        session, peak, reason, prior = run_dispatch._resolve_worker_resume(
-            document, "001-implementation", contract_revision=1, selected_model="gemini-4-carbon", profile="standard",
+    def test_resolve_worker_resume_uses_max_peak_and_usage_across_session_jobs(self) -> None:
+        r1, r2 = self.root / "r1.yaml", self.root / "r2.yaml"
+        r1.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 1000,
+                                                    "token_usage": {"last": {"input_tokens": 1000, "output_tokens": 50}}}]}))
+        r2.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 2000,
+                                                    "token_usage": {"last": {"input_tokens": 2500, "output_tokens": 120}}}]}))
+        doc = {"jobs": [
+            {"id": "001-imp", "role": "implementation-worker", "contract_revision": 1, "model": "gemini-4-carbon", "result_path": str(r1)},
+            {"id": "002-imp", "role": "implementation-worker", "contract_revision": 1, "model": "gemini-4-carbon", "result_path": str(r2)},
+        ]}
+        self.assertEqual(
+            run_dispatch._resolve_worker_resume(doc, "001-imp", contract_revision=1, selected_model="gemini-4-carbon", profile="standard"),
+            ("s1", 2000, None, {"input_tokens": 2500, "output_tokens": 120}),
         )
-        self.assertEqual((session, peak, reason), ("sess-a", 1000, None))
-        self.assertEqual(prior, {"input_tokens": 2500, "output_tokens": 120, "total_tokens": 2620})
+        r2.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 999_999}]}))
+        sess, peak, reason, prior = run_dispatch._resolve_worker_resume(
+            doc, "001-imp", contract_revision=1, selected_model="gemini-4-carbon", profile="standard")
+        self.assertEqual((sess, peak, prior), (None, 999_999, None))
+        self.assertIn("started fresh", reason or "")
 
     def test_parallel_ephemeral_worktree_copies_do_not_race(self) -> None:
-        import concurrent.futures
-        import subprocess
-        repo = self.root / "parallel-wt-repo"
+        import concurrent.futures, subprocess
+        repo = self.root / "parallel-wt"
         repo.mkdir()
         subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
         (repo / "a.txt").write_text("base\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t",
-                        "commit", "-q", "-m", "init"], check=True)
-
-        def worker(idx: int) -> str:
-            with run_dispatch._ephemeral_worktree_copy(repo, self.root / f"p-{idx}") as copy_dir:
-                self.assertTrue((copy_dir / "a.txt").is_file())
-                return copy_dir.name
-
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "i"], check=True)
+        def worker(i: int) -> str:
+            with run_dispatch._ephemeral_worktree_copy(repo, self.root / f"p-{i}") as d:
+                return d.name
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             names = list(pool.map(worker, range(6)))
         self.assertEqual(len(set(names)), 6)
-        wt_list = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-                                 capture_output=True, text=True, check=True).stdout
-        self.assertEqual(wt_list.count("worktree "), 1)
+        self.assertEqual(subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                                        capture_output=True, text=True, check=True).stdout.count("worktree "), 1)
 
 
 if __name__ == "__main__":

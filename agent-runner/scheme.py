@@ -326,9 +326,12 @@ def _head_sha(workspace: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _work_dir(run: Run) -> str:
-    hook = getattr(run.module, "work_dir", None)
-    return str(hook(run)) if hook else run.workspace
+def _step_head(run: Run) -> str:
+    hook = getattr(run.module, "head_sha", None)
+    if hook:
+        return str(hook(run) or "")
+    work = getattr(run.module, "work_dir", None)
+    return _head_sha(str(work(run)) if work else run.workspace)
 
 
 def _active(run: Run, step: Step) -> bool:
@@ -415,11 +418,9 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("marks"):
             parts.append("The run puts these lines above the report:\n" + "\n".join(f"> {mark}" for mark in run.data["marks"]))
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("warnings"):
-            parts.append(
-                "The run recorded these warnings (put any genuinely unverified risk in `### Not checked`, "
-                "and workflow/tooling friction in `### Suggestions`; any warning left unmentioned is appended "
-                "automatically):\n" + "\n".join(f"- {line}" for line in run.data["warnings"])
-            )
+            parts.append("The run recorded these warnings (put unverified risks in `### Not checked` "
+                         "and tooling friction in `### Suggestions`):\n"
+                         + "\n".join(f"- {line}" for line in run.data["warnings"]))
         readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -650,7 +651,7 @@ def advance(run: Run, headless: bool) -> str:
                     merged_outcome = {**outcome, "jobs": merged_jobs} if (merged_jobs or "jobs" in outcome) else outcome
                     _write_record(run, position, step, {
                         "status": "done", "started": started, "finished": wctx.utc_now(),
-                        "head_sha": _head_sha(_work_dir(run)), **merged_outcome,
+                        "head_sha": _step_head(run), **merged_outcome,
                     })
                     continue
                 errors.append(outcome)
@@ -784,6 +785,7 @@ def finish(run: Run, status: str, text: str = "") -> None:
     if status == "stopped":
         if text:
             run.data["error"] = text
+        run.save()
         common.release_stands(list(run.data.get("stand_dirs") or []))
         hook = getattr(run.module, "finish", None)
         if hook:
@@ -911,15 +913,12 @@ def stop_run(folder: Path, reason: str = "stopped by user") -> Run:
         raise SchemeError(f"{folder} holds no scheme run")
     pid = data.get("pid")
     if data.get("status") == "running" and _pid_alive(pid) and pid != os.getpid():
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + 5.0
-        while _pid_alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if _pid_alive(pid):
+        for sig, wait_s in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 2.0)):
+            if not _pid_alive(pid):
+                break
             with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGKILL)
-            deadline = time.monotonic() + 2.0
+                os.kill(pid, sig)
+            deadline = time.monotonic() + wait_s
             while _pid_alive(pid) and time.monotonic() < deadline:
                 time.sleep(0.05)
     run = open_run(folder)

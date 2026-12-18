@@ -113,19 +113,13 @@ def binary(name: str) -> str:
 
 def default_chrome_bin(env: Mapping[str, str] | None = None) -> str | None:
     source = os.environ if env is None else env
-    if source.get("CHROME_BIN"):
-        return None
-    path_env = source.get("PATH")
-    if any(shutil.which(name, path=path_env) for name in ("google-chrome", "chromium", "chromium-browser")):
+    if source.get("CHROME_BIN") or any(
+        shutil.which(n, path=source.get("PATH")) for n in ("google-chrome", "chromium", "chromium-browser")
+    ):
         return None
     cache = Path.home() / ".cache" / "ms-playwright"
-    if not cache.is_dir():
-        return None
-    candidates = sorted(cache.glob("chromium-*/chrome-linux*/chrome"), reverse=True)
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+    return next((str(p) for p in sorted(cache.glob("chromium-*/chrome-linux*/chrome"), reverse=True)
+                 if p.is_file() and os.access(p, os.X_OK)), None) if cache.is_dir() else None
 
 
 def scrub_env(env: Mapping[str, str]) -> dict[str, str]:

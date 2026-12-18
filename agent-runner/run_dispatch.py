@@ -619,12 +619,10 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
 
 @contextlib.contextmanager
 def _worktree_lock(repo_root: Path):
-    common = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True, text=True,
-    )
-    lock_dir = Path(common.stdout.strip()).resolve() if common.returncode == 0 and common.stdout.strip() else repo_root / ".git"
-    lock_path = lock_dir / "agent-ephemeral-worktree.lock"
+    common = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            capture_output=True, text=True)
+    lock_path = (Path(common.stdout.strip()).resolve() if common.returncode == 0 and common.stdout.strip()
+                 else repo_root / ".git") / "agent-ephemeral-worktree.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -725,24 +723,24 @@ def capped(model: str, ceiling: str | None) -> str:
     return agent_models.cap(model, agent_models.ceiling_policy(ceiling))[0]
 
 
-def _prior_session_usage(document: dict[str, Any], session_id: str) -> dict[str, int] | None:
-    best: dict[str, int] = {}
+def _prior_session_state(document: dict[str, Any], session_id: str) -> tuple[int, dict[str, int] | None]:
+    peak_tokens, best = 0, {}
     for entry in document.get("jobs") or []:
         result_path = entry.get("result_path")
         if not result_path or not Path(result_path).is_file():
             continue
         with contextlib.suppress(agent_models.RunnerError, OSError):
-            prior = manifest._load_yaml(Path(result_path), "prior worker result")
-            for attempt in prior.get("attempts") or []:
-                if not isinstance(attempt, dict) or attempt.get("thread_id") != session_id:
+            for attempt in (manifest._load_yaml(Path(result_path), "prior worker result").get("attempts") or []):
+                if not isinstance(attempt, dict) or str(attempt.get("thread_id") or "").strip() != session_id:
                     continue
+                peak = attempt.get("context_peak_tokens")
+                if isinstance(peak, int) and not isinstance(peak, bool):
+                    peak_tokens = max(peak_tokens, peak)
                 raw = (attempt.get("token_usage") or {}).get("last")
-                if not isinstance(raw, dict):
-                    continue
-                for key, value in raw.items():
+                for key, value in (raw.items() if isinstance(raw, dict) else ()):
                     if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                         best[key] = max(best.get(key, 0), value)
-    return best if any(best.values()) else None
+    return peak_tokens, (best if any(best.values()) else None)
 
 
 def _resolve_worker_resume(
@@ -777,13 +775,12 @@ def _resolve_worker_resume(
     thread_id = last.get("thread_id")
     if not isinstance(thread_id, str) or not thread_id.strip():
         return None, None, f"prior job {resume_job_id!r} recorded no resumable session id", None
-    peak = last.get("context_peak_tokens")
-    peak_tokens = peak if isinstance(peak, int) and not isinstance(peak, bool) else 0
+    session_id = thread_id.strip()
+    peak_tokens, prior_usage = _prior_session_state(document, session_id)
     threshold = budget_for(profile, selected_model, "implementation-worker")[0]
     if peak_tokens >= threshold:
         return None, peak_tokens, f"prior context {peak_tokens:,} >= {threshold:,} threshold; started fresh", None
-    session_id = thread_id.strip()
-    return session_id, peak_tokens, None, _prior_session_usage(document, session_id)
+    return session_id, peak_tokens, None, prior_usage
 
 
 def dispatch(

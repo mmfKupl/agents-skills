@@ -101,10 +101,8 @@ def _check_contract(run: scheme.Run) -> None:
 
 
 def _is_ui_path(path: str) -> bool:
-    if steps_review.TEST_NAME.search(path):
-        return False
     lower = path.lower()
-    return lower.endswith(UI_EXTENSIONS) or ".stories." in Path(lower).name
+    return not steps_review.TEST_NAME.search(path) and (lower.endswith(UI_EXTENSIONS) or ".stories." in Path(lower).name)
 
 
 def _visible_change(run: scheme.Run) -> bool:
@@ -113,16 +111,13 @@ def _visible_change(run: scheme.Run) -> bool:
         return True
     for folder in (*REVIEW_DIRS, RECHECK_DIR):
         run_file = run.dir / folder / scheme.RUN_FILE
-        if run_file.is_file():
-            with contextlib.suppress(OSError, ValueError):
-                if wctx.load_yaml_mapping(run_file).get("visible_change") is True:
-                    return True
+        with contextlib.suppress(OSError, ValueError):
+            if run_file.is_file() and wctx.load_yaml_mapping(run_file).get("visible_change") is True:
+                return True
     work = state.get("work")
     if work and Path(work).is_dir():
-        base = state.get("start_head") or agreed.base
-        names = _git(work, "diff", "--name-only", f"{base}...HEAD", check=False).split()
-        if any(_is_ui_path(name) for name in names):
-            return True
+        names = _git(work, "diff", "--name-only", f"{state.get('start_head') or agreed.base}...HEAD", check=False).split()
+        return any(_is_ui_path(name) for name in names)
     return False
 
 
@@ -181,18 +176,14 @@ def _criteria_files() -> list[Path]:
 def _plan_read_dirs(run: scheme.Run) -> list[str]:
     dirs = [str(run.dir)]
     ticket = run.data.get("ticket")
-    if not ticket:
-        return dirs
-    with contextlib.suppress(Exception):
-        path = common.projects._ticket_path(common.projects.home(), common.projects._ticket_id(str(ticket)))
-        if path.is_file():
-            meta, _ = common.projects._load_ticket(path, str(ticket))
-            for item in meta.get("reports") or []:
+    if ticket:
+        with contextlib.suppress(Exception):
+            path = common.projects._ticket_path(common.projects.home(), common.projects._ticket_id(str(ticket)))
+            for item in (common.projects._load_ticket(path, str(ticket))[0].get("reports") or []) if path.is_file() else []:
                 raw = item.get("path") if isinstance(item, dict) else None
-                if isinstance(raw, str) and raw.strip():
-                    parent = Path(raw).expanduser().resolve().parent
-                    if parent.is_dir() and str(parent) not in dirs:
-                        dirs.append(str(parent))
+                parent = Path(raw).expanduser().resolve().parent if isinstance(raw, str) and raw.strip() else None
+                if parent and parent.is_dir() and str(parent) not in dirs:
+                    dirs.append(str(parent))
     return dirs
 
 
@@ -351,8 +342,7 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     head = limit // 3
-    tail = limit - head
-    return f"{text[:head]}\n... [truncated {len(text) - limit} chars] ...\n{text[-tail:]}"
+    return f"{text[:head]}\n... [truncated {len(text) - limit} chars] ...\n{text[-(limit - head):]}"
 
 
 def _tail(stdout: str, stderr: str, limit: int = OUTPUT_TAIL) -> str:
@@ -375,32 +365,25 @@ def _run_command(work: Path, command: C.Command) -> tuple[bool, str]:
 
 
 def _is_pycache(path: str) -> bool:
-    parts = Path(path.replace("\\", "/")).parts
-    return "__pycache__" in parts or path.endswith((".pyc", ".pyo"))
+    return "__pycache__" in Path(path.replace("\\", "/")).parts or path.endswith((".pyc", ".pyo"))
 
 
 def _worktree_digest(work: Path) -> str:
     digest = hashlib.sha256()
     for args in (("rev-parse", "HEAD"), ("diff", "HEAD", "--binary"), ("diff", "--cached", "--binary")):
-        res = subprocess.run(["git", "-C", str(work), *args], capture_output=True, check=False)
-        digest.update(res.stdout)
-        digest.update(b"\0")
-    untracked = subprocess.run(
-        ["git", "-C", str(work), "ls-files", "-z", "--others", "--exclude-standard"],
-        capture_output=True, check=False,
-    ).stdout.split(b"\0")
-    for raw in sorted(untracked):
-        if not raw:
-            continue
+        digest.update(subprocess.run(["git", "-C", str(work), *args], capture_output=True, check=False).stdout + b"\0")
+    untracked = subprocess.run(["git", "-C", str(work), "ls-files", "-z", "--others", "--exclude-standard"],
+                               capture_output=True, check=False).stdout.split(b"\0")
+    for raw in sorted(filter(None, untracked)):
         rel = raw.decode("utf-8", errors="replace")
         if _is_pycache(rel):
             continue
         digest.update(raw + b"\0")
         path = work / rel
-        if path.is_symlink():
-            digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
-        elif path.is_file():
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError):
+            if path.is_symlink():
+                digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
+            elif path.is_file():
                 digest.update(b"F" + path.read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -633,17 +616,6 @@ def _card(claim: dict[str, Any]) -> str:
                       f"- Its evidence: {result.get('evidence', '')}"])
 
 
-def _warn_unverified_fix_tests(run: scheme.Run, work: Path, since: str) -> None:
-    verify_args = [arg for cmd in _contract(run).verify for arg in cmd.argv]
-    if not any(steps_review.TEST_NAME.search(arg) for arg in verify_args):
-        return
-    added = _git(work, "diff", "--name-only", "--diff-filter=A", since, "HEAD", check=False).split()
-    joined = " ".join(verify_args)
-    missing = [p for p in added if steps_review.TEST_NAME.search(p) and p not in joined and Path(p).name not in joined]
-    if missing:
-        run.warn([f"fix added test file(s) not listed in contract.yaml verify: {', '.join(missing)}"])
-
-
 def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     state, claims = _state(run), _confirmed(run)
     head = _git(_work(run), "rev-parse", "HEAD").strip()
@@ -662,7 +634,6 @@ def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         run.save()
     jobs += _verify_until_green(run, "fix-verify")
     committed = _commit(run, "fix")
-    _warn_unverified_fix_tests(run, _work(run), state["reviewed_head"])
     state.pop("fix_applied", None)
     run.save()
     return {"claims": len(claims), "jobs": jobs + committed.get("jobs", []), "commit": committed["commit"]}
@@ -760,7 +731,19 @@ def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
                         "main_vendor": run.vendor()}})
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the review of the fix did not finish: {result['question'] or result['error']}")
-        still += [f"{claim['id']} {claim['title']}: new in the fix" for claim in _confirmed(run, (RECHECK_DIR,))]
+        new_claims = _confirmed(run, (RECHECK_DIR,))
+        if new_claims:
+            answers_now = len(run.data.get("answers") or [])
+            if "review_answers" not in cache:
+                cache["review_answers"] = answers_now
+                run.save()
+            if answers_now > cache["review_answers"]:
+                extra_still, extra_jobs = _still_there(run, new_claims, cache.setdefault("verdicts", {}))
+                still += extra_still
+                jobs += extra_jobs
+                run.save()
+            else:
+                still += [f"{claim['id']} {claim['title']}: new in the fix" for claim in new_claims]
         record["review"] = result["child"]
     if still:
         raise common.Stop("open after the fix round:\n" + "\n".join(f"- {line}" for line in still))
@@ -831,14 +814,19 @@ def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     work, agreed, state = _work(run), _contract(run), _state(run)
     sync_jobs: list[dict[str, Any]] = []
     if not state.get("pushed"):
-        base_branch = _base_branch(agreed.base)
-        fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", base_branch],
-                                 capture_output=True, text=True, check=False)
-        remote_base = f"origin/{base_branch}"
-        if (fetched.returncode == 0
-                and _git(work, "rev-parse", "--verify", "--quiet", remote_base, check=False).strip()
+        needs_sync = bool(state.get("sync_verify_pending") or _merging(work))
+        if not needs_sync:
+            base_branch = _base_branch(agreed.base)
+            remote_base = f"origin/{base_branch}"
+            fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", base_branch],
+                                     capture_output=True, text=True, check=False)
+            needs_sync = (
+                fetched.returncode == 0
+                and bool(_git(work, "rev-parse", "--verify", "--quiet", remote_base, check=False).strip())
                 and subprocess.run(["git", "-C", str(work), "merge-base", "--is-ancestor", remote_base, "HEAD"],
-                                   check=False).returncode != 0):
+                                   check=False).returncode != 0
+            )
+        if needs_sync:
             sync_jobs = _sync(run, "branch is behind base before first push", push_after=False)
     _push(run)
     draft = run.size == "draft" or agreed.pr.draft
@@ -925,45 +913,51 @@ def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict
     """Merges the base into the branch, runs the contract's checks and optionally pushes. Conflicts
     go to the worker, which may decline them; a merge that still fails stops the run."""
     work, agreed, state = _work(run), _contract(run), _state(run)
-    start = _git(work, "rev-parse", "HEAD").strip()
-    jobs = _finish_open_merge(run, work)
-    _catch_up(run, work, agreed.branch)
-    base = f"origin/{_base_branch(agreed.base)}"
-    fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
-                             capture_output=True, text=True, check=False)
-    if fetched.returncode != 0:
-        raise common.Stop(f"git fetch of {base} failed:\n\n{_tail(fetched.stdout, fetched.stderr)}")
-    before = _git(work, "rev-parse", "HEAD").strip()
-    done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
-                          capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
-        if not conflicted:
-            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-            raise common.Stop(f"merging {base} failed:\n\n{_tail(done.stdout, done.stderr)}")
-        state.update(sync_base=base, sync_conflicted=conflicted)
+    jobs: list[dict[str, Any]] = []
+    if not state.get("sync_verify_pending"):
+        start = _git(work, "rev-parse", "HEAD").strip()
+        jobs = _finish_open_merge(run, work)
+        _catch_up(run, work, agreed.branch)
+        base = f"origin/{_base_branch(agreed.base)}"
+        fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
+                                 capture_output=True, text=True, check=False)
+        if fetched.returncode != 0:
+            raise common.Stop(f"git fetch of {base} failed:\n\n{_tail(fetched.stdout, fetched.stderr)}")
+        before = _git(work, "rev-parse", "HEAD").strip()
+        done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
+                              capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
+            if not conflicted:
+                subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+                raise common.Stop(f"merging {base} failed:\n\n{_tail(done.stdout, done.stderr)}")
+            state.update(sync_base=base, sync_conflicted=conflicted)
+            run.save()
+            try:
+                jobs.append(_worker(run, "sync-conflicts",
+                                    f"{base} was merged into the branch ({reason}) and these files conflict. "
+                                    "Resolve the conflict markers so that both sides' intent holds; do not commit. "
+                                    "When a conflict cannot be resolved safely, do not guess: change nothing and answer "
+                                    "`blocked` with what makes it unsafe.\n\n"
+                                    + "\n".join(f"- {path}" for path in conflicted) + "\n"))
+            except common.Stop as stop:
+                if stop.status != "blocked":
+                    raise common.Stop(f"the merge of {base} is left open in {work}: {stop.question}") from stop
+                subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+                raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
+            except common.StepFailed as error:
+                raise common.Stop(f"the merge of {base} is left open in {work}: {error}") from error
+            jobs += _finish_merge(run, work, before, base, conflicted)
+        head = _git(work, "rev-parse", "HEAD").strip()
+        unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
+        if head == start and (not push_after or unpushed == "0"):
+            return jobs
+        state["sync_verify_pending"] = True
         run.save()
-        try:
-            jobs.append(_worker(run, "sync-conflicts",
-                                f"{base} was merged into the branch ({reason}) and these files conflict. "
-                                "Resolve the conflict markers so that both sides' intent holds; do not commit. "
-                                "When a conflict cannot be resolved safely, do not guess: change nothing and answer "
-                                "`blocked` with what makes it unsafe.\n\n"
-                                + "\n".join(f"- {path}" for path in conflicted) + "\n"))
-        except common.Stop as stop:
-            if stop.status != "blocked":
-                raise common.Stop(f"the merge of {base} is left open in {work}: {stop.question}") from stop
-            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-            raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
-        except common.StepFailed as error:
-            raise common.Stop(f"the merge of {base} is left open in {work}: {error}") from error
-        jobs += _finish_merge(run, work, before, base, conflicted)
-    head = _git(work, "rev-parse", "HEAD").strip()
-    unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
-    if head == start and (not push_after or unpushed == "0"):
-        return jobs
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])
+    state.pop("sync_verify_pending", None)
+    run.save()
     if push_after:
         _push(run)
     return jobs
@@ -1018,7 +1012,7 @@ def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int
         **os.environ,
         "AGENT_DEV_BRANCH": agreed.branch,
         **({"AGENT_DEV_PR": str(pr)} if pr is not None else {}),
-        **({"AGENT_DEV_HEAD": head, "AGENT_DEV_HEAD_SHA": head} if head else {}),
+        **({"AGENT_DEV_HEAD": head} if head else {}),
     }
     try:
         done = subprocess.run(resolved, cwd=work, env=env, capture_output=True, text=True,
@@ -1172,7 +1166,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     state = _state(run)
     for key in ("checks_fixed", "checks_fix_applied", "wait_exits", "real_waits", "wait_answers",
-                "reviewed_head", "fix_applied", "recheck", "report_copy"):
+                "reviewed_head", "fix_applied", "recheck", "sync_verify_pending", "report_copy"):
         state.pop(key, None)
 
 

@@ -1020,6 +1020,7 @@ class TicketPrTest(ReviewRunCase):
 
     def test_pr_option_reviews_that_pr_and_keeps_the_ticket_as_the_target(self) -> None:
         head = git(self.repo, "rev-parse", "feature").strip()
+        git(self.repo, "checkout", "-fq", "main")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
         folder = self.create(target="UIB-6915", pr=PR_URL)
         info = self.info()
@@ -1029,6 +1030,7 @@ class TicketPrTest(ReviewRunCase):
                 mock.patch.object(wctx, "fetch_pr_head_ref", return_value=head) as fetched:
             code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(yaml.safe_load((folder / scheme.STEPS_DIR / "01-context.yaml").read_text())["head_sha"], head)
         self.assertIn("# Write the review report", printed)
         self.assertEqual(self.gh_calls, [])
         self.assertEqual(context.call_args.kwargs["repo"], "acme/app")

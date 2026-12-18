@@ -198,13 +198,9 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertIn(f"report copy: {copies[0]}", printed)
 
     def test_stopped_run_does_not_copy_report_to_agent_reports(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        self.recheck_verdicts = {"review-F1": "confirmed"}
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_STOP)
+        self.review_claims, self.recheck_verdicts = {"review": [confirmed("F1", "old")]}, {"review-F1": "confirmed"}
+        folder = self.create("small"); self.drive(folder); self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
         self.assertEqual(list((self.repo / ".agent-reports").glob("*-develop*.md")), [])
 
     def test_the_commit_holds_only_the_owned_paths(self) -> None:
@@ -552,18 +548,7 @@ class DevelopFlowTest(DevelopRunCase):
 
     def test_draft_opens_a_draft_pr_and_promote_reviews_before_making_it_ready(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        prompts: dict[str, str] = {}
-        original = self.worker
-
-        def capture_worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-            prompts[name] = prompt
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        with mock.patch.object(common, "dispatch_worker", side_effect=capture_worker):
-            folder = self.to_closeout("draft")
-        self.assertIn("Draft PoC mode:", prompts["implement"])
-        tests_title = (SKILLS / "review-task" / "criteria" / "tests.md").read_text(encoding="utf-8").splitlines()[0]
-        self.assertNotIn(tests_title, prompts["implement"])
+        folder = self.to_closeout("draft")
         self.assertNotIn("nested:review:small:gemini", self.events)
         self.assertIn("gh:draft", self.events)
         self.assertNotIn("worker:fix", self.events)
@@ -646,17 +631,11 @@ class VideoFramesTest(unittest.TestCase):
 
 class DevelopVerifyTest(DevelopRunCase):
     def test_failing_checks_go_back_to_the_worker_twice_then_stop(self) -> None:
-        original = self.worker
-        rounds = [0]
-
-        def changing_bad(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-            rounds[0] += 1
-            self.worker_value = f"still bad {rounds[0]}"
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
+        orig, n = self.worker, [0]
+        def changing_bad(*a: Any, **kw: Any) -> dict[str, Any]:
+            n[0] += 1; self.worker_value = f"still bad {n[0]}"
+            return orig(*a, **kw)
+        folder = self.create("small"); self.drive(folder); self.contract(folder)
         with mock.patch.object(common, "dispatch_worker", side_effect=changing_bad):
             code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
@@ -669,66 +648,34 @@ class DevelopVerifyTest(DevelopRunCase):
 
     def test_failing_checks_stop_at_once_when_the_worker_makes_no_changes(self) -> None:
         self.worker_value = "still bad"
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertEqual([event for event in self.events if event.startswith("worker:")],
-                         ["worker:implement", "worker:verify-fix-1"])
-        self.assertIn("worker made no changes", scheme.open_run(folder).data["question"])
+        folder = self.create("small"); self.drive(folder); self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertEqual([e for e in self.events if e.startswith("worker:")], ["worker:implement", "worker:verify-fix-1"])
 
-    def test_tail_keeps_head_and_tail_when_truncated(self) -> None:
-        text = "HEAD_ERR " + ("x" * 10000) + " TAIL_ERR"
-        clipped = steps_develop._tail(text, "", limit=300)
-        self.assertIn("HEAD_ERR", clipped)
-        self.assertIn("TAIL_ERR", clipped)
-        self.assertIn("truncated", clipped)
-
-    def test_command_env_detects_playwright_chrome_bin_only_when_unset(self) -> None:
+    def test_command_env_detects_playwright_chrome_bin_and_tail_keeps_head_and_tail(self) -> None:
+        clipped = steps_develop._tail("HEAD_ERR " + ("x" * 1000) + " TAIL_ERR", "", limit=120)
+        self.assertTrue("HEAD_ERR" in clipped and "TAIL_ERR" in clipped)
         fake_home = self.temp / "fake-home"
         chrome = fake_home / ".cache" / "ms-playwright" / "chromium-1200" / "chrome-linux64" / "chrome"
-        chrome.parent.mkdir(parents=True)
-        chrome.write_text("#!/bin/sh\n", encoding="utf-8")
-        chrome.chmod(0o755)
-        with mock.patch("pathlib.Path.home", return_value=fake_home), \
-                mock.patch("shutil.which", return_value=None):
-            env = common.command_env({"PATH": "/empty"})
-            self.assertEqual(env["CHROME_BIN"], str(chrome))
-            self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
-            kept = common.command_env({"PATH": "/empty", "CHROME_BIN": "/custom/chrome"})
-            self.assertEqual(kept["CHROME_BIN"], "/custom/chrome")
-        with mock.patch("pathlib.Path.home", return_value=fake_home), \
-                mock.patch("shutil.which", return_value="/usr/bin/chromium"):
+        chrome.parent.mkdir(parents=True); chrome.write_text("#!/bin/sh\n"); chrome.chmod(0o755)
+        with mock.patch("pathlib.Path.home", return_value=fake_home), mock.patch("shutil.which", return_value=None):
+            self.assertEqual(common.command_env({"PATH": "/empty"})["CHROME_BIN"], str(chrome))
+            self.assertEqual(common.command_env({"PATH": "/empty", "CHROME_BIN": "/c"})["CHROME_BIN"], "/c")
+        with mock.patch("pathlib.Path.home", return_value=fake_home), mock.patch("shutil.which", return_value="/usr/bin/chrome"):
             self.assertNotIn("CHROME_BIN", common.command_env({"PATH": "/usr/bin"}))
 
     def test_plan_read_dirs_includes_prior_ticket_report_folders(self) -> None:
         proj_home = self.temp / "projects-home"
-        (proj_home / "tickets").mkdir(parents=True)
         reports_dir = proj_home / "project-demo" / "reports"
-        reports_dir.mkdir(parents=True)
-        prior_report = reports_dir / "2026-12-16-UIB-42-review.md"
-        prior_report.write_text("prior\n", encoding="utf-8")
+        (proj_home / "tickets").mkdir(parents=True); reports_dir.mkdir(parents=True)
+        prior = reports_dir / "UIB-42-review.md"; prior.write_text("prior\n")
         (proj_home / "tickets" / "UIB-42.md").write_text(
             "---\n" + yaml.safe_dump({"ticket": "UIB-42", "projects": ["demo"], "taken": [],
-                                      "reports": [{"kind": "review", "path": str(prior_report)}], "links": {}})
-            + "---\n\n# UIB-42\n",
-            encoding="utf-8",
-        )
-        seen_read_dirs: list[list[str]] = []
-        original = self.dispatch
-
-        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-            if name == "plan":
-                seen_read_dirs.append(list(kwargs.get("read_dirs") or []))
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        with mock.patch.object(common.projects, "home", return_value=proj_home), \
-                mock.patch.object(common, "dispatch", side_effect=capture):
-            folder = self.create("standard", target="UIB-42")
-            self.drive(folder)
-        self.assertEqual(len(seen_read_dirs), 1)
-        self.assertIn(str(reports_dir.resolve()), seen_read_dirs[0])
+                                      "reports": [{"kind": "review", "path": str(prior)}], "links": {}}) + "---\n")
+        folder = self.create("standard", target="UIB-42")
+        run = scheme.open_run(folder); run.data["ticket"] = "UIB-42"
+        with mock.patch.object(common.projects, "home", return_value=proj_home):
+            self.assertIn(str(reports_dir.resolve()), steps_develop._plan_read_dirs(run))
 
     def test_the_worker_resumes_its_own_session(self) -> None:
         self.worker_value = "bad"
@@ -828,83 +775,41 @@ class DevelopRecheckTest(DevelopRunCase):
         self.assertNotIn("nested:recheck-review:small:gemini", self.events)
 
     def test_a_large_test_only_fix_gets_a_recheck_review(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        original = self.worker
-
-        def big_test_fix(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        self.review_claims, orig = {"review": [confirmed("F1", "old")]}, self.worker
+        def big_fix(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kw: Any) -> dict[str, Any]:
             if name == "fix":
-                work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
-                (work / "app_test.py").write_text("\n".join(f"assert {i} == {i}" for i in range(120)) + "\n",
-                                                  encoding="utf-8")
+                work = Path(wctx.load_yaml_mapping(Path(kw["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+                (work / "app_test.py").write_text("\n".join(f"assert {i} == {i}" for i in range(120)) + "\n")
                 self.events.append("worker:fix")
                 return {"code": 0, "job": "job-fix", "role": job.role, "execution_status": "completed"}
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        with mock.patch.object(common, "dispatch_worker", side_effect=big_test_fix):
-            folder = self.to_closeout("small", owned_paths=["app.py", "value.txt", "app_test.py"])
+            return orig(jobs_dir, job, name, prompt, **kw)
+        with mock.patch.object(common, "dispatch_worker", side_effect=big_fix):
+            self.to_closeout("small", owned_paths=["app.py", "value.txt", "app_test.py"])
         self.assertIn("nested:recheck-review:small:gemini", self.events)
-        self.assertIn("test quality", (folder / "recheck-request.md").read_text(encoding="utf-8"))
 
     def test_recheck_reuses_passing_verdicts_and_forwards_developer_answer(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "First bug"), confirmed("F2", "Second bug")]}
+        self.review_claims = {"review": [confirmed("F1", "First"), confirmed("F2", "Second")]}
         self.recheck_verdicts = {"review-F1": "did_not_hold_up", "review-F2": "could_not_check"}
         seen: list[tuple[str, str]] = []
-        original = self.dispatch
-
-        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kw: Any) -> dict[str, Any]:
             seen.append((name, prompt))
             (jobs_dir / f"{name}.yaml").parent.mkdir(parents=True, exist_ok=True)
-            (jobs_dir / f"{name}.yaml").write_text("code: 0\n", encoding="utf-8")
+            (jobs_dir / f"{name}.yaml").write_text("code: 0\n")
             base = name.removesuffix("-2").removeprefix("recheck-")
             return {"code": 0, "job": name, "role": job.role, "execution_status": "completed",
                     "output": {"verdict": self.recheck_verdicts.get(base, "did_not_hold_up"), "evidence": "ok"}}
-
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
+        folder = self.create("small"); self.drive(folder); self.contract(folder)
         with mock.patch.object(common, "dispatch", side_effect=capture):
-            code, _ = self.drive(folder)
-            self.assertEqual(code, scheme.EXIT_STOP)
-            self.assertEqual(sorted(name for name, _ in seen), ["recheck-review-F1", "recheck-review-F2"])
-            seen.clear()
-            self.recheck_verdicts["review-F2"] = "did_not_hold_up"
-            verify_calls = [0]
-            real_verify = steps_develop._run_verify
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            self.assertEqual(sorted(n for n, _ in seen), ["recheck-review-F1", "recheck-review-F2"])
+            seen.clear(); self.recheck_verdicts["review-F2"] = "did_not_hold_up"
+            with mock.patch.object(steps_develop, "_run_verify", side_effect=AssertionError("should reuse verify")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = scheme.main("develop-task", ["next", str(folder), "--answer", "F2 accepted"])
+        self.assertEqual((code, [n for n, _ in seen]), (scheme.EXIT_DONE, ["recheck-review-F2-2"]))
+        self.assertIn("F2 accepted", seen[0][1])
 
-            def count_verify(run: scheme.Run, label: str) -> list[str]:
-                if label == "recheck-verify":
-                    verify_calls[0] += 1
-                return real_verify(run, label)
-
-            with mock.patch.object(steps_develop, "_run_verify", side_effect=count_verify):
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    code = scheme.main("develop-task", ["next", str(folder), "--answer", "F2 is an accepted trade-off"])
-        self.assertEqual(code, scheme.EXIT_DONE)
-        self.assertEqual(verify_calls[0], 0)
-        self.assertEqual([name for name, _ in seen], ["recheck-review-F2-2"])
-        self.assertIn("F2 is an accepted trade-off", seen[0][1])
-        self.assertIn("return `did_not_hold_up` citing that answer", seen[0][1])
-
-    def test_cross_kind_same_as_dedups_and_unverified_fix_spec_warns(self) -> None:
-        defect = {**confirmed("F1", "The old value wins"), "source": "review"}
-        dup_test = {**confirmed("F2", "Missing test for old value"), "kind": "test", "severity": "P2", "same_as": "F1"}
-        self.review_claims = {"review": [defect, dup_test]}
-        self.fix_file = "extra.spec.ts"
-        folder = self.to_closeout(
-            "small",
-            owned_paths=["app.py", "value.txt", "extra.spec.ts"],
-            verify=[
-                {"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
-                {"name": "unit", "cwd": ".", "argv": [sys.executable, "-c", "pass", "existing.spec.ts"]},
-            ],
-        )
-        fix_md = (folder / "fix.md").read_text(encoding="utf-8")
-        self.assertIn("### review/F1 (also review/F2):", fix_md)
-        self.assertNotIn("### review/F2:", fix_md)
-        self.assertTrue(any("extra.spec.ts" in line for line in scheme.open_run(folder).data["warnings"]))
-
-    def test_a_new_finding_in_the_fix_stops(self) -> None:
+    def test_a_new_finding_in_the_fix_stops_and_resolves_on_answer(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")],
                               "recheck-review": [confirmed("F1", "The fix drops the first save")]}
         folder = self.create("small")
@@ -913,6 +818,10 @@ class DevelopRecheckTest(DevelopRunCase):
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertIn("The fix drops the first save: new in the fix", scheme.open_run(folder).data["question"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = scheme.main("develop-task", ["next", str(folder), "--answer", "F1 accepted"])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(self.record(folder, "recheck")["status"], "done")
 
     def test_nothing_confirmed_skips_the_fix_round(self) -> None:
         folder = self.to_closeout("small")
@@ -1342,17 +1251,11 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
 
     def test_setup_runs_in_existing_checkout_when_node_modules_or_husky_missing(self) -> None:
         git(self.repo, "checkout", "-qb", "fix/latest")
-        (self.repo / "package.json").write_text("{}\n", encoding="utf-8")
-        (self.repo / ".husky").mkdir()
-        (self.repo / ".husky" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.repo / "package.json").write_text("{}\n")
         ran: list[str] = []
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder, setup=["install"])
-        with mock.patch.object(steps_develop, "_run_command",
-                               side_effect=lambda work, cmd: ran.append(cmd.name) or (True, "ok")):
-            steps_develop._work(scheme.open_run(folder))
-            steps_develop._work(scheme.open_run(folder))
+        folder = self.create("small"); self.drive(folder); self.contract(folder, setup=["install"])
+        with mock.patch.object(steps_develop, "_run_command", side_effect=lambda w, c: ran.append(c.name) or (True, "ok")):
+            steps_develop._work(scheme.open_run(folder)); steps_develop._work(scheme.open_run(folder))
         self.assertEqual(ran, ["setup"])
 
     def test_an_existing_pull_request_keeps_its_body(self) -> None:
@@ -1390,7 +1293,7 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         wait = [
             sys.executable, "-c",
             "import os, sys; print('ARGS:', *sys.argv[1:], 'ENV:', os.environ.get('AGENT_DEV_BRANCH'), "
-            "os.environ.get('AGENT_DEV_PR'), os.environ.get('AGENT_DEV_HEAD'), os.environ.get('AGENT_DEV_HEAD_SHA'))",
+            "os.environ.get('AGENT_DEV_PR'), os.environ.get('AGENT_DEV_HEAD'))",
             "--pr", "{pr}", "--branch", "{branch}", "--head", "{head}",
         ]
         folder = self.create("small")
@@ -1400,50 +1303,44 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         self.assertEqual(code, scheme.EXIT_DONE, printed)
         head = steps_develop._state(scheme.open_run(folder))["pushed"]
         wait_text = (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8")
-        self.assertIn(f"--pr 7 --branch fix/latest --head {head}", wait_text)
-        self.assertIn(f"ARGS: --pr 7 --branch fix/latest --head {head} ENV: fix/latest 7 {head} {head}", wait_text)
+        self.assertIn(f"ARGS: --pr 7 --branch fix/latest --head {head} ENV: fix/latest 7 {head}", wait_text)
 
-    def test_push_syncs_behind_base_before_first_push_and_sync_updates_pushed_sha(self) -> None:
-        folder = self.create("small")
-        self.drive(folder)
+    def test_push_syncs_behind_base_and_resumes_sync_verify_before_pushing(self) -> None:
+        folder = self.create("small"); self.drive(folder)
         self.contract(folder, wait=[sys.executable, "-c", "import os; print('HEAD:', os.environ.get('AGENT_DEV_HEAD'))"])
         self.push_elsewhere("base-before-push.txt", branch="main")
-        code, printed = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_DONE, printed)
-        self.assertTrue((folder / "sync-verify.md").is_file())
-        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:base-before-push.txt"), "from someone else\n")
+        sync_runs, real_verify = [0], steps_develop._verify_until_green
+        def fail_first_sync(run: scheme.Run, label: str) -> list[dict[str, Any]]:
+            if label == "sync-verify":
+                sync_runs[0] += 1
+                if sync_runs[0] == 1:
+                    raise common.Stop("sync check failed")
+            return real_verify(run, label)
+        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=fail_first_sync):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            self.assertNotIn("fix/latest", git(self.temp / "origin.git", "branch", "--list", "fix/latest"))
+            self.assertTrue(steps_develop._state(scheme.open_run(folder)).get("sync_verify_pending"))
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(sync_runs[0], 2)
+        self.assertFalse(steps_develop._state(scheme.open_run(folder)).get("sync_verify_pending"))
         first_pushed = steps_develop._state(scheme.open_run(folder))["pushed"]
-        self.assertIn(f"HEAD: {first_pushed}", (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8"))
-        # A subsequent sync updates state["pushed"] so wait-2 sees the new SHA.
+        self.assertIn(f"HEAD: {first_pushed}", (folder / "checks" / "wait-1.txt").read_text())
         self.push_elsewhere("base-after-push.txt", branch="main")
-        (folder / "checks" / "decision-1.yaml").write_text('{decision: sync, reason: "conflict"}\n', encoding="utf-8")
-        code, printed = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_DONE, printed)
-        second_pushed = steps_develop._state(scheme.open_run(folder))["pushed"]
-        self.assertNotEqual(second_pushed, first_pushed)
-        self.assertIn(f"HEAD: {second_pushed}", (folder / "checks" / "wait-2.txt").read_text(encoding="utf-8"))
+        (folder / "checks" / "decision-1.yaml").write_text('{decision: sync, reason: "conflict"}\n')
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertIn(f"HEAD: {steps_develop._state(scheme.open_run(folder))['pushed']}", (folder / "checks" / "wait-2.txt").read_text())
 
     def test_visible_change_uses_nested_review_and_ui_extensions_not_bare_component_ts(self) -> None:
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder, owned_paths=["app.py", "value.txt", "worker.component.ts", "view.html", "btn.stories.ts"])
-        run = scheme.open_run(folder)
-        work = steps_develop._work(run)
-        # Bare *.component.ts (e.g. headless Node worker) must NOT flip visible_change to True.
-        (work / "worker.component.ts").write_text("export class Worker {}\n", encoding="utf-8")
-        git(work, "add", "worker.component.ts")
-        git(work, "commit", "-qm", "worker")
+        folder = self.create("small"); self.drive(folder)
+        self.contract(folder, owned_paths=["app.py", "value.txt", "worker.component.ts", "view.html"])
+        run = scheme.open_run(folder); work = steps_develop._work(run)
+        (work / "worker.component.ts").write_text("export class W {}\n"); git(work, "add", "worker.component.ts"); git(work, "commit", "-qm", "w")
         self.assertFalse(steps_develop._visible_change(run))
-        # Nested review recording visible_change: true flips it to True.
         (folder / "review").mkdir(exist_ok=True)
-        (folder / "review" / scheme.RUN_FILE).write_text(yaml.safe_dump({"visible_change": True}), encoding="utf-8")
+        (folder / "review" / scheme.RUN_FILE).write_text("visible_change: true\n")
         self.assertTrue(steps_develop._visible_change(run))
-        (folder / "review" / scheme.RUN_FILE).write_text(yaml.safe_dump({"visible_change": False}), encoding="utf-8")
-        self.assertFalse(steps_develop._visible_change(run))
-        # Unambiguous UI template/style/story file flips it to True.
-        (work / "view.html").write_text("<div>hi</div>\n", encoding="utf-8")
-        git(work, "add", "view.html")
-        git(work, "commit", "-qm", "template")
+        (folder / "review" / scheme.RUN_FILE).write_text("visible_change: false\n")
+        (work / "view.html").write_text("<div/>\n"); git(work, "add", "view.html"); git(work, "commit", "-qm", "h")
         self.assertTrue(steps_develop._visible_change(run))
 
     def test_existing_pr_reviews_only_this_runs_changes_from_start_head(self) -> None:

@@ -1,10 +1,8 @@
 # Write the report
 
-The run is done. Before updating the tracker or writing `report.md`, re-read the
-repository's closeout/tracker reference (if any) and execute every required closeout
-check for this outcome. Write the report the developer reads, and finish whatever the
-repository's rules require after a pull request is ready, such as moving the ticket,
-posting the closeout comment, or attaching the evidence.
+The run is done. Re-read the repository's closeout/tracker reference (if any) and run
+every required closeout check before writing `report.md` and finishing tracker updates
+(moving the ticket, posting the closeout comment, attaching evidence).
 
 You get the request, the contract, the plan, the output of every check, the review
 reports and their findings, the evidence and the run's status. The develop-task skill's

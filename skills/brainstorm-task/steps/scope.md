@@ -20,9 +20,7 @@ Fresh-plan-checked: <yes when approaches.md exists, else no>
 ```
 
 When `context.md` names an earlier Scope, revise it as `references/revision-and-slices.md`
-says: keep the 3-line header (`Base-SHA:`, `Owning-modules:`, `Fresh-plan-checked:`) at
-the very top of `scope.md` (lines 1–3) and put `## Changes from previous version`
-directly below it.
+says, keeping the 3-line header at lines 1–3 with `## Changes from previous version` below it.
 
 A good Scope:
 

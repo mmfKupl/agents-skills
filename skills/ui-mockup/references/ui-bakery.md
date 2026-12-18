@@ -93,13 +93,9 @@ canvas, or real API state):
 - Take the minimal stand via `agent-projects stand take <services> --why "<ticket>: UI mockup" --minutes 30 --cwd <disposable-worktree>`
   (for example `bakery back datasource`, or `bakery workbench back datasource`; avoid
   `automation` unless mocking an automation flow).
-- **Never** run Docker `agent-projects stand take bakery` on a disposable mockup worktree
-  whose `front/node_modules` is a symlink to another host checkout (bind-mounting an
-  outside symlink into the container hangs startup). When serving the Bakery app on the
-  host via `ng serve bakery`, reserve the `4.0 GB` memory-only slot with
-  `agent-projects stand take bakery-host --why "<ticket>: host ng serve" --minutes 20 --cwd <disposable-worktree>`
-  instead of borrowing `storybook` or starting Docker `bakery`, and run `stand done`
-  immediately when finished.
+- Never run Docker `stand take bakery` on a worktree with host-symlinked `front/node_modules`;
+  for host `ng serve bakery`, reserve `agent-projects stand take bakery-host --why "<ticket>: host ng serve" --minutes 20 --cwd <disposable-worktree>`
+  and release with `stand done`.
 - Remember the two host/Docker quirks from `../../develop-task/references/ui-bakery.md`:
   remove host-installed `front/projects/datasource/node_modules` before `stand take`, and
   add a `page.route('http://localhost:4200/**', ...)` rewrite to `bakery-dev-docker.sh url`

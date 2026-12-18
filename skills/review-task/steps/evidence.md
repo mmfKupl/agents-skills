@@ -6,28 +6,20 @@ the visual-evidence skill for what to capture, how to capture it and how to veri
 expected states written from the request first, Playwright assertions inside the
 walkthrough, a video and screenshots of each key state.
 
-Use the running build for this change in this exact order — do **not** skip visual
-evidence just because a preview is still building or host memory is busy:
+Use a running build in this order — never skip just because a preview is building or
+memory is busy:
 
-1. If the pull request's preview is already up for the reviewed head, use it.
-2. If a preview build is queued or running, wait for it in Python with
-   `agent-review wait-preview <run folder> ...` (passing the options from the
-   repository's reference, if any) and use the preview once it is ready.
-3. When no preview build exists, start one the way the repository's reference says (if
-   any) and wait for it in Python via `agent-review wait-preview <run folder> --trigger-comment ...`.
-4. Only when the preview build fails, no preview mechanism exists for this repository,
-   the review has no pull request, or the scenario requires local env flags the preview
-   lacks, start a local stand from `checkout/` through the shared stand queue
-   (`agent-projects stand take <minimal services> --wait 30 --cwd <run folder>/checkout`),
-   so Python waits in line for memory and the run releases that stand once
-   `evidence.yaml` is written.
-5. Remove any scratch Playwright specs you added to `checkout/` when done. Save each
-   video and screenshot under `evidence/` in the run folder, never inside `checkout/`,
-   which is removed when the run ends.
+1. Use the PR preview if live; if building or missing, run
+   `agent-review wait-preview <run folder>` (with the repository reference's flags) so
+   Python waits for or triggers it once.
+2. Only if the preview fails, is unavailable, or lacks required local env flags, take a
+   minimal stand from `checkout/` via
+   `agent-projects stand take <services> --wait 30 --cwd <run folder>/checkout`, so Python
+   queues for memory and the run releases it after `evidence.yaml`.
+3. Remove scratch Playwright specs from `checkout/`. Save media under `evidence/` in the
+   run folder (never in `checkout/`).
 
-Except for a single preview-start command comment explicitly allowed by the repository's
-reference, this review stays read-only: post nothing else to the tracker or the pull
-request.
+Except for one preview-start comment allowed by the repository reference, stay read-only.
 
 Write `evidence.yaml` in the run folder:
 
@@ -46,9 +38,6 @@ scenarios:
         result: passed       # or failed
 ```
 
-Paths are relative to the run folder, such as `evidence/save.webm`, never absolute and
-never with `..`. A scenario that is `done` has at least one video or screenshot.
-Writing `status: skipped` is allowed **only** when the change is not reachable at all
-after exhausting the preview wait/trigger and the stand queue; explain every attempt and
-failure in `reason`. A skipped recording on a visible change is a blocker for `ready`
-(the report's Verdict cannot be `ready`).
+Paths are relative to the run folder, never absolute or with `..`. A `done` scenario has
+at least one video or screenshot. Write `status: skipped` only when unreachable after
+trying preview and stand, explaining why in `reason`; skipping blocks a `ready` verdict.

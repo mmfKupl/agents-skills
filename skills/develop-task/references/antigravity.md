@@ -34,13 +34,11 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
   minutes, the notification wakes the chat so the developer does not sit through an hour
   of silence. On that wake-up, read the latest `[HH:MM:SS]` step line (call `manage_task`
   `status` once, or `agent-* status <run folder>`), post one short progress line in the
-  developer's language (a plain-language status of what is happening now and how long so
-  far, without internal step or job names), arm one
+  developer's language (plain status and elapsed time, no internal step/job names), arm one
   one-shot `schedule(DurationSeconds=900, TimerCondition="<task_id>", ...)` timer if the
   command is still running, and end your turn. The timer cancels itself as soon as the
-  command finishes. Never poll in a loop. To abort a running scheme cleanly and release
-  its ticket and stands, run `agent-dev stop <run folder>` (or `agent-review stop` /
-  `agent-brainstorm stop`) rather than abruptly killing the background task.
+  command finishes. Never poll in a loop. To abort cleanly and release ticket and stands,
+  run `agent-dev stop <run folder>` (or `agent-review`/`agent-brainstorm stop`).
 - Antigravity's own `invoke_subagent` and `define_subagent` are not used: they take no
   effort and cannot pick a role.
 - When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,

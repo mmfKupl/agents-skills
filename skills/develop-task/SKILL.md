@@ -41,13 +41,10 @@ answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
 `status` shows where.
 If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
-Never bypass the runner by hand-editing repository product code or running `git merge`,
-`git commit`, or `git push` directly in this chat (not on a stop, not on a merge
-conflict, and not at closeout): continue a stopped run with `agent-dev next --answer`
-(editing `contract.yaml` only when the stop message itself asks for an `owned_paths` or
-`verify` update), handle a conflict after sync with another `decision: sync`, and move a
-draft forward with `agent-dev promote`. (`gh pr comment` remains allowed during `checks`
-for repository slash commands.)
+Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
+in chat: continue a stopped run with `agent-dev next --answer` (edit `contract.yaml` only
+when the stop asks), handle a conflict after sync with another `decision: sync`, and move
+a draft forward with `agent-dev promote`.
 
 Sizes, from the request and the code it touches:
 
@@ -56,11 +53,9 @@ Sizes, from the request and the code it touches:
   from brainstorm-task exists.
 - `hard`: security, data, money, public contracts or several modules; a stronger plan,
   a stronger worker and two reviews, one on each vendor.
-- `draft` (`$develop-task draft`, "быстрый прототип"): a quick PoC for the developer to
-  look at — no review, no verifiers, no fix round, no checks wait, and no new tests;
-  only the contract's existing build, lint, and typecheck checks run, and the pull
-  request is a draft. `promote` turns it into a full run that reviews, fixes, and runs
-  checks before marking the pull request ready.
+- `draft` (`$develop-task draft`, "быстрый прототип"): a quick PoC — no review, verifiers,
+  fix round, checks wait, or new tests; only the contract's build/lint/typecheck checks
+  run and the PR stays draft. `promote` runs review, fixes, and checks before marking ready.
 
 ## What the chat does
 
@@ -70,8 +65,7 @@ Sizes, from the request and the code it touches:
   the repository's own rules say.
 - **checks** (only when the contract has a `wait` command): read the command's output
   and answer `wait`, `fix`, `sync`, `done` or `stop`.
-- **evidence** (only when the change is user-visible — from the contract, a nested
-  review, or UI files in the diff): follow
+- **evidence** (when user-visible — from the contract, nested review, or UI diff): follow
   [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the preview or a local
   stand and write `evidence.md`.
 - **closeout**: write `report.md` in the format below and do what the repository's rules

@@ -60,17 +60,14 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   another repository than the workspace, find a local clone of that repository and pass
   it as `--workspace`; when there is none, clone it, and ask the developer only when the
   clone fails.
-- Whenever starting a ticket review, fetch the ticket description and relevant
-  requirement comments first and write them to a temporary `--request-file` (and any
-  owner decisions or accepted risks to `--decisions-file`). Finding verifiers run with
-  no tracker access, so requirements not passed in `--request-file` are invisible to
-  them.
+- For ticket reviews, fetch the ticket description and requirement comments into
+  `--request-file` (and owner decisions into `--decisions-file`): verifiers have no
+  tracker access.
 - A ticket can have several pull requests, in its attachments and in links in its
   description, often in different repositories. They are one task: review all of them
   without asking which. Start one run per pull request, each with `--pr <URL>` and a
-  `--request-file` that includes the ticket requirements and names the other pull
-  requests of the ticket, so that each review checks its part against the rest. Then
-  give one answer that covers every pull request.
+  `--request-file` naming the ticket requirements and the other pull requests, so that
+  each review checks its part against the rest. Then give one answer covering all of them.
 - `--decisions-file` holds only what the owner of the task already decided or accepted
   as a risk, not the author's own explanations, which go in `--notes-file`;
   the review names those as decided and does not reopen them. A finding that an
@@ -115,36 +112,23 @@ chat the verified blocks (`findings-blocks.md`) and the run's files. This chat:
   that no ticket exists without that search.
 
 Stay read-only: no product code fixes, no commits, pushes, PR edits, or tracker
-updates (except a single preview-start command comment when the repository's reference
-explicitly allows one at the evidence step). Ask before anything expensive, destructive,
-or externally mutating, except a run of the change's own tests.
+updates (except one preview-start comment allowed by the repository reference at the
+evidence step). Ask before anything expensive, destructive, or externally mutating,
+except a run of the change's own tests.
 
 ## What this chat does at the evidence step
 
-When the reviewer marks the change as one a user can see, the run stops at the evidence
-step before the verifiers. Visual evidence must not be skipped just because a preview is
-not ready yet or host memory is busy:
-
-1. Use the PR preview if it is already up; if its build is running or queued, wait for
-   it in Python via `agent-review wait-preview <run folder> ...`.
-2. When no preview build exists, start one the way the repository's reference says (if
-   any) and wait for it in Python via `agent-review wait-preview`.
-3. Only when that preview build fails (or no preview applies), take a local stand from
-   `checkout/` through the shared stand queue (`agent-projects stand take ... --wait 30`),
-   waiting in line for memory in Python.
-4. Walk the change's scenarios with Playwright assertions and record a video and
-   screenshots as [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) describes,
-   also when the author attached media: theirs show what they meant, not this review's
-   check. Reach each new control on a fresh load and after moving to it from other
-   screens with no reload.
-5. Save the media under `evidence/` in the run folder, write `evidence.yaml` with the
-   expected states and assertions of each scenario, and release any local stand.
-   Skipping (`status: skipped`) is allowed only when the change is not reachable at all;
-   it is a blocker for `ready` (`cannot tell`, `ready after fixes`, or `not ready`).
-
-The media stay local: never upload them, edit the ticket, or post other comments. The
-step is left out for develop-task, for the second run of a pair, and for a reused
-review.
+When the reviewer marks the change as one a user can see, the run stops at `evidence`
+before the verifiers. Follow `steps/evidence.md`,
+[`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md), and the repository
+reference: use or wait for/trigger the PR preview in Python via `agent-review wait-preview`,
+and fall back to a queued local stand from `checkout/` only if the preview fails or cannot
+reach the scenario. Walk scenarios with Playwright assertions (also when the author
+attached media), reaching each new control on a fresh load and after in-app navigation,
+save media under `evidence/`, write `evidence.yaml`, and release any stand. Skipping is
+allowed only when unreachable and blocks `ready`. Media stay local: no uploads, ticket
+edits, or other comments. Left out for develop-task, the second run of a pair, and reused
+reviews.
 
 Then a cheap job looks at the recording's frames and screenshots against the request and
 the expected states, not at timing or animation, and returns what differs as claims

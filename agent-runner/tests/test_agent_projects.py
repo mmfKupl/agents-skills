@@ -368,6 +368,40 @@ class AgentProjectsTests(unittest.TestCase):
         self.assertEqual(taken["also_taken_by"], [])
         self.assertIn("stale holder (>24h inactive)", agent_projects.ticket_show("UIB-99"))
 
+    def test_dead_scheme_lock_reconciles_on_take_and_parent_release_releases_child(self) -> None:
+        import scheme
+        self.ok("init")
+        run_dir = self.home / "scheme-runs" / "2026-12-17-develop-task-uib-77-abc123"
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": "UIB-77",
+            "workspace": str(self.home.parent), "vendor": "claude", "mode": "interactive",
+            "status": "running", "pid": 999999999, "ticket": "UIB-77",
+            "chat_id": f"scheme-{run_dir.name}", "parent_chat": "chat-one",
+            "options": {}, "marks": [], "warnings": [], "develop": {},
+        }), encoding="utf-8")
+        self.ok("ticket", "take", "UIB-77", "--workflow", "develop", "--chat", f"scheme-{run_dir.name}")
+        skills_dir = Path(__file__).resolve().parents[2] / "skills"
+        with patch.dict(os.environ, {scheme.SKILLS_ENV: str(skills_dir)}):
+            taken = self.ok("ticket", "take", "UIB-77", "--workflow", "review")
+        self.assertEqual(taken["also_taken_by"], [])
+        self.assertEqual(yaml.safe_load((run_dir / "run.yaml").read_text())["status"], "stopped")
+
+        # Parent chat releasing a ticket also releases its own waiting child scheme lock.
+        run_dir2 = self.home / "scheme-runs" / "2026-12-17-develop-task-uib-78-def456"
+        run_dir2.mkdir(parents=True)
+        (run_dir2 / "run.yaml").write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": "UIB-78",
+            "workspace": str(self.home.parent), "vendor": "claude", "mode": "interactive",
+            "status": "waiting", "ticket": "UIB-78",
+            "chat_id": f"scheme-{run_dir2.name}", "parent_chat": "chat-one",
+            "options": {}, "marks": [], "warnings": [], "develop": {},
+        }), encoding="utf-8")
+        self.ok("ticket", "take", "UIB-78", "--workflow", "develop", "--chat", f"scheme-{run_dir2.name}")
+        released = self.ok("ticket", "release", "UIB-78", "--result", "aborted")
+        self.assertTrue(released["released"])
+        self.assertEqual(self.ok("status")["tickets"][-1]["taken"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

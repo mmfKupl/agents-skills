@@ -875,6 +875,38 @@ class TreeTest(SchemeCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("report copy: /tmp/copy.md", printed)
 
+    def test_stop_command_marks_waiting_or_running_run_stopped_and_records_parent_chat(self) -> None:
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "parent-1", "ANTIGRAVITY_AGENT": "",
+                                          "ANTIGRAVITY_CONVERSATION_ID": ""}):
+            folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])
+        self.assertEqual(yaml.safe_load((folder / scheme.RUN_FILE).read_text())["parent_chat"], "parent-1")
+        self.drive(folder)
+        self.assertEqual(wctx_status(folder), "waiting")
+        stopped_hook: list[str] = []
+        self.module.finish = lambda _run, status: stopped_hook.append(status)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main(SKILL, ["stop", str(folder)])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("stopped:", out.getvalue())
+        self.assertEqual(wctx_status(folder), "stopped")
+        self.assertEqual(stopped_hook, ["stopped"])
+
+    def test_stop_command_terminates_live_pid(self) -> None:
+        folder = self.start([{"name": "between"}])
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            run = scheme.open_run(folder)
+            run.data.update(status="running", pid=sleeper.pid)
+            run.save()
+            scheme.stop_run(folder)
+            sleeper.wait(timeout=5)
+            self.assertEqual(wctx_status(folder), "stopped")
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait()
+
 
 def wctx_status(folder: Path) -> str:
     return yaml.safe_load((folder / scheme.RUN_FILE).read_text())["status"]

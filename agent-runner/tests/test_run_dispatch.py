@@ -924,6 +924,29 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual((session, peak, reason), ("sess-a", 1000, None))
         self.assertEqual(prior, {"input_tokens": 2500, "output_tokens": 120, "total_tokens": 2620})
 
+    def test_parallel_ephemeral_worktree_copies_do_not_race(self) -> None:
+        import concurrent.futures
+        import subprocess
+        repo = self.root / "parallel-wt-repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+        (repo / "a.txt").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t",
+                        "commit", "-q", "-m", "init"], check=True)
+
+        def worker(idx: int) -> str:
+            with run_dispatch._ephemeral_worktree_copy(repo, self.root / f"p-{idx}") as copy_dir:
+                self.assertTrue((copy_dir / "a.txt").is_file())
+                return copy_dir.name
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            names = list(pool.map(worker, range(6)))
+        self.assertEqual(len(set(names)), 6)
+        wt_list = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertEqual(wt_list.count("worktree "), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

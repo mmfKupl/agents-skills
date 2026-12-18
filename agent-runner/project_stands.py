@@ -43,8 +43,9 @@ SCRIPT = Path(".codex/skills/run-bakery-dev-in-docker/scripts/bakery-dev-docker.
 SERVICE_GB = {
     "bakery": 4.5, "workbench": 4.5, "back": 1.5, "datasource": 0.5,
     "chat": 1.0, "automation": 7.0, "jvm-tests": 2.5, "storybook": 4.0,
+    "bakery-host": 4.0,
 }
-MEMORY_ONLY_SERVICES = {"jvm-tests", "storybook"}
+MEMORY_ONLY_SERVICES = {"jvm-tests", "storybook", "bakery-host"}
 DATABASES_GB = 0.5
 # Memory left free after a stand starts, for the chats, tests, and the system.
 RESERVE_GB = 2.0

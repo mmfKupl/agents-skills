@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -616,6 +618,23 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
 
 
 @contextlib.contextmanager
+def _worktree_lock(repo_root: Path):
+    common = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    lock_dir = Path(common.stdout.strip()).resolve() if common.returncode == 0 and common.stdout.strip() else repo_root / ".git"
+    lock_path = lock_dir / "agent-ephemeral-worktree.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
 def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str | None = None):
     """Create a disposable detached git worktree with uncommitted edits and node_modules links."""
     top = subprocess.run(
@@ -626,12 +645,13 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str
         raise agent_models.RunnerError(f"--ephemeral-copy requires a git worktree: {source_workspace}")
     repo_root = Path(top.stdout.strip()).resolve()
     temp_parent = Path(tempfile.mkdtemp(prefix="agent-ephemeral-copy-")).resolve()
-    copy_dir = temp_parent / "repo"
+    copy_dir = temp_parent / f"repo-{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(3)}"
     target_ref = ref or "HEAD"
-    added = subprocess.run(
-        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(copy_dir), target_ref],
-        capture_output=True, text=True,
-    )
+    with _worktree_lock(repo_root):
+        added = subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(copy_dir), target_ref],
+            capture_output=True, text=True,
+        )
     if added.returncode != 0:
         shutil.rmtree(temp_parent, ignore_errors=True)
         raise agent_models.RunnerError(
@@ -687,15 +707,16 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str
                     shutil.copytree(
                         candidate, dest_dir, symlinks=True, ignore_dangling_symlinks=True, dirs_exist_ok=True
                     )
-        subprocess.run(
-            ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(copy_dir)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        shutil.rmtree(temp_parent, ignore_errors=True)
-        subprocess.run(
-            ["git", "-C", str(repo_root), "worktree", "prune"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        with _worktree_lock(repo_root):
+            subprocess.run(
+                ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(copy_dir)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            shutil.rmtree(temp_parent, ignore_errors=True)
+            subprocess.run(
+                ["git", "-C", str(repo_root), "worktree", "prune"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
 
 
 def capped(model: str, ceiling: str | None) -> str:

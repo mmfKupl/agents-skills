@@ -314,16 +314,52 @@ def _session_recently_active(session_id: str, now_ts: float) -> bool:
     return False
 
 
+def _scheme_run_data(root: Path, entry_id: str) -> dict[str, Any] | None:
+    if not entry_id.startswith("scheme-"):
+        return None
+    run_file = root / "scheme-runs" / entry_id.removeprefix("scheme-") / "run.yaml"
+    with contextlib.suppress(OSError, yaml.YAMLError):
+        if run_file.is_file():
+            loaded = yaml.safe_load(run_file.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else None
+    return None
+
+
+def _reconcile_scheme_locks(root: Path, path: Path, ticket: str) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        meta, _ = _load_ticket(path, ticket)
+    except (ProjectsError, OSError):
+        return False
+    reconciled = False
+    for entry in meta.get("taken") or []:
+        eid = str(entry.get("id") or "")
+        before = _scheme_run_data(root, eid)
+        if not before or before.get("status") != "running":
+            continue
+        with contextlib.suppress(Exception):
+            import scheme
+            if scheme.open_run(root / "scheme-runs" / eid.removeprefix("scheme-")).data.get("status") != "running":
+                reconciled = True
+    return reconciled
+
+
 def _prune_removed_worktrees(meta: dict[str, Any], body: str) -> str:
-    """Release stale ticket holders whose `.claude/worktrees/` folder was deleted, or whose
-    session is older than 24h with no transcript activity in the last 6h."""
+    """Release stale ticket holders whose `.claude/worktrees/` folder was deleted, whose
+    scheme run ended, or whose session is older than 24h with no transcript activity in the last 6h."""
     now_dt = datetime.now(timezone.utc)
     now_ts = now_dt.timestamp()
+    root = home()
     kept: list[dict[str, Any]] = []
     for entry in meta.get("taken") or []:
         cwd = str(entry.get("cwd") or "")
         if entry.get("cwd_existed") and cwd and "/.claude/worktrees/" in f"{cwd}/" and not Path(cwd).is_dir():
             body = _event(body, f"released by {_who(entry)}: worktree removed")
+            continue
+        scheme_data = _scheme_run_data(root, str(entry.get("id") or ""))
+        if scheme_data and scheme_data.get("status") in ("completed", "failed", "stopped", "needs_user_input"):
+            body = _event(body, f"released by {_who(entry)}: scheme run ended ({scheme_data['status']})")
             continue
         since_raw = entry.get("since")
         if isinstance(since_raw, str) and since_raw.strip():
@@ -354,6 +390,7 @@ def ticket_take(
     pair_raw = os.environ.get(PAIR_VARIABLE, "")
     my_pair = int(pair_raw) if pair_raw.isdigit() else None
     actual_cwd = cwd or os.getcwd()
+    _reconcile_scheme_locks(root, path, ticket)
     with _locked(path):
         meta, body = _load_ticket(path, ticket)
         body = _prune_removed_worktrees(meta, body)
@@ -407,17 +444,26 @@ def ticket_release(ticket: str, result: str | None, pull_request: str | None, ch
     if not path.is_file():
         return {"ticket": ticket, "released": False}
     chat = _chat(chat_id)
+    reconciled = _reconcile_scheme_locks(root, path, ticket)
     with _locked(path):
         meta, body = _load_ticket(path, ticket)
-        mine = [entry for entry in meta["taken"] if entry.get("id") == chat["id"]]
-        meta["taken"] = [entry for entry in meta["taken"] if entry.get("id") != chat["id"]]
+        before_count = len(meta["taken"])
+        body = _prune_removed_worktrees(meta, body)
+        pruned = len(meta["taken"]) < before_count
+        mine = [
+            entry for entry in meta["taken"]
+            if entry.get("id") == chat["id"]
+            or (chat_id is None and (_scheme_run_data(root, str(entry.get("id") or "")) or {}).get("parent_chat") == chat["id"])
+        ]
+        mine_ids = {entry.get("id") for entry in mine}
+        meta["taken"] = [entry for entry in meta["taken"] if entry.get("id") not in mine_ids]
         if pull_request:
             meta["links"]["pr"] = pull_request
         if mine or result:
             who = _who(mine[0]) if mine else f"chat {chat['id']} ({chat['host']})"
             body = _event(body, f"released by {who}" + (f": {result}" if result else ""))
         _save_ticket(path, meta, body)
-    return {"ticket": ticket, "released": bool(mine), "file": str(path)}
+    return {"ticket": ticket, "released": bool(mine) or reconciled or pruned, "file": str(path)}
 
 
 def ticket_note(ticket: str, text: str) -> dict[str, Any] | str:
@@ -699,6 +745,7 @@ def status(project: str | None) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     tickets = []
     for path in sorted((root / "tickets").glob("*.md")):
+        _reconcile_scheme_locks(root, path, path.stem)
         meta, body = _load_ticket(path, path.stem)
         if project and project not in meta["projects"]:
             continue

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -880,12 +881,14 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
     folder = common.make_run_dir(skill, slug, run_dir)
     if (folder / RUN_FILE).is_file():
         raise SchemeError(f"{folder} already holds a run; continue it with next")
+    caller = agent_vendors.session_id()
     data = {
         "kind": RUN_KIND, "skill": skill, "size": size, "target": target,
         "workspace": str(Path(workspace).expanduser().resolve()),
         "vendor": agent_vendors.vendor_name(vendor) if vendor else getattr(module, "default_vendor", agent_vendors.home_vendor)(),
         "mode": "headless" if headless else "interactive", "ceiling": ceiling, "project": project,
         "status": "created", "created": wctx.utc_now(), "options": options, "marks": [], "warnings": [],
+        **({"parent_chat": caller[1]} if caller else {}),
     }
     wctx.save_yaml_atomic(folder / RUN_FILE, data)
     return folder
@@ -898,6 +901,30 @@ def open_run(folder: Path) -> Run:
     run = Run(folder.resolve(), data, load(data["skill"]), module_of(data["skill"]))
     if data.get("status") == "running" and data.get("pid") is not None and not _pid_alive(data["pid"]):
         _stop_tree(run, f"process {data['pid']} is no longer running")
+    return run
+
+
+def stop_run(folder: Path, reason: str = "stopped by user") -> Run:
+    folder = folder.resolve()
+    data = wctx.load_yaml_mapping(folder / RUN_FILE)
+    if data.get("kind") != RUN_KIND:
+        raise SchemeError(f"{folder} holds no scheme run")
+    pid = data.get("pid")
+    if data.get("status") == "running" and _pid_alive(pid) and pid != os.getpid():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 5.0
+        while _pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if _pid_alive(pid):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + 2.0
+            while _pid_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+    run = open_run(folder)
+    if run.data.get("status") not in ("completed", "stopped"):
+        _stop_tree(run, reason)
     return run
 
 
@@ -958,6 +985,8 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     given.add_argument("--answer-file", help="a file with the developer's answer")
     status = commands.add_parser("status", help="print a run's steps")
     status.add_argument("run_dir")
+    stop = commands.add_parser("stop", help="stop a run and release its ticket and stands")
+    stop.add_argument("run_dir")
     if getattr(module, "PROMOTE", None):
         promoted = commands.add_parser("promote", help="turn a finished draft run into a full size and continue it")
         promoted.add_argument("run_dir")
@@ -981,6 +1010,10 @@ def main(skill: str, argv: list[str] | None = None) -> int:
     try:
         if args.command == "status":
             print(status_text(open_run(Path(args.run_dir).expanduser())))
+            return EXIT_DONE
+        if args.command == "stop":
+            run = stop_run(Path(args.run_dir).expanduser())
+            print(f"{run.scheme.skill} stopped: {run.dir}")
             return EXIT_DONE
         if args.command == "next":
             run = open_run(Path(args.run_dir).expanduser().resolve())

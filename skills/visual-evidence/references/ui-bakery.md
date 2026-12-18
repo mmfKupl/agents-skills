@@ -85,8 +85,7 @@ Handing captured media to `$develop-please` (development runs only — skip in r
   under `Problem`, and video, after screenshots, and collected preview Storybook story
   links under `Solution` (or at the end if those headings are absent). For video
   deduplication on later `save_issue` patches, follow `$develop-please`
-  (`references/validation.md`): after saving `[Video](<assetUrl>)`, call `get_issue` and
-  patch out the exact signed Markdown link line so only the `<linear-embed>` remains. Keep
+  (`references/validation.md`). Keep
   media out of attachments, never post a separate Linear or Storybook comment, and never
   edit the PR body.
 - Preserve the existing author text, `🤖 Agent status:` line, `Regression origin`, and any

@@ -10,9 +10,11 @@ says and from the repository's rules for this wait.
   fix it, then waits again. Say in the reason which check and what it reports.
 - `done`: every check the repository requires is green, or the rest is not this
   change's to fix (say which and why).
-- `sync`: the branch is behind its base in a way the checks or the rules care about;
-  the run merges the base into the branch, runs the contract's checks, pushes and
-  waits again.
+- `sync`: GitHub reports a merge conflict (or branch protection blocks merge because
+  the branch is behind its base); the run merges the base into the branch, runs the
+  contract's checks, pushes and waits again. Do not sync merely because the base moved
+  without conflicts while CI is running, and never run `git merge` by hand in the chat
+  — a conflict after sync is another `sync`.
 - `stop`: the developer has to decide or act; the reason is the question to them.
 
 A failure that the change did not cause, such as a flaky test or a broken base branch,

@@ -40,15 +40,27 @@ The exceptions to `$develop-please` when it runs under develop-task:
 - **Work limit:** its 3-hour limit of one invocation does not stop a develop-task run.
 - **Commit and PR title:** at most 100 characters (`header-max-length` in
   `commitlint.config.js`; `AGENTS.md` says 120, but commitlint refuses more than 100).
-- **Draft:** a draft run opens a draft PR, skips `/suggest-e2e run` and the `In AI Review`
-  transition, and keeps the ticket in `In Progress`.
+- **Base sync:** sync with `origin/dev` only before the first push (when behind) and
+  when GitHub reports a merge conflict; a branch that falls behind while CI runs stays
+  as is without discarding running CI or preview (do not require `behindBy: 0` before
+  Ready). `$develop-please`'s own `merge origin/dev` is handled by the run's `sync`
+  step (`decision: sync`), never by hand in the chat.
+- **Draft:** a draft run is a quick PoC: it opens a draft PR, skips review,
+  `/suggest-e2e run`, and Ready closeout (`In AI Review`, `Docs` sub-issue,
+  `Good for demo`), keeps the ticket in `In Progress`, strips `[Working]` from the
+  title, and keeps the status line on `🛠️ implementation`.
+- **Ready closeout:** before updating Linear or writing `report.md` on a Ready run,
+  re-read `$develop-please`'s `references/linear.md` and complete every Ready-only
+  closeout check (`Agent Chat Link` or session-ID limitation note, `Docs` sub-issue
+  check via `list_issues`, and `Good for demo` label evaluation).
 - **Visual evidence:** capture it per
   [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md);
   `$develop-please` publishes it in the Linear issue description under `Solution`, never as
   a separate comment. No Ready closeout while a defect it shows is open.
 - **Final chat response:** develop-task's report format; `$develop-please`'s `Final Chat
-  Response` bullet block goes verbatim inside `### State`, without another `- **Linear:**`
-  or `- **Ticket:**` line. `### Needs from you` stays in the chat, never in Linear.
+  Response` bullet block goes verbatim inside `### State` together with a `- **Branch:**`
+  line, without another `- **Linear:**` or `- **Ticket:**` line. `### Needs from you`
+  stays in the chat, never in Linear.
 - **Delegation:** develop-task's workers and reviews are allowed, despite
   `$develop-please`'s "Do not use subagents".
 - **Dev stand:** start `run-bakery-dev-in-docker` only through `agent-projects stand take`
@@ -99,13 +111,22 @@ so TypeScript-ESLint does not run out of V8 heap.
 Choose the narrowest check that proves the changed behavior:
 
 - Angular project changes: run the affected `front` test target and focused
-  lint/typecheck when available. When adding or editing `*.stories.ts`, also run
-  `cd front && npx tsc -p projects/bakery/.storybook/tsconfig.json --rootDir . --noEmit` (or
-  `projects/workbench/.storybook/tsconfig.json --rootDir . --noEmit`): `ng test` does not compile stories under
-  Storybook's stricter `tsconfig`. Never run `npm run storybook:test:bakery:prod` or
-  `storybook:serve-and-test:bakery` in non-interactive shells (`npx` without `-y` hangs
-  waiting for `Ok to proceed? (y)`). Before starting a local Storybook dev server on the
-  16 GB VM, reserve its `4.0 GB` memory slot with
+  lint/typecheck when available. For host Karma runs when no system Chrome is on `PATH`,
+  Karma needs `CHROME_BIN` set to the installed Playwright Chromium binary
+  (`~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome`; the runner injects this
+  automatically for `verify` and verifier runs — pass `[env, "CHROME_BIN=<resolved-path>", ...]`
+  when invoking outside the runner). Every monorepo `ngc`/`tsc` typecheck under `front`
+  needs `--rootDir .` (`cd front && npx ngc -p projects/<project>/tsconfig*.json --rootDir . --noEmit`
+  or `npx tsc -p projects/bakery/.storybook/tsconfig.json --rootDir . --noEmit` /
+  `projects/workbench/.storybook/tsconfig.json --rootDir . --noEmit`): without `--rootDir .`,
+  cross-project imports fail with `TS6059`. Whenever any `*.scss`, `*.css`, or inline
+  `styles` in `*.component.ts` change, include `cd front && npm run lint:styles -- <changed files>`
+  in `contract.yaml`'s `verify` (the pre-commit hook runs stylelint on them). `ng test`
+  does not compile stories under Storybook's stricter `tsconfig`. Never run
+  `npm run storybook:test:bakery:prod` or `storybook:serve-and-test:bakery` in
+  non-interactive shells (`npx` without `-y` hangs waiting for `Ok to proceed? (y)`).
+  Before starting a local Storybook dev server on the 16 GB VM, reserve its `4.0 GB`
+  memory slot with
   `agent-projects stand take storybook --why "<ticket>: storybook" --minutes 20` and run
   `agent-projects stand done` right after stopping it.
 - Chat backend or Custom Apps agent changes: run focused Jest tests in

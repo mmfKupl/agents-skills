@@ -1,6 +1,8 @@
 # Write the report
 
-The run is done. Write the report the developer reads, and finish whatever the
+The run is done. Before updating the tracker or writing `report.md`, re-read the
+repository's closeout/tracker reference (if any) and execute every required closeout
+check for this outcome. Write the report the developer reads, and finish whatever the
 repository's rules require after a pull request is ready, such as moving the ticket,
 posting the closeout comment, or attaching the evidence.
 

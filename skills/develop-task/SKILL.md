@@ -24,6 +24,7 @@ agent-dev start <ticket | nothing> --workspace <repo> \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-dev next <run folder>      # after writing what a chat step asked for
 agent-dev status <run folder>    # each step, its state, tier and usage
+agent-dev stop <run folder>      # stop a run and release its ticket and stands
 agent-dev promote <run folder> [--size standard]   # a finished draft becomes a full run
 ```
 
@@ -40,6 +41,14 @@ answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
 `status` shows where.
 If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
+Never bypass the runner by hand-editing repository product code or running `git merge`,
+`git commit`, or `git push` directly in this chat (not on a stop, not on a merge
+conflict, and not at closeout): continue a stopped run with `agent-dev next --answer`
+(editing `contract.yaml` only when the stop message itself asks for an `owned_paths` or
+`verify` update), handle a conflict after sync with another `decision: sync`, and move a
+draft forward with `agent-dev promote`. (`gh pr comment` remains allowed during `checks`
+for repository slash commands.)
+
 Sizes, from the request and the code it touches:
 
 - `small`: one place, an obvious change, no plan.
@@ -47,10 +56,11 @@ Sizes, from the request and the code it touches:
   from brainstorm-task exists.
 - `hard`: security, data, money, public contracts or several modules; a stronger plan,
   a stronger worker and two reviews, one on each vendor.
-- `draft` (`$develop-task draft`, "быстрый прототип"): no fix round and no checks wait;
-  the review's findings only go to the report, and the pull request is a draft.
-  `promote` turns it into a full run that reviews and fixes before the push that marks
-  the pull request ready.
+- `draft` (`$develop-task draft`, "быстрый прототип"): a quick PoC for the developer to
+  look at — no review, no verifiers, no fix round, no checks wait, and no new tests;
+  only the contract's existing build, lint, and typecheck checks run, and the pull
+  request is a draft. `promote` turns it into a full run that reviews, fixes, and runs
+  checks before marking the pull request ready.
 
 ## What the chat does
 
@@ -60,7 +70,8 @@ Sizes, from the request and the code it touches:
   the repository's own rules say.
 - **checks** (only when the contract has a `wait` command): read the command's output
   and answer `wait`, `fix`, `sync`, `done` or `stop`.
-- **evidence** (only when the contract says `visible_change: true`): follow
+- **evidence** (only when the change is user-visible — from the contract, a nested
+  review, or UI files in the diff): follow
   [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the preview or a local
   stand and write `evidence.md`.
 - **closeout**: write `report.md` in the format below and do what the repository's rules

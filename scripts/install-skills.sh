@@ -85,7 +85,7 @@ remove_obsolete_skills() {
 
   for obsolete_skill in \
     delegation-prompt develop-loop openspec-workflow unslop \
-    incident-report-pdf diff-review develop-draft ticket-title; do
+    incident-report-pdf diff-review develop-draft ticket-title develop-please; do
     if [[ -d "${skills_dir}/${obsolete_skill}" || -L "${skills_dir}/${obsolete_skill}" ]]; then
       rm -rf "${skills_dir:?}/${obsolete_skill}"
       echo "Removed obsolete skill ${obsolete_skill} from ${skills_dir}"
@@ -175,6 +175,7 @@ install_global_rules() {
 }
 
 remove_obsolete_skills "${codex_home}/skills"
+remove_obsolete_skills "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/skills"
 remove_obsolete_agents "${codex_home}/agents" toml
 remove_obsolete_agents "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/agents" md
 install_global_rules

@@ -31,7 +31,7 @@ pr:
   title: "<the repository's format>"
   body_file: pr-body.md   # relative to the run folder; write it too, empty when the repository's rules want no body
   draft: false
-wait: [<the repository's own wait command, as argv>]   # optional; "{pr}" and "{branch}" are substituted at checks
+wait: [<the repository's own wait command, as argv>]   # optional; "{pr}", "{branch}", and "{head}" are substituted at checks
 setup: [<the repository's install command, as argv>]   # optional: runs once in a new worktree, from its root
 visible_change: true      # whether a user can see the change
 media:                    # optional: the ticket's media saved in the run folder
@@ -46,7 +46,7 @@ A good contract:
   and the repository's own lint and type checks for those files, each as an argv list
   with `cwd` inside the repository. A command that needs a shell is wrapped in a script
   the repository already has, or left out and named in the report as not run. A draft
-  run lists only lint, types and one fast test;
+  run lists only existing build, lint, and typecheck checks; no new tests;
 - lists in `verify` only commands that already pass on the base, apart from the new
   tests. The worktree is still untouched at this step: when you are not sure an
   existing command is green, run it now. One that is red on the base stays out of

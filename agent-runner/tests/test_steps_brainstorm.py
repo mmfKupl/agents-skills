@@ -245,6 +245,30 @@ class BrainstormChallengeTest(BrainstormRunCase):
         self.assertEqual(len(guesses), 1)
         self.assertIn("refused", guesses[0]["why"])
 
+    def test_approaches_and_challenge_use_ephemeral_base_copy_when_checkout_is_behind(self) -> None:
+        other = self.temp / "other"
+        subprocess.run(["git", "clone", "-q", str(self.temp / "origin.git"), str(other)], check=True, capture_output=True)
+        git(other, "config", "user.email", "o@example.com")
+        git(other, "config", "user.name", "O")
+        (other / "new.py").write_text("X = 1\n", encoding="utf-8")
+        git(other, "add", "new.py")
+        git(other, "commit", "-qm", "ahead")
+        git(other, "push", "-q", "origin", "main")
+        git(self.repo, "fetch", "-q", "origin", "main")
+        self.base_sha = git(self.repo, "rev-parse", "origin/main").strip()
+        seen: dict[str, dict[str, Any]] = {}
+        original = self.dispatch
+
+        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            seen[name] = kwargs
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch", side_effect=capture):
+            self.to_approve()
+        for name in ("approaches", "challenge"):
+            self.assertTrue(seen[name].get("ephemeral_copy"), name)
+            self.assertEqual(seen[name].get("ref"), self.base_sha, name)
+
 
 class BrainstormApproveTest(BrainstormRunCase):
     def test_interactive_stops_for_an_unanswered_question(self) -> None:

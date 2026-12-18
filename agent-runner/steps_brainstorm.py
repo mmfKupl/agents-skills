@@ -114,6 +114,7 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     (run.dir / "ticket.md").write_text(_ticket_text(run, ticket), encoding="utf-8")
     (run.dir / "context.md").write_text(_context_text(run, snap, scope_path, baseline), encoding="utf-8")
     _state(run).update(repo=snap["repo_root"], base_ref=snap["base_ref"], base_sha=snap["base_sha"],
+                       base_behind=bool(snap.get("base_behind")),
                        scope_path=str(scope_path), slug=str(slug).lower())
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}")
     run.save()
@@ -131,13 +132,20 @@ def _check_research(run: scheme.Run) -> None:
         raise ValueError("research.md has no line `Visual choice: yes` or `Visual choice: no`")
 
 
+def _reader_copy(run: scheme.Run) -> dict[str, Any]:
+    state = _state(run)
+    if state.get("base_behind") and state.get("base_sha"):
+        return {"ephemeral_copy": True, "ref": state["base_sha"]}
+    return {}
+
+
 def approaches(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     ticket = _read(run.dir / "ticket.md")
     parts = [job.text.read_text(encoding="utf-8").strip(), ticket if job.tracker else wctx.without_tracker(ticket),
              _read(run.dir / "goal.md"),
              scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "approaches", "\n\n".join(filter(None, parts)) + "\n",
-                              workspace=_state(run)["repo"], output_schema=APPROACHES_SCHEMA)
+                              workspace=_state(run)["repo"], output_schema=APPROACHES_SCHEMA, **_reader_copy(run))
     output = steps_review._output(run, summary)
     (run.dir / "approaches.md").write_text(str(output["approaches"]).strip() + "\n", encoding="utf-8")
     _state(run)["fresh_plan"] = True
@@ -181,7 +189,7 @@ def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, 
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
              form, "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",
-                              workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA)
+                              workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA, **_reader_copy(run))
     output = steps_review._output(run, summary)
     guesses = [{"id": f"G{index}", "what": item["what"].strip(), "why": item["why"].strip()}
                for index, item in enumerate(output["guesses"], 1)]

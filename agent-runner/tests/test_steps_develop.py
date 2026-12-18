@@ -1302,17 +1302,62 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         git(self.repo, "worktree", "add", "-q", "-b", "fix/latest", str(sibling), "main")
         wait = [
             sys.executable, "-c",
-            "import os, sys; print('ARGS:', *sys.argv[1:], 'ENV:', os.environ.get('AGENT_DEV_BRANCH'), os.environ.get('AGENT_DEV_PR'))",
-            "--pr", "{pr}", "--branch", "{branch}",
+            "import os, sys; print('ARGS:', *sys.argv[1:], 'ENV:', os.environ.get('AGENT_DEV_BRANCH'), "
+            "os.environ.get('AGENT_DEV_PR'), os.environ.get('AGENT_DEV_HEAD'), os.environ.get('AGENT_DEV_HEAD_SHA'))",
+            "--pr", "{pr}", "--branch", "{branch}", "--head", "{head}",
         ]
         folder = self.create("small")
         self.drive(folder)
         self.contract(folder, wait=wait)
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
+        head = steps_develop._state(scheme.open_run(folder))["pushed"]
         wait_text = (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8")
-        self.assertIn("--pr 7 --branch fix/latest", wait_text)
-        self.assertIn("ARGS: --pr 7 --branch fix/latest ENV: fix/latest 7", wait_text)
+        self.assertIn(f"--pr 7 --branch fix/latest --head {head}", wait_text)
+        self.assertIn(f"ARGS: --pr 7 --branch fix/latest --head {head} ENV: fix/latest 7 {head} {head}", wait_text)
+
+    def test_push_syncs_behind_base_before_first_push_and_sync_updates_pushed_sha(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=[sys.executable, "-c", "import os; print('HEAD:', os.environ.get('AGENT_DEV_HEAD'))"])
+        self.push_elsewhere("base-before-push.txt", branch="main")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertTrue((folder / "sync-verify.md").is_file())
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:base-before-push.txt"), "from someone else\n")
+        first_pushed = steps_develop._state(scheme.open_run(folder))["pushed"]
+        self.assertIn(f"HEAD: {first_pushed}", (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8"))
+        # A subsequent sync updates state["pushed"] so wait-2 sees the new SHA.
+        self.push_elsewhere("base-after-push.txt", branch="main")
+        (folder / "checks" / "decision-1.yaml").write_text('{decision: sync, reason: "conflict"}\n', encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        second_pushed = steps_develop._state(scheme.open_run(folder))["pushed"]
+        self.assertNotEqual(second_pushed, first_pushed)
+        self.assertIn(f"HEAD: {second_pushed}", (folder / "checks" / "wait-2.txt").read_text(encoding="utf-8"))
+
+    def test_visible_change_uses_nested_review_and_ui_extensions_not_bare_component_ts(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, owned_paths=["app.py", "value.txt", "worker.component.ts", "view.html", "btn.stories.ts"])
+        run = scheme.open_run(folder)
+        work = steps_develop._work(run)
+        # Bare *.component.ts (e.g. headless Node worker) must NOT flip visible_change to True.
+        (work / "worker.component.ts").write_text("export class Worker {}\n", encoding="utf-8")
+        git(work, "add", "worker.component.ts")
+        git(work, "commit", "-qm", "worker")
+        self.assertFalse(steps_develop._visible_change(run))
+        # Nested review recording visible_change: true flips it to True.
+        (folder / "review").mkdir(exist_ok=True)
+        (folder / "review" / scheme.RUN_FILE).write_text(yaml.safe_dump({"visible_change": True}), encoding="utf-8")
+        self.assertTrue(steps_develop._visible_change(run))
+        (folder / "review" / scheme.RUN_FILE).write_text(yaml.safe_dump({"visible_change": False}), encoding="utf-8")
+        self.assertFalse(steps_develop._visible_change(run))
+        # Unambiguous UI template/style/story file flips it to True.
+        (work / "view.html").write_text("<div>hi</div>\n", encoding="utf-8")
+        git(work, "add", "view.html")
+        git(work, "commit", "-qm", "template")
+        self.assertTrue(steps_develop._visible_change(run))
 
     def test_existing_pr_reviews_only_this_runs_changes_from_start_head(self) -> None:
         git(self.repo, "branch", "fix/latest", "main")

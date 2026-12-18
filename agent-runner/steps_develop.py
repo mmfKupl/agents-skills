@@ -57,6 +57,7 @@ DEADLINE_MINUTES = 120
 MAX_WAIT_EXITS = 6
 DECISIONS = ("wait", "fix", "sync", "done", "stop")
 RED_BUCKETS = ("fail", "cancel")
+UI_EXTENSIONS = (".html", ".vue", ".svelte", ".tsx", ".jsx", ".css", ".scss", ".sass", ".less")
 REPORT_SECTIONS = ("What changed", "How to see it", "Needs from you", "Follow-ups", "Final review",
                    "Not checked", "Accepted risks", "State", "Details", "Suggestions")
 PLAN_SCHEMA: dict[str, Any] = {
@@ -98,8 +99,30 @@ def _check_contract(run: scheme.Run) -> None:
     C.load(run.dir / CONTRACT_FILE, Path(_state(run)["repo"]))
 
 
+def _is_ui_path(path: str) -> bool:
+    if steps_review.TEST_NAME.search(path):
+        return False
+    lower = path.lower()
+    return lower.endswith(UI_EXTENSIONS) or ".stories." in Path(lower).name
+
+
 def _visible_change(run: scheme.Run) -> bool:
-    return _contract(run).visible_change
+    agreed, state = _contract(run), _state(run)
+    if agreed.visible_change:
+        return True
+    for folder in (*REVIEW_DIRS, RECHECK_DIR):
+        run_file = run.dir / folder / scheme.RUN_FILE
+        if run_file.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                if wctx.load_yaml_mapping(run_file).get("visible_change") is True:
+                    return True
+    work = state.get("work")
+    if work and Path(work).is_dir():
+        base = state.get("start_head") or agreed.base
+        names = _git(work, "diff", "--name-only", f"{base}...HEAD", check=False).split()
+        if any(_is_ui_path(name) for name in names):
+            return True
+    return False
 
 
 def _request_text(run: scheme.Run) -> str:
@@ -740,7 +763,7 @@ def _catch_up(run: scheme.Run, work: Path, branch: str) -> None:
 
 
 def _push(run: scheme.Run) -> None:
-    work, agreed = _work(run), _contract(run)
+    work, agreed, state = _work(run), _contract(run), _state(run)
     _catch_up(run, work, agreed.branch)
     on_branch = _git(work, "rev-parse", "--abbrev-ref", "HEAD").strip() == agreed.branch
     args = ["-u", "origin", agreed.branch] if on_branch else ["origin", f"HEAD:refs/heads/{agreed.branch}"]
@@ -748,10 +771,23 @@ def _push(run: scheme.Run) -> None:
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise common.Stop(f"git push failed:\n\n{_tail(done.stdout, done.stderr)}")
+    state["pushed"] = _git(work, "rev-parse", "HEAD").strip()
+    run.save()
 
 
 def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     work, agreed, state = _work(run), _contract(run), _state(run)
+    sync_jobs: list[dict[str, Any]] = []
+    if not state.get("pushed"):
+        base_branch = _base_branch(agreed.base)
+        fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", base_branch],
+                                 capture_output=True, text=True, check=False)
+        remote_base = f"origin/{base_branch}"
+        if (fetched.returncode == 0
+                and _git(work, "rev-parse", "--verify", "--quiet", remote_base, check=False).strip()
+                and subprocess.run(["git", "-C", str(work), "merge-base", "--is-ancestor", remote_base, "HEAD"],
+                                   check=False).returncode != 0):
+            sync_jobs = _sync(run, "branch is behind base before first push", push_after=False)
     _push(run)
     draft = run.size == "draft" or agreed.pr.draft
     info = _pr_view(work, agreed.branch)
@@ -770,7 +806,7 @@ def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     state.update(pr=info["number"], pr_url=info["url"], pushed=_git(work, "rev-parse", "HEAD").strip())
     run.data["pr_url"] = info["url"]
     run.save()
-    return {"pr": info["number"], "url": info["url"], "draft": draft}
+    return {"pr": info["number"], "url": info["url"], "draft": draft, **({"jobs": sync_jobs} if sync_jobs else {})}
 
 
 def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
@@ -833,9 +869,9 @@ def _finish_open_merge(run: scheme.Run, work: Path) -> list[dict[str, Any]]:
                          conflicted)
 
 
-def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
-    """Merges the base into the branch, runs the contract's checks and pushes. Conflicts go to the
-    worker, which may decline them; a merge that still fails stops the run."""
+def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict[str, Any]]:
+    """Merges the base into the branch, runs the contract's checks and optionally pushes. Conflicts
+    go to the worker, which may decline them; a merge that still fails stops the run."""
     work, agreed, state = _work(run), _contract(run), _state(run)
     start = _git(work, "rev-parse", "HEAD").strip()
     jobs = _finish_open_merge(run, work)
@@ -872,11 +908,12 @@ def _sync(run: scheme.Run, reason: str) -> list[dict[str, Any]]:
         jobs += _finish_merge(run, work, before, base, conflicted)
     head = _git(work, "rev-parse", "HEAD").strip()
     unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
-    if head == start and unpushed == "0":
+    if head == start and (not push_after or unpushed == "0"):
         return jobs
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])
-    _push(run)
+    if push_after:
+        _push(run)
     return jobs
 
 
@@ -918,13 +955,19 @@ def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int
     output.parent.mkdir(parents=True, exist_ok=True)
     state, agreed = _state(run), _contract(run)
     pr = state.get("pr")
+    head = str(state.get("pushed") or _git(work, "rev-parse", "HEAD", check=False).strip())
     resolved = [
-        arg.replace("{branch}", agreed.branch).replace("{pr}", str(pr)) if pr is not None
-        else arg.replace("{branch}", agreed.branch)
+        arg.replace("{branch}", agreed.branch)
+           .replace("{head}", head)
+           .replace("{pr}", str(pr) if pr is not None else "{pr}")
         for arg in argv
     ]
-    env = {**os.environ, "AGENT_DEV_BRANCH": agreed.branch,
-           **({"AGENT_DEV_PR": str(pr)} if pr is not None else {})}
+    env = {
+        **os.environ,
+        "AGENT_DEV_BRANCH": agreed.branch,
+        **({"AGENT_DEV_PR": str(pr)} if pr is not None else {}),
+        **({"AGENT_DEV_HEAD": head, "AGENT_DEV_HEAD_SHA": head} if head else {}),
+    }
     try:
         done = subprocess.run(resolved, cwd=work, env=env, capture_output=True, text=True,
                               timeout=DEADLINE_MINUTES * 60, check=False)

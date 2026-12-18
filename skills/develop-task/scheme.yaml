@@ -28,7 +28,6 @@ steps:
       small: {size: small}
       standard: {size: standard}
       hard: {size: hard}
-      draft: {size: small}
   - name: fix
     sizes: [small, standard, hard]
   - name: recheck

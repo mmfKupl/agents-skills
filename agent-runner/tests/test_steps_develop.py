@@ -552,11 +552,22 @@ class DevelopFlowTest(DevelopRunCase):
 
     def test_draft_opens_a_draft_pr_and_promote_reviews_before_making_it_ready(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        folder = self.to_closeout("draft")
-        self.assertIn("nested:review:small:gemini", self.events)
+        prompts: dict[str, str] = {}
+        original = self.worker
+
+        def capture_worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            prompts[name] = prompt
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=capture_worker):
+            folder = self.to_closeout("draft")
+        self.assertIn("Draft PoC mode:", prompts["implement"])
+        tests_title = (SKILLS / "review-task" / "criteria" / "tests.md").read_text(encoding="utf-8").splitlines()[0]
+        self.assertNotIn(tests_title, prompts["implement"])
+        self.assertNotIn("nested:review:small:gemini", self.events)
         self.assertIn("gh:draft", self.events)
         self.assertNotIn("worker:fix", self.events)
-        for name in ("fix", "recheck", "checks", "evidence"):
+        for name in ("review", "fix", "recheck", "checks", "evidence"):
             self.assertEqual(self.record(folder, name)["status"], "skipped", name)
         (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
         self.drive(folder)
@@ -566,7 +577,6 @@ class DevelopFlowTest(DevelopRunCase):
         run = scheme.open_run(folder)
         scheme.promote(run, "standard")
         run.save()
-        self.assertTrue((folder / "review-draft").is_dir())
         self.assertFalse(yaml.safe_load((folder / steps_develop.CONTRACT_FILE).read_text())["pr"]["draft"])
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
@@ -816,6 +826,83 @@ class DevelopRecheckTest(DevelopRunCase):
         self.fix_file = "app_test.py"
         self.to_closeout("small")
         self.assertNotIn("nested:recheck-review:small:gemini", self.events)
+
+    def test_a_large_test_only_fix_gets_a_recheck_review(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original = self.worker
+
+        def big_test_fix(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "fix":
+                work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
+                (work / "app_test.py").write_text("\n".join(f"assert {i} == {i}" for i in range(120)) + "\n",
+                                                  encoding="utf-8")
+                self.events.append("worker:fix")
+                return {"code": 0, "job": "job-fix", "role": job.role, "execution_status": "completed"}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=big_test_fix):
+            folder = self.to_closeout("small", owned_paths=["app.py", "value.txt", "app_test.py"])
+        self.assertIn("nested:recheck-review:small:gemini", self.events)
+        self.assertIn("test quality", (folder / "recheck-request.md").read_text(encoding="utf-8"))
+
+    def test_recheck_reuses_passing_verdicts_and_forwards_developer_answer(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "First bug"), confirmed("F2", "Second bug")]}
+        self.recheck_verdicts = {"review-F1": "did_not_hold_up", "review-F2": "could_not_check"}
+        seen: list[tuple[str, str]] = []
+        original = self.dispatch
+
+        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            seen.append((name, prompt))
+            (jobs_dir / f"{name}.yaml").parent.mkdir(parents=True, exist_ok=True)
+            (jobs_dir / f"{name}.yaml").write_text("code: 0\n", encoding="utf-8")
+            base = name.removesuffix("-2").removeprefix("recheck-")
+            return {"code": 0, "job": name, "role": job.role, "execution_status": "completed",
+                    "output": {"verdict": self.recheck_verdicts.get(base, "did_not_hold_up"), "evidence": "ok"}}
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch", side_effect=capture):
+            code, _ = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_STOP)
+            self.assertEqual(sorted(name for name, _ in seen), ["recheck-review-F1", "recheck-review-F2"])
+            seen.clear()
+            self.recheck_verdicts["review-F2"] = "did_not_hold_up"
+            verify_calls = [0]
+            real_verify = steps_develop._run_verify
+
+            def count_verify(run: scheme.Run, label: str) -> list[str]:
+                if label == "recheck-verify":
+                    verify_calls[0] += 1
+                return real_verify(run, label)
+
+            with mock.patch.object(steps_develop, "_run_verify", side_effect=count_verify):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = scheme.main("develop-task", ["next", str(folder), "--answer", "F2 is an accepted trade-off"])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(verify_calls[0], 0)
+        self.assertEqual([name for name, _ in seen], ["recheck-review-F2-2"])
+        self.assertIn("F2 is an accepted trade-off", seen[0][1])
+        self.assertIn("return `did_not_hold_up` citing that answer", seen[0][1])
+
+    def test_cross_kind_same_as_dedups_and_unverified_fix_spec_warns(self) -> None:
+        defect = {**confirmed("F1", "The old value wins"), "source": "review"}
+        dup_test = {**confirmed("F2", "Missing test for old value"), "kind": "test", "severity": "P2", "same_as": "F1"}
+        self.review_claims = {"review": [defect, dup_test]}
+        self.fix_file = "extra.spec.ts"
+        folder = self.to_closeout(
+            "small",
+            owned_paths=["app.py", "value.txt", "extra.spec.ts"],
+            verify=[
+                {"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
+                {"name": "unit", "cwd": ".", "argv": [sys.executable, "-c", "pass", "existing.spec.ts"]},
+            ],
+        )
+        fix_md = (folder / "fix.md").read_text(encoding="utf-8")
+        self.assertIn("### review/F1 (also review/F2):", fix_md)
+        self.assertNotIn("### review/F2:", fix_md)
+        self.assertTrue(any("extra.spec.ts" in line for line in scheme.open_run(folder).data["warnings"]))
 
     def test_a_new_finding_in_the_fix_stops(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")],

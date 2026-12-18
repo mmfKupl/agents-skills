@@ -38,7 +38,7 @@ code explains it.
 A deviation from the request that the pull request description, the notes or the
 ticket names as deliberate is `needs_a_decision` when the code does what the claim
 says: the author chose it, and the owner decides whether it stays. When
-`Decisions already taken` accepts it, it is `did_not_hold_up`.
+`Decisions already taken` or `The developer's answers` accepts it, it is `did_not_hold_up`.
 
 Answer with one verdict:
 

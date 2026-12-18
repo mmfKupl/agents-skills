@@ -55,6 +55,7 @@ MAX_POLLS = 30
 EMPTY_POLLS = 3
 DEADLINE_MINUTES = 120
 MAX_WAIT_EXITS = 6
+TEST_RECHECK_LINES = 100
 DECISIONS = ("wait", "fix", "sync", "done", "stop")
 RED_BUCKETS = ("fail", "cancel")
 UI_EXTENSIONS = (".html", ".vue", ".svelte", ".tsx", ".jsx", ".css", ".scss", ".sass", ".less")
@@ -333,12 +334,16 @@ def _media_section(run: scheme.Run) -> list[str]:
 
 def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     guide = run.dir / ("scope.md" if _state(run).get("fresh_scope") else "plan.md")
-    parts = [job.text.read_text(encoding="utf-8").strip(),
+    draft_note = (["Draft PoC mode: build the quickest working prototype that meets the contract's criteria; "
+                   "do not write new tests unless the contract explicitly asks for them."]
+                  if run.size == "draft" else [])
+    criteria = [path for path in _criteria_files() if not (run.size == "draft" and path.name == "tests.md")]
+    parts = [job.text.read_text(encoding="utf-8").strip(), *draft_note,
              f"## The contract\n\n```yaml\n{_read(run.dir / CONTRACT_FILE)}\n```",
              f"## The request\n\nRead {run.dir / WORKER_REQUEST_FILE}.",
              *([f"## The {guide.stem}\n\n{_read(guide)}"] if guide.is_file() else []),
              *_media_section(run),
-             *(_read(path) for path in _criteria_files())]
+             *(_read(path) for path in criteria)]
     return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
 
 
@@ -599,26 +604,22 @@ def _confirmed(run: scheme.Run, folders: tuple[str, ...] = REVIEW_DIRS) -> list[
     for folder in folders:
         path = run.dir / folder / steps_review.FINDINGS_FILE
         found = F.load(path).get("claims") or [] if path.is_file() else []
-        confirmed = [claim for claim in found if (claim.get("result") or {}).get("verdict") == "confirmed"]
-        defects = [claim for claim in confirmed
-                   if claim["kind"] == "defect" and not (claim.get("result") or {}).get("on_base")]
+        kept = [claim for claim in found if (claim.get("result") or {}).get("verdict") == "confirmed"
+                and not (claim["kind"] == "defect" and (claim.get("result") or {}).get("on_base"))]
         groups: dict[str, list[dict[str, Any]]] = {}
-        for claim in sorted(defects, key=lambda item: bool(item.get(F.SAME_AS))):
+        for claim in sorted(kept, key=lambda item: bool(item.get(F.SAME_AS))):
             target = claim.get(F.SAME_AS)
             if target and target in groups:
                 groups[target].append(claim)
             else:
                 groups[claim["id"]] = [claim]
-        order = {claim["id"]: position for position, claim in enumerate(defects)}
+        order = {claim["id"]: position for position, claim in enumerate(kept)}
         for group in sorted(groups.values(), key=lambda items: min(order[item["id"]] for item in items)):
-            ranked = sorted(group, key=lambda item: F.SEVERITIES.index(item["severity"]))
+            ranked = sorted(group, key=lambda item: (item["kind"] != "defect", F.SEVERITIES.index(item["severity"])))
             lead = {**ranked[0], "id": f"{folder}/{ranked[0]['id']}"}
             if len(ranked) > 1:
                 lead["also_ids"] = [f"{folder}/{item['id']}" for item in ranked[1:]]
             claims.append(lead)
-        for claim in confirmed:
-            if claim["kind"] != "defect":
-                claims.append({**claim, "id": f"{folder}/{claim['id']}"})
     return claims
 
 
@@ -630,6 +631,17 @@ def _card(claim: dict[str, Any]) -> str:
                       f"- Fix direction: {claim.get('fix_direction', '')}",
                       f"- The verifier's check: {result.get('check') or claim.get('how_to_check', '')}",
                       f"- Its evidence: {result.get('evidence', '')}"])
+
+
+def _warn_unverified_fix_tests(run: scheme.Run, work: Path, since: str) -> None:
+    verify_args = [arg for cmd in _contract(run).verify for arg in cmd.argv]
+    if not any(steps_review.TEST_NAME.search(arg) for arg in verify_args):
+        return
+    added = _git(work, "diff", "--name-only", "--diff-filter=A", since, "HEAD", check=False).split()
+    joined = " ".join(verify_args)
+    missing = [p for p in added if steps_review.TEST_NAME.search(p) and p not in joined and Path(p).name not in joined]
+    if missing:
+        run.warn([f"fix added test file(s) not listed in contract.yaml verify: {', '.join(missing)}"])
 
 
 def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
@@ -650,6 +662,7 @@ def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         run.save()
     jobs += _verify_until_green(run, "fix-verify")
     committed = _commit(run, "fix")
+    _warn_unverified_fix_tests(run, _work(run), state["reviewed_head"])
     state.pop("fix_applied", None)
     run.save()
     return {"claims": len(claims), "jobs": jobs + committed.get("jobs", []), "commit": committed["commit"]}
@@ -661,44 +674,83 @@ def _verifier_job(run: scheme.Run) -> common.Job:
     return common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
 
 
-def _still_there(run: scheme.Run, claims: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+def _still_there(
+    run: scheme.Run, claims: list[dict[str, Any]], cached: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    pending = [claim for claim in claims if (cached.get(claim["id"]) or {}).get("verdict") != "did_not_hold_up"]
+    if not pending:
+        return [], []
     job, work = _verifier_job(run), _work(run)
+    answers = scheme.answers_text(run)
+    answer_note = ("If the developer's answer resolves or dismisses this claim, return `did_not_hold_up` "
+                   "citing that answer. ") if answers else ""
+    job_names = {
+        claim["id"]: common.unique_path(run.dir / JOBS_DIR, f"recheck-{claim['id'].replace('/', '-')}", ".yaml").stem
+        for claim in pending
+    }
     summaries = common.dispatch_many([
         lambda claim=claim: common.dispatch(
-            run.dir / JOBS_DIR, job, f"recheck-{claim['id'].replace('/', '-')}",
-            "\n\n".join([job.text.read_text(encoding="utf-8").strip(), F.verifier_packet(claim),
-                         "The change now holds a fix for this claim. Run the check again on the change as it is "
-                         f"now. Answer `confirmed` only when the problem is still there. The earlier check: "
-                         f"{(claim.get('result') or {}).get('check', '')}"]) + "\n",
+            run.dir / JOBS_DIR, job, job_names[claim["id"]],
+            "\n\n".join(filter(None, [
+                job.text.read_text(encoding="utf-8").strip(), F.verifier_packet(claim), answers,
+                "The change now holds a fix for this claim. Run the check again on the change as it is now. "
+                "Answer `confirmed` only when the problem is still there. Wrap multi-step or env-setting checks in "
+                f"a scratch script rather than raw `&&`/`env`. {answer_note}The earlier check: "
+                f"{(claim.get('result') or {}).get('check', '')}",
+            ])) + "\n",
             workspace=str(work), ephemeral_copy=True, ref="HEAD", output_schema=F.VERDICT_SCHEMA)
-        for claim in claims])
+        for claim in pending])
     run.warn(common.warnings_of(summaries))
     still = []
-    for claim, summary in zip(claims, summaries):
+    for claim, summary in zip(pending, summaries):
         verdict = (summary.get("output") or {}).get("verdict") if not common.job_problem(summary) else "could_not_check"
+        cached[claim["id"]] = {"verdict": verdict, "job": common.job_record(summary)}
         if verdict != "did_not_hold_up":
             still.append(f"{claim['id']} {claim['title']}: {verdict}")
     return still, [common.job_record(summary) for summary in summaries]
 
 
-def _production_changed(work: Path, since: str) -> bool:
-    names = _git(work, "diff", "--name-only", since, "HEAD").split()
-    return any(not steps_review.TEST_NAME.search(name) for name in names)
+def _needs_recheck_review(work: Path, since: str, test_line_threshold: int = TEST_RECHECK_LINES) -> bool:
+    test_added = 0
+    for line in _git(work, "diff", "--numstat", since, "HEAD").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        added, _removed, name = parts
+        if not steps_review.TEST_NAME.search(name):
+            return True
+        if added.isdigit() and not name.endswith(".snap"):
+            test_added += int(added)
+    return test_added > test_line_threshold
 
 
 def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     state, claims, work = _state(run), _confirmed(run), _work(run)
     if not claims:
         return {"skipped": "the review confirmed nothing to fix"}
-    failed = _run_verify(run, "recheck-verify")
-    if failed:
-        raise common.Stop(f"after the fix the contract's checks fail: {', '.join(failed)}; see {run.dir / 'recheck-verify.md'}")
-    still, jobs = _still_there(run, claims)
+    head = _git(work, "rev-parse", "HEAD").strip()
+    clean = not _git(work, "status", "--porcelain", "--untracked-files=no").strip()
+    cache = state.get("recheck") if (clean and (state.get("recheck") or {}).get("head") == head) else None
+    if not isinstance(cache, dict):
+        cache = {"head": head, "verified": False, "verdicts": {}}
+        state["recheck"] = cache
+        run.save()
+    if not cache.get("verified"):
+        failed = _run_verify(run, "recheck-verify")
+        if failed:
+            raise common.Stop(f"after the fix the contract's checks fail: {', '.join(failed)}; see {run.dir / 'recheck-verify.md'}")
+        cache["verified"] = True
+        run.save()
+    still, jobs = _still_there(run, claims, cache.setdefault("verdicts", {}))
+    run.save()
     record: dict[str, Any] = {"jobs": jobs}
-    if _production_changed(work, state["reviewed_head"]):
+    if _needs_recheck_review(work, state["reviewed_head"]):
         request = run.dir / "recheck-request.md"
-        request.write_text(_read(run.dir / "fix.md") + "\n\nReview only the fix: the diff from the reviewed head "
-                           f"{state['reviewed_head']}, and the callers of the code it changes.\n", encoding="utf-8")
+        request.write_text(
+            _read(run.dir / "fix.md") + "\n\nReview only the fix: the diff from the reviewed head "
+            f"{state['reviewed_head']}, and the callers of the code it changes; for test-only fixes, "
+            "check test quality, fake-pass gaps, and duplication.\n", encoding="utf-8",
+        )
         review_vendor, _, _ = run.second_model("recheck-review", "T2", "high")
         result = scheme.nested(run, "review-task", "small", {
             "folder": RECHECK_DIR, "vendor": review_vendor, "target": None, "workspace": str(work),
@@ -1120,7 +1172,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     state = _state(run)
     for key in ("checks_fixed", "checks_fix_applied", "wait_exits", "real_waits", "wait_answers",
-                "reviewed_head", "fix_applied", "report_copy"):
+                "reviewed_head", "fix_applied", "recheck", "report_copy"):
         state.pop(key, None)
 
 

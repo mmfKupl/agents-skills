@@ -11,10 +11,13 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +25,6 @@ import yaml
 
 import agent_vendors
 import findings as F
-import preview_wait
 import run_chat
 import run_dispatch
 import scheme
@@ -984,18 +986,138 @@ def _check_pr_option(args: argparse.Namespace) -> None:
     args.pr = args.pr.strip()
 
 
+PREVIEW_TIMEOUT, PREVIEW_POLL, PREVIEW_GRACE = 35.0, 30.0, 180.0
+_ACTIVE_STATES = frozenset({"queued", "in_progress", "waiting", "pending", "requested", "building", "deploying"})
+_FAILED_STATES = frozenset({"failed", "failure", "timed_out", "cancelled", "startup_failure", "error", "untrusted", "invalid", "mismatch"})
+_preview_sleep = time.sleep
+
+
+def _gh_run(cwd: str | Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["gh", *args], cwd=str(cwd), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, check=False, timeout=60)
+
+
+def _gh_json(cwd: str | Path, *args: str) -> Any:
+    done = _gh_run(cwd, *args)
+    with contextlib.suppress(ValueError):
+        return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
+    return None
+
+
+def _run_preview_cmd(cwd: str | Path, cmd: str, repo: str, pr: int, head: str, token: str) -> tuple[str, str, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = Path(tmp) / "out"
+        out_path.write_text("", encoding="utf-8")
+        env = {**os.environ, "GITHUB_REPOSITORY": repo, "PR_NUMBER": str(pr),
+               "TARGET_HEAD_SHA": head, "GITHUB_OUTPUT": str(out_path), **({"GH_TOKEN": token} if token else {})}
+        try:
+            done = subprocess.run(shlex.split(cmd), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, check=False, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return "failed", "", str(err)
+        if done.returncode != 0:
+            return "failed", "", (done.stderr or done.stdout).strip()[:300] or f"check-cmd exit {done.returncode}"
+        kv = dict(line.split("=", 1) for line in out_path.read_text(encoding="utf-8").splitlines() if "=" in line)
+        if not kv and done.stdout.strip().startswith("{"):
+            with contextlib.suppress(ValueError):
+                kv = json.loads(done.stdout)
+        state = str(kv.get("preview_state") or kv.get("status") or kv.get("state") or "missing").strip().lower()
+        url = str(kv.get("preview_url") or kv.get("url") or "").strip()
+        if state == "ready" and url:
+            return "ready", url, ""
+        return ("pending" if state in _ACTIVE_STATES else "failed" if state in _FAILED_STATES else "missing"), "", done.stdout.strip()[:300]
+
+
+def _workflow_state(cwd: str | Path, repo: str, pr: int, title: str, head: str, workflow: str,
+                    known_ids: set[str] | None) -> tuple[str, str, set[str]]:
+    runs = (_gh_json(cwd, "api", f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=30") or {}).get("workflow_runs")
+    if not isinstance(runs, list):
+        return "missing", "", set()
+    all_ids = {str(r["id"]) for r in runs if isinstance(r, dict) and r.get("id")}
+    for r in runs:
+        if not isinstance(r, dict) or (known_ids is not None and str(r.get("id")) in known_ids):
+            continue
+        status, concl = str(r.get("status") or "").lower(), str(r.get("conclusion") or "").lower()
+        if (status == "completed" and concl == "skipped") or (
+            r.get("head_sha") != head if r.get("event") == "pull_request"
+            else str(r.get("display_title") or "") != title and f"PR #{pr}" not in str(r.get("display_title") or "")
+        ):
+            continue
+        url = str(r.get("html_url") or "")
+        if status in _ACTIVE_STATES:
+            return "pending", url, all_ids
+        if concl == "success" or concl in _FAILED_STATES:
+            return ("success" if concl == "success" else "failed"), url, all_ids
+    return "missing", "", all_ids
+
+
+def _deployment_state(cwd: str | Path, repo: str, head: str, pattern: re.Pattern[str] | None) -> tuple[str, str]:
+    for dep in _gh_json(cwd, "api", f"repos/{repo}/deployments?sha={head}&per_page=10") or []:
+        if not isinstance(dep, dict) or not dep.get("id"):
+            continue
+        statuses = _gh_json(cwd, "api", f"repos/{repo}/deployments/{dep['id']}/statuses?per_page=5")
+        latest = statuses[0] if isinstance(statuses, list) and statuses and isinstance(statuses[0], dict) else {}
+        state, url = str(latest.get("state") or "").lower(), str(latest.get("environment_url") or latest.get("target_url") or "").strip()
+        if state == "success" and url and (pattern is None or pattern.search(url)):
+            return "ready", url
+        if state in _ACTIVE_STATES or state in _FAILED_STATES:
+            return ("pending" if state in _ACTIVE_STATES else "failed"), ""
+    return "missing", ""
+
+
+def wait_for_preview(
+    cwd: str | Path, pr: int, *, repo: str | None = None, head: str | None = None,
+    check_cmd: str | None = None, workflow: str | None = None, trigger_comment: str | None = None,
+    url_pattern: str | None = None, timeout_minutes: float = PREVIEW_TIMEOUT, poll_seconds: float = PREVIEW_POLL,
+) -> dict[str, Any]:
+    pr_doc = _gh_json(cwd, "pr", "view", str(pr), *(["--repo", repo] if repo else []), "--json", "title,headRefOid,url")
+    parsed = wctx.parse_pr_url(str(pr_doc.get("url") or "")) if isinstance(pr_doc, dict) else None
+    repo = repo or (parsed[1] if parsed else None)
+    if not isinstance(pr_doc, dict) or not repo:
+        return {"status": "failed", "pr": pr, "fallback": "stand", "reason": f"could not read PR #{pr} via gh pr view"}
+    head, title = head or str(pr_doc.get("headRefOid") or ""), str(pr_doc.get("title") or "")
+    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or _gh_run(cwd, "auth", "token").stdout.strip()) if check_cmd else ""
+    pattern = re.compile(url_pattern) if url_pattern else None
+    deadline, triggered, triggered_ts, known_ids = time.monotonic() + max(0.0, timeout_minutes) * 60.0, False, 0.0, None
+    while True:
+        url, run_url, reason, all_ids = "", "", "", set()
+        if check_cmd:
+            state, url, reason = _run_preview_cmd(cwd, check_cmd, repo, pr, head, token)
+            if state != "ready" and workflow:
+                wf_state, run_url, all_ids = _workflow_state(cwd, repo, pr, title, head, workflow, known_ids)
+                state = "pending" if wf_state == "pending" else ("failed" if state == "missing" and triggered and wf_state == "failed" else state)
+        else:
+            dep_state, url = _deployment_state(cwd, repo, head, pattern) if head else ("missing", "")
+            wf_state, run_url, all_ids = _workflow_state(cwd, repo, pr, title, head, workflow, known_ids) if (dep_state != "ready" and workflow) else ("missing", "", set())
+            state = "ready" if dep_state == "ready" else ("pending" if "pending" in (dep_state, wf_state) else "failed" if "failed" in (dep_state, wf_state) else "missing")
+        base = {k: v for k, v in (("pr", pr), ("head", head), ("repo", repo), ("url", url), ("run_url", run_url), ("reason", reason)) if v}
+        if state in ("ready", "failed"):
+            return {**base, "status": state, "triggered": triggered, **({"fallback": "stand"} if state == "failed" else {})}
+        if state == "missing":
+            if trigger_comment and not triggered:
+                known_ids = all_ids
+                posted = _gh_run(cwd, "pr", "comment", str(pr), *(["--repo", repo] if repo else []), "--body", trigger_comment)
+                if posted.returncode != 0:
+                    return {**base, "status": "failed", "triggered": False, "fallback": "stand",
+                            "reason": f"failed to post {trigger_comment!r}: {(posted.stderr or posted.stdout).strip()[:300]}"}
+                triggered, triggered_ts = True, time.time()
+            elif not (triggered and time.time() - triggered_ts < PREVIEW_GRACE):
+                return {**base, "status": "missing", "triggered": triggered, "fallback": "stand"}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**base, "status": "timeout", "triggered": triggered, "fallback": "stand",
+                    "reason": f"preview did not become ready within {timeout_minutes:g} minutes"}
+        _preview_sleep(min(poll_seconds, remaining))
+
+
 def add_commands(commands: Any) -> None:
     wait = commands.add_parser("wait-preview", help="wait for (or trigger) a pull request preview in Python")
-    wait.add_argument("run_dir", nargs="?", help="optional review run folder to read PR, head, and repo from")
+    wait.add_argument("run_dir", nargs="?")
+    for flag in ("--repo", "--cwd", "--head", "--check-cmd", "--workflow", "--trigger-comment", "--url-pattern"):
+        wait.add_argument(flag)
     wait.add_argument("--pr", type=int)
-    wait.add_argument("--repo")
-    wait.add_argument("--cwd")
-    wait.add_argument("--head")
-    wait.add_argument("--workflow")
-    wait.add_argument("--trigger-comment")
-    wait.add_argument("--url-pattern")
-    wait.add_argument("--timeout", type=float, default=preview_wait.DEFAULT_TIMEOUT_MINUTES)
-    wait.add_argument("--poll-seconds", type=float, default=preview_wait.DEFAULT_POLL_SECONDS)
+    wait.add_argument("--timeout", type=float, default=PREVIEW_TIMEOUT)
+    wait.add_argument("--poll-seconds", type=float, default=PREVIEW_POLL)
 
 
 def handle_command(args: argparse.Namespace) -> int | None:
@@ -1005,21 +1127,20 @@ def handle_command(args: argparse.Namespace) -> int | None:
     if args.run_dir:
         run = scheme.open_run(Path(args.run_dir).expanduser().resolve())
         review_data = run.data.get("review") or {}
-        pr = pr or review_data.get("pr")
-        head = head or review_data.get("head")
-        cwd = cwd or review_data.get("repo") or run.workspace
+        pr, head = pr or review_data.get("pr"), head or review_data.get("head")
+        checkout = run.dir / CHECKOUT_DIR
+        cwd = cwd or (str(checkout) if checkout.is_dir() else review_data.get("repo") or run.workspace)
         if not repo:
             parsed = wctx.parse_pr_url(str((review_data.get("pr_info") or {}).get("url") or ""))
             repo = parsed[1] if parsed else None
     if not pr:
         result = {"status": "no_pr", "fallback": "stand", "reason": "no pull request for this review; use a local stand"}
-        print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True).rstrip())
-        return scheme.EXIT_FAILED
-    result = preview_wait.wait_for_preview(
-        cwd or ".", int(pr), repo=repo, head=head, workflow=args.workflow,
-        trigger_comment=args.trigger_comment, url_pattern=args.url_pattern,
-        timeout_minutes=args.timeout, poll_seconds=args.poll_seconds,
-    )
+    else:
+        result = wait_for_preview(
+            cwd or ".", int(pr), repo=repo, head=head, check_cmd=args.check_cmd, workflow=args.workflow,
+            trigger_comment=args.trigger_comment, url_pattern=args.url_pattern,
+            timeout_minutes=args.timeout, poll_seconds=args.poll_seconds,
+        )
     print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True).rstrip())
     return scheme.EXIT_DONE if result.get("status") == "ready" else scheme.EXIT_FAILED
 

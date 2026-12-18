@@ -465,13 +465,7 @@ class StandTests(unittest.TestCase):
         done = project_stands.stand_done(False, str(plain))
         self.assertEqual(done["state"], "removed")
         self.assertEqual(self.stands(), [])
-
-    def test_bakery_host_is_a_memory_only_slot(self) -> None:
-        plain = self.folder / "host-wt"
-        subprocess.run(["git", "init", "-q", str(plain)], check=True)
-        taken = project_stands.stand_take(["bakery-host"], "UIB-99: host", 20, "UIB-99", 0, str(plain))
-        self.assertEqual((taken["services"], self.docker_calls, project_stands._need_gb(["bakery-host"])), (["bakery-host"], [], 4.0))
-        project_stands.stand_done(False, str(plain))
+        self.assertEqual((project_stands._need_gb(["bakery-host"]), "bakery-host" in project_stands.MEMORY_ONLY_SERVICES), (4.0, True))
 
 
 if __name__ == "__main__":

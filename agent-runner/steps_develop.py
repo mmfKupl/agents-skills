@@ -909,58 +909,62 @@ def _finish_open_merge(run: scheme.Run, work: Path) -> list[dict[str, Any]]:
                          conflicted)
 
 
-def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict[str, Any]]:
-    """Merges the base into the branch, runs the contract's checks and optionally pushes. Conflicts
-    go to the worker, which may decline them; a merge that still fails stops the run."""
-    work, agreed, state = _work(run), _contract(run), _state(run)
-    jobs: list[dict[str, Any]] = []
-    if not state.get("sync_verify_pending"):
-        start = _git(work, "rev-parse", "HEAD").strip()
-        jobs = _finish_open_merge(run, work)
-        _catch_up(run, work, agreed.branch)
-        base = f"origin/{_base_branch(agreed.base)}"
-        fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
-                                 capture_output=True, text=True, check=False)
-        if fetched.returncode != 0:
-            raise common.Stop(f"git fetch of {base} failed:\n\n{_tail(fetched.stdout, fetched.stderr)}")
-        before = _git(work, "rev-parse", "HEAD").strip()
-        done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
-                              capture_output=True, text=True, check=False)
-        if done.returncode != 0:
-            conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
-            if not conflicted:
-                subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-                raise common.Stop(f"merging {base} failed:\n\n{_tail(done.stdout, done.stderr)}")
-            state.update(sync_base=base, sync_conflicted=conflicted)
-            run.save()
-            try:
-                jobs.append(_worker(run, "sync-conflicts",
-                                    f"{base} was merged into the branch ({reason}) and these files conflict. "
-                                    "Resolve the conflict markers so that both sides' intent holds; do not commit. "
-                                    "When a conflict cannot be resolved safely, do not guess: change nothing and answer "
-                                    "`blocked` with what makes it unsafe.\n\n"
-                                    + "\n".join(f"- {path}" for path in conflicted) + "\n"))
-            except common.Stop as stop:
-                if stop.status != "blocked":
-                    raise common.Stop(f"the merge of {base} is left open in {work}: {stop.question}") from stop
-                subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
-                raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
-            except common.StepFailed as error:
-                raise common.Stop(f"the merge of {base} is left open in {work}: {error}") from error
-            jobs += _finish_merge(run, work, before, base, conflicted)
-        head = _git(work, "rev-parse", "HEAD").strip()
-        unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
-        if head == start and (not push_after or unpushed == "0"):
-            return jobs
-        state["sync_verify_pending"] = True
-        run.save()
+def _finish_sync(run: scheme.Run, jobs: list[dict[str, Any]], push_after: bool) -> list[dict[str, Any]]:
     jobs += _verify_until_green(run, "sync-verify")
     jobs += _commit(run, "sync-fix").get("jobs", [])
-    state.pop("sync_verify_pending", None)
+    _state(run).pop("sync_verify_pending", None)
     run.save()
     if push_after:
         _push(run)
     return jobs
+
+
+def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict[str, Any]]:
+    """Merges the base into the branch, runs the contract's checks and optionally pushes. Conflicts
+    go to the worker, which may decline them; a merge that still fails stops the run."""
+    work, agreed, state = _work(run), _contract(run), _state(run)
+    if state.get("sync_verify_pending"):
+        return _finish_sync(run, [], push_after)
+    start = _git(work, "rev-parse", "HEAD").strip()
+    jobs = _finish_open_merge(run, work)
+    _catch_up(run, work, agreed.branch)
+    base = f"origin/{_base_branch(agreed.base)}"
+    fetched = subprocess.run(["git", "-C", str(work), "fetch", "--quiet", "origin", _base_branch(agreed.base)],
+                             capture_output=True, text=True, check=False)
+    if fetched.returncode != 0:
+        raise common.Stop(f"git fetch of {base} failed:\n\n{_tail(fetched.stdout, fetched.stderr)}")
+    before = _git(work, "rev-parse", "HEAD").strip()
+    done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", base],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        conflicted = _git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()
+        if not conflicted:
+            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+            raise common.Stop(f"merging {base} failed:\n\n{_tail(done.stdout, done.stderr)}")
+        state.update(sync_base=base, sync_conflicted=conflicted)
+        run.save()
+        try:
+            jobs.append(_worker(run, "sync-conflicts",
+                                f"{base} was merged into the branch ({reason}) and these files conflict. "
+                                "Resolve the conflict markers so that both sides' intent holds; do not commit. "
+                                "When a conflict cannot be resolved safely, do not guess: change nothing and answer "
+                                "`blocked` with what makes it unsafe.\n\n"
+                                + "\n".join(f"- {path}" for path in conflicted) + "\n"))
+        except common.Stop as stop:
+            if stop.status != "blocked":
+                raise common.Stop(f"the merge of {base} is left open in {work}: {stop.question}") from stop
+            subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+            raise common.Stop(f"the merge of {base} was not resolved, so it was undone: {stop.question}") from stop
+        except common.StepFailed as error:
+            raise common.Stop(f"the merge of {base} is left open in {work}: {error}") from error
+        jobs += _finish_merge(run, work, before, base, conflicted)
+    head = _git(work, "rev-parse", "HEAD").strip()
+    unpushed = _git(work, "rev-list", "--count", f"refs/remotes/origin/{agreed.branch}..HEAD", check=False).strip()
+    if head == start and (not push_after or unpushed == "0"):
+        return jobs
+    state["sync_verify_pending"] = True
+    run.save()
+    return _finish_sync(run, jobs, push_after)
 
 
 def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:

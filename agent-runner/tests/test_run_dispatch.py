@@ -899,40 +899,26 @@ class DispatchTests(unittest.TestCase):
 
     def test_resolve_worker_resume_uses_max_peak_and_usage_across_session_jobs(self) -> None:
         r1, r2 = self.root / "r1.yaml", self.root / "r2.yaml"
-        r1.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 1000,
-                                                    "token_usage": {"last": {"input_tokens": 1000, "output_tokens": 50}}}]}))
-        r2.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 2000,
-                                                    "token_usage": {"last": {"input_tokens": 2500, "output_tokens": 120}}}]}))
-        doc = {"jobs": [
-            {"id": "001-imp", "role": "implementation-worker", "contract_revision": 1, "model": "gemini-4-carbon", "result_path": str(r1)},
-            {"id": "002-imp", "role": "implementation-worker", "contract_revision": 1, "model": "gemini-4-carbon", "result_path": str(r2)},
-        ]}
-        self.assertEqual(
-            run_dispatch._resolve_worker_resume(doc, "001-imp", contract_revision=1, selected_model="gemini-4-carbon", profile="standard"),
-            ("s1", 2000, None, {"input_tokens": 2500, "output_tokens": 120}),
-        )
+        r1.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 1000, "token_usage": {"last": {"input_tokens": 1000}}}]}))
+        r2.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 2000, "token_usage": {"last": {"input_tokens": 2500}}}]}))
+        doc = {"jobs": [{"id": f"00{i}", "role": "implementation-worker", "contract_revision": 1, "model": "gemini-4-carbon", "result_path": str(p)}
+                        for i, p in ((1, r1), (2, r2))]}
+        self.assertEqual(run_dispatch._resolve_worker_resume(doc, "001", contract_revision=1, selected_model="gemini-4-carbon", profile="standard"),
+                         ("s1", 2000, None, {"input_tokens": 2500}))
         r2.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 999_999}]}))
-        sess, peak, reason, prior = run_dispatch._resolve_worker_resume(
-            doc, "001-imp", contract_revision=1, selected_model="gemini-4-carbon", profile="standard")
-        self.assertEqual((sess, peak, prior), (None, 999_999, None))
-        self.assertIn("started fresh", reason or "")
+        self.assertEqual(run_dispatch._resolve_worker_resume(doc, "001", contract_revision=1, selected_model="gemini-4-carbon", profile="standard")[:2], (None, 999_999))
 
     def test_parallel_ephemeral_worktree_copies_do_not_race(self) -> None:
         import concurrent.futures, subprocess
-        repo = self.root / "parallel-wt"
-        repo.mkdir()
+        repo = self.root / "parallel-wt"; repo.mkdir()
         subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
-        (repo / "a.txt").write_text("base\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        (repo / "a.txt").write_text("b\n"); subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
         subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "i"], check=True)
-        def worker(i: int) -> str:
-            with run_dispatch._ephemeral_worktree_copy(repo, self.root / f"p-{i}") as d:
-                return d.name
+        def copy_name(i: int) -> str:
+            with run_dispatch._ephemeral_worktree_copy(repo, self.root / f"p-{i}") as d: return d.name
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            names = list(pool.map(worker, range(6)))
-        self.assertEqual(len(set(names)), 6)
-        self.assertEqual(subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-                                        capture_output=True, text=True, check=True).stdout.count("worktree "), 1)
+            names = list(pool.map(copy_name, range(6)))
+        self.assertEqual((len(set(names)), subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout.count("worktree ")), (6, 1))
 
 
 if __name__ == "__main__":

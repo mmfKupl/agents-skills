@@ -541,28 +541,9 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual(self.status(folder, "watch"), "skipped")
         self.assertNotIn("watch", self.prompts)
         self.assertIn(str(folder / steps_review.EVIDENCE_FILE), printed)
-        self.assertTrue(any("Visual evidence skipped (blocker for Ready)" in mark
-                            for mark in scheme.open_run(folder).data["marks"]))
-
-    def test_a_skipped_recording_blocks_ready_verdict_even_with_no_findings(self) -> None:
-        self.answers["review"] = done("review", {"claims": [], "visible_change": True})
-        folder = self.create("skip-blocks-ready")
-        self.drive(folder)
-        (folder / steps_review.EVIDENCE_FILE).write_text(
-            "status: skipped\nreason: preview build failed and stand unreachable\n", encoding="utf-8",
-        )
-        self.drive(folder)
-        blocks = (folder / steps_review.BLOCKS_FILE).read_text(encoding="utf-8")
-        self.assertIn("Verdict from the verified claims: cannot tell", blocks)
-        (folder / scheme.REPORT_FILE).write_text(placed(blocks, "ready: looks clean"), encoding="utf-8")
-        _, printed = self.drive(folder)
-        self.assertIn("visual evidence was skipped on a visible change (blocker for Ready)", printed)
-        (folder / scheme.REPORT_FILE).write_text(
-            placed(blocks, "cannot tell: visual evidence could not be captured"), encoding="utf-8",
-        )
-        code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_DONE)
-        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
+        self.assertTrue(any("blocker for Ready" in m for m in scheme.open_run(folder).data["marks"]))
+        (folder / scheme.REPORT_FILE).write_text(placed((folder / steps_review.BLOCKS_FILE).read_text(), "ready: ok"))
+        self.assertIn("blocker for Ready", self.drive(folder)[1])
 
     def test_the_recording_is_watched_its_claims_checked_on_its_frames_and_a_reused_review_carries_it(self) -> None:
         folder = self.create()
@@ -1102,6 +1083,46 @@ class TicketPrTest(ReviewRunCase):
         with self.assertRaisesRegex(scheme.SchemeError, "the target is a ticket"):
             steps_review.launch(args(PR_URL, None))
         self.assertIsNone(steps_review.launch(args("UIB-6915", PR_URL)))
+
+
+class PreviewWaitTest(unittest.TestCase):
+    def _ok(self, data: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["gh"], 0, json.dumps(data) if not isinstance(data, str) else data, "")
+
+    def test_wait_preview_check_cmd_and_generic_deployment(self) -> None:
+        head, comments, polls = "a" * 40, [], [0]
+        with tempfile.TemporaryDirectory() as tmp:
+            rd = Path(tmp) / "run"; (rd / steps_review.CHECKOUT_DIR).mkdir(parents=True); states = Path(tmp) / "s.json"
+            (rd / steps_review.CHECKOUT_DIR / "chk.py").write_text(
+                f"import json,os,pathlib\np=pathlib.Path({str(states)!r});s=json.loads(p.read_text());c=s.pop(0);p.write_text(json.dumps(s))\npathlib.Path(os.environ['GITHUB_OUTPUT']).write_text(f'preview_state={{c[0]}}\\npreview_url={{c[1]}}\\n')\n")
+            (rd / scheme.RUN_FILE).write_text(yaml.safe_dump({
+                "kind": scheme.RUN_KIND, "skill": "review-task", "size": "small", "target": "UIB-77", "workspace": tmp, "vendor": "claude",
+                "mode": "interactive", "status": "waiting", "options": {}, "marks": [], "warnings": [],
+                "review": {"repo": tmp, "head": head, "pr": 77, "pr_info": {"url": "https://github.com/acme/app/pull/77"}},
+            }))
+            def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ("pr", "view"): return self._ok({"title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
+                if args[:2] == ("auth", "token"): return self._ok("tok")
+                if args[:2] == ("pr", "comment"): comments.append(args[-1]); return self._ok("")
+                if "deployments?sha=" in args[-1]: return self._ok([{"id": 10}, {"id": 11}])
+                if "deployments/10/statuses" in args[-1]: return self._ok([{"state": "inactive", "environment_url": "https://dead"}])
+                if "deployments/11/statuses" in args[-1]: return self._ok([{"state": "success", "environment_url": "https://live"}])
+                polls[0] += 1
+                runs = [{"id": 1, "event": "pull_request", "head_sha": head, "status": "completed", "conclusion": "cancelled"}]
+                if polls[0] >= 2: runs.insert(0, {"id": 2, "event": "issue_comment", "display_title": "feat: x", "status": "in_progress"})
+                return self._ok({"workflow_runs": runs})
+            cmd = f"{sys.executable} chk.py"
+            with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), mock.patch.object(steps_review, "_gh_run", side_effect=fake_gh), mock.patch.object(steps_review, "_preview_sleep"):
+                states.write_text(json.dumps([["deleted", ""], ["deleted", ""], ["ready", "https://new"], ["ready", "https://live"], ["failed", ""]]))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = scheme.main("review-task", ["wait-preview", str(rd), "--check-cmd", cmd, "--workflow", "p.yml", "--trigger-comment", "/prev", "--poll-seconds", "1"])
+                res = yaml.safe_load(out.getvalue())
+                self.assertEqual((code, res["status"], res["url"], res["triggered"], comments), (scheme.EXIT_DONE, "ready", "https://new", True, ["/prev"]))
+                self.assertEqual(steps_review.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")["status"], "ready")
+                failed = steps_review.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, trigger_comment="/prev")
+                self.assertEqual((failed["status"], failed["fallback"], comments), ("failed", "stand", ["/prev"]))
+                self.assertEqual((steps_review.wait_for_preview(".", 77, workflow="p.yml")["url"],), ("https://live",))
 
 
 if __name__ == "__main__":

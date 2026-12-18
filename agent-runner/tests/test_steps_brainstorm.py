@@ -248,17 +248,14 @@ class BrainstormChallengeTest(BrainstormRunCase):
     def test_approaches_and_challenge_use_ephemeral_base_copy_when_checkout_is_behind(self) -> None:
         other = self.temp / "other"
         subprocess.run(["git", "clone", "-q", str(self.temp / "origin.git"), str(other)], check=True, capture_output=True)
-        (other / "new.py").write_text("X = 1\n", encoding="utf-8")
-        git(other, "add", "new.py")
-        git(other, "-c", "user.email=o@e.com", "-c", "user.name=O", "commit", "-qm", "ahead")
-        git(other, "push", "-q", "origin", "main")
-        git(self.repo, "fetch", "-q", "origin", "main")
-        self.base_sha = git(self.repo, "rev-parse", "origin/main").strip()
+        (other / "new.py").write_text("X = 1\n"); git(other, "add", "new.py")
+        git(other, "-c", "user.email=o@e.com", "-c", "user.name=O", "commit", "-qm", "ahead"); git(other, "push", "-q", "origin", "main")
+        git(self.repo, "fetch", "-q", "origin", "main"); self.base_sha = git(self.repo, "rev-parse", "origin/main").strip()
         seen, orig = {}, self.dispatch
         with mock.patch.object(common, "dispatch", side_effect=lambda *a, **kw: seen.__setitem__(a[2], kw) or orig(*a, **kw)):
             self.to_approve()
-        for name in ("approaches", "challenge"):
-            self.assertEqual((seen[name].get("ephemeral_copy"), seen[name].get("ref")), (True, self.base_sha))
+        self.assertEqual({n: (seen[n].get("ephemeral_copy"), seen[n].get("ref")) for n in ("approaches", "challenge")},
+                         {"approaches": (True, self.base_sha), "challenge": (True, self.base_sha)})
 
 
 class BrainstormApproveTest(BrainstormRunCase):
@@ -315,11 +312,6 @@ class BrainstormStopReportTest(BrainstormRunCase):
         scheme.finish(run, "stopped", "stopped by SIGTERM")
         self.assertEqual(self.status(folder), "stopped")
         self.assertIsNone(wctx.find_local_scope_file(self.repo, "ABC-12"))
-
-    def test_needs_user_input_run_does_not_copy_report_to_agent_reports(self) -> None:
-        folder = self.to_approve(mode="interactive")
-        self.write(folder, "approve.yaml", yaml.safe_dump({"holes": {}, "decisions": [], "questions": [{"question": "Keep?"}]}))
-        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
         self.assertEqual(list((self.repo / ".agent-reports").glob("*-brainstorm*.md")), [])
 
 

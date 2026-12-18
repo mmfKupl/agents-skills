@@ -370,35 +370,24 @@ class AgentProjectsTests(unittest.TestCase):
 
     def test_dead_scheme_lock_reconciles_and_parent_release_stops_child(self) -> None:
         import scheme
-        self.ok("init")
-        skills_dir = Path(__file__).resolve().parents[2] / "skills"
-
+        self.ok("init"); skills_dir = str(Path(__file__).resolve().parents[2] / "skills")
         def make_run(name: str, ticket: str, **extra: Any) -> Path:
-            d = self.home / "scheme-runs" / name
-            d.mkdir(parents=True)
+            d = self.home / "scheme-runs" / name; d.mkdir(parents=True)
             (d / "run.yaml").write_text(yaml.safe_dump({
-                "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": ticket,
-                "workspace": str(self.home.parent), "vendor": "claude", "mode": "interactive",
-                "ticket": ticket, "chat_id": f"scheme-{name}", "parent_chat": "chat-one",
-                "options": {}, "marks": [], "warnings": [], "develop": {}, **extra,
-            }), encoding="utf-8")
-            self.ok("ticket", "take", ticket, "--workflow", "develop", "--chat", f"scheme-{name}")
-            return d
-
-        r1 = make_run("dead-uib-77", "UIB-77", status="running", pid=999999999)
-        with patch.dict(os.environ, {scheme.SKILLS_ENV: str(skills_dir)}):
+                "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": ticket, "workspace": str(self.home.parent),
+                "vendor": "claude", "mode": "interactive", "ticket": ticket, "chat_id": f"scheme-{name}",
+                "parent_chat": "chat-one", "options": {}, "marks": [], "warnings": [], "develop": {}, **extra,
+            }))
+            self.ok("ticket", "take", ticket, "--workflow", "develop", "--chat", f"scheme-{name}"); return d
+        r1 = make_run("dead-77", "UIB-77", status="running", pid=999999999)
+        stand_dir = self.home / "wt-78"; stand_dir.mkdir()
+        r2 = make_run("wait-78", "UIB-78", status="waiting", stand_dirs=[str(stand_dir)])
+        with patch.dict(os.environ, {scheme.SKILLS_ENV: skills_dir}), patch("steps_common.release_stands") as rel:
             self.assertEqual(self.ok("ticket", "take", "UIB-77", "--workflow", "review")["also_taken_by"], [])
-        self.assertEqual(yaml.safe_load((r1 / "run.yaml").read_text())["status"], "stopped")
-
-        stand_dir = self.home / "wt-78"
-        stand_dir.mkdir()
-        r2 = make_run("wait-uib-78", "UIB-78", status="waiting", stand_dirs=[str(stand_dir)])
-        with patch.dict(os.environ, {scheme.SKILLS_ENV: str(skills_dir)}), \
-                patch("steps_common.release_stands") as rel_stands:
             self.assertTrue(self.ok("ticket", "release", "UIB-78", "--result", "aborted")["released"])
-        self.assertEqual(yaml.safe_load((r2 / "run.yaml").read_text())["status"], "stopped")
-        rel_stands.assert_called_with([str(stand_dir)])
-        self.assertEqual(self.ok("status")["tickets"][-1]["taken"], [])
+        self.assertEqual((yaml.safe_load((r1 / "run.yaml").read_text())["status"], yaml.safe_load((r2 / "run.yaml").read_text())["status"],
+                          self.ok("status")["tickets"][-1]["taken"]), ("stopped", "stopped", []))
+        rel.assert_called_with([str(stand_dir)])
 
 
 if __name__ == "__main__":

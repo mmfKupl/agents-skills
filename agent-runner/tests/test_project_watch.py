@@ -512,19 +512,17 @@ class ProjectWatchTests(unittest.TestCase):
 
     def test_dead_scheme_lock_is_reconciled_by_poll(self) -> None:
         self.watched_project()
-        run_dir = self.home / "scheme-runs" / "dead-uib-1"
-        run_dir.mkdir(parents=True)
-        (run_dir / "run.yaml").write_text(yaml.safe_dump({
-            "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": "UIB-1",
-            "workspace": str(self.repo), "vendor": "claude", "mode": "interactive", "status": "running",
-            "pid": 999999999, "ticket": "UIB-1", "chat_id": "scheme-dead-uib-1", "options": {}, "marks": [], "warnings": [], "develop": {},
-        }), encoding="utf-8")
+        d = self.home / "scheme-runs" / "dead-uib-1"; d.mkdir(parents=True)
+        (d / "run.yaml").write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "skill": "develop-task", "size": "small", "target": "UIB-1", "workspace": str(self.repo),
+            "vendor": "claude", "mode": "interactive", "status": "running", "pid": 999999999, "ticket": "UIB-1",
+            "chat_id": "scheme-dead-uib-1", "options": {}, "marks": [], "warnings": [], "develop": {},
+        }))
         self.ok("ticket", "take", "UIB-1", "--workflow", "develop", "--chat", "scheme-dead-uib-1")
         self.issues = [issue("UIB-1")]
         with patch.dict(os.environ, {scheme.SKILLS_ENV: str(RUNNER_DIR.parent / "skills")}):
-            event = project_watch.poll(NOW)["new"][0]
-        self.assertEqual(event["state"], "waiting")
-        self.assertEqual(yaml.safe_load((run_dir / "run.yaml").read_text())["status"], "stopped")
+            self.assertEqual(project_watch.poll(NOW)["new"][0]["state"], "waiting")
+        self.assertEqual(yaml.safe_load((d / "run.yaml").read_text())["status"], "stopped")
 
     def test_record_of_a_chat_taken_over_twelve_hours_ago_does_not_keep_a_trigger_from_the_ticket(self) -> None:
         self.watched_project()

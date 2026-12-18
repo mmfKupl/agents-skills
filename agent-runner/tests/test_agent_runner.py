@@ -1170,16 +1170,10 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
 
     def test_gemini_resume_subtracts_prior_session_usage_on_first_attempt_only(self) -> None:
-        prior = {"input_tokens": 300, "cached_input_tokens": 50, "cache_write_input_tokens": 0,
-                 "output_tokens": 10, "reasoning_output_tokens": 2, "total_tokens": 310}
-        invocation, result, _ = self.run_script("gemini-4-carbon", [
-            [agy_step(65), "wait"], [agy_result(worker_output("checkpoint", summary="half"))],
-            [agy_result(worker_output())],
-        ], sandbox_mode="workspace_write", job_extra={"resume_session": "conv-1", "prior_session_usage": prior})
-        self.assertEqual(invocation.status, "completed")
-        self.assertEqual(result["attempts"][0]["token_usage"]["total"]["input_tokens"], 200)
-        self.assertEqual(result["attempts"][1]["token_usage"]["total"]["input_tokens"], 500)
-        self.assertEqual(result["usage"]["input_tokens"], 700)
+        prior = {"input_tokens": 300, "cached_input_tokens": 50, "cache_write_input_tokens": 0, "output_tokens": 10, "reasoning_output_tokens": 2, "total_tokens": 310}
+        inv, res, _ = self.run_script("gemini-4-carbon", [[agy_step(65), "wait"], [agy_result(worker_output("checkpoint", summary="h"))], [agy_result(worker_output())]],
+                                      sandbox_mode="workspace_write", job_extra={"resume_session": "conv-1", "prior_session_usage": prior})
+        self.assertEqual((inv.status, res["attempts"][0]["token_usage"]["total"]["input_tokens"], res["attempts"][1]["token_usage"]["total"]["input_tokens"], res["usage"]["input_tokens"]), ("completed", 200, 500, 700))
 
     def test_a_reader_whose_final_output_fails_without_a_limit_is_salvaged_from_its_reply(self) -> None:
         answer = worker_output(summary="from the reply")

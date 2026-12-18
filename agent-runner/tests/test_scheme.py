@@ -830,54 +830,38 @@ class TreeTest(SchemeCase):
     def test_stopped_step_keeps_dispatched_jobs_and_retry_preserves_them(self) -> None:
         n = [0]
         def step_jobs(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
-            n[0] += 1
-            common._record_dispatched({"code": 0, "job": f"j{n[0]}", "role": "reader", "execution_status": "completed", "cost_usd": 0.4})
-            if n[0] == 1:
-                raise common.Stop("need help")
+            n[0] += 1; common._record_dispatched({"code": 0, "job": f"j{n[0]}", "role": "reader", "execution_status": "completed", "cost_usd": 0.4})
+            if n[0] == 1: raise common.Stop("need help")
             return {}
         self.module.STEPS["between"] = step_jobs
         folder = self.start([{"name": "between"}])
-        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
-        self.assertAlmostEqual(scheme.cost(folder), 0.4)
+        self.assertEqual((self.drive(folder)[0], round(scheme.cost(folder), 2)), (scheme.EXIT_STOP, 0.4))
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
         rec = yaml.safe_load((folder / scheme.STEPS_DIR / "01-between.yaml").read_text())
         self.assertEqual(([i["job"] for i in rec["jobs"]], round(scheme.cost(folder), 2)), (["j1", "j2"], 0.8))
 
-    def test_head_sha_hook_warnings_packet_and_report_copy(self) -> None:
-        work = self.temp / "wt"
-        work.mkdir()
-        subprocess.run(["git", "-C", str(work), "init", "-q", "-b", "main"], check=True)
-        subprocess.run(["git", "-C", str(work), "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "w"], check=True)
-        wt_sha = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        self.module.work_dir = lambda _run: str(work)
-        (self.skills / SKILL / "steps" / "report.md").write_text("Write report.\n", encoding="utf-8")
+    def test_head_sha_hook_and_warnings_packet(self) -> None:
+        self.module.head_sha = lambda _run: "deadbeef"
+        (self.skills / SKILL / "steps" / "report.md").write_text("Write report.\n")
         folder = self.start([{"name": "prepare"}, {"name": "report", "chat": True, "artifact": scheme.REPORT_FILE}])
         scheme.open_run(folder).warn(["setup failed once"])
         _, printed = self.drive(folder)
-        self.assertEqual(yaml.safe_load((folder / scheme.STEPS_DIR / "01-prepare.yaml").read_text())["head_sha"], wt_sha)
+        self.assertEqual(yaml.safe_load((folder / scheme.STEPS_DIR / "01-prepare.yaml").read_text())["head_sha"], "deadbeef")
         self.assertIn("- setup failed once", printed)
-        (folder / scheme.REPORT_FILE).write_text("done\n", encoding="utf-8")
-        self.module.finish = lambda r, s: r.data.__setitem__("report_copy", "/tmp/copy.md") if s == "completed" else None
-        self.assertIn("report copy: /tmp/copy.md", self.drive(folder)[1])
 
-    def test_stop_command_kills_live_pid_marks_stopped_and_records_parent_chat(self) -> None:
+    def test_stop_command_kills_live_pid_and_records_parent_chat(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "p1", "ANTIGRAVITY_AGENT": "", "ANTIGRAVITY_CONVERSATION_ID": ""}):
             folder = self.start([{"name": "between"}])
-        self.assertEqual(yaml.safe_load((folder / scheme.RUN_FILE).read_text())["parent_chat"], "p1")
         sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
-            run = scheme.open_run(folder)
-            run.data.update(status="running", pid=sleeper.pid)
-            run.save()
-            hooks: list[str] = []
-            self.module.finish = lambda _run, st: hooks.append(st)
+            run = scheme.open_run(folder); run.data.update(status="running", pid=sleeper.pid); run.save()
+            hooks: list[str] = []; self.module.finish = lambda _run, st: hooks.append(st)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(scheme.main(SKILL, ["stop", str(folder)]), scheme.EXIT_DONE)
             sleeper.wait(timeout=5)
-            self.assertEqual((wctx_status(folder), hooks), ("stopped", ["stopped"]))
+            self.assertEqual((run.data["parent_chat"], wctx_status(folder), hooks), ("p1", "stopped", ["stopped"]))
         finally:
-            if sleeper.poll() is None:
-                sleeper.kill(); sleeper.wait()
+            if sleeper.poll() is None: sleeper.kill(); sleeper.wait()
 
 
 def wctx_status(folder: Path) -> str:

@@ -8,7 +8,9 @@ The chat writes the contract, the visual evidence and the report; everything els
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
+import hashlib
 import json
 import os
 import posixpath
@@ -152,13 +154,31 @@ def _criteria_files() -> list[Path]:
     return [root / name for name in steps_review.CRITERIA]
 
 
+def _plan_read_dirs(run: scheme.Run) -> list[str]:
+    dirs = [str(run.dir)]
+    ticket = run.data.get("ticket")
+    if not ticket:
+        return dirs
+    with contextlib.suppress(Exception):
+        path = common.projects._ticket_path(common.projects.home(), common.projects._ticket_id(str(ticket)))
+        if path.is_file():
+            meta, _ = common.projects._load_ticket(path, str(ticket))
+            for item in meta.get("reports") or []:
+                raw = item.get("path") if isinstance(item, dict) else None
+                if isinstance(raw, str) and raw.strip():
+                    parent = Path(raw).expanduser().resolve().parent
+                    if parent.is_dir() and str(parent) not in dirs:
+                        dirs.append(str(parent))
+    return dirs
+
+
 def plan(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     ticket = _read(run.dir / "ticket.md")
     parts = [job.text.read_text(encoding="utf-8").strip(), ticket if job.tracker else wctx.without_tracker(ticket),
              _read(run.dir / "scope.md"),
              *(_read(path) for path in _criteria_files()), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "plan", "\n\n".join(filter(None, parts)) + "\n",
-                              workspace=_state(run)["repo"], output_schema=PLAN_SCHEMA, read_dirs=[str(run.dir)])
+                              workspace=_state(run)["repo"], output_schema=PLAN_SCHEMA, read_dirs=_plan_read_dirs(run))
     output = steps_review._output(run, summary)
     (run.dir / "plan.md").write_text(str(output["plan"]).strip() + "\n", encoding="utf-8")
     return {"jobs": [common.job_record(summary)]}
@@ -221,13 +241,18 @@ def _work(run: scheme.Run) -> Path:
             remote_head = str((pr or {}).get("headRefOid") or "").strip() or remote_ref
             state["start_head"] = remote_head if pr and remote_head and remote_head != base_sha else None
         run.save()
-    if work != Path(repo) and agreed.setup and not state.get("set_up"):
+    needs_setup = (
+        work != Path(repo)
+        or ((work / "package.json").is_file() and not (work / "node_modules").is_dir())
+        or ((work / ".husky").is_dir() and not (work / ".husky" / "_").is_dir())
+    )
+    if agreed.setup and not state.get("set_up") and needs_setup:
         ok, text = _run_command(work, C.Command("setup", ".", agreed.setup))
         (run.dir / SETUP_FILE).write_text(text + "\n", encoding="utf-8")
         state["set_up"] = True
         run.save()
         if not ok:
-            run.warn([f"the contract's setup command failed in the new worktree; see {run.dir / SETUP_FILE}"])
+            run.warn([f"the contract's setup command failed; see {run.dir / SETUP_FILE}"])
     return work
 
 
@@ -294,23 +319,62 @@ def implement(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, 
     return {"jobs": [_worker(run, "implement", "\n\n".join(parts) + "\n")]}
 
 
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    tail = limit - head
+    return f"{text[:head]}\n... [truncated {len(text) - limit} chars] ...\n{text[-tail:]}"
+
+
 def _tail(stdout: str, stderr: str, limit: int = OUTPUT_TAIL) -> str:
     out, err = stdout.strip(), stderr.strip()
     if out and err:
-        return f"stdout:\n{out[-limit:]}\n\nstderr:\n{err[-limit:]}"
-    return (out or err)[-limit:]
+        return f"stdout:\n{_clip(out, limit)}\n\nstderr:\n{_clip(err, limit)}"
+    return _clip(out or err, limit)
 
 
 def _run_command(work: Path, command: C.Command) -> tuple[bool, str]:
     cwd = work / command.cwd
     try:
-        done = subprocess.run(list(command.argv), cwd=cwd, capture_output=True, text=True,
+        done = subprocess.run(list(command.argv), cwd=cwd, env=common.command_env(), capture_output=True, text=True,
                               timeout=COMMAND_TIMEOUT_SECONDS, check=False)
         ok, code, output = done.returncode == 0, str(done.returncode), _tail(done.stdout, done.stderr)
     except (OSError, subprocess.TimeoutExpired) as error:
-        ok, code, output = False, "not run", str(error)[-OUTPUT_TAIL:]
+        ok, code, output = False, "not run", _clip(str(error), OUTPUT_TAIL)
     return ok, (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
                 f"```\n{output}\n```")
+
+
+def _is_pycache(path: str) -> bool:
+    parts = Path(path.replace("\\", "/")).parts
+    return "__pycache__" in parts or path.endswith((".pyc", ".pyo"))
+
+
+def _worktree_digest(work: Path) -> str:
+    digest = hashlib.sha256()
+    for args in (("rev-parse", "HEAD"), ("diff", "HEAD", "--binary"), ("diff", "--cached", "--binary")):
+        res = subprocess.run(["git", "-C", str(work), *args], capture_output=True, check=False)
+        digest.update(res.stdout)
+        digest.update(b"\0")
+    untracked = subprocess.run(
+        ["git", "-C", str(work), "ls-files", "-z", "--others", "--exclude-standard"],
+        capture_output=True, check=False,
+    ).stdout.split(b"\0")
+    for raw in sorted(untracked):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8", errors="replace")
+        if _is_pycache(rel):
+            continue
+        digest.update(raw + b"\0")
+        path = work / rel
+        if path.is_symlink():
+            digest.update(b"L" + os.fsencode(os.readlink(path)) + b"\0")
+        elif path.is_file():
+            with contextlib.suppress(OSError):
+                digest.update(b"F" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
 
 
 def _run_verify(run: scheme.Run, label: str) -> list[str]:
@@ -326,7 +390,7 @@ def _run_verify(run: scheme.Run, label: str) -> list[str]:
 
 
 def _verify_until_green(run: scheme.Run, label: str) -> list[dict[str, Any]]:
-    jobs: list[dict[str, Any]] = []
+    work, jobs = _work(run), []
     for round_number in range(VERIFY_ROUNDS + 1):
         failed = _run_verify(run, label)
         if not failed:
@@ -335,9 +399,13 @@ def _verify_until_green(run: scheme.Run, label: str) -> list[dict[str, Any]]:
             raise common.Stop(f"the contract's checks still fail after {VERIFY_ROUNDS} rounds of fixes: "
                               f"{', '.join(failed)}. The output is in {run.dir / f'{label}.md'}.")
         output = _read(run.dir / f"{label}.md")
+        before = _worktree_digest(work)
         jobs.append(_worker(run, f"{label}-fix-{round_number + 1}",
                             "The contract's checks failed. Fix the code so that they pass; do not weaken the checks.\n\n"
                             f"The contract is {run.dir / CONTRACT_FILE}.\n\n{output}\n"))
+        if _worktree_digest(work) == before:
+            raise common.Stop(f"the contract's checks failed and the worker made no changes: {', '.join(failed)}. "
+                              f"The output is in {run.dir / f'{label}.md'}.")
     return jobs
 
 
@@ -399,7 +467,7 @@ def _check_unowned(run: scheme.Run, work: Path, *, unstage: bool = True) -> None
     untracked: list[str] = []
     for xy, paths, display in _status_entries(work):
         if xy == "??":
-            if not all(_path_owned(path, owned) for path in paths):
+            if not all(_is_pycache(path) or _path_owned(path, owned) for path in paths):
                 untracked.append(display)
             continue
         if xy == "!!":

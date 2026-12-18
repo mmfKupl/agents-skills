@@ -399,7 +399,8 @@ def _run_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
     cwd = folder / str(check.get("cwd") or ".")
     argv = [str(item) for item in check["argv"]]
     try:
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=CHECK_TIMEOUT_SECONDS, check=False)
+        done = subprocess.run(argv, cwd=cwd, env=common.command_env(), capture_output=True, text=True,
+                              timeout=CHECK_TIMEOUT_SECONDS, check=False)
         code, stdout, stderr = str(done.returncode), done.stdout, done.stderr
     except (OSError, subprocess.TimeoutExpired) as error:
         code, stdout, stderr = "not run", "", str(error)

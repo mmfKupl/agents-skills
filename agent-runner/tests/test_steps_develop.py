@@ -208,13 +208,18 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(list((self.repo / ".agent-reports").glob("*-develop*.md")), [])
 
     def test_the_commit_holds_only_the_owned_paths(self) -> None:
-        litter = [sys.executable, "-c", "import pathlib; pathlib.Path('__pycache__').mkdir(exist_ok=True); "
-                                        "pathlib.Path('__pycache__/app.pyc').write_bytes(b'x')"]
+        litter = [sys.executable, "-c",
+                  "import os, pathlib; assert os.environ.get('PYTHONDONTWRITEBYTECODE') == '1'; "
+                  "pathlib.Path('__pycache__').mkdir(exist_ok=True); "
+                  "pathlib.Path('__pycache__/app.pyc').write_bytes(b'x'); "
+                  "pathlib.Path('scratch.tmp').write_text('x', encoding='utf-8')"]
         folder = self.to_closeout(verify=[{"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]},
                                           {"name": "litter", "cwd": ".", "argv": litter}])
         files = git(self.temp / "origin.git", "diff", "--name-only", "main", "fix/latest").split()
         self.assertEqual(files, ["value.txt"])
-        self.assertTrue(any("__pycache__/" in mark for mark in scheme.open_run(folder).data["marks"]))
+        marks = scheme.open_run(folder).data["marks"]
+        self.assertTrue(any("scratch.tmp" in mark for mark in marks))
+        self.assertFalse(any("__pycache__" in mark for mark in marks))
 
     def test_tracked_edits_outside_owned_paths_stop_before_review_and_recheck(self) -> None:
         original = self.worker
@@ -631,11 +636,19 @@ class VideoFramesTest(unittest.TestCase):
 
 class DevelopVerifyTest(DevelopRunCase):
     def test_failing_checks_go_back_to_the_worker_twice_then_stop(self) -> None:
-        self.worker_value = "still bad"
+        original = self.worker
+        rounds = [0]
+
+        def changing_bad(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            rounds[0] += 1
+            self.worker_value = f"still bad {rounds[0]}"
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
         folder = self.create("small")
         self.drive(folder)
         self.contract(folder)
-        code, _ = self.drive(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=changing_bad):
+            code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertEqual(self.status(folder), "needs_user_input")
         self.assertEqual([event for event in self.events if event.startswith("worker:")],
@@ -643,6 +656,69 @@ class DevelopVerifyTest(DevelopRunCase):
         self.assertIn("still fail after 2 rounds", scheme.open_run(folder).data["question"])
         self.assertNotIn("nested:review:small:gemini", self.events)
         self.assertTrue((folder / scheme.REPORT_FILE).is_file())
+
+    def test_failing_checks_stop_at_once_when_the_worker_makes_no_changes(self) -> None:
+        self.worker_value = "still bad"
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertEqual([event for event in self.events if event.startswith("worker:")],
+                         ["worker:implement", "worker:verify-fix-1"])
+        self.assertIn("worker made no changes", scheme.open_run(folder).data["question"])
+
+    def test_tail_keeps_head_and_tail_when_truncated(self) -> None:
+        text = "HEAD_ERR " + ("x" * 10000) + " TAIL_ERR"
+        clipped = steps_develop._tail(text, "", limit=300)
+        self.assertIn("HEAD_ERR", clipped)
+        self.assertIn("TAIL_ERR", clipped)
+        self.assertIn("truncated", clipped)
+
+    def test_command_env_detects_playwright_chrome_bin_only_when_unset(self) -> None:
+        fake_home = self.temp / "fake-home"
+        chrome = fake_home / ".cache" / "ms-playwright" / "chromium-1200" / "chrome-linux64" / "chrome"
+        chrome.parent.mkdir(parents=True)
+        chrome.write_text("#!/bin/sh\n", encoding="utf-8")
+        chrome.chmod(0o755)
+        with mock.patch("pathlib.Path.home", return_value=fake_home), \
+                mock.patch("shutil.which", return_value=None):
+            env = common.command_env({"PATH": "/empty"})
+            self.assertEqual(env["CHROME_BIN"], str(chrome))
+            self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+            kept = common.command_env({"PATH": "/empty", "CHROME_BIN": "/custom/chrome"})
+            self.assertEqual(kept["CHROME_BIN"], "/custom/chrome")
+        with mock.patch("pathlib.Path.home", return_value=fake_home), \
+                mock.patch("shutil.which", return_value="/usr/bin/chromium"):
+            self.assertNotIn("CHROME_BIN", common.command_env({"PATH": "/usr/bin"}))
+
+    def test_plan_read_dirs_includes_prior_ticket_report_folders(self) -> None:
+        proj_home = self.temp / "projects-home"
+        (proj_home / "tickets").mkdir(parents=True)
+        reports_dir = proj_home / "project-demo" / "reports"
+        reports_dir.mkdir(parents=True)
+        prior_report = reports_dir / "2026-12-16-UIB-42-review.md"
+        prior_report.write_text("prior\n", encoding="utf-8")
+        (proj_home / "tickets" / "UIB-42.md").write_text(
+            "---\n" + yaml.safe_dump({"ticket": "UIB-42", "projects": ["demo"], "taken": [],
+                                      "reports": [{"kind": "review", "path": str(prior_report)}], "links": {}})
+            + "---\n\n# UIB-42\n",
+            encoding="utf-8",
+        )
+        seen_read_dirs: list[list[str]] = []
+        original = self.dispatch
+
+        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "plan":
+                seen_read_dirs.append(list(kwargs.get("read_dirs") or []))
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common.projects, "home", return_value=proj_home), \
+                mock.patch.object(common, "dispatch", side_effect=capture):
+            folder = self.create("standard", target="UIB-42")
+            self.drive(folder)
+        self.assertEqual(len(seen_read_dirs), 1)
+        self.assertIn(str(reports_dir.resolve()), seen_read_dirs[0])
 
     def test_the_worker_resumes_its_own_session(self) -> None:
         self.worker_value = "bad"
@@ -1176,6 +1252,21 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         folder = self.to_closeout("small", setup=[sys.executable, "-c", "raise SystemExit(3)"])
         self.assertIn("exit 3", (folder / steps_develop.SETUP_FILE).read_text(encoding="utf-8"))
         self.assertTrue(any("setup command failed" in line for line in scheme.open_run(folder).data["warnings"]))
+
+    def test_setup_runs_in_existing_checkout_when_node_modules_or_husky_missing(self) -> None:
+        git(self.repo, "checkout", "-qb", "fix/latest")
+        (self.repo / "package.json").write_text("{}\n", encoding="utf-8")
+        (self.repo / ".husky").mkdir()
+        (self.repo / ".husky" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+        ran: list[str] = []
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, setup=["install"])
+        with mock.patch.object(steps_develop, "_run_command",
+                               side_effect=lambda work, cmd: ran.append(cmd.name) or (True, "ok")):
+            steps_develop._work(scheme.open_run(folder))
+            steps_develop._work(scheme.open_run(folder))
+        self.assertEqual(ran, ["setup"])
 
     def test_an_existing_pull_request_keeps_its_body(self) -> None:
         self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN"}

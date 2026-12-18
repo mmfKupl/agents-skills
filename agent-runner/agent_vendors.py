@@ -7,6 +7,7 @@ To add a vendor, write `vendor_<name>.py` with the names in `INTERFACE`, list it
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from types import ModuleType
 from typing import Mapping
@@ -108,6 +109,23 @@ def binary(name: str) -> str:
     if not found:
         raise RunnerError(f"cannot find `{vendor.PROGRAM}`; add it to PATH or set {vendor.BINARY_ENV}")
     return found
+
+
+def default_chrome_bin(env: Mapping[str, str] | None = None) -> str | None:
+    source = os.environ if env is None else env
+    if source.get("CHROME_BIN"):
+        return None
+    path_env = source.get("PATH")
+    if any(shutil.which(name, path=path_env) for name in ("google-chrome", "chromium", "chromium-browser")):
+        return None
+    cache = Path.home() / ".cache" / "ms-playwright"
+    if not cache.is_dir():
+        return None
+    candidates = sorted(cache.glob("chromium-*/chrome-linux*/chrome"), reverse=True)
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
 
 
 def scrub_env(env: Mapping[str, str]) -> dict[str, str]:

@@ -838,6 +838,9 @@ def _execute(
             task["supervision"]["context"]["hard_limit_tokens"], job_model=task["agent"]["model"]
         ),
     }
+    chrome_bin = agent_vendors.default_chrome_bin(environment)
+    if chrome_bin:
+        environment["CHROME_BIN"] = chrome_bin
     context = task["supervision"]["context"]
     soft, hard = context["soft_limit_tokens"], context["hard_limit_tokens"]
     grace = float(context["checkpoint_grace_seconds"])

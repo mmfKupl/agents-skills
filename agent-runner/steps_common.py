@@ -14,7 +14,7 @@ import threading
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 import yaml
 
@@ -179,6 +179,15 @@ def _record_dispatched(summary: dict[str, Any]) -> None:
         bucket, lock = holder
         with lock:
             bucket.append(job_record(summary))
+
+
+def command_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    chrome = agent_vendors.default_chrome_bin(env)
+    if chrome:
+        env["CHROME_BIN"] = chrome
+    return env
 
 
 def dispatch(

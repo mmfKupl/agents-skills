@@ -991,6 +991,9 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
         promoted = commands.add_parser("promote", help="turn a finished draft run into a full size and continue it")
         promoted.add_argument("run_dir")
         promoted.add_argument("--size", default="standard")
+    extra_commands = getattr(module, "add_commands", None)
+    if extra_commands:
+        extra_commands(commands)
     return parser
 
 
@@ -1026,6 +1029,11 @@ def main(skill: str, argv: list[str] | None = None) -> int:
             run = open_run(Path(args.run_dir).expanduser().resolve())
             promote(run, args.size)
             return drive(run)
+        handler = getattr(module, "handle_command", None)
+        if handler:
+            handled = handler(args)
+            if handled is not None:
+                return handled
         try:
             wctx.parse_target(args.target)
         except ValueError as error:

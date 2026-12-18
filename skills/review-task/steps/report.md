@@ -41,7 +41,10 @@ about a card names it by its id instead of retelling it. You do not drop, merge 
 or soften a verified claim, and the verdict is never milder than the one the blocks
 give. The run refuses a report that does. When the packet shows a `Partial review`
 line above the report, the Verdict cannot be `ready` (use `cannot tell`, `ready after fixes`,
-or `not ready`) and says `partial review: not read <what>`.
+or `not ready`) and says `partial review: not read <what>`. When `evidence.yaml` has
+`status: skipped` on a visible change, the missing visual evidence is a blocker for
+`ready` (the Verdict cannot be `ready`; explain what blocked it under `### Visual evidence`
+and `### Not checked`).
 
 Write the report to `report.md` in the run folder. Never link into `checkout/`, which is
 deleted when the run finishes: link PR files on GitHub at the reviewed head SHA, or in

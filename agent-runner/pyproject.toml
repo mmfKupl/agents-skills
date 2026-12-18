@@ -22,4 +22,4 @@ agent-review = "scheme:main_review"
 agent-brainstorm = "scheme:main_brainstorm"
 
 [tool.setuptools]
-py-modules = ["agent_runner", "agent_models", "agent_vendors", "cli_supervisor", "safe_files", "vendor_claude", "vendor_gemini", "main_chat", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "vendor_routing", "workflow_context", "scheme", "steps_common", "steps_review", "steps_develop", "steps_brainstorm", "contract", "findings"]
+py-modules = ["agent_runner", "agent_models", "agent_vendors", "cli_supervisor", "safe_files", "vendor_claude", "vendor_gemini", "main_chat", "run_manifest", "run_dispatch", "run_chat", "agent_projects", "project_watch", "project_messages", "project_stands", "usage_limits", "vendor_routing", "workflow_context", "scheme", "steps_common", "steps_review", "steps_develop", "steps_brainstorm", "contract", "findings", "preview_wait"]

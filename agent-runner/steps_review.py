@@ -22,6 +22,7 @@ import yaml
 
 import agent_vendors
 import findings as F
+import preview_wait
 import run_chat
 import run_dispatch
 import scheme
@@ -102,6 +103,11 @@ def _in_folder(folder: Path, value: Any) -> Path | None:
         return None
     path = folder / value.strip()
     return path if path.is_file() and path.resolve().is_relative_to(folder.resolve()) else None
+
+
+def _evidence_skipped(folder: Path) -> str:
+    evidence = _evidence(folder)
+    return str(evidence.get("reason") or "").strip() if evidence.get("status") == "skipped" else ""
 
 
 def _evidence_media(folder: Path) -> tuple[list[Path], list[Path]]:
@@ -769,7 +775,10 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
     F.save(run.dir / FINDINGS_FILE, findings)
     if stopped:
         raise common.Stop("the verifier stopped on " + "; ".join(stopped))
-    (run.dir / BLOCKS_FILE).write_text(F.render(findings, partial=bool(run.data.get("partial_review"))), encoding="utf-8")
+    (run.dir / BLOCKS_FILE).write_text(
+        F.render(findings, partial=bool(run.data.get("partial_review")) or bool(_evidence_skipped(run.dir))),
+        encoding="utf-8",
+    )
     return {"jobs": [common.job_record(summary) for summary in summaries], "claims": len(findings["claims"])}
 
 
@@ -781,6 +790,11 @@ def _check_report(run: scheme.Run) -> None:
     common.check_no_disposable_links(report, run.dir, (CHECKOUT_DIR,))
     if partial and "partial review" not in report.partition("### Verdict")[2].lower():
         raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
+    if _evidence_skipped(run.dir) and F._written_verdict(report) == "ready":
+        raise ValueError(
+            "visual evidence was skipped on a visible change (blocker for Ready): "
+            "the Verdict cannot be `ready`; use `cannot tell`, `ready after fixes`, or `not ready`"
+        )
 
 
 def _recorded(run: scheme.Run, value: Any, what: str) -> None:
@@ -802,6 +816,7 @@ def _check_evidence(run: scheme.Run) -> None:
     if evidence["status"] == "skipped":
         if not str(evidence.get("reason") or "").strip():
             raise ValueError(f"{EVIDENCE_FILE}: a skipped recording needs its reason")
+        run.mark(f"Visual evidence skipped (blocker for Ready): {str(evidence['reason']).strip()}")
         common.release_stands([str(run.dir / CHECKOUT_DIR)])
         return
     scenarios = evidence.get("scenarios")
@@ -964,6 +979,46 @@ def _check_pr_option(args: argparse.Namespace) -> None:
     if not wctx.parse_pr_url(args.pr):
         raise scheme.SchemeError(f"--pr needs the full URL of the pull request, got {args.pr!r}")
     args.pr = args.pr.strip()
+
+
+def add_commands(commands: Any) -> None:
+    wait = commands.add_parser("wait-preview", help="wait for (or trigger) a pull request preview in Python")
+    wait.add_argument("run_dir", nargs="?", help="optional review run folder to read PR, head, and repo from")
+    wait.add_argument("--pr", type=int)
+    wait.add_argument("--repo")
+    wait.add_argument("--cwd")
+    wait.add_argument("--head")
+    wait.add_argument("--workflow")
+    wait.add_argument("--trigger-comment")
+    wait.add_argument("--url-pattern")
+    wait.add_argument("--timeout", type=float, default=preview_wait.DEFAULT_TIMEOUT_MINUTES)
+    wait.add_argument("--poll-seconds", type=float, default=preview_wait.DEFAULT_POLL_SECONDS)
+
+
+def handle_command(args: argparse.Namespace) -> int | None:
+    if args.command != "wait-preview":
+        return None
+    pr, repo, head, cwd = args.pr, args.repo, args.head, args.cwd
+    if args.run_dir:
+        run = scheme.open_run(Path(args.run_dir).expanduser().resolve())
+        review_data = run.data.get("review") or {}
+        pr = pr or review_data.get("pr")
+        head = head or review_data.get("head")
+        cwd = cwd or review_data.get("repo") or run.workspace
+        if not repo:
+            parsed = wctx.parse_pr_url(str((review_data.get("pr_info") or {}).get("url") or ""))
+            repo = parsed[1] if parsed else None
+    if not pr:
+        result = {"status": "no_pr", "fallback": "stand", "reason": "no pull request for this review; use a local stand"}
+        print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True).rstrip())
+        return scheme.EXIT_FAILED
+    result = preview_wait.wait_for_preview(
+        cwd or ".", int(pr), repo=repo, head=head, workflow=args.workflow,
+        trigger_comment=args.trigger_comment, url_pattern=args.url_pattern,
+        timeout_minutes=args.timeout, poll_seconds=args.poll_seconds,
+    )
+    print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True).rstrip())
+    return scheme.EXIT_DONE if result.get("status") == "ready" else scheme.EXIT_FAILED
 
 
 def launch(args: argparse.Namespace) -> int | None:

@@ -541,6 +541,28 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual(self.status(folder, "watch"), "skipped")
         self.assertNotIn("watch", self.prompts)
         self.assertIn(str(folder / steps_review.EVIDENCE_FILE), printed)
+        self.assertTrue(any("Visual evidence skipped (blocker for Ready)" in mark
+                            for mark in scheme.open_run(folder).data["marks"]))
+
+    def test_a_skipped_recording_blocks_ready_verdict_even_with_no_findings(self) -> None:
+        self.answers["review"] = done("review", {"claims": [], "visible_change": True})
+        folder = self.create("skip-blocks-ready")
+        self.drive(folder)
+        (folder / steps_review.EVIDENCE_FILE).write_text(
+            "status: skipped\nreason: preview build failed and stand unreachable\n", encoding="utf-8",
+        )
+        self.drive(folder)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text(encoding="utf-8")
+        self.assertIn("Verdict from the verified claims: cannot tell", blocks)
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks, "ready: looks clean"), encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("visual evidence was skipped on a visible change (blocker for Ready)", printed)
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, "cannot tell: visual evidence could not be captured"), encoding="utf-8",
+        )
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
 
     def test_the_recording_is_watched_its_claims_checked_on_its_frames_and_a_reused_review_carries_it(self) -> None:
         folder = self.create()

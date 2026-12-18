@@ -324,24 +324,26 @@ def _scheme_run_data(root: Path, entry_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _reconcile_scheme_locks(root: Path, path: Path, ticket: str) -> bool:
+def _reconcile_scheme_locks(root: Path, path: Path, ticket: str, stop_parent: str | None = None, reason: str = "") -> bool:
     if not path.is_file():
         return False
-    try:
-        meta, _ = _load_ticket(path, ticket)
-    except (ProjectsError, OSError):
-        return False
-    reconciled = False
-    for entry in meta.get("taken") or []:
-        eid = str(entry.get("id") or "")
-        before = _scheme_run_data(root, eid)
-        if not before or before.get("status") != "running":
-            continue
-        with contextlib.suppress(Exception):
-            import scheme
-            if scheme.open_run(root / "scheme-runs" / eid.removeprefix("scheme-")).data.get("status") != "running":
-                reconciled = True
-    return reconciled
+    with contextlib.suppress(ProjectsError, OSError):
+        changed = False
+        for entry in _load_ticket(path, ticket)[0].get("taken") or []:
+            eid = str(entry.get("id") or "")
+            data = _scheme_run_data(root, eid)
+            if not data:
+                continue
+            folder = root / "scheme-runs" / eid.removeprefix("scheme-")
+            with contextlib.suppress(Exception):
+                import scheme
+                if stop_parent and data.get("parent_chat") == stop_parent and data.get("status") not in ("completed", "stopped"):
+                    scheme.stop_run(folder, reason or f"parent chat released {ticket}")
+                    changed = True
+                elif data.get("status") == "running" and scheme.open_run(folder).data.get("status") != "running":
+                    changed = True
+        return changed
+    return False
 
 
 def _prune_removed_worktrees(meta: dict[str, Any], body: str) -> str:
@@ -443,30 +445,17 @@ def ticket_release(ticket: str, result: str | None, pull_request: str | None, ch
     if not path.is_file():
         return {"ticket": ticket, "released": False}
     chat = _chat(chat_id)
-    reconciled = _reconcile_scheme_locks(root, path, ticket)
-    stopped_children = False
-    if chat_id is None:
-        with contextlib.suppress(ProjectsError, OSError):
-            meta0, _ = _load_ticket(path, ticket)
-            for entry in meta0.get("taken") or []:
-                eid = str(entry.get("id") or "")
-                data = _scheme_run_data(root, eid)
-                if data and data.get("parent_chat") == chat["id"] and data.get("status") not in ("completed", "stopped"):
-                    with contextlib.suppress(Exception):
-                        import scheme
-                        scheme.stop_run(root / "scheme-runs" / eid.removeprefix("scheme-"),
-                                        f"parent chat released {ticket}" + (f": {result}" if result else ""))
-                        stopped_children = True
+    reconciled = _reconcile_scheme_locks(
+        root, path, ticket, stop_parent=chat["id"] if chat_id is None else None,
+        reason=f"parent chat released {ticket}" + (f": {result}" if result else ""),
+    )
     with _locked(path):
         meta, body = _load_ticket(path, ticket)
         before_count = len(meta["taken"])
         body = _prune_removed_worktrees(meta, body)
         pruned = len(meta["taken"]) < before_count
-        mine = [
-            entry for entry in meta["taken"]
-            if entry.get("id") == chat["id"]
-            or (chat_id is None and (_scheme_run_data(root, str(entry.get("id") or "")) or {}).get("parent_chat") == chat["id"])
-        ]
+        mine = [e for e in meta["taken"] if e.get("id") == chat["id"]
+                or (chat_id is None and (_scheme_run_data(root, str(e.get("id") or "")) or {}).get("parent_chat") == chat["id"])]
         mine_ids = {entry.get("id") for entry in mine}
         meta["taken"] = [entry for entry in meta["taken"] if entry.get("id") not in mine_ids]
         if pull_request:
@@ -475,7 +464,7 @@ def ticket_release(ticket: str, result: str | None, pull_request: str | None, ch
             who = _who(mine[0]) if mine else f"chat {chat['id']} ({chat['host']})"
             body = _event(body, f"released by {who}" + (f": {result}" if result else ""))
         _save_ticket(path, meta, body)
-    return {"ticket": ticket, "released": bool(mine) or reconciled or pruned or stopped_children, "file": str(path)}
+    return {"ticket": ticket, "released": bool(mine) or reconciled or pruned, "file": str(path)}
 
 
 def ticket_note(ticket: str, text: str) -> dict[str, Any] | str:

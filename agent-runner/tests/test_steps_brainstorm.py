@@ -301,6 +301,14 @@ class BrainstormStopReportTest(BrainstormRunCase):
         self.assertEqual(self.status(folder), "stopped")
         self.assertIsNone(wctx.find_local_scope_file(self.repo, "ABC-12"))
 
+    def test_needs_user_input_run_does_not_copy_report_to_agent_reports(self) -> None:
+        folder = self.to_approve(mode="interactive")
+        approve = {"holes": {}, "decisions": [], "questions": [{"question": "Keep the old value?"}]}
+        self.write(folder, "approve.yaml", yaml.safe_dump(approve))
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertEqual(list((self.repo / ".agent-reports").glob("*-brainstorm*.md")), [])
+
 
 class BrainstormLaunchTest(unittest.TestCase):
     def test_project_master_starts_brainstorm_on_the_scheme(self) -> None:

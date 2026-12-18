@@ -264,7 +264,8 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("schema_version must be integer 2")
 
     job = _require_optional_mapping(
-        root["job"], "job", {"id", "prompt"}, {"persist_session", "resume_session", "output_schema", "claims_dir"}
+        root["job"], "job", {"id", "prompt"},
+        {"persist_session", "resume_session", "prior_session_usage", "output_schema", "claims_dir"},
     )
     _nonempty_string(job["id"], "job.id")
     _nonempty_string(job["prompt"], "job.prompt")
@@ -272,6 +273,13 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("job.persist_session must be a boolean")
     if "resume_session" in job:
         _nonempty_string(job["resume_session"], "job.resume_session")
+    if "prior_session_usage" in job:
+        prior_usage = job["prior_session_usage"]
+        if not isinstance(prior_usage, dict) or any(
+            not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int) or v < 0
+            for k, v in prior_usage.items()
+        ):
+            raise TaskValidationError("job.prior_session_usage must map token names to non-negative integers")
     if "output_schema" in job and not isinstance(job["output_schema"], dict):
         raise TaskValidationError("job.output_schema must be a mapping")
     if "claims_dir" in job:
@@ -694,7 +702,7 @@ def _run_cli(
 
 def _record_usage(
     attempt: dict[str, Any], result: dict[str, Any], report: dict[str, Any], run: cli_supervisor.CliRun,
-    cumulative: bool = False,
+    cumulative: bool = False, baseline: dict[str, int] | None = None,
 ) -> None:
     """Add a session's tokens to its attempt: a wrap-up turn adds to the work before it, unless
     the vendor reports the whole conversation's tokens with every turn."""
@@ -702,7 +710,9 @@ def _record_usage(
     if usage is None:
         return
     total = usage
-    if attempt.get("wrapup") and not cumulative:
+    if cumulative and baseline:
+        total = {key: max(0, value - int(baseline.get(key, 0))) for key, value in usage.items()}
+    elif attempt.get("wrapup") and not cumulative:
         total = {key: attempt["token_usage"]["total"].get(key, 0) + value for key, value in usage.items()}
     attempt["thread_id"] = report["session"] or attempt["thread_id"]
     attempt["token_usage"] = {
@@ -871,7 +881,8 @@ def _execute(
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
         report = vendor.job_result(run, model)
-        _record_usage(attempt, result, report, run, cumulative)
+        baseline = task["job"].get("prior_session_usage") if attempt_number == 1 else None
+        _record_usage(attempt, result, report, run, cumulative, baseline)
         if run.stopped != "context":
             if report["failure"]:
                 if reader and run.stopped is None:
@@ -898,7 +909,7 @@ def _execute(
                 return fail(type(exc).__name__, str(exc))
             attempt["wrapup"] = True
             wrap_report = vendor.job_result(wrap, model)
-            _record_usage(attempt, result, wrap_report, wrap, cumulative)
+            _record_usage(attempt, result, wrap_report, wrap, cumulative, baseline)
             structured = wrap_report["structured_output"]
             if wrap.stopped == "signal" or (
                 wrap.stopped is None and not wrap_report["failure"] and _valid_output(structured, output_schema)

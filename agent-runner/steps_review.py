@@ -134,6 +134,11 @@ def default_vendor() -> str:
     return vendor_routing.normalize_order()[0]
 
 
+def work_dir(run: scheme.Run) -> str:
+    folder = run.dir / CHECKOUT_DIR
+    return str(folder) if folder.is_dir() else run.workspace
+
+
 def _git(cwd: str | Path, *args: str, check: bool = True) -> str:
     done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
     if check and done.returncode != 0:

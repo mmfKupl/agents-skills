@@ -325,6 +325,11 @@ def _head_sha(workspace: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def _work_dir(run: Run) -> str:
+    hook = getattr(run.module, "work_dir", None)
+    return str(hook(run)) if hook else run.workspace
+
+
 def _active(run: Run, step: Step) -> bool:
     if not step.runs_on(run.size):
         return False
@@ -357,7 +362,8 @@ def nested(run: Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str,
         create(skill, target=launch.get("target"), workspace=launch["workspace"], size=size, vendor=launch["vendor"],
                ceiling=run.data.get("ceiling"), headless=True, run_dir=str(child_dir),
                project=run.data.get("project"), options=launch.get("options") or {})
-    code = drive(open_run(child_dir))
+    with common.collect_jobs(isolate=True):
+        code = drive(open_run(child_dir))
     child = wctx.load_yaml_mapping(child_dir / RUN_FILE)
     return {"code": code, "child": str(child_dir), "report": child.get("report_path"),
             "question": child.get("question"), "error": child.get("error")}
@@ -407,6 +413,12 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
         parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("marks"):
             parts.append("The run puts these lines above the report:\n" + "\n".join(f"> {mark}" for mark in run.data["marks"]))
+        if step.spec.get("artifact") == REPORT_FILE and run.data.get("warnings"):
+            parts.append(
+                "The run recorded these warnings (put any genuinely unverified risk in `### Not checked`, "
+                "and workflow/tooling friction in `### Suggestions`; any warning left unmentioned is appended "
+                "automatically):\n" + "\n".join(f"- {line}" for line in run.data["warnings"])
+            )
         readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -564,23 +576,24 @@ def _group(run: Run, start: int) -> list[int]:
     return [start]
 
 
-def _execute(run: Run, indexes: list[int], headless: bool) -> list[Any] | None:
-    """One outcome per step: its result, or the exception that ended it."""
+def _execute(run: Run, indexes: list[int], headless: bool) -> list[tuple[Any, list[dict[str, Any]]]] | None:
+    """One `(outcome, collected_jobs)` per step."""
     steps = [run.scheme.steps[index] for index in indexes]
     if steps[0].kind == "chat":
         try:
             result = _chat_group(run, steps, headless)
         except Exception as error:
-            return [error] * len(steps)
-        return None if result is None else [result] * len(steps)
+            return [(error, [])] * len(steps)
+        return None if result is None else [(result, [])] * len(steps)
     return common.dispatch_many([lambda step=step: _guarded(run, step) for step in steps])
 
 
-def _guarded(run: Run, step: Step) -> Any:
-    try:
-        return _run_one(run, step)
-    except Exception as error:
-        return error
+def _guarded(run: Run, step: Step) -> tuple[Any, list[dict[str, Any]]]:
+    with common.collect_jobs() as collected:
+        try:
+            return _run_one(run, step), collected
+        except Exception as error:
+            return error, collected
 
 
 def advance(run: Run, headless: bool) -> str:
@@ -601,29 +614,42 @@ def advance(run: Run, headless: bool) -> str:
             pending.append(position)
         if pending:
             started = wctx.utc_now()
+            prior_jobs = {
+                position: list(record_of(run, position, run.scheme.steps[position]).get("jobs") or [])
+                for position in pending
+            }
             for position in pending:
                 step = run.scheme.steps[position]
-                _write_record(run, position, step, {"status": "running", "started": started})
+                _write_record(run, position, step, {
+                    "status": "running", "started": started,
+                    **({"jobs": prior_jobs[position]} if prior_jobs[position] else {}),
+                })
             outcomes = _execute(run, pending, headless)
             _check_stopping()
             if outcomes is None:
-                _end_records(run, pending, started, "waiting")
+                for position in pending:
+                    _end_records(run, [position], started, "waiting", jobs=prior_jobs[position])
                 return "waiting"
             # A step that ended with a result is done even when its parallel partner was not.
             errors: list[Exception] = []
-            for position, outcome in zip(pending, outcomes):
+            for position, (outcome, collected) in zip(pending, outcomes):
                 _check_stopping()
                 if isinstance(outcome, common.Stop):
-                    _end_records(run, [position], started, "needs_user_input", question=outcome.question)
+                    _end_records(run, [position], started, "needs_user_input", question=outcome.question,
+                                 jobs=[*prior_jobs[position], *collected])
                 elif isinstance(outcome, common.Waiting):
-                    _end_records(run, [position], started, "waiting")
+                    _end_records(run, [position], started, "waiting", jobs=[*prior_jobs[position], *collected])
                 elif isinstance(outcome, Exception):
-                    _end_records(run, [position], started, "failed", error=str(outcome))
+                    _end_records(run, [position], started, "failed", error=str(outcome),
+                                 jobs=[*prior_jobs[position], *collected])
                 else:
                     step = run.scheme.steps[position]
+                    step_jobs = list(outcome["jobs"]) if "jobs" in outcome else collected
+                    merged_jobs = [*prior_jobs[position], *step_jobs]
+                    merged_outcome = {**outcome, "jobs": merged_jobs} if (merged_jobs or "jobs" in outcome) else outcome
                     _write_record(run, position, step, {
                         "status": "done", "started": started, "finished": wctx.utc_now(),
-                        "head_sha": _head_sha(run.workspace), **outcome,
+                        "head_sha": _head_sha(_work_dir(run)), **merged_outcome,
                     })
                     continue
                 errors.append(outcome)
@@ -785,7 +811,8 @@ def drive(run: Run) -> int:
             if ended in ("needs_user_input", "failed", "stopped") and (run.dir / REPORT_FILE).is_file():
                 # The report of the stop would pass for the report step's own artifact.
                 (run.dir / REPORT_FILE).rename(common.unique_path(run.dir, f"report-{ended}"))
-            run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None, report_path=None)
+            run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None,
+                            report_path=None, report_copy=None)
             run.save()
             state = advance(run, headless)
         except (_Stopped, KeyboardInterrupt) as stopped:
@@ -806,6 +833,8 @@ def drive(run: Run) -> int:
     finish(run, state)
     if state == "completed" and not headless:
         print(f"{run.scheme.skill} finished: {run.data['report_path']}")
+        if run.data.get("report_copy"):
+            print(f"report copy: {run.data['report_copy']}")
     return EXIT_DONE
 
 
@@ -832,7 +861,7 @@ def promote(run: Run, size: str) -> None:
     hook = getattr(run.module, "promoted", None)
     if hook:
         hook(run, draft)
-    run.data.update(report_path=None, question=None, error=None)
+    run.data.update(report_path=None, report_copy=None, question=None, error=None)
     run.mark(f"Promoted from {draft} to {size}; the run went on from {start}.")
 
 

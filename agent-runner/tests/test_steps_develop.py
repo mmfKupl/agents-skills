@@ -189,10 +189,23 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(git(self.temp / "origin.git", "log", "-1", "--format=%s", "fix/latest").strip(),
                          "fix: keep the latest value")
         (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
-        code, _ = self.drive(folder)
+        code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertEqual(self.status(folder), "completed")
         self.assertFalse((folder / steps_develop.WORK_DIR).exists())
+        copies = list((self.repo / ".agent-reports").glob("*-develop*.md"))
+        self.assertEqual(len(copies), 1)
+        self.assertIn(f"report copy: {copies[0]}", printed)
+
+    def test_stopped_run_does_not_copy_report_to_agent_reports(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"review-F1": "confirmed"}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertEqual(list((self.repo / ".agent-reports").glob("*-develop*.md")), [])
 
     def test_the_commit_holds_only_the_owned_paths(self) -> None:
         litter = [sys.executable, "-c", "import pathlib; pathlib.Path('__pycache__').mkdir(exist_ok=True); "

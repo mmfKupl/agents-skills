@@ -827,6 +827,54 @@ class TreeTest(SchemeCase):
             yaml.safe_dump({"turns": [{"cost_usd": 0.5}]}), encoding="utf-8")
         self.assertAlmostEqual(scheme.cost(folder), 1.75)
 
+    def test_stopped_step_keeps_dispatched_jobs_and_retry_preserves_them(self) -> None:
+        attempts = [0]
+
+        def step_with_jobs(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+            attempts[0] += 1
+            summary = {"code": 0, "job": f"job-{attempts[0]}", "role": "reader", "execution_status": "completed",
+                       "cost_usd": 0.4}
+            common._record_dispatched(summary)
+            if attempts[0] == 1:
+                raise common.Stop("need help")
+            return {}
+
+        self.module.STEPS["between"] = step_with_jobs
+        folder = self.start([{"name": "between"}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        rec1 = yaml.safe_load((folder / scheme.STEPS_DIR / "01-between.yaml").read_text())
+        self.assertEqual([item["job"] for item in rec1["jobs"]], ["job-1"])
+        self.assertAlmostEqual(scheme.cost(folder), 0.4)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        rec2 = yaml.safe_load((folder / scheme.STEPS_DIR / "01-between.yaml").read_text())
+        self.assertEqual([item["job"] for item in rec2["jobs"]], ["job-1", "job-2"])
+        self.assertAlmostEqual(scheme.cost(folder), 0.8)
+
+    def test_head_sha_reads_work_dir_hook_and_report_packet_shows_warnings(self) -> None:
+        work = self.temp / "wt"
+        work.mkdir()
+        subprocess.run(["git", "-C", str(work), "init", "-q", "-b", "main"], check=True)
+        subprocess.run(["git", "-C", str(work), "-c", "user.email=t@e.com", "-c", "user.name=t",
+                        "commit", "-q", "--allow-empty", "-m", "wt"], check=True)
+        wt_sha = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.module.work_dir = lambda _run: str(work)
+        (self.skills / SKILL / "steps" / "report.md").write_text("Write report.\n", encoding="utf-8")
+        folder = self.start([{"name": "prepare"}, {"name": "report", "chat": True, "artifact": scheme.REPORT_FILE}])
+        run = scheme.open_run(folder)
+        run.warn(["setup failed once"])
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        rec = yaml.safe_load((folder / scheme.STEPS_DIR / "01-prepare.yaml").read_text())
+        self.assertEqual(rec["head_sha"], wt_sha)
+        self.assertIn("The run recorded these warnings", printed)
+        self.assertIn("- setup failed once", printed)
+        (folder / scheme.REPORT_FILE).write_text("done\n", encoding="utf-8")
+        self.module.finish = lambda r, s: r.data.__setitem__("report_copy", "/tmp/copy.md") if s == "completed" else None
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("report copy: /tmp/copy.md", printed)
+
 
 def wctx_status(folder: Path) -> str:
     return yaml.safe_load((folder / scheme.RUN_FILE).read_text())["status"]

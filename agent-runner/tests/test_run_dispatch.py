@@ -897,6 +897,33 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue((target_with_fresh / "front" / "node_modules").is_symlink())
         self.assertEqual((target_with_fresh / "front" / "node_modules" / "marker.txt").read_text(encoding="utf-8"), "fresh")
 
+    def test_resolve_worker_resume_takes_max_cumulative_usage_across_all_session_jobs(self) -> None:
+        res1 = self.root / "res1.yaml"
+        res2 = self.root / "res2.yaml"
+        res1.write_text(yaml.safe_dump({
+            "attempts": [{"thread_id": "sess-a", "context_peak_tokens": 1000,
+                          "token_usage": {"last": {"input_tokens": 1000, "output_tokens": 50, "total_tokens": 1050},
+                                          "total": {"input_tokens": 1000, "output_tokens": 50, "total_tokens": 1050}}}],
+        }), encoding="utf-8")
+        res2.write_text(yaml.safe_dump({
+            "attempts": [{"thread_id": "sess-a", "context_peak_tokens": 2000,
+                          "token_usage": {"last": {"input_tokens": 2500, "output_tokens": 120, "total_tokens": 2620},
+                                          "total": {"input_tokens": 1500, "output_tokens": 70, "total_tokens": 1570}}}],
+        }), encoding="utf-8")
+        document = {
+            "jobs": [
+                {"id": "001-implementation", "role": "implementation-worker", "contract_revision": 1,
+                 "model": "gemini-4-carbon", "result_path": str(res1)},
+                {"id": "002-implementation", "role": "implementation-worker", "contract_revision": 1,
+                 "model": "gemini-4-carbon", "result_path": str(res2)},
+            ],
+        }
+        session, peak, reason, prior = run_dispatch._resolve_worker_resume(
+            document, "001-implementation", contract_revision=1, selected_model="gemini-4-carbon", profile="standard",
+        )
+        self.assertEqual((session, peak, reason), ("sess-a", 1000, None))
+        self.assertEqual(prior, {"input_tokens": 2500, "output_tokens": 120, "total_tokens": 2620})
+
 
 if __name__ == "__main__":
     unittest.main()

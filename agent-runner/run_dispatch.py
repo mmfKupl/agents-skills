@@ -169,6 +169,7 @@ def build_task(
     *, job_id: str, role: str, profile: str, model: str, effort: str, prompt: str,
     workspace: str, unrestricted: bool, read_dirs: list[str] | None = None,
     persist_session: bool = False, resume_session: str | None = None,
+    prior_session_usage: dict[str, int] | None = None,
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
 ) -> dict[str, Any]:
     if role == "implementation-worker":
@@ -189,6 +190,8 @@ def build_task(
         job_block["persist_session"] = True
     if resume_session:
         job_block["resume_session"] = resume_session
+    if prior_session_usage:
+        job_block["prior_session_usage"] = prior_session_usage
     if output_schema is not None:
         job_block["output_schema"] = output_schema
     if claims_dir:
@@ -701,6 +704,26 @@ def capped(model: str, ceiling: str | None) -> str:
     return agent_models.cap(model, agent_models.ceiling_policy(ceiling))[0]
 
 
+def _prior_session_usage(document: dict[str, Any], session_id: str) -> dict[str, int] | None:
+    best: dict[str, int] = {}
+    for entry in document.get("jobs") or []:
+        result_path = entry.get("result_path")
+        if not result_path or not Path(result_path).is_file():
+            continue
+        with contextlib.suppress(agent_models.RunnerError, OSError):
+            prior = manifest._load_yaml(Path(result_path), "prior worker result")
+            for attempt in prior.get("attempts") or []:
+                if not isinstance(attempt, dict) or attempt.get("thread_id") != session_id:
+                    continue
+                raw = (attempt.get("token_usage") or {}).get("last")
+                if not isinstance(raw, dict):
+                    continue
+                for key, value in raw.items():
+                    if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        best[key] = max(best.get(key, 0), value)
+    return best if any(best.values()) else None
+
+
 def _resolve_worker_resume(
     document: dict[str, Any],
     resume_job_id: str,
@@ -708,37 +731,38 @@ def _resolve_worker_resume(
     contract_revision: int,
     selected_model: str,
     profile: str,
-) -> tuple[str | None, int | None, str | None]:
-    """Return `(session_id, prior_context_tokens, fallback_reason)` for `--resume-job`. A session
-    that already reached the soft limit of the new job's budget starts fresh."""
+) -> tuple[str | None, int | None, str | None, dict[str, int] | None]:
+    """Return `(session_id, prior_context_tokens, fallback_reason, prior_session_usage)` for `--resume-job`.
+    A session that already reached the soft limit of the new job's budget starts fresh."""
     target = next((j for j in (document.get("jobs") or []) if j.get("id") == resume_job_id), None)
     if target is None:
-        return None, None, f"prior job {resume_job_id!r} not found in run manifest"
+        return None, None, f"prior job {resume_job_id!r} not found in run manifest", None
     if target.get("role") != "implementation-worker":
-        return None, None, f"prior job {resume_job_id!r} has role {target.get('role')!r}, not implementation-worker"
+        return None, None, f"prior job {resume_job_id!r} has role {target.get('role')!r}, not implementation-worker", None
     if target.get("contract_revision") != contract_revision:
         return None, None, (
             f"contract revision changed ({target.get('contract_revision')} -> {contract_revision}); started fresh"
-        )
+        ), None
     if target.get("model") != selected_model:
-        return None, None, f"model changed ({target.get('model')} -> {selected_model}); started fresh"
+        return None, None, f"model changed ({target.get('model')} -> {selected_model}); started fresh", None
     result_path = target.get("result_path")
     if not result_path or not Path(result_path).is_file():
-        return None, None, f"prior job {resume_job_id!r} has no result file"
+        return None, None, f"prior job {resume_job_id!r} has no result file", None
     prior = manifest._load_yaml(Path(result_path), "prior worker result")
     attempts = prior.get("attempts") or []
     if not attempts:
-        return None, None, f"prior job {resume_job_id!r} recorded no attempts"
+        return None, None, f"prior job {resume_job_id!r} recorded no attempts", None
     last = attempts[-1]
     thread_id = last.get("thread_id")
     if not isinstance(thread_id, str) or not thread_id.strip():
-        return None, None, f"prior job {resume_job_id!r} recorded no resumable session id"
+        return None, None, f"prior job {resume_job_id!r} recorded no resumable session id", None
     peak = last.get("context_peak_tokens")
     peak_tokens = peak if isinstance(peak, int) and not isinstance(peak, bool) else 0
     threshold = budget_for(profile, selected_model, "implementation-worker")[0]
     if peak_tokens >= threshold:
-        return None, peak_tokens, f"prior context {peak_tokens:,} >= {threshold:,} threshold; started fresh"
-    return thread_id.strip(), peak_tokens, None
+        return None, peak_tokens, f"prior context {peak_tokens:,} >= {threshold:,} threshold; started fresh", None
+    session_id = thread_id.strip()
+    return session_id, peak_tokens, None, _prior_session_usage(document, session_id)
 
 
 def dispatch(
@@ -883,10 +907,11 @@ def dispatch(
                 requested, job_effort, job_rule = plan(policy)
                 selected = agent_models.cap(requested, policy)[0]
                 resume_session: str | None = None
+                prior_session_usage: dict[str, int] | None = None
                 resumed_from = None
                 resume_fallback_reason = None
                 if resume_job:
-                    resume_session, prior_ctx, resume_fallback_reason = _resolve_worker_resume(
+                    resume_session, prior_ctx, resume_fallback_reason, prior_session_usage = _resolve_worker_resume(
                         document, resume_job, contract_revision=contract_revision, selected_model=selected,
                         profile=profile,
                     )
@@ -904,8 +929,8 @@ def dispatch(
                         workspace=document["run"]["workspace"], unrestricted=unrestricted,
                         read_dirs=effective_read_dirs or None,
                         persist_session=(role == "implementation-worker"),
-                        resume_session=resume_session, output_schema=output_schema, tracker=tracker,
-                        claims_dir=claims_dir,
+                        resume_session=resume_session, prior_session_usage=prior_session_usage,
+                        output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
                     )
                     draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
                     try:

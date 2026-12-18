@@ -230,7 +230,8 @@ def _turn(
         except BlockingIOError as exc:
             raise agent_models.RunnerError(f"a turn of this chat is still running: {run_dir}") from exc
         number = len(record["turns"]) + 1
-        first = record["session"] is None
+        prev_session = record.get("session")
+        first = prev_session is None
         files = {name: run_dir / f"{name}-{number}.{suffix}" for name, suffix in (
             ("prompt", "md"), ("result", "md"), ("output", "jsonl"), ("stderr", "log"))}
         files["prompt"].write_text(prompt, encoding="utf-8")
@@ -268,6 +269,16 @@ def _turn(
                 status, error = "completed", None
             # A session the runner stopped printed no result, but a later turn continues it.
             parsed["session"] = parsed.get("session") or session
+            if getattr(vendor, "CUMULATIVE_USAGE", False) and isinstance(parsed.get("usage"), dict):
+                raw_usage = {k: int(v) for k, v in parsed["usage"].items() if isinstance(v, int) and not isinstance(v, bool)}
+                cur_session = parsed.get("session")
+                totals = record.setdefault("session_usage", {})
+                prior_raw = totals.get(cur_session) if (not first and cur_session and cur_session == prev_session and not rotated) else None
+                if isinstance(prior_raw, dict):
+                    parsed["usage"] = {k: max(0, v - int(prior_raw.get(k, 0))) for k, v in raw_usage.items()}
+                if cur_session:
+                    existing = totals.get(cur_session) or {}
+                    totals[cur_session] = {k: max(v, int(existing.get(k, 0))) for k, v in raw_usage.items()}
             if parsed.get("session"):
                 parsed["result"] = vendor.chat_answer(str(parsed["session"]), turn["started"], parsed.get("result") or "")
             full_report = parsed.get("result") or ""

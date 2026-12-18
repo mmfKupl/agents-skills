@@ -72,6 +72,11 @@ def _state(run: scheme.Run) -> dict[str, Any]:
     return run.data.setdefault("develop", {})
 
 
+def work_dir(run: scheme.Run) -> str:
+    work = _state(run).get("work")
+    return str(work) if work and Path(work).is_dir() else run.workspace
+
+
 def _git(cwd: str | Path, *args: str, check: bool = True) -> str:
     return steps_review._git(cwd, *args, check=check)
 
@@ -979,11 +984,13 @@ def _copy_report(run: scheme.Run) -> None:
     copy = common.unique_path(folder, f"{wctx.utc_now()[:10]}-{str(name).lower()}-develop")
     shutil.copyfile(report, copy)
     _state(run)["report_copy"] = str(copy)
+    run.data["report_copy"] = str(copy)
 
 
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"develop {status}", run.data.get("chat_id") or "")
-    _copy_report(run)
+    if status == "completed":
+        _copy_report(run)
     state = _state(run)
     work = Path(state.get("work") or "")
     if status == "completed" and work == run.dir / WORK_DIR and work.is_dir():

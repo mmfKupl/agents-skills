@@ -309,11 +309,12 @@ def _file(run: scheme.Run) -> None:
         copy = common.unique_path(folder, f"{wctx.utc_now()[:10]}-{wctx.safe_slug(state['slug'], 'brainstorm')}-brainstorm")
         shutil.copyfile(report, copy)
         state["report_copy"] = str(copy)
+        run.data["report_copy"] = str(copy)
 
 
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"brainstorm {status}", run.data.get("chat_id") or "")
-    if status == "stopped":
+    if status != "completed":
         return
     try:
         _file(run)

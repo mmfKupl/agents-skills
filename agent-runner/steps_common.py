@@ -10,10 +10,11 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import yaml
 
@@ -158,6 +159,28 @@ def release_stands(folders: list[str]) -> None:
                 project_stands.stand_done(False, folder)
 
 
+_JOB_COLLECTOR = threading.local()
+
+
+@contextlib.contextmanager
+def collect_jobs(*, isolate: bool = False) -> Iterator[list[dict[str, Any]]]:
+    prev = getattr(_JOB_COLLECTOR, "current", None)
+    bucket: list[dict[str, Any]] = []
+    _JOB_COLLECTOR.current = None if isolate else (bucket, threading.Lock())
+    try:
+        yield bucket
+    finally:
+        _JOB_COLLECTOR.current = prev
+
+
+def _record_dispatched(summary: dict[str, Any]) -> None:
+    holder = getattr(_JOB_COLLECTOR, "current", None)
+    if holder is not None:
+        bucket, lock = holder
+        with lock:
+            bucket.append(job_record(summary))
+
+
 def dispatch(
     jobs_dir: Path, job: Job, name: str, prompt: str, *, workspace: str, ephemeral_copy: bool = False,
     ref: str | None = None, output_schema: dict[str, Any] | None = None, read_dirs: list[str] | None = None,
@@ -176,10 +199,13 @@ def dispatch(
             tracker=job.tracker, claims_dir=str(claims_dir) if claims_dir else None,
         )
     except agent_models.RunnerError as error:
-        return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+        summary = {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+        _record_dispatched(summary)
+        return summary
     summary = yaml.safe_load(output) or {}
     summary["code"] = code
     (jobs_dir / f"{name}.yaml").write_text(output, encoding="utf-8")
+    _record_dispatched(summary)
     return summary
 
 
@@ -197,18 +223,31 @@ def dispatch_worker(jobs_dir: Path, job: Job, name: str, prompt: str, *, manifes
             reason="the scheme's tier for this step", resume_job=resume_job, read_dirs=read_dirs,
         )
     except agent_models.RunnerError as error:
-        return {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+        summary = {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
+        _record_dispatched(summary)
+        return summary
     summary = yaml.safe_load(output) or {}
     summary["code"] = code
     (jobs_dir / f"{name}.yaml").write_text(output, encoding="utf-8")
+    _record_dispatched(summary)
     return summary
 
 
 def dispatch_many(calls: list[Callable[[], dict[str, Any]]]) -> list[dict[str, Any]]:
     if len(calls) <= 1:
         return [call() for call in calls]
+    inherited = getattr(_JOB_COLLECTOR, "current", None)
+
+    def run_in_worker(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        prev = getattr(_JOB_COLLECTOR, "current", None)
+        _JOB_COLLECTOR.current = inherited
+        try:
+            return call()
+        finally:
+            _JOB_COLLECTOR.current = prev
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
-        return list(pool.map(lambda call: call(), calls))
+        return list(pool.map(run_in_worker, calls))
 
 
 def job_problem(summary: dict[str, Any]) -> str | None:

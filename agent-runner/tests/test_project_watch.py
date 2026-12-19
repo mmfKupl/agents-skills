@@ -1095,7 +1095,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         lines = project_watch.cycle(read_tracker=False)
 
-        self.assertEqual(self.vendor_events(), [(1, "started", "Antigravity", "gemini-4-neon", "high"),
+        self.assertEqual(self.vendor_events(), [(1, "started", "Antigravity", "gemini-4-carbon", "high"),
                                                 (2, "started", "Claude", "claude-fable-5-2", "high")])
         self.assertNotIn("alone", self.by_id()[1])
         self.assertFalse([line for line in lines if "no second review" in line])
@@ -1107,9 +1107,9 @@ class ProjectWatchTests(unittest.TestCase):
 
         project_watch.cycle(read_tracker=False)
 
-        # Fable is Claude's own model, so it stays Fable there.
+        # Fable is Claude's own model, so it stays Fable there; Carbon is its peer on Antigravity.
         self.assertEqual(self.vendor_events(), [(1, "started", "Claude", "claude-fable-5-2", "high"),
-                                                (2, "started", "Antigravity", "gemini-4-neon", "high")])
+                                                (2, "started", "Antigravity", "gemini-4-carbon", "high")])
         self.assertNotIn("alone", self.by_id()[1])
 
     def test_with_little_left_on_both_vendors_the_event_is_held_and_the_developers_word_takes_the_first(self) -> None:
@@ -1173,6 +1173,10 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(routes[0], ("gemini", "gemini-helium", "xhigh"))
         self.assertEqual(project_watch._by_order(state, ["claude"], "haiku", "low", True)[0][0],
                          ("claude", "claude-haiku-5-5", "low"))
+        self.assertEqual(
+            project_watch._by_order({**state, "reserve": 0}, ["gemini", "claude"], "fable", "xhigh", False)[0],
+            [("gemini", "gemini-4-carbon", "high"), ("claude", "claude-fable-5-2", "xhigh")],
+        )
 
     def test_a_run_on_sonnet_starts_on_helium_at_its_effort(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace(
@@ -1204,7 +1208,7 @@ class ProjectWatchTests(unittest.TestCase):
             state["usage"].clear()
         by_trigger = {r["trigger"]: r for r in self.ok("status")["vendor_order"]}
         self.assertIn("my progress", by_trigger)
-        self.assertEqual(by_trigger["my review"]["goes"]["review_deep"], "gemini neon high + claude fable high")
+        self.assertEqual(by_trigger["my review"]["goes"]["review_deep"], "gemini carbon high + claude fable high")
         self.usage.update(gemini=self.LITTLE, claude=self.LITTLE)
         with project_watch._state() as state:
             state["usage"].clear()
@@ -2512,7 +2516,7 @@ run:
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-9\n")):
             named = self.ok("watch", "add", "billing", "UIB-9", "--pair", "--model", "fable", "--effort", "xhigh")
         self.assertEqual([(event["asked"]["model"], event["asked"]["effort"]) for event in named["events"]],
-                         [("claude-fable-5-2", "xhigh"), ("gemini-4-neon", "xhigh")])
+                         [("claude-fable-5-2", "xhigh"), ("gemini-4-carbon", "high")])
 
         # Each run knows its event, and a report filed there names it.
         seen = {}
@@ -2594,6 +2598,8 @@ run:
                          [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-helium", "xhigh", "Antigravity")])
         self.assertEqual(project_watch._pair_models("neon", "high"),
                          [("claude-opus-5-5", "high", "Claude"), ("gemini-4-neon", "high", "Antigravity")])
+        self.assertEqual(project_watch._pair_models("fable", "xhigh", vendors=["gemini", "claude"]),
+                         [("gemini-4-carbon", "high", "Antigravity"), ("claude-fable-5-2", "xhigh", "Claude")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
             with self.assertRaisesRegex(agent_projects.ProjectsError, "Codex is not implemented"):
                 project_watch._pair_models("opus", "high")

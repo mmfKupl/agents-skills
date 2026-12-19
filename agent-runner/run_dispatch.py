@@ -924,6 +924,7 @@ def dispatch(
                 policy = manifest._model_policy(document["run"])
                 requested, job_effort, job_rule = plan(policy)
                 selected = agent_models.cap(requested, policy)[0]
+                job_effort = agent_models.effort_for(selected, job_effort)
                 resume_session: str | None = None
                 prior_session_usage: dict[str, int] | None = None
                 resumed_from = None
@@ -968,6 +969,7 @@ def dispatch(
             job_id = job_id or SLUGS[role]
             requested, job_effort, job_rule = plan(agent_models.ceiling_policy(ceiling))
             selected = capped(requested, ceiling)
+            job_effort = agent_models.effort_for(selected, job_effort)
             job_dir = Path(tempfile.mkdtemp(prefix="agent-job-")) / job_id
             job_dir.mkdir(mode=0o700)
             target_ws = Path(workspace).resolve()

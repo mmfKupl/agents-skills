@@ -47,15 +47,19 @@ MODELS = (
     Model("gemini-helium", "gemini", "helium", 1, serves=(1, 2), permits=2),
     # Hydrogen stays known for existing chats and ceilings (permits up to T2), but serves no tier.
     Model("gemini-4-hydrogen", "gemini", "hydrogen", 1, permits=2),
-    # Carbon burns the Gemini quota several times faster than the others and has no xhigh.
-    Model("gemini-4-carbon", "gemini", "carbon", 2, efforts=EFFORTS[:3]),
-    # Antigravity has no fourth tier, so Neon serves Fable's jobs too.
-    Model("gemini-4-neon", "gemini", "neon", 3, serves=(3, 4)),
+    # Neon serves T3 at every effort, including xhigh.
+    Model("gemini-4-neon", "gemini", "neon", 3, serves=(3,)),
+    # Carbon is Antigravity's T4 model (no xhigh); it burns quota several times faster,
+    # so like Fable it runs only where T4 is asked for.
+    Model("gemini-4-carbon", "gemini", "carbon", 4, serves=(4,), efforts=EFFORTS[:3]),
 )
 BY_ID = {model.id: model for model in MODELS}
 TIER_MODELS = {"t1": "claude-haiku-5-5", "t2": "claude-sonnet-5-5", "t3": "claude-opus-5-5", "t4": "claude-fable-5-2"}
-# Antigravity names its strongest model this way in a transcript.
-RAW_PREFIXES = {"gemini-pro-orchestrator": "gemini-4-neon"}
+# Antigravity names its orchestrator models this way in a transcript; match the longer prefix first.
+RAW_PREFIXES = {
+    "gemini-pro-orchestrator-neon": "gemini-4-neon",
+    "gemini-pro-orchestrator": "gemini-4-carbon",
+}
 MODEL_POLICY_MODES = {"adaptive", "explicit_ceiling", "main_ceiling"}
 ADAPTIVE = {"mode": "adaptive", "maximum_model": None}
 
@@ -113,10 +117,15 @@ def peer(model: str, vendor: str) -> str:
     return next((own.id for own in vendor_models(vendor) if tier in own.serves), model)
 
 
+def effort_for(model: str, effort: str) -> str:
+    """The effort `model` supports: `effort` when allowed, otherwise its highest."""
+    efforts = get(model).efforts
+    return effort if effort in efforts else efforts[-1]
+
+
 def slug(model: str, effort: str) -> str:
     """The name Antigravity takes on its command line: the model with the effort it supports."""
-    efforts = get(model).efforts
-    return f"{model}-{effort if effort in efforts else efforts[-1]}"
+    return f"{model}-{effort_for(model, effort)}"
 
 
 def validate_policy(policy: dict, location: str = "model policy") -> dict:
@@ -157,8 +166,6 @@ def cap(requested: str, policy: dict) -> tuple[str, str | None]:
 
 def tier_label(model: str, effort: str = "", *, role: str | None = None) -> str | None:
     """The tier a person sees in tables and reports. Display only: ceilings use `Model.tier`."""
-    if model == "gemini-4-neon":
-        return "T4" if effort == "xhigh" else "T3"
     if model in ("gemini-helium", "gemini-4-hydrogen"):
         return "T1" if role == "project-check" else "T2"
     return f"T{BY_ID[model].tier}" if model in BY_ID else None

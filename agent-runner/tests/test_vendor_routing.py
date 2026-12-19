@@ -174,7 +174,7 @@ class VendorRoutingTests(unittest.TestCase):
         import yaml
         import agent_projects
 
-        # develop-task: T2 ok, T1 too_weak, T3/T4 too_high, Carbon avoid_variant, main_ceiling skipped
+        # develop-task: T2 ok, T1 too_weak, T3/T4 too_high, main_ceiling skipped
         self.assertEqual(
             vendor_routing.check_main_model_for_skill("develop-task", model="gemini-helium-medium")["fit"],
             "ok",
@@ -193,7 +193,8 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertIn("claude-sonnet-5-5", high_dev["message"])
 
         carbon = vendor_routing.check_main_model_for_skill("review-task", model="gemini-4-carbon-high")
-        self.assertEqual(carbon["fit"], "avoid_variant")
+        self.assertEqual(carbon["fit"], "too_high")
+        self.assertEqual(carbon["current_tier"], "T4")
         self.assertIn("gemini-helium-low", carbon["message"])
 
         ceiling = vendor_routing.check_main_model_for_skill(
@@ -210,25 +211,29 @@ class VendorRoutingTests(unittest.TestCase):
         # brainstorm-task: T1 too_weak, T2/T3 ok, T4 too_high unless architectural
         self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="claude-haiku-5-5")["fit"], "too_weak")
         self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="claude-opus-5-5")["fit"], "ok")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-neon-xhigh")["fit"], "too_high")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-neon-xhigh")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-pro-orchestrator-neon")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-carbon-high")["fit"], "too_high")
+        orchestrator_carbon = vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-pro-orchestrator")
+        self.assertEqual((orchestrator_carbon["fit"], orchestrator_carbon["current_tier"]), ("too_high", "T4"))
         self.assertEqual(
-            vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-neon-xhigh", depth="architectural")["fit"],
+            vendor_routing.check_main_model_for_skill("brainstorm-task", model="gemini-4-carbon-high", depth="architectural")["fit"],
             "ok",
         )
 
-        # triage-review: T1 too_weak, T2/T3 ok, T4 too_high, Carbon avoid_variant
+        # triage-review: T1 too_weak, T2/T3 ok, T4 too_high
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-haiku-5-5")["fit"], "too_weak")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-helium-medium")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-opus-5-5")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-fable-5-2")["fit"], "too_high")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-4-carbon-high")["fit"], "avoid_variant")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-4-carbon-high")["fit"], "too_high")
 
-        # ui-mockup: T1 too_weak, T2/T3 ok, T4 too_high, Carbon avoid_variant
+        # ui-mockup: T1 too_weak, T2/T3 ok, T4 too_high
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-haiku-5-5")["fit"], "too_weak")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-helium-medium")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-opus-5-5")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-fable-5-2")["fit"], "too_high")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-carbon-high")["fit"], "avoid_variant")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-carbon-high")["fit"], "too_high")
 
         # Headless / inner runs suppress interactive model recommendations
         suppressed = vendor_routing.check_main_model_for_skill("review-task", env={"AGENT_WORKFLOW_INNER": "1"})

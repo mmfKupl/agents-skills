@@ -71,7 +71,7 @@ steps:
   any other reader may read the tracker. Brainstorm's `challenge` has it: it judges the Scope alone.
 - `when:` / `unless:` name a registered predicate (`fresh_scope`, `visible_change`,
   `visual_choice`, `fix_changed_logic`, …). Unknown names fail validation at load.
-- Tiers: T2 = Sonnet / Helium, T3 = Opus / Neon. T4 (Fable / Neon xhigh) only when the
+- Tiers: T2 = Sonnet / Helium, T3 = Opus / Neon. T4 (Fable / Carbon high) only when the
   developer names it for a run (`--tier-ceiling`/trigger `model:`), never from a scheme.
 - A size also selects the runner's budget profile.
 - Validation at load: unknown keys, unknown step functions, roles, conditions and sizes

@@ -178,7 +178,7 @@ manifest path.
 
 Ceilings follow the order of `agent_models.py`: `haiku` < `sonnet` < `opus` <
 `fable`, with each Antigravity model at the rank of its Claude peer. Short names
-(`Haiku`, `Sonnet`, `Opus`, `Fable`, `Helium`, `Hydrogen`, `Carbon`, `Neon`, `T1`–`T4`) resolve
+(`Haiku`, `Sonnet`, `Opus`, `Fable`, `Helium`, `Hydrogen`, `Neon`, `Carbon`, `T1`–`T4`) resolve
 to the IDs. A capped job keeps its vendor: it gets that vendor's strongest model at
 or below the ceiling's rank. An unknown ceiling fails before a run is created.
 

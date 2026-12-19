@@ -112,9 +112,8 @@ class RouteTests(unittest.TestCase):
                                       "--vendor", "cross"])
             self.assertEqual(code, 0)
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
-            # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it;
-            # Carbon only when the ceiling names it.
-            for ceiling, capped in (("Sonnet", "gemini-helium"), ("Haiku", "gemini-helium"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
+            # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it.
+            for ceiling, capped in (("Sonnet", "gemini-helium"), ("Haiku", "gemini-helium"), ("carbon", "gemini-4-neon"), ("neon", "gemini-4-neon")):
                 run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard",
                                    "--vendor", "gemini", "--ceiling", ceiling])
                 self.assertEqual(printed.call_args[0][0], f"{capped} medium (standard finding verification; gemini vendor)")
@@ -122,13 +121,18 @@ class RouteTests(unittest.TestCase):
             run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard", "--vendor", "antigravity"])
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "carbon"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
+            self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 high (deep reader; claude vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Sonnet"])
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Hydrogen"])
             self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
             self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-5")
             self.assertEqual(agent_models.model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
+            self.assertEqual(agent_models.model_id("gemini-pro-orchestrator-neon"), "gemini-4-neon")
+            self.assertEqual(agent_models.model_id("gemini-pro-orchestrator"), "gemini-4-carbon")
+            run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--vendor", "gemini",
+                               "--model", "t4", "--effort", "xhigh", "--reason", "check"])
+            self.assertEqual(printed.call_args[0][0], "gemini-4-carbon high (override: check; gemini vendor)")
             for known in agent_models.BY_ID:
                 self.assertEqual(agent_models.model_id(f"{known}-tiered-xhigh"), known)
 
@@ -145,6 +149,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(run_dispatch.resolve(*deep, "claude", adaptive)[:2], ("claude-opus-5-5", "high"))
         exceptional = run_dispatch.route("reader", "exceptional")
         self.assertEqual(run_dispatch.resolve(*exceptional, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
+        self.assertEqual(run_dispatch.resolve(*exceptional, "gemini", adaptive)[:2], ("gemini-4-carbon", "high"))
         with patch.dict(os.environ, {"CLAUDECODE": "1"}), patch("builtins.print") as printed:
             run_manifest.main(["route", "--role", "reader", "--profile", "critical"])
             self.assertEqual(printed.call_args[0][0], "claude-fable-5-2 high "
@@ -183,15 +188,13 @@ class RouteTests(unittest.TestCase):
         tiers = (
             ("claude-haiku-5-5", "gemini-helium"),
             ("claude-opus-5-5", "gemini-4-neon"),
+            ("claude-fable-5-2", "gemini-4-carbon"),
         )
         for tier in tiers:
             for named in tier:
                 self.assertEqual(tuple(agent_models.peer(named, vendor) for vendor in ("claude", "gemini")), tier, named)
-        # Sonnet's peer on Antigravity is Helium; Carbon runs only when it is named.
+        # Sonnet's peer on Antigravity is Helium.
         self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-helium")
-        self.assertEqual(agent_models.peer("gemini-4-carbon", "gemini"), "gemini-4-carbon")
-        # Antigravity has no fourth tier: Fable takes Opus's peer there.
-        self.assertEqual(agent_models.peer("claude-fable-5-2", "gemini"), "gemini-4-neon")
         # A name no row has stays as named, for the caller to refuse.
         self.assertEqual(agent_models.peer("gpt-6.2-sol", "claude"), "gpt-6.2-sol")
         self.assertEqual(agent_models.model_id("Neon"), "gemini-4-neon")
@@ -296,6 +299,23 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("| 001-reader | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
+
+        # Carbon has no xhigh: dispatch records high in task.yaml, run.yaml, summary, and usage_table.
+        adaptive_run = run_manifest.init_manifest(str(self.workspace))
+        self.addCleanup(shutil.rmtree, adaptive_run.parent)
+        code, carbon_summary = self.dispatch(
+            role="reader", profile="deep", run_manifest=str(adaptive_run), contract_revision=1,
+            vendor="gemini", model="t4", effort="xhigh", reason="carbon check",
+        )
+        self.assertEqual((code, carbon_summary["effort"]), (0, "high"))
+        self.assertEqual(yaml.safe_load(Path(carbon_summary["task"]).read_text())["agent"]["reasoning_effort"], "high")
+        self.assertIn("T4 high (gemini-4-carbon)", run_dispatch.usage_table(str(adaptive_run)))
+        code, no_manifest_carbon = self.dispatch(
+            role="reader", profile="deep", workspace=str(self.workspace),
+            vendor="gemini", model="t4", effort="xhigh", reason="carbon check",
+        )
+        self.assertEqual((code, no_manifest_carbon["effort"]), (0, "high"))
+        self.assertEqual(yaml.safe_load(Path(no_manifest_carbon["task"]).read_text())["agent"]["reasoning_effort"], "high")
 
     def test_reader_job_carries_its_output_schema_and_returns_the_result(self) -> None:
         schema = {"type": "object", "properties": {"claims": {"type": "array"}}}
@@ -835,7 +855,8 @@ class DispatchTests(unittest.TestCase):
             "T2 high (gemini-4-hydrogen)",
         )
         self.assertEqual(agent_models.format_tier("gemini-4-neon", "high"), "T3 high (gemini-4-neon)")
-        self.assertEqual(agent_models.format_tier("gemini-4-neon", "xhigh"), "T4 xhigh (gemini-4-neon)")
+        self.assertEqual(agent_models.format_tier("gemini-4-neon", "xhigh"), "T3 xhigh (gemini-4-neon)")
+        self.assertEqual(agent_models.format_tier("gemini-4-carbon", "high"), "T4 high (gemini-4-carbon)")
         self.assertEqual(agent_models.format_tier("custom-model", "medium"), "custom-model medium")
 
     def test_home_vendor_recognizes_antigravity_conversation_id_and_dispatch_returns_usage(self) -> None:

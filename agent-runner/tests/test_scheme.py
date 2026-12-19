@@ -140,6 +140,26 @@ class LoopTest(SchemeCase):
         self.drive(folder)
         self.assertEqual(self.calls, ["look:claude-opus-5-5"])
 
+    def test_t4_ceiling_lifts_gemini_xhigh_step_to_carbon_high_while_t3_stays_neon(self) -> None:
+        self.assertEqual(common.model_for("gemini", "T3", "xhigh", "T4"), ("gemini-4-carbon", "high"))
+        self.assertEqual(common.model_for("claude", "T3", "xhigh", "T4"), ("claude-fable-5-2", "xhigh"))
+        self.assertEqual(common.model_for("gemini", "T3", "xhigh", None), ("gemini-4-neon", "xhigh"))
+        self.assertEqual(common.model_for("gemini", "T3", "high", "T4"), ("gemini-4-neon", "high"))
+        self.write_scheme([{"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T3", "effort": "xhigh"}}}])
+        t4_run = scheme.open_run(scheme.create(
+            SKILL, target=None, workspace=str(self.temp), size="standard", vendor="gemini", ceiling="T4",
+            headless=False, run_dir=str(self.temp / "run-t4"), project=None, options={},
+        ))
+        t3_run = scheme.open_run(scheme.create(
+            SKILL, target=None, workspace=str(self.temp), size="standard", vendor="gemini", ceiling=None,
+            headless=False, run_dir=str(self.temp / "run-t3"), project=None, options={},
+        ))
+        step = t4_run.scheme.steps[0]
+        self.assertEqual((t4_run.job(step).model, t4_run.job(step).effort), ("gemini-4-carbon", "high"))
+        self.assertEqual((t3_run.job(step).model, t3_run.job(step).effort), ("gemini-4-neon", "xhigh"))
+        t4_run.data["lower_models"] = True
+        self.assertEqual((t4_run.job(step).model, t4_run.job(step).effort), ("gemini-4-neon", "xhigh"))
+
     def test_a_second_vendor_step_falls_back_to_main_below_reserve_even_when_headless(self) -> None:
         self.write_scheme([{"name": "look", "agent": "reader", "vendor": "second",
                             "sizes": {"standard": {"tier": "T3", "effort": "high"}}}])

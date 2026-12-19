@@ -146,6 +146,6 @@ message** — load and execute `/develop-task` (which in UI Bakery automatically
   log analysis, or investigation and the architecture/scope is not settled yet, switch
   into `/brainstorm-task` first (never slide silently into a multi-file PR without scope
   or workflow gates).
-- **Model check on transition:** if the chat is on `T4` (`gemini-4-neon-xhigh`) when
+- **Model check on transition:** if the chat is on `T4` (`gemini-4-carbon-high`) when
   switching to implementation, run `agent-projects model-check develop-task` (or remind me
   in one line that `T2` saves substantial quota).

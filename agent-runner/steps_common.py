@@ -82,8 +82,8 @@ def model_for(vendor: str, tier: str, effort: str, ceiling: str | None) -> tuple
         rank = 4
     if limit and rank > limit:
         rank = limit
-    model = next(own.id for own in agent_models.vendor_models(vendor) if rank in own.serves)
-    return model, effort
+    own = next(m for m in agent_models.vendor_models(vendor) if rank in m.serves)
+    return own.id, agent_models.effort_for(own.id, effort)
 
 
 def lower_model(model: str) -> str | None:

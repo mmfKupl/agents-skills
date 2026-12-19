@@ -806,6 +806,7 @@ def main(argv: list[str] | None = None) -> int:
                     model, effort, rule, vendor, agent_models.ceiling_policy(args.ceiling)
                 )
                 selected = run_dispatch.capped(model, args.ceiling)
+            effort = agent_models.effort_for(selected, effort)
             output = f"{selected} {effort} ({rule}; {vendor} vendor)"
         elif args.command == "usage":
             import run_dispatch

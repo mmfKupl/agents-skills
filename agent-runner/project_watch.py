@@ -2382,7 +2382,8 @@ def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
     notes: list[str] = []
     lows: list[dict[str, Any]] = []
     for vendor in order:
-        route = (vendor, agent_models.peer(claude, vendor), effort)
+        peer_model = agent_models.peer(claude, vendor)
+        route = (vendor, peer_model, agent_models.effort_for(peer_model, effort))
         if free and not routes:
             routes.append(route)
         elif vendor in state["limited"]:
@@ -3669,16 +3670,18 @@ def _pair_models(model: str, effort: str, *, vendors: list[str] | None = None) -
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
     if vendors and len(vendors) >= 2:
         first_v, second_v = agent_vendors.vendor_name(vendors[0]), agent_vendors.vendor_name(vendors[1])
+        first_m, second_m = agent_models.peer(claude, first_v), agent_models.peer(claude, second_v)
         return [
-            (agent_models.peer(claude, first_v), effort, _vendor_name(first_v)),
-            (agent_models.peer(claude, second_v), effort, _vendor_name(second_v)),
+            (first_m, agent_models.effort_for(first_m, effort), _vendor_name(first_v)),
+            (second_m, agent_models.effort_for(second_m, effort), _vendor_name(second_v)),
         ]
     try:
         other = agent_vendors.cross_vendor("claude")
     except agent_models.RunnerError as error:
         raise ProjectsError(str(error)) from error
-    return [(claude, effort, "Claude"), (agent_models.peer(claude, other),
-                                         effort, _vendor_name(other))]
+    other_m = agent_models.peer(claude, other)
+    return [(claude, agent_models.effort_for(claude, effort), "Claude"),
+            (other_m, agent_models.effort_for(other_m, effort), _vendor_name(other))]
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,

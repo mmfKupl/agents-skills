@@ -272,7 +272,7 @@ analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a 
 starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads the size
 and risk of the pull request and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
 (Gemini 4 Neon while above reserve, else Claude Opus) for a small change with no pair; a pair on `T3 high`
-(Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair on `T4 high` (Gemini 4 Neon `xhigh` + Claude Fable)
+(Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair at `T4` (Gemini 4 Carbon `high` + Claude Fable `xhigh`)
 for a hard one. Each review of a pair is told in its first message to leave
 the other's report alone, since the later one finds the earlier report on the ticket. Never start
 the second review of a pair after the first: that one would read the first report, and

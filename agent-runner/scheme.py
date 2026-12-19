@@ -169,6 +169,7 @@ class Run:
             model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
         if self.data.get("lower_models"):
             model = common.lower_model(model) or model
+            effort = agent_models.effort_for(model, tier["effort"])
         profile = common.SIZE_PROFILES.get(self.size, "standard")
         return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step),
                           step.spec.get("tracker", True))

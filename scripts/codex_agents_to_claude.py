@@ -19,7 +19,7 @@ These instructions apply across Codex, Claude Code, and Antigravity. In Claude C
 - read `CLAUDE.md` files as well as `AGENTS.md` files;
 - model tiers map across vendors at the same effort: `T1` (`haiku` / `gemini-helium`),
   `T2` (`sonnet` / `gemini-helium`), `T3` (`opus` / `gemini-4-neon`),
-  `T4` (`fable` / `gemini-4-neon` `xhigh`);
+  `T4` (`fable` / `gemini-4-carbon` `high`);
 - there is no runner backend inside this subagent turn: you were started as a Claude Code subagent;
 - do not start further subagents."""
 

@@ -383,9 +383,8 @@ def _classify_main_model(
     if normalized.startswith("gemini-") or "helium" in lower or "hydrogen" in lower or "carbon" in lower or "neon" in lower:
         vendor = "gemini"
         if normalized == "gemini-4-carbon" or "carbon" in lower:
-            tier_min, tier_max, tier_label, avoid = 2, 2, "T2", True
+            tier_min, tier_max, tier_label = 4, 4, "T4"
         elif normalized in ("gemini-helium", "gemini-4-hydrogen") or "helium" in lower or "hydrogen" in lower:
-            avoid = False
             if eff in ("none", "low"):
                 tier_min, tier_max, tier_label = 1, 1, "T1"
             elif eff in ("medium", "high", "xhigh", "max"):
@@ -393,16 +392,11 @@ def _classify_main_model(
             else:
                 tier_min, tier_max, tier_label = 1, 2, "T1–T2"
         elif normalized == "gemini-4-neon" or "neon" in lower:
-            avoid = False
-            if eff in ("xhigh", "max"):
-                tier_min, tier_max, tier_label = 4, 4, "T4"
-            else:
-                tier_min, tier_max, tier_label = 3, 3, "T3"
+            tier_min, tier_max, tier_label = 3, 3, "T3"
         else:
-            tier_min, tier_max, tier_label, avoid = 2, 2, "T2", False
+            tier_min, tier_max, tier_label = 2, 2, "T2"
     elif normalized.startswith("claude-") or any(k in lower for k in ("haiku", "sonnet", "opus", "fable")):
         vendor = "claude"
-        avoid = False
         if "haiku" in normalized:
             tier_min, tier_max, tier_label = 1, 1, "T1"
         elif "sonnet" in normalized:
@@ -413,7 +407,7 @@ def _classify_main_model(
             tier_min, tier_max, tier_label = 3, 3, "T3"
     else:
         vendor = agent_vendors.vendor_name(vendor_hint.lower()) if vendor_hint else agent_vendors.home_vendor()
-        tier_min, tier_max, tier_label, avoid = 0, 0, "unknown", False
+        tier_min, tier_max, tier_label = 0, 0, "unknown"
 
     display_id = cleaned if (vendor == "gemini" and suffix_match) else normalized
     label = f"{tier_label} ({display_id})" if tier_label != "unknown" else display_id
@@ -426,7 +420,6 @@ def _classify_main_model(
         "tier_max": tier_max,
         "tier_label": tier_label,
         "display": label,
-        "avoid_variant": avoid,
     }
 
 
@@ -511,14 +504,6 @@ def check_main_model_for_skill(
 
     if classified["tier_min"] == 0:
         result["fit"] = "unknown"
-        return result
-
-    if classified["avoid_variant"]:
-        result["fit"] = "avoid_variant"
-        result["message"] = (
-            f"Совет по модели: `{classified['display']}` расходует квоту Antigravity в разы быстрее — "
-            f"для `/{skill_name}` лучше `{recommended}`."
-        )
         return result
 
     if classified["tier_max"] < min_tier:

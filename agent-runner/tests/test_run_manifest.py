@@ -524,7 +524,9 @@ class RunManifestTests(unittest.TestCase):
             ("fable", "claude-fable-5-2", "claude-fable-5-2"),
             ("claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-2"),
             ("hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"),
-            ("carbon", "gemini-4-neon", "gemini-4-carbon"),
+            ("carbon", "gemini-4-neon", "gemini-4-neon"),
+            ("neon", "gemini-4-carbon", "gemini-4-neon"),
+            ("opus", "gemini-4-carbon", "gemini-4-neon"),
             ("neon", "claude-fable-5-2", "claude-opus-5-5"),
         ):
             with self.subTest(ceiling=ceiling, requested=requested):

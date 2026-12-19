@@ -516,7 +516,7 @@ class RunManifestTests(unittest.TestCase):
     def test_ceiling_caps_each_vendor_to_its_own_equivalent_model(self) -> None:
         for ceiling, requested, selected in (
             ("sonnet", "claude-opus-5-5", "claude-sonnet-5-5"),
-            ("sonnet", "gemini-4-neon", "gemini-4-hydrogen"),
+            ("sonnet", "gemini-4-neon", "gemini-helium"),
             ("sonnet", "claude-haiku-5-5", "claude-haiku-5-5"),
             ("haiku", "claude-fable-5-2", "claude-haiku-5-5"),
             ("opus", "claude-fable-5-2", "claude-opus-5-5"),

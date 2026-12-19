@@ -114,7 +114,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
             # Antigravity has the ranks of its Claude peers, so a ceiling named any way caps it;
             # Carbon only when the ceiling names it.
-            for ceiling, capped in (("Sonnet", "gemini-4-hydrogen"), ("Haiku", "gemini-4-hydrogen"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
+            for ceiling, capped in (("Sonnet", "gemini-helium"), ("Haiku", "gemini-helium"), ("carbon", "gemini-4-carbon"), ("neon", "gemini-4-neon")):
                 run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard",
                                    "--vendor", "gemini", "--ceiling", ceiling])
                 self.assertEqual(printed.call_args[0][0], f"{capped} medium (standard finding verification; gemini vendor)")
@@ -181,14 +181,14 @@ class RouteTests(unittest.TestCase):
 
     def test_peer_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
         tiers = (
-            ("claude-haiku-5-5", "gemini-4-hydrogen"),
+            ("claude-haiku-5-5", "gemini-helium"),
             ("claude-opus-5-5", "gemini-4-neon"),
         )
         for tier in tiers:
             for named in tier:
                 self.assertEqual(tuple(agent_models.peer(named, vendor) for vendor in ("claude", "gemini")), tier, named)
-        # Sonnet's peer on Antigravity is Hydrogen; Carbon runs only when it is named.
-        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-4-hydrogen")
+        # Sonnet's peer on Antigravity is Helium; Carbon runs only when it is named.
+        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-helium")
         self.assertEqual(agent_models.peer("gemini-4-carbon", "gemini"), "gemini-4-carbon")
         # Antigravity has no fourth tier: Fable takes Opus's peer there.
         self.assertEqual(agent_models.peer("claude-fable-5-2", "gemini"), "gemini-4-neon")
@@ -196,9 +196,18 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(agent_models.peer("gpt-6.2-sol", "claude"), "gpt-6.2-sol")
         self.assertEqual(agent_models.model_id("Neon"), "gemini-4-neon")
 
+    def test_helium_serves_gemini_t1_t2_and_hydrogen_keeps_t2_ceiling(self) -> None:
+        self.assertEqual(agent_models.model_id("gemini-helium-high"), "gemini-helium")
+        self.assertEqual(agent_models.model_id("helium"), "gemini-helium")
+        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-helium")
+        self.assertEqual(agent_models.cheapest("gemini"), "gemini-helium")
+        hydrogen_chat = {"mode": "main_ceiling", "maximum_model": "gemini-4-hydrogen"}
+        self.assertEqual(agent_models.cap("claude-opus-5-5", hydrogen_chat), ("claude-sonnet-5-5", "main_ceiling"))
+        self.assertEqual(agent_models.cap("gemini-4-neon", hydrogen_chat), ("gemini-helium", "main_ceiling"))
+
     def test_gemini_takes_the_effort_in_the_model_name(self) -> None:
         self.assertEqual(agent_models.slug("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh")
-        self.assertEqual(agent_models.slug("gemini-4-hydrogen", "low"), "gemini-4-hydrogen-low")
+        self.assertEqual(agent_models.slug("gemini-helium", "low"), "gemini-helium-low")
         self.assertEqual(agent_models.slug("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
         self.assertEqual(agent_models.slug("gemini-4-carbon", "medium"), "gemini-4-carbon-medium")
 
@@ -453,7 +462,7 @@ class DispatchTests(unittest.TestCase):
             role="project-check", profile="fast", workspace=str(self.workspace), vendor="gemini",
             model="sonnet", effort="medium", reason="trigger my progress",
         )
-        self.assertEqual(summary["requested_model"], "gemini-4-hydrogen")
+        self.assertEqual(summary["requested_model"], "gemini-helium")
 
     def test_check_outcome_reads_the_outcome_line(self) -> None:
         self.assertEqual(run_dispatch.check_outcome("outcome: noise\nreason: a bot wrote it"), "noise")
@@ -484,14 +493,14 @@ class DispatchTests(unittest.TestCase):
                 ceiling="Sonnet", vendor="cross",
             )
             self.assertEqual(code, 0)
-            self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-4-hydrogen"))
+            self.assertEqual((summary["vendor"], summary["model"]), ("gemini", "gemini-helium"))
             code, summary = self.dispatch(
                 role="reader", profile="critical", workspace=str(self.workspace),
                 ceiling="Sonnet", vendor="gemini",
             )
         self.assertEqual(code, 0)
         self.assertEqual(summary["vendor"], "gemini")
-        self.assertEqual(summary["model"], "gemini-4-hydrogen")
+        self.assertEqual(summary["model"], "gemini-helium")
         self.assertEqual(Path(summary["task"]).parent.stat().st_mode & 0o777, 0o700)
 
     def test_refused_fable_job_reruns_on_opus_xhigh(self) -> None:
@@ -809,6 +818,14 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(agent_models.format_tier("claude-sonnet-5-5", "high"), "T2 high (claude-sonnet-5-5)")
         self.assertEqual(agent_models.format_tier("claude-opus-5-5", "high"), "T3 high (claude-opus-5-5)")
         self.assertEqual(agent_models.format_tier("claude-fable-5-2", "high"), "T4 high (claude-fable-5-2)")
+        self.assertEqual(
+            agent_models.format_tier("gemini-helium", "low", role="project-check"),
+            "T1 low (gemini-helium)",
+        )
+        self.assertEqual(
+            agent_models.format_tier("gemini-helium", "high", role="implementation-worker"),
+            "T2 high (gemini-helium)",
+        )
         self.assertEqual(
             agent_models.format_tier("gemini-4-hydrogen", "low", role="project-check"),
             "T1 low (gemini-4-hydrogen)",

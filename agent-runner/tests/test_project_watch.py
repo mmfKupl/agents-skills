@@ -1155,9 +1155,9 @@ class ProjectWatchTests(unittest.TestCase):
         project_watch.poll(NOW)
         check, _ = self.run_check("review_small")
         command = check.commands[0]
-        # Haiku is Hydrogen on Antigravity: the job maps the model, the script names the vendor.
+        # Haiku is Helium on Antigravity: the job maps the model, the script names the vendor.
         self.assertEqual((command[command.index("--vendor") + 1], command[command.index("--model") + 1]), ("gemini", "haiku"))
-        self.assertEqual(agent_models.peer(agent_models.model_id("haiku"), "gemini"), "gemini-4-hydrogen")
+        self.assertEqual(agent_models.peer(agent_models.model_id("haiku"), "gemini"), "gemini-helium")
         self.usage["gemini"] = self.LITTLE
         with project_watch._state() as state:
             state["usage"].clear()
@@ -1167,14 +1167,14 @@ class ProjectWatchTests(unittest.TestCase):
         command = next(item for item in check.commands if "--role" in item)
         self.assertEqual(command[command.index("--vendor") + 1], "claude")
 
-    def test_sonnet_takes_hydrogen_at_its_effort_on_gemini(self) -> None:
+    def test_sonnet_takes_helium_at_its_effort_on_gemini(self) -> None:
         state = {"usage": {}, "limited": {}, "problems": []}
         routes = project_watch._by_order(state, ["gemini", "claude"], "sonnet", "xhigh", True)[0]
-        self.assertEqual(routes[0], ("gemini", "gemini-4-hydrogen", "xhigh"))
+        self.assertEqual(routes[0], ("gemini", "gemini-helium", "xhigh"))
         self.assertEqual(project_watch._by_order(state, ["claude"], "haiku", "low", True)[0][0],
                          ("claude", "claude-haiku-5-5", "low"))
 
-    def test_a_run_on_sonnet_starts_on_hydrogen_at_its_effort(self) -> None:
+    def test_a_run_on_sonnet_starts_on_helium_at_its_effort(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace(
             "model: opus\n    effort: medium", "model: sonnet\n    effort: xhigh")
         self.write_trigger(self.root / "mine", text, "my-review.yaml")
@@ -1186,7 +1186,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         triggers, _ = project_watch.load_triggers()
         run = project_watch._run(self.by_id()[1], triggers)
-        self.assertEqual((self.by_id()[1]["state"], run["model"], run["effort"]), ("started", "gemini-4-hydrogen", "xhigh"))
+        self.assertEqual((self.by_id()[1]["state"], run["model"], run["effort"]), ("started", "gemini-helium", "xhigh"))
 
     def test_status_shows_the_vendor_order_the_reserve_what_is_left_and_where_runs_go(self) -> None:
         self.vendor_project()
@@ -2591,7 +2591,7 @@ run:
 
     def test_a_pair_is_claude_and_the_peer_model_of_the_other_agent(self) -> None:
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
-                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-4-hydrogen", "xhigh", "Antigravity")])
+                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-helium", "xhigh", "Antigravity")])
         self.assertEqual(project_watch._pair_models("neon", "high"),
                          [("claude-opus-5-5", "high", "Claude"), ("gemini-4-neon", "high", "Antigravity")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):

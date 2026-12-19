@@ -42,9 +42,11 @@ MODELS = (
     Model("claude-fable-5-2", "claude", "fable", 4, serves=(4,)),
     # The earlier Fable keeps its tier so that older runs and chats still resolve.
     Model("claude-fable-5-1", "claude", "", 4),
-    # Hydrogen is close to Sonnet on code and agent benchmarks and the cheapest Gemini model
-    # (modelmenu.dev, Nov 2026), so it serves both lower tiers and as a ceiling permits Sonnet.
-    Model("gemini-4-hydrogen", "gemini", "hydrogen", 1, serves=(1, 2), permits=2),
+    # Helium replaces Hydrogen at the same price with stronger quality (Google/Antigravity
+    # 2026-12-18 and our probe), serving both lower tiers and permitting Sonnet as a ceiling.
+    Model("gemini-helium", "gemini", "helium", 1, serves=(1, 2), permits=2),
+    # Hydrogen stays known for existing chats and ceilings (permits up to T2), but serves no tier.
+    Model("gemini-4-hydrogen", "gemini", "hydrogen", 1, permits=2),
     # Carbon burns the Gemini quota several times faster than the others and has no xhigh.
     Model("gemini-4-carbon", "gemini", "carbon", 2, efforts=EFFORTS[:3]),
     # Antigravity has no fourth tier, so Neon serves Fable's jobs too.
@@ -157,7 +159,7 @@ def tier_label(model: str, effort: str = "", *, role: str | None = None) -> str 
     """The tier a person sees in tables and reports. Display only: ceilings use `Model.tier`."""
     if model == "gemini-4-neon":
         return "T4" if effort == "xhigh" else "T3"
-    if model == "gemini-4-hydrogen":
+    if model in ("gemini-helium", "gemini-4-hydrogen"):
         return "T1" if role == "project-check" else "T2"
     return f"T{BY_ID[model].tier}" if model in BY_ID else None
 

@@ -10,20 +10,20 @@ that wrote the code. The developer works with one agent and wants the other at h
 without naming it every time.
 
 The other agent for a chat in Claude Code is the `gemini` vendor: Google's Antigravity,
-the `agy` command line, with the Gemini 4 models (the vendor was called `antigravity` before). For a chat in Antigravity the other agent
+the `agy` command line, with the Gemini models (the vendor was called `antigravity` before). For a chat in Antigravity the other agent
 is Claude. Codex is not implemented: a job sent to it fails with that message. Models pair at the same effort:
 
 | Tier | Claude | Antigravity (`gemini`) | Typical role |
 |---|---|---|---|
-| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | `small`/`standard` writer, `small` review |
+| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini Helium (`gemini-helium`) | Trigger sorting (`project-check`) |
+| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini Helium (`gemini-helium`) | `small`/`standard` writer, `small` review |
 | `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | plans and challenges (`reader`), `hard` writer, `standard`/`hard` review, `finding-verifier` |
 | `T4` | Fable 5.2 (`claude-fable-5-2`, fallback Opus `xhigh`) | Gemini 4 Neon (`gemini-4-neon` at `xhigh`) | `xhigh` jobs on `hard` (plan, review), which run as Fable `high` |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`.)*
 
-The pairs follow modelmenu.dev (November 2026): Hydrogen is close to Sonnet on code and agent benchmarks and is
-the cheapest Gemini model. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
+Helium (Google/Antigravity, December 2026) replaced Hydrogen at the same price with stronger quality on code and agent benchmarks, so it is
+the cheapest default Gemini peer. Carbon burns the Gemini limit several times faster, so it is no default peer, but `--model gemini-4-carbon` still runs it (it has no `xhigh`: a
 job at `xhigh` runs it at `high`). The runner holds the pairs;
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md)
 has the model IDs.
@@ -87,7 +87,7 @@ agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /abs
 Before the first job, check that the other agent answers a real request, from any
 folder:
 
-- Antigravity: `agy -p='Reply with the word ok.' --model gemini-4-hydrogen-low
+- Antigravity: `agy -p='Reply with the word ok.' --model gemini-helium-low
   --output-format json --print-timeout 60s < /dev/null`, which answers with
   `"status":"SUCCESS"`
 - Claude: `claude -p --model claude-haiku-5-5 "Reply with the word ok." < /dev/null`

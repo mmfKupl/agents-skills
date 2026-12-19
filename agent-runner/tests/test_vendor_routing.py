@@ -176,12 +176,16 @@ class VendorRoutingTests(unittest.TestCase):
 
         # develop-task: T2 ok, T1 too_weak, T3/T4 too_high, Carbon avoid_variant, main_ceiling skipped
         self.assertEqual(
+            vendor_routing.check_main_model_for_skill("develop-task", model="gemini-helium-medium")["fit"],
+            "ok",
+        )
+        self.assertEqual(
             vendor_routing.check_main_model_for_skill("develop-task", model="gemini-4-hydrogen-medium")["fit"],
             "ok",
         )
-        weak_dev = vendor_routing.check_main_model_for_skill("develop-task", model="gemini-4-hydrogen-low")
+        weak_dev = vendor_routing.check_main_model_for_skill("develop-task", model="gemini-helium-low")
         self.assertEqual(weak_dev["fit"], "too_weak")
-        self.assertIn("gemini-4-hydrogen-medium", weak_dev["message"])
+        self.assertIn("gemini-helium-medium", weak_dev["message"])
         self.assertIn("/develop-task", weak_dev["message"])
 
         high_dev = vendor_routing.check_main_model_for_skill("develop-task", model="claude-opus-5-5")
@@ -190,7 +194,7 @@ class VendorRoutingTests(unittest.TestCase):
 
         carbon = vendor_routing.check_main_model_for_skill("review-task", model="gemini-4-carbon-high")
         self.assertEqual(carbon["fit"], "avoid_variant")
-        self.assertIn("gemini-4-hydrogen-low", carbon["message"])
+        self.assertIn("gemini-helium-low", carbon["message"])
 
         ceiling = vendor_routing.check_main_model_for_skill(
             "develop-task", model="claude-opus-5-5", policy_mode="main_ceiling"
@@ -200,7 +204,7 @@ class VendorRoutingTests(unittest.TestCase):
 
         # review-task & project-master: T1/T2 ok, T3/T4 too_high
         self.assertEqual(vendor_routing.check_main_model_for_skill("review-task", model="claude-haiku-5-5")["fit"], "ok")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("project-master", model="gemini-4-hydrogen-low")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("project-master", model="gemini-helium-low")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("project-master", model="gemini-4-neon-medium")["fit"], "too_high")
 
         # brainstorm-task: T1 too_weak, T2/T3 ok, T4 too_high unless architectural
@@ -214,14 +218,14 @@ class VendorRoutingTests(unittest.TestCase):
 
         # triage-review: T1 too_weak, T2/T3 ok, T4 too_high, Carbon avoid_variant
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-haiku-5-5")["fit"], "too_weak")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-4-hydrogen-medium")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-helium-medium")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-opus-5-5")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="claude-fable-5-2")["fit"], "too_high")
         self.assertEqual(vendor_routing.check_main_model_for_skill("triage-review", model="gemini-4-carbon-high")["fit"], "avoid_variant")
 
         # ui-mockup: T1 too_weak, T2/T3 ok, T4 too_high, Carbon avoid_variant
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-haiku-5-5")["fit"], "too_weak")
-        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-hydrogen-medium")["fit"], "ok")
+        self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-helium-medium")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-opus-5-5")["fit"], "ok")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="claude-fable-5-2")["fit"], "too_high")
         self.assertEqual(vendor_routing.check_main_model_for_skill("ui-mockup", model="gemini-4-carbon-high")["fit"], "avoid_variant")
@@ -256,7 +260,7 @@ class VendorRoutingTests(unittest.TestCase):
                 parsed = yaml.safe_load(buf.getvalue())
                 self.assertEqual(parsed["fit"], "too_high")
                 self.assertEqual(parsed["current_model"], "gemini-4-neon-xhigh")
-                self.assertIn("gemini-4-hydrogen-low", parsed["message"])
+                self.assertIn("gemini-helium-low", parsed["message"])
 
 
 if __name__ == "__main__":

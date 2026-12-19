@@ -63,16 +63,16 @@ effort (`low`, `medium`, `high`, `xhigh`); `dispatch` maps it by itself.
 
 | Tier | Name in the skill | Runner `agent.model` | Peer on Antigravity (`gemini`) |
 | --- | --- | --- | --- |
-| `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-4-hydrogen` |
-| `T2` | `claude-sonnet-5-5`, Sonnet | `claude-sonnet-5-5` | `gemini-4-hydrogen` |
+| `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-helium` |
+| `T2` | `claude-sonnet-5-5`, Sonnet | `claude-sonnet-5-5` | `gemini-helium` |
 | `T3` | `claude-opus-5-5`, Opus | `claude-opus-5-5` | `gemini-4-neon` |
 | `T4` | `claude-fable-5-2`, Fable | `claude-fable-5-2` | `gemini-4-neon` (`xhigh`) |
 
-`T1`–`T4` and the Antigravity names Hydrogen, Carbon,
+`T1`–`T4` and the Antigravity names Helium, Hydrogen, Carbon,
 and Neon work wherever a model is named in `--model` or `--ceiling`. In user-facing updates and
 reports, name every model as `<tier> <effort> (<exact model id>)` for the vendor that ran — for
 example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`. Codex is not implemented.
-A `Hydrogen` ceiling (`M` in a Hydrogen chat, or `E Hydrogen`) permits up to `T2` (`Sonnet` / `Hydrogen`), while `Carbon` runs only when explicitly named. The Antigravity command line takes the effort inside the model's name, such as
+A `Helium` ceiling (`M` in a Helium chat, or `E Helium`; `Hydrogen` still works the same way) permits up to `T2` (`Sonnet` / `Helium`), while `Carbon` runs only when explicitly named. The Antigravity command line takes the effort inside the model's name, such as
 `gemini-4-neon-high`; the runner builds it. A named Carbon has no `xhigh` and runs it at `high`.
 
 One exception: an Opus xhigh route runs on Claude as `fable` high when the ceiling
@@ -81,7 +81,7 @@ allows it, and a Fable job that a refusal or Fable's own usage limit stops rerun
 
 Model ceilings use one ladder for both vendors: `haiku` < `sonnet` < `opus` < `fable`.
 For `M`, the ceiling is the model this chat runs on. A capped job keeps its vendor:
-under `E Sonnet`, an Antigravity review runs on `gemini-4-hydrogen`. You pass the
+under `E Sonnet`, an Antigravity review runs on `gemini-helium`. You pass the
 ceiling to the runner; it does not read the chat for it.
 
 When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`).

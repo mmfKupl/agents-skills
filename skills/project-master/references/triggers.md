@@ -180,7 +180,7 @@ them as they are, so write them in the developer's language:
   a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
   `sonnet`, `haiku`), and each event goes to the first vendor of the order that has at
   least the reserve of its usage limit left, on that vendor's peer of the model at the
-  same effort: Opus and Fable are Neon, Haiku and Sonnet are Hydrogen (Carbon burns the
+  same effort: Opus and Fable are Neon, Haiku and Sonnet are Helium (Carbon burns the
   Antigravity limit several times faster, so it is no default peer). A vendor whose limits cannot be
   read, or that has reached its limit, is skipped, never taken for full. With no vendor
   that qualifies the event is held, as under the reserve below. The check follows the
@@ -216,7 +216,7 @@ them as they are, so write them in the developer's language:
   project automatically. Scheme runs do not support Claude-only `access: notes`, and a
   `develop-task` trigger run requires explicit `access: full`. Plain `prompt:` runs and
   paired `$cross-review analyze` runs execute as headless chats.
-- Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Antigravity names `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
+- Model names: `haiku`, `sonnet`, `opus`, `fable`, or their Antigravity names `helium`, `hydrogen`, `carbon`, `neon`. The name decides which application runs the chat. Effort is
   `low`, `medium`, `high`, or `xhigh`.
 - Never write bare `Start nothing.` in a prompt whose run checks code: a run read it as
   "run no tests" and closed review points by the diff alone. Instead state explicitly what

@@ -299,7 +299,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 2,
         "max_tier": 2,
         "recommended": {
-            "gemini": "T2 (gemini-4-hydrogen-medium)",
+            "gemini": "T2 (gemini-helium-medium)",
             "claude": "T2 (claude-sonnet-5-5)",
         },
         "reason_high": "код, планирование и Final Review всё равно запускаются через agent-dev / agent-runner на нужных моделях; основному чату хватает T2",
@@ -309,7 +309,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 1,
         "max_tier": 2,
         "recommended": {
-            "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
+            "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
         },
         "reason_high": "само ревью выполняет agent-review на старших моделях; основной чат только запускает его, показывает отчёт и отвечает на вопросы",
@@ -319,7 +319,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 1,
         "max_tier": 2,
         "recommended": {
-            "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
+            "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
         },
         "reason_high": "оба независимых ревью и их сравнение идут в отдельных запусках; основному чату достаточно T1–T2",
@@ -329,7 +329,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 1,
         "max_tier": 2,
         "recommended": {
-            "gemini": "T1–T2 (gemini-4-hydrogen-low / medium)",
+            "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-5)",
         },
         "reason_high": "чат проекта только вызывает команды agent-projects и показывает готовый статус — код и ревью он не делает",
@@ -339,7 +339,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 2,
         "max_tier": 3,
         "recommended": {
-            "gemini": "T2–T3 (gemini-4-hydrogen-high / gemini-4-neon-medium)",
+            "gemini": "T2–T3 (gemini-helium-high / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-5 / claude-opus-5-5)",
         },
         "reason_high": "T4 здесь избыточен для обычного brainstorm (если это не глубокая архитектурная задача)",
@@ -349,7 +349,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 2,
         "max_tier": 3,
         "recommended": {
-            "gemini": "T2–T3 (gemini-4-hydrogen-medium / gemini-4-neon-medium)",
+            "gemini": "T2–T3 (gemini-helium-medium / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-5 / claude-opus-5-5)",
         },
         "reason_high": "T4 здесь избыточен для разбора комментариев ревью",
@@ -359,7 +359,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "min_tier": 2,
         "max_tier": 3,
         "recommended": {
-            "gemini": "T2 (gemini-4-hydrogen-medium)",
+            "gemini": "T2 (gemini-helium-medium)",
             "claude": "T2 (claude-sonnet-5-5)",
         },
         "reason_high": "для быстрых UI-мокапов в Storybook и съёмки Playwright хватает T2–T3, T4 избыточен",
@@ -380,11 +380,11 @@ def _classify_main_model(
     eff = (effort or (suffix_match.group(1) if suffix_match else None) or "").strip().lower() or None
     normalized = agent_models.model_id(cleaned) or lower
 
-    if normalized.startswith("gemini-") or "hydrogen" in lower or "carbon" in lower or "neon" in lower:
+    if normalized.startswith("gemini-") or "helium" in lower or "hydrogen" in lower or "carbon" in lower or "neon" in lower:
         vendor = "gemini"
         if normalized == "gemini-4-carbon" or "carbon" in lower:
             tier_min, tier_max, tier_label, avoid = 2, 2, "T2", True
-        elif normalized == "gemini-4-hydrogen" or "hydrogen" in lower:
+        elif normalized in ("gemini-helium", "gemini-4-hydrogen") or "helium" in lower or "hydrogen" in lower:
             avoid = False
             if eff in ("none", "low"):
                 tier_min, tier_max, tier_label = 1, 1, "T1"

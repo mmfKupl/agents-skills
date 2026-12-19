@@ -49,7 +49,7 @@ going".
 
 Nothing else is yours to do, and do not read the reports. When both reviews are in, the
 watching script starts the analysis as a run of its own, at `T2 medium` (routed via the
-machine's `vendor_order`: Sonnet / Hydrogen). The
+machine's `vendor_order`: Sonnet / Helium). The
 news shows the ticket and its title, then a line for each review, the worse verdict
 first, each with the model that ran it and its own questions, then a line for the
 analysis. The phone hears of it once, when the analysis is in.

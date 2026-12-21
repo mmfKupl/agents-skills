@@ -125,7 +125,7 @@ class RunChatTests(unittest.TestCase):
         return code, yaml.safe_load(output)
 
     def test_route_follows_the_model_name_unless_a_vendor_is_given(self) -> None:
-        self.assertEqual(run_chat.chat_route("opus", "auto"), ("claude", "claude-opus-5-5"))
+        self.assertEqual(run_chat.chat_route("opus", "auto"), ("claude", "claude-opus-5-6"))
         self.assertEqual(run_chat.chat_route("claude-haiku-5-5", "auto"), ("claude", "claude-haiku-5-5"))
         self.assertEqual(run_chat.chat_route("hydrogen", "claude"), ("claude", "claude-haiku-5-5"))
         self.assertEqual(run_chat.chat_route("carbon", "auto"), ("gemini", "gemini-4-carbon"))
@@ -138,7 +138,7 @@ class RunChatTests(unittest.TestCase):
         with patch.dict(os.environ, {"CLAUDECODE": "1"}):
             self.assertEqual(run_chat.chat_route("opus", "cross"), ("gemini", "gemini-4-neon"))
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
-            self.assertEqual(run_chat.chat_route("neon", "cross"), ("claude", "claude-opus-5-5"))
+            self.assertEqual(run_chat.chat_route("neon", "cross"), ("claude", "claude-opus-5-6"))
 
     def test_access_levels_are_limits_of_the_application_and_hold_on_the_next_turn(self) -> None:
         self.start(access="no_writes")
@@ -173,7 +173,7 @@ class RunChatTests(unittest.TestCase):
         code, summary = self.start(name="W review: UIB-1", worktree="uib-1-review")
         self.assertEqual(code, 0)
         self.assertEqual((summary["vendor"], summary["model"], summary["status"], summary["turn"]),
-                         ("claude", "claude-opus-5-5", "completed", 1))
+                         ("claude", "claude-opus-5-6", "completed", 1))
         self.assertEqual(summary["session"], "claude-session-1")
         self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
         self.assertEqual(summary["usage"], {"input_tokens": 700, "cached_input_tokens": 600,
@@ -183,7 +183,7 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(first["argv"], [
             "-p", "--worktree", "uib-1-review", "--name", "W review: UIB-1",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--model", "claude-opus-5-5", "--effort", "high",
+            "--model", "claude-opus-5-6", "--effort", "high",
         ])
         self.assertEqual((first["cwd"], first["prompt"]), (str(self.workspace), "/review-task UIB-1"))
         self.assertEqual(Path(summary["result"]).read_text(), "answer to: /review-task UIB-1")
@@ -194,7 +194,7 @@ class RunChatTests(unittest.TestCase):
         second = self.calls()[1]
         self.assertEqual(second["argv"], [
             "-p", "--resume", "claude-session-1", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--model", "claude-opus-5-5", "--effort", "high",
+            "--verbose", "--model", "claude-opus-5-6", "--effort", "high",
         ])
         # The fake made no worktree, so the next turn stays in the repository folder.
         self.assertEqual(second["cwd"], str(self.workspace))
@@ -314,7 +314,7 @@ class RunChatTests(unittest.TestCase):
         with patch.dict(os.environ, {"FAKE_MODE": "fable_limit"}):
             code, summary = self.start(model="fable", worktree="uib-1-review")
             self.assertEqual((code, summary["model"], summary["effort"], summary["turn"]),
-                             (0, "claude-opus-5-5", "xhigh", 2))
+                             (0, "claude-opus-5-6", "xhigh", 2))
             self.assertIn("hit your Fable limit", summary["fable_limit"]["error"])
             fable, opus = self.calls()
             # The same skill command, as the first message of a new session in the same worktree.
@@ -328,7 +328,7 @@ class RunChatTests(unittest.TestCase):
             record["model"] = "claude-fable-5-2"
             (other / "chat.yaml").write_text(yaml.safe_dump(record))
             code, output = run_chat.resume(run_dir=str(other), prompt_file=self.prompt("go on", "answer.md"))
-        self.assertEqual((code, yaml.safe_load(output)["model"]), (0, "claude-opus-5-5"))
+        self.assertEqual((code, yaml.safe_load(output)["model"]), (0, "claude-opus-5-6"))
         self.assertEqual(self.calls()[-1]["argv"][:3], ["-p", "--resume", "claude-session-1"])
 
     def test_a_claude_turn_past_its_budget_goes_on_in_a_new_session_that_later_turns_continue(self) -> None:
@@ -437,7 +437,7 @@ class RunChatTests(unittest.TestCase):
 
     def test_cross_or_respect_reserve_skips_vendor_below_reserve(self) -> None:
         import usage_limits
-        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0,
+        low_info = {"vendor": "claude", "model": "claude-opus-5-6", "left": 4.0,
                     "window": "seven_day", "resets": None, "reserve": 15}
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", return_value=low_info):
@@ -510,14 +510,14 @@ class RunChatTests(unittest.TestCase):
 
     def test_vendor_home_and_auto_fallback_protect_low_reserve_claude_from_gemini_session(self) -> None:
         import usage_limits
-        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0,
+        low_info = {"vendor": "claude", "model": "claude-opus-5-6", "left": 4.0,
                     "window": "seven_day", "resets": None, "reserve": 15}
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", return_value=low_info):
-            self.assertEqual(run_chat.chat_route("claude-opus-5-5", "home"), ("gemini", "gemini-4-neon"))
+            self.assertEqual(run_chat.chat_route("claude-opus-5-6", "home"), ("gemini", "gemini-4-neon"))
             self.assertEqual(run_chat.chat_route("t3", "auto"), ("gemini", "gemini-4-neon"))
             code, summary = self.start(
-                model="claude-opus-5-5", vendor="auto", access="no_writes",
+                model="claude-opus-5-6", vendor="auto", access="no_writes",
                 run_dir=str(self.root / "auto-fallback"),
             )
             self.assertEqual((code, summary["vendor"], summary["model"], summary["status"]),

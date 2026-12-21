@@ -52,7 +52,7 @@ class WatchVendorTests(unittest.TestCase):
 
         with patch.dict(os.environ, {}, clear=True):
             run = run_of(maximum_model="sonnet")
-            self.assertEqual(run["model_policy"], {"mode": "explicit_ceiling", "maximum_model": "claude-sonnet-5-5"})
+            self.assertEqual(run["model_policy"], {"mode": "explicit_ceiling", "maximum_model": "claude-sonnet-5-6"})
             self.assertIsNone(run["main_chat"])
             run = run_of(mode="main_ceiling", main_model="gemini-4-hydrogen")
             self.assertEqual(run["model_policy"], {"mode": "main_ceiling", "maximum_model": "gemini-4-hydrogen"})

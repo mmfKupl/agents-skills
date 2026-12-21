@@ -33,11 +33,11 @@ class UsageLimitsTests(unittest.TestCase):
             {"name": "seven_day", "left": 12.0, "resets": "2026-12-13T06:00:00Z"},
             {"name": "model", "model": "Fable", "left": 36.0, "resets": "2026-12-13T06:00:00Z"}])
         # A run on Opus is held to the week alone; one on Fable also to Fable's own cap.
-        self.assertEqual(usage_limits.left(windows, "claude-opus-5-5")["left"], 12.0)
+        self.assertEqual(usage_limits.left(windows, "claude-opus-5-6")["left"], 12.0)
         windows[0]["left"] = 50.0
-        self.assertEqual(usage_limits.left(windows, "claude-opus-5-5")["name"], "seven_day")
+        self.assertEqual(usage_limits.left(windows, "claude-opus-5-6")["name"], "seven_day")
         self.assertEqual(usage_limits.left(windows, "claude-fable-5-2")["name"], "model")
-        self.assertIsNone(usage_limits.left([], "claude-opus-5-5"))
+        self.assertIsNone(usage_limits.left([], "claude-opus-5-6"))
 
     def test_claude_answer_without_limits_is_an_error(self) -> None:
         refused = json.dumps({"type": "control_response", "response": {"request_id": "usage", "subtype": "success",

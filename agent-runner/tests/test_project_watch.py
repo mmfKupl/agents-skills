@@ -865,7 +865,7 @@ class ProjectWatchTests(unittest.TestCase):
         # The first review is told as one review, with why it has no second one.
         day = project_watch._stamp()[:10]
         self.assertRegex(self.news()[0], rf"^`UIB-7` — no second review: the Antigravity limit is reached until "
-                                         rf"\d\d\.\d\d \d\d:\d\d, \[review Claude \(claude-opus-5-5, high\): nothing found\]"
+                                         rf"\d\d\.\d\d \d\d:\d\d, \[review Claude \(claude-opus-5-6, high\): nothing found\]"
                                          rf"\(\.agent-reports/{day}-UIB-7-review\.md\) — _Limits_$")
 
     def test_only_the_second_review_of_a_scheme_pair_falls_back_by_itself(self) -> None:
@@ -881,14 +881,14 @@ class ProjectWatchTests(unittest.TestCase):
         event = self.by_id()[1]
         Path(event["run_dir"], scheme.RUN_FILE).write_text(yaml.safe_dump({
             "kind": scheme.RUN_KIND, "status": "needs_user_input", "question": "Which  base\nbranch?",
-            "marks": ["(second run on claude-sonnet-5-5: Antigravity was below the reserve)"]}))
+            "marks": ["(second run on claude-sonnet-5-6: Antigravity was below the reserve)"]}))
         patch.object(project_watch, "_alive", return_value=False).start()
 
         line = project_watch._finish(event, self.home, quiet=False)
 
         self.assertEqual((event["state"], event["note"]), ("finished", "the run stopped with a question"))
         self.assertTrue(line.startswith("UIB-7: the review-task run, asked for by the developer, asks: Which base branch? "
-                                        "(second run on claude-sonnet-5-5: Antigravity was below the reserve)"), line)
+                                        "(second run on claude-sonnet-5-6: Antigravity was below the reserve)"), line)
         self.assertIn(f"`agent-projects watch start {event['id']}` starts it again once it is answered.", line)
 
     def test_a_pair_does_not_start_a_failed_second_review_again_and_tells_the_first_alone(self) -> None:
@@ -911,7 +911,7 @@ class ProjectWatchTests(unittest.TestCase):
         news = self.news()
         day = project_watch._stamp()[:10]
         self.assertEqual(news[0], "`UIB-7` — no second review: Antigravity failed, agy: command not found, [review Claude "
-                                  f"(claude-opus-5-5, high): nothing found](.agent-reports/{day}-UIB-7-review.md) — _Limits_")
+                                  f"(claude-opus-5-6, high): nothing found](.agent-reports/{day}-UIB-7-review.md) — _Limits_")
         self.assertIn("- notify: UIB-7: review-task (Claude) report is ready", news)
 
     def test_a_dismissed_review_of_a_pair_is_shown_as_dismissed(self) -> None:
@@ -1085,7 +1085,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         # Opus high in the trigger is Neon high on Antigravity, and Opus high on Claude.
         self.assertEqual(self.vendor_events(), [(1, "started", "Antigravity", "gemini-4-neon", "high"),
-                                                (2, "started", "Claude", "claude-opus-5-5", "high")])
+                                                (2, "started", "Claude", "claude-opus-5-6", "high")])
         self.assertEqual(self.by_id()[1]["pair"], 1)
 
     def test_with_little_of_claudes_limit_left_the_pair_still_goes_and_its_second_run_moves_by_itself(self) -> None:
@@ -1127,7 +1127,7 @@ class ProjectWatchTests(unittest.TestCase):
         project_watch.cycle(read_tracker=False)
         # The reserve does not hold what the developer sent on, but the order still decides where it goes.
         self.assertEqual([item[:4] for item in self.vendor_events()],
-                         [(1, "started", "Antigravity", "gemini-4-neon"), (2, "started", "Claude", "claude-opus-5-5")])
+                         [(1, "started", "Antigravity", "gemini-4-neon"), (2, "started", "Claude", "claude-opus-5-6")])
 
     def test_a_vendor_whose_limits_cannot_be_read_is_skipped_not_taken_for_full(self) -> None:
         self.vendor_project()
@@ -1136,7 +1136,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         lines = project_watch.cycle(read_tracker=False)
 
-        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-opus-5-5", "medium")])
+        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-opus-5-6", "medium")])
         self.assertIn("problem: the usage limits of gemini cannot be read, so it is skipped in the vendor order of "
                       "a trigger", lines)
         self.usage.update(claude=usage_limits.LimitsError("no sign-in"))
@@ -1322,7 +1322,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertIn('UIB-1: the author_fixed run of the trigger "my review" has started, as event 1.',
                       self.messages[-1][1])
         self.assertIn("A check sorted this event as `author_fixed`.", call["prompt"])
-        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-6")
         # It runs tests and a stand on the new head, so it has every tool but those that write outward.
         self.assertNotIn("--tools", call["argv"])
         self.assertIn("Bash(gh pr comment:*)", call["argv"])
@@ -2067,7 +2067,7 @@ run:
         # The review run's reviewer: a job with its own output, on the model the trigger gives.
         call = self.reviewer_call()
         self.assertIn("claims", call["argv"][call["argv"].index("--json-schema") + 1])
-        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-6")
 
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             project_watch.cycle()
@@ -2115,7 +2115,7 @@ run:
             call = self.reviewer_call()
             run_dir = Path(project_watch.events(None, True)["events"][0]["run_dir"])
             self.assertIn("look at the limits first", (run_dir / "ticket.md").read_text())
-            self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-5")
+            self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-6")
             project_watch.cycle(read_tracker=False)
 
         report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-review.md"
@@ -2505,9 +2505,9 @@ run:
         # Both are queued at once, on the model a review usually gets and its peer, as one pair.
         self.assertEqual([(event["id"], event["asked"]["model"], event["asked"]["effort"], event["who"], event["pair"])
                           for event in added["events"]],
-                         [(1, "claude-opus-5-5", "high", "Claude", 1), (2, "gemini-4-neon", "high", "Antigravity", 1)])
+                         [(1, "claude-opus-5-6", "high", "Claude", 1), (2, "gemini-4-neon", "high", "Antigravity", 1)])
         self.assertEqual(added["say"].splitlines(), [
-            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Claude) is starting, on claude-opus-5-5, '
+            '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Claude) is starting, on claude-opus-5-6, '
             "high. The outcome will come here.",
             '[UIB-7](https://linear.app/x/issue/UIB-7) "Limits": review-task (Antigravity) is starting, on gemini-4-neon, '
             "high. The outcome will come here."])
@@ -2542,7 +2542,7 @@ run:
                                 f".agent-reports/{day}-UIB-7-analysis.md")
         shown = self.command("news", "billing")[1]
         self.assertIn(f"[`UIB-7`]({url}) — _Limits_\n[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first})\n"
-                      "review Claude (claude-opus-5-5, high) running", shown)
+                      "review Claude (claude-opus-5-6, high) running", shown)
         self.assertNotIn("notify", shown)
         review(1, "### Verdict\nready: nothing found.\n\n### Needs from you\n1. Accept UTF-16?\n2. Docs?\n")
         with project_watch._state() as state:
@@ -2557,7 +2557,7 @@ run:
                          [(5, 1, "sonnet", "medium")])
         self.assertEqual(analysis[0]["asked"]["command"].splitlines(), [
             "/cross-review analyze UIB-7", "The two reports:",
-            f"- Claude (claude-opus-5-5, high): {self.home}/project-billing/reports/{day}-UIB-7-review-2.md",
+            f"- Claude (claude-opus-5-6, high): {self.home}/project-billing/reports/{day}-UIB-7-review-2.md",
             f"- Antigravity (gemini-4-neon, high): {self.home}/project-billing/reports/{day}-UIB-7-review.md"])
         self.assertEqual(project_watch._access(analysis[0], analysis[0]["asked"]), "no_writes")
         shown = self.command("news", "billing")[1]
@@ -2573,18 +2573,18 @@ run:
         # Done: a line for each review, the worse verdict first with its own questions, then the analysis.
         both = [f"[`UIB-7`]({url}) — _Limits_",
                 f"[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first}) — 1 question",
-                f"[review Claude (claude-opus-5-5, high): nothing found]({second}) — 2 questions",
+                f"[review Claude (claude-opus-5-6, high): nothing found]({second}) — 2 questions",
                 f"[analysis (sonnet, medium): fix first]({third})"]
         news = self.news()
         self.assertEqual(news[:4], both)
-        self.assertIn("- notify: UIB-7: review Antigravity (gemini-4-neon, high): 1 P2, fix first · review Claude (claude-opus-5-5, "
+        self.assertIn("- notify: UIB-7: review Antigravity (gemini-4-neon, high): 1 P2, fix first · review Claude (claude-opus-5-6, "
                       "high): nothing found · analysis (sonnet, medium): fix first, your answer is needed", news)
         self.assertIn("- " + project_watch.REPORT_AS_IS, news)
         self.assertIn("\n".join(both), self.command("board", "billing")[1])
         card = self.command("board", "billing", "UIB-7")[1]
         self.assertIn("waits for your answers: 3", card.splitlines()[0])
         self.assertLess(card.index("**review Antigravity (gemini-4-neon, high)**"), card.index("1. Fix it?"))
-        self.assertLess(card.index("1. Fix it?"), card.index("**review Claude (claude-opus-5-5, high)**"))
+        self.assertLess(card.index("1. Fix it?"), card.index("**review Claude (claude-opus-5-6, high)**"))
         self.assertLess(card.index("**review Claude"), card.index("1. Accept UTF-16?"))
         self.assertLess(card.index("1. Accept UTF-16?"), card.index("**analysis (sonnet, medium)**"))
         # One decision answers both.
@@ -2595,9 +2595,9 @@ run:
 
     def test_a_pair_is_claude_and_the_peer_model_of_the_other_agent(self) -> None:
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
-                         [("claude-sonnet-5-5", "xhigh", "Claude"), ("gemini-helium", "xhigh", "Antigravity")])
+                         [("claude-sonnet-5-6", "xhigh", "Claude"), ("gemini-helium", "xhigh", "Antigravity")])
         self.assertEqual(project_watch._pair_models("neon", "high"),
-                         [("claude-opus-5-5", "high", "Claude"), ("gemini-4-neon", "high", "Antigravity")])
+                         [("claude-opus-5-6", "high", "Claude"), ("gemini-4-neon", "high", "Antigravity")])
         self.assertEqual(project_watch._pair_models("fable", "xhigh", vendors=["gemini", "claude"]),
                          [("gemini-4-carbon", "high", "Antigravity"), ("claude-fable-5-2", "xhigh", "Claude")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
@@ -2855,7 +2855,7 @@ run:
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-77\n")):
             added = self.ok("watch", "add", "billing", "UIB-77", "--pair", "--title", "Low Claude quota")
         # The pair is made whatever is left: the second run moves to the first agent by itself.
-        self.assertEqual([event["asked"]["model"] for event in added["events"]], ["claude-opus-5-5", "gemini-4-neon"])
+        self.assertEqual([event["asked"]["model"] for event in added["events"]], ["claude-opus-5-6", "gemini-4-neon"])
         self.assertNotIn("no second review", added["say"])
 
     def test_condensed_brainstorm_report_parses_verdict_and_skips_plus_n_false_alarm(self) -> None:

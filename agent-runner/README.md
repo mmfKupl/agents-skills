@@ -38,7 +38,7 @@ job:
 workspace:
   cwd: /absolute/path/to/repository
 agent:
-  model: claude-sonnet-5-5
+  model: claude-sonnet-5-6
   reasoning_effort: high
   developer_instructions: "Preserve unrelated worktree changes."
 permissions:
@@ -132,7 +132,7 @@ Attempts record fresh thread and turn IDs, timestamps, status, peak observed con
 
 ## Claude Code engine
 
-A task whose `agent.model` starts with `claude-` (for example `claude-opus-5-5`) runs through `claude -p`; a `gemini-*` model runs through `agy` the same way (`vendor_gemini.py`). The task schema, result schema, worktree lock, and exit codes are the same, so `agent-run-manifest` registers and reconciles these jobs like any other.
+A task whose `agent.model` starts with `claude-` (for example `claude-opus-5-6`) runs through `claude -p`; a `gemini-*` model runs through `agy` the same way (`vendor_gemini.py`). The task schema, result schema, worktree lock, and exit codes are the same, so `agent-run-manifest` registers and reconciles these jobs like any other.
 
 The runner passes the model, the effort, the fixed and task developer instructions (`--append-system-prompt`), and the universal output schema (`--json-schema`). It always adds `--permission-prompts none` and `--strict-mcp-config`, and keeps the session, so that a job that runs out of context can be asked for its output in it. The prompt goes to stdin. Claude Code file tools have no OS sandbox, so each permission mode limits the tool list and runs Bash in Claude's own sandbox:
 

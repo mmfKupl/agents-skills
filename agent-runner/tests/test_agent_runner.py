@@ -86,7 +86,7 @@ def claude_response(output: object = None, **updates: object) -> dict[str, objec
             "output_tokens": 20,
             "output_tokens_details": {"thinking_tokens": 5},
         },
-        "modelUsage": {"claude-opus-5-5": {"contextWindow": 1000000}},
+        "modelUsage": {"claude-opus-5-6": {"contextWindow": 1000000}},
     }
     value.update(updates)
     return value
@@ -126,7 +126,7 @@ class RunnerTestCase(unittest.TestCase):
             "schema_version": 2,
             "job": {"id": "job-1", "prompt": "Do one focused thing."},
             "workspace": {"cwd": str(self.workspace)},
-            "agent": {"model": "claude-opus-5-5", "reasoning_effort": "high"},
+            "agent": {"model": "claude-opus-5-6", "reasoning_effort": "high"},
             "permissions": {
                 "sandbox_mode": "read_only",
                 "approval_policy": "never",
@@ -508,7 +508,7 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(result["outcome"], worker_output())
         argv = call["argv"]
         self.assertEqual(argv[0], "-p")
-        self.assertEqual(self.option(argv, "--model"), "claude-opus-5-5")
+        self.assertEqual(self.option(argv, "--model"), "claude-opus-5-6")
         self.assertEqual(self.option(argv, "--effort"), "high")
         self.assertEqual(self.option(argv, "--tools"), "Read,Grep,Glob,Bash")
         self.assertEqual(self.option(argv, "--permission-mode"), "default")
@@ -754,7 +754,7 @@ class ClaudeEngineTests(RunnerTestCase):
     def test_persist_and_resume_session_passes_resume_flag_and_keeps_persistence(self) -> None:
         task = self.task_value(
             job={"id": "002-implementation", "prompt": "Fix lint.", "persist_session": True, "resume_session": "sess-99"},
-            agent={"model": "claude-sonnet-5-5", "reasoning_effort": "high", "developer_instructions": "You are worker."},
+            agent={"model": "claude-sonnet-5-6", "reasoning_effort": "high", "developer_instructions": "You are worker."},
             permissions={"sandbox_mode": "workspace_write", "approval_policy": "never", "network_access": False},
         )
         invocation, result, call = self.run_claude(claude_response(session_id="sess-99"), task)
@@ -839,7 +839,7 @@ class CliSupervisionTests(RunnerTestCase):
 
     def test_claude_past_soft_is_asked_for_a_checkpoint_that_starts_the_next_attempt(self) -> None:
         checkpoint = worker_output("checkpoint", summary="checkpoint summary", remaining=["finish it"])
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [claude_step(65), "read", claude_response(checkpoint)],
             [claude_step(20), claude_response()],
         ], sandbox_mode="workspace_write")
@@ -869,13 +869,13 @@ class CliSupervisionTests(RunnerTestCase):
             original_write(writer, result)  # type: ignore[arg-type]
 
         with mock.patch.object(runner.AtomicResultWriter, "write", new=counting_write):
-            invocation, _, _ = self.run_script("claude-opus-5-5", [[*[claude_step(10, "x")] * 100, claude_response()]])
+            invocation, _, _ = self.run_script("claude-opus-5-6", [[*[claude_step(10, "x")] * 100, claude_response()]])
         self.assertEqual(invocation.status, "completed")
         self.assertLess(writes, 20)
 
     def test_claude_past_hard_is_asked_for_its_output_in_its_own_session_without_tools(self) -> None:
         # The grace after the steer is longer than the test, so only the hard limit stops it.
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [claude_step(55, "partial durable work"), claude_step(75), "wait"],
             [claude_response(worker_output(warnings=["b.py not checked"]))],
         ], grace=60)
@@ -907,7 +907,7 @@ class CliSupervisionTests(RunnerTestCase):
             {"type": "tool_use", "name": "Read", "input": {"file_path": "/w/a.py", "offset": 10, "limit": 20}},
             {"type": "tool_use", "name": "Bash", "input": {"command": "git diff --stat"}}],
             "usage": {"input_tokens": 1, "cache_read_input_tokens": 54}}}
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [read, claude_step(55, "partial durable work"), claude_step(75), "wait"],
             [],
             [claude_response()],
@@ -956,7 +956,7 @@ class CliSupervisionTests(RunnerTestCase):
         denies = [json.loads(call["argv"][call["argv"].index("--settings") + 1])["permissions"]["deny"]
                   for call in calls]
         self.assertEqual(denies, [[], ["mcp(*)"]])
-        _, _, calls = self.run_script("claude-opus-5-5", [
+        _, _, calls = self.run_script("claude-opus-5-6", [
             [claude_step(55), claude_step(75), "wait"], [claude_response()]], grace=60, tracker_access="read_only")
         first, wrap = (json.loads(call["argv"][call["argv"].index("--settings") + 1]) for call in calls)
         self.assertIn("mcp__linear__get_*", first["permissions"]["allow"])
@@ -1075,7 +1075,7 @@ class CliSupervisionTests(RunnerTestCase):
         tool = {"type": "assistant", "session_id": "session-1", "message": {
             "content": [{"type": "tool_use", "name": "StructuredOutput", "input": answer}],
             "usage": {"input_tokens": 1, "cache_read_input_tokens": 9}}}
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [claude_step(55), claude_step(75), "wait"], [tool], [claude_response()]], grace=60)
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(len(calls), 2)
@@ -1108,7 +1108,7 @@ class CliSupervisionTests(RunnerTestCase):
     def test_a_read_only_claude_job_is_asked_to_finish_not_to_checkpoint(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
         checkpoint = worker_output("checkpoint", summary="what I read", result={"claims": [{"title": "a.py:3"}]})
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [claude_step(65), "read", claude_step(66), claude_response(checkpoint)],
             [claude_response()],
         ], output_schema=schema)
@@ -1125,7 +1125,7 @@ class CliSupervisionTests(RunnerTestCase):
 
     def test_a_steer_sent_on_the_last_step_before_the_result_does_not_count(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
-        invocation, result, calls = self.run_script("claude-opus-5-5", [
+        invocation, result, calls = self.run_script("claude-opus-5-6", [
             [claude_step(65), "read", claude_response(worker_output(result={"claims": []}))],
         ], output_schema=schema)
         self.assertEqual(invocation.status, "completed")
@@ -1134,7 +1134,7 @@ class CliSupervisionTests(RunnerTestCase):
 
     def test_a_steer_on_the_thinking_block_of_the_last_message_does_not_count(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
-        invocation, result, _ = self.run_script("claude-opus-5-5", [
+        invocation, result, _ = self.run_script("claude-opus-5-6", [
             [claude_step(65, message="m_last", thinking=True), "read", claude_step(65, "done", message="m_last"),
              claude_response(worker_output(result={"claims": []}))],
         ], output_schema=schema)
@@ -1143,7 +1143,7 @@ class CliSupervisionTests(RunnerTestCase):
 
     def test_a_steer_followed_by_another_message_counts(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
-        invocation, result, _ = self.run_script("claude-opus-5-5", [
+        invocation, result, _ = self.run_script("claude-opus-5-6", [
             [claude_step(65, message="m_1", thinking=True), "read", claude_step(66, "done", message="m_2"),
              claude_response(worker_output(result={"claims": []}))],
         ], output_schema=schema)
@@ -1153,7 +1153,7 @@ class CliSupervisionTests(RunnerTestCase):
     def test_a_read_only_checkpoint_without_a_whole_result_ends_the_job(self) -> None:
         schema = {"type": "object", "required": ["claims"], "properties": {"claims": {"type": "array"}}}
         checkpoint = worker_output("checkpoint", summary="what I read", result=None)
-        invocation, _, calls = self.run_script("claude-opus-5-5", [
+        invocation, _, calls = self.run_script("claude-opus-5-6", [
             [claude_step(65), "read", claude_response(checkpoint)], [claude_response()],
         ], output_schema=schema)
         self.assertEqual(invocation.status, "context_exhausted")
@@ -1186,7 +1186,7 @@ class CliSupervisionTests(RunnerTestCase):
     def test_a_claims_folder_is_writable_by_both_agents_and_named_in_the_prompt(self) -> None:
         folder = self.root / "claims"
         folder.mkdir()
-        _, _, calls = self.run_script("claude-opus-5-5", [[claude_response()]], job_extra={"claims_dir": str(folder)})
+        _, _, calls = self.run_script("claude-opus-5-6", [[claude_response()]], job_extra={"claims_dir": str(folder)})
         argv = calls[0]["argv"]
         self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,Bash,Write")
         self.assertEqual(argv[argv.index("--add-dir", argv.index("--settings")) + 1], str(folder))

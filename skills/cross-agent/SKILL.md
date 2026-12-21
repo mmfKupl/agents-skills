@@ -16,11 +16,11 @@ is Claude. Codex is not implemented: a job sent to it fails with that message. M
 | Tier | Claude | Antigravity (`gemini`) | Typical role |
 |---|---|---|---|
 | `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini Helium (`gemini-helium`) | Trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.5 (`claude-sonnet-5-5`) | Gemini Helium (`gemini-helium`) | `small`/`standard` writer, `small` review |
-| `T3` | Opus 5.5 (`claude-opus-5-5`) | Gemini 4 Neon (`gemini-4-neon`) | plans and challenges (`reader`), `hard` writer, `standard`/`hard` review, `finding-verifier` |
+| `T2` | Sonnet 5.6 (`claude-sonnet-5-6`) | Gemini Helium (`gemini-helium`) | `small`/`standard` writer, `small` review |
+| `T3` | Opus 5.6 (`claude-opus-5-6`) | Gemini 4 Neon (`gemini-4-neon`) | plans and challenges (`reader`), `hard` writer, `standard`/`hard` review, `finding-verifier` |
 | `T4` | Fable 5.2 (`claude-fable-5-2`; matrix fallback Opus `xhigh`) | Gemini 4 Carbon (`gemini-4-carbon` at `high`) | `xhigh` jobs on `hard` (`plan`, `review`, `approaches`) under `--tier-ceiling T4` (Fable `xhigh` / Carbon `high`); `exceptional` `dispatch` jobs (`critical` upgrades to Fable `high` on Claude only) |
 
-*(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`.)*
+*(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`.)*
 
 Helium (Google/Antigravity, December 2026) replaced Hydrogen at the same price with stronger quality on code and agent benchmarks, so it is
 the cheapest default Gemini peer. Carbon is the T4 peer (it has no `xhigh`: a

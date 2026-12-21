@@ -65,7 +65,7 @@ class RunManifestTests(unittest.TestCase):
                     "task_path": str(self.task_path),
                     "result_path": None,
                     "status": "pending",
-                    "model": "claude-opus-5-5",
+                    "model": "claude-opus-5-6",
                     "reasoning_effort": "high",
                 }
             ],
@@ -327,9 +327,9 @@ class RunManifestTests(unittest.TestCase):
         manifest = self.manifest_value()
         manifest["run"]["model_policy"] = {  # type: ignore[index]
             "mode": "explicit_ceiling",
-            "maximum_model": "claude-opus-5-5",
+            "maximum_model": "claude-opus-5-6",
         }
-        manifest["jobs"][0]["model"] = "claude-opus-5-5"  # type: ignore[index]
+        manifest["jobs"][0]["model"] = "claude-opus-5-6"  # type: ignore[index]
         self.write_manifest(manifest)
         source_path = self.write_task_source(model="claude-fable-5-2")
 
@@ -344,11 +344,11 @@ class RunManifestTests(unittest.TestCase):
         source = yaml.safe_load(source_path.read_text(encoding="utf-8"))
         task = yaml.safe_load(task_path.read_text(encoding="utf-8"))
         self.assertEqual(source["agent"]["model"], "claude-fable-5-2")
-        self.assertEqual(task["agent"]["model"], "claude-opus-5-5")
+        self.assertEqual(task["agent"]["model"], "claude-opus-5-6")
         job = self.read_manifest()["jobs"][1]  # type: ignore[index]
-        self.assertEqual(job["model"], "claude-opus-5-5")
+        self.assertEqual(job["model"], "claude-opus-5-6")
         self.assertEqual(job["requested_model"], "claude-fable-5-2")
-        self.assertEqual(job["selected_model"], "claude-opus-5-5")
+        self.assertEqual(job["selected_model"], "claude-opus-5-6")
         self.assertEqual(job["limited_by"], "explicit_ceiling")
 
     def test_new_job_applies_main_ceiling_without_requesting_a_change(self) -> None:
@@ -386,8 +386,8 @@ class RunManifestTests(unittest.TestCase):
 
     def test_init_takes_the_ceiling_from_its_arguments(self) -> None:
         for arguments, policy in (
-            ({"maximum_model": "sonnet"}, {"mode": "explicit_ceiling", "maximum_model": "claude-sonnet-5-5"}),
-            ({"maximum_model": "T3"}, {"mode": "explicit_ceiling", "maximum_model": "claude-opus-5-5"}),
+            ({"maximum_model": "sonnet"}, {"mode": "explicit_ceiling", "maximum_model": "claude-sonnet-5-6"}),
+            ({"maximum_model": "T3"}, {"mode": "explicit_ceiling", "maximum_model": "claude-opus-5-6"}),
             (
                 {"mode": "main_ceiling", "main_model": "gemini-4-neon-high"},
                 {"mode": "main_ceiling", "maximum_model": "gemini-4-neon"},
@@ -405,7 +405,7 @@ class RunManifestTests(unittest.TestCase):
                 ({"mode": "main_ceiling"}, "was not started from a Claude Code or Antigravity chat"),
                 (
                     {"mode": "main_ceiling", "maximum_model": "opus", "main_model": "sonnet"},
-                    "claude-opus-5-5 is not the main chat's model, claude-sonnet-5-5",
+                    "claude-opus-5-6 is not the main chat's model, claude-sonnet-5-6",
                 ),
             ):
                 with self.subTest(arguments=arguments), self.assertRaisesRegex(agent_models.RunnerError, message):
@@ -416,26 +416,26 @@ class RunManifestTests(unittest.TestCase):
         self.write_claude_session([
             self.claude_user("look at the ticket", "u1"),
             self.claude_assistant("claude-haiku-5-5"),
-            self.claude_assistant("claude-sonnet-5-5"),
+            self.claude_assistant("claude-sonnet-5-6"),
             self.claude_assistant("<synthetic>"),
-            self.claude_assistant("claude-opus-5-5", isSidechain=True),
+            self.claude_assistant("claude-opus-5-6", isSidechain=True),
         ])
         run = self.read_run(self.init_run(mode="main_ceiling"))["run"]
-        self.assertEqual(run["model_policy"], {"mode": "main_ceiling", "maximum_model": "claude-sonnet-5-5"})
+        self.assertEqual(run["model_policy"], {"mode": "main_ceiling", "maximum_model": "claude-sonnet-5-6"})
         self.assertEqual(run["main_chat"], {"vendor": "claude", "session_id": "claude-session"})
 
     def test_current_model_cli_prints_the_model_of_the_chat(self) -> None:
-        self.write_claude_session([self.claude_assistant("claude-opus-5-5")])
+        self.write_claude_session([self.claude_assistant("claude-opus-5-6")])
         completed = subprocess.run(
             [sys.executable, str(Path(run_manifest.__file__).resolve()), "current-model"],
             check=False, capture_output=True, text=True,
         )
-        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "claude-opus-5-5\n", ""))
+        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "claude-opus-5-6\n", ""))
 
     def test_antigravity_conversation_is_a_session_without_a_claude_transcript(self) -> None:
         transcript = self.root / "claude-home" / "projects" / "-repo" / "agy-session.jsonl"
         transcript.parent.mkdir(parents=True)
-        transcript.write_text(json.dumps(self.claude_assistant("claude-opus-5-5")) + "\n", encoding="utf-8")
+        transcript.write_text(json.dumps(self.claude_assistant("claude-opus-5-6")) + "\n", encoding="utf-8")
         with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "agy-session"}):
             self.assertEqual(agent_vendors.session_id(), ("gemini", "agy-session"))
             with self.assertRaisesRegex(agent_models.RunnerError, "cannot find the Antigravity transcript"):
@@ -515,19 +515,19 @@ class RunManifestTests(unittest.TestCase):
 
     def test_ceiling_caps_each_vendor_to_its_own_equivalent_model(self) -> None:
         for ceiling, requested, selected in (
-            ("sonnet", "claude-opus-5-5", "claude-sonnet-5-5"),
+            ("sonnet", "claude-opus-5-6", "claude-sonnet-5-6"),
             ("sonnet", "gemini-4-neon", "gemini-helium"),
             ("sonnet", "claude-haiku-5-5", "claude-haiku-5-5"),
             ("haiku", "claude-fable-5-2", "claude-haiku-5-5"),
-            ("opus", "claude-fable-5-2", "claude-opus-5-5"),
+            ("opus", "claude-fable-5-2", "claude-opus-5-6"),
             ("opus", "gemini-4-neon", "gemini-4-neon"),
             ("fable", "claude-fable-5-2", "claude-fable-5-2"),
             ("claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-2"),
-            ("hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"),
+            ("hydrogen", "claude-opus-5-6", "claude-sonnet-5-6"),
             ("carbon", "gemini-4-neon", "gemini-4-neon"),
             ("neon", "gemini-4-carbon", "gemini-4-neon"),
             ("opus", "gemini-4-carbon", "gemini-4-neon"),
-            ("neon", "claude-fable-5-2", "claude-opus-5-5"),
+            ("neon", "claude-fable-5-2", "claude-opus-5-6"),
         ):
             with self.subTest(ceiling=ceiling, requested=requested):
                 path = self.init_run(maximum_model=ceiling)
@@ -571,7 +571,7 @@ class RunManifestTests(unittest.TestCase):
         manifest = self.manifest_value()
         source = {"thread_id": "claude-session", "turn_id": "u1"}
         manifest["run"].update({  # type: ignore[attr-defined]
-            "model_policy": {"mode": "main_ceiling", "maximum_model": "claude-opus-5-5"},
+            "model_policy": {"mode": "main_ceiling", "maximum_model": "claude-opus-5-6"},
             "model_policy_source": source,
             "routing_matrix": "default",
         })
@@ -598,16 +598,16 @@ class RunManifestTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, path.parent)
         self.assertTrue(path.is_absolute())
         self.assertEqual(self.read_run(path)["run"]["model_policy"], {
-            "mode": "explicit_ceiling", "maximum_model": "claude-opus-5-5",
+            "mode": "explicit_ceiling", "maximum_model": "claude-opus-5-6",
         })
 
     def test_resume_preserves_model_policy(self) -> None:
         manifest = self.manifest_value()
         manifest["run"]["model_policy"] = {  # type: ignore[index]
             "mode": "explicit_ceiling",
-            "maximum_model": "claude-opus-5-5",
+            "maximum_model": "claude-opus-5-6",
         }
-        manifest["jobs"][0]["model"] = "claude-opus-5-5"  # type: ignore[index]
+        manifest["jobs"][0]["model"] = "claude-opus-5-6"  # type: ignore[index]
         self.write_manifest(manifest)
         self.write_result()
         run_manifest.finish_manifest(str(self.manifest_path), "completed")
@@ -619,7 +619,7 @@ class RunManifestTests(unittest.TestCase):
             resumed["run"]["model_policy"],  # type: ignore[index]
             {
                 "mode": "explicit_ceiling",
-                "maximum_model": "claude-opus-5-5",
+                "maximum_model": "claude-opus-5-6",
             },
         )
 

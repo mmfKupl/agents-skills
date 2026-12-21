@@ -138,7 +138,7 @@ class LoopTest(SchemeCase):
         folder = self.start([{"name": "look", "agent": "reader", "sizes": {"small": {"tier": "T2", "effort": "high"},
                                                                           "standard": {"tier": "T3", "effort": "high"}}}])
         self.drive(folder)
-        self.assertEqual(self.calls, ["look:claude-opus-5-5"])
+        self.assertEqual(self.calls, ["look:claude-opus-5-6"])
 
     def test_t4_ceiling_lifts_gemini_xhigh_step_to_carbon_high_while_t3_stays_neon(self) -> None:
         self.assertEqual(common.model_for("gemini", "T3", "xhigh", "T4"), ("gemini-4-carbon", "high"))

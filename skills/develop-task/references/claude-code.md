@@ -29,7 +29,7 @@ lifecycle rules stay exactly as the skill describes them.
   `references/agent-runner.md` says. There are no native subagents. The runner reads
   this session's transcript through `CLAUDE_CODE_SESSION_ID`.
 - Home-vendor jobs, by default all of them, use the Claude model the
-  skill names (`agent.model: claude-opus-5-5`) and start `claude -p`; jobs the user sent
+  skill names (`agent.model: claude-opus-5-6`) and start `claude -p`; jobs the user sent
   to Antigravity take the peer of that model and start `agy`. The Agent tool is not used for roles. Role contracts come
   from `${CODEX_HOME:-$HOME/.codex}/agents/<role>.toml`, and the runner lives
   under `${CODEX_HOME:-$HOME/.codex}/tools`, so the machine needs
@@ -64,14 +64,14 @@ effort (`low`, `medium`, `high`, `xhigh`); `dispatch` maps it by itself.
 | Tier | Name in the skill | Runner `agent.model` | Peer on Antigravity (`gemini`) |
 | --- | --- | --- | --- |
 | `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-helium` |
-| `T2` | `claude-sonnet-5-5`, Sonnet | `claude-sonnet-5-5` | `gemini-helium` |
-| `T3` | `claude-opus-5-5`, Opus | `claude-opus-5-5` | `gemini-4-neon` |
+| `T2` | `claude-sonnet-5-6`, Sonnet | `claude-sonnet-5-6` | `gemini-helium` |
+| `T3` | `claude-opus-5-6`, Opus | `claude-opus-5-6` | `gemini-4-neon` |
 | `T4` | `claude-fable-5-2`, Fable | `claude-fable-5-2` | `gemini-4-carbon` (`high`) |
 
 `T1`–`T4` and the Antigravity names Helium, Hydrogen, Neon,
 and Carbon work wherever a model is named in `--model` or `--ceiling`. In user-facing updates and
 reports, name every model as `<tier> <effort> (<exact model id>)` for the vendor that ran — for
-example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`. Codex is not implemented.
+example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`. Codex is not implemented.
 A `Helium` ceiling (`M` in a Helium chat, or `E Helium`; `Hydrogen` still works the same way) permits up to `T2` (`Sonnet` / `Helium`), while `Carbon` is `T4` (same rank as `Fable`). The Antigravity command line takes the effort inside the model's name, such as
 `gemini-4-neon-high`; the runner builds it. Carbon has no `xhigh` and runs it at `high`.
 
@@ -84,7 +84,7 @@ For `M`, the ceiling is the model this chat runs on. A capped job keeps its vend
 under `E Sonnet`, an Antigravity review runs on `gemini-helium`. You pass the
 ceiling to the runner; it does not read the chat for it.
 
-When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-5)` or `T3 high (gemini-4-neon)`).
+When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`).
 
 In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript of Antigravity or Claude Code and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill or too weak. Surface the note once without blocking work; skip in headless/inner runs (`AGENT_WORKFLOW_INNER=1` / `AGENT_RUNNER_HEADLESS_CHAT=1`) or when an explicit `M` ceiling is active.
 

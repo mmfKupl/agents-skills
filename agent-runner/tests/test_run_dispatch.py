@@ -72,16 +72,16 @@ class RouteTests(unittest.TestCase):
 
     def test_matrix(self) -> None:
         cases = {
-            ("implementation-worker", "fast"): ("claude-sonnet-5-5", "medium"),
-            ("implementation-worker", "standard"): ("claude-sonnet-5-5", "high"),
-            ("implementation-worker", "deep"): ("claude-opus-5-5", "high"),
-            ("finding-verifier", "fast"): ("claude-opus-5-5", "low"),
-            ("finding-verifier", "standard"): ("claude-opus-5-5", "medium"),
-            ("finding-verifier", "deep"): ("claude-opus-5-5", "high"),
-            ("finding-verifier", "critical"): ("claude-opus-5-5", "xhigh"),
-            ("reader", "fast"): ("claude-opus-5-5", "low"),
-            ("reader", "standard"): ("claude-opus-5-5", "medium"),
-            ("reader", "critical"): ("claude-opus-5-5", "xhigh"),
+            ("implementation-worker", "fast"): ("claude-sonnet-5-6", "medium"),
+            ("implementation-worker", "standard"): ("claude-sonnet-5-6", "high"),
+            ("implementation-worker", "deep"): ("claude-opus-5-6", "high"),
+            ("finding-verifier", "fast"): ("claude-opus-5-6", "low"),
+            ("finding-verifier", "standard"): ("claude-opus-5-6", "medium"),
+            ("finding-verifier", "deep"): ("claude-opus-5-6", "high"),
+            ("finding-verifier", "critical"): ("claude-opus-5-6", "xhigh"),
+            ("reader", "fast"): ("claude-opus-5-6", "low"),
+            ("reader", "standard"): ("claude-opus-5-6", "medium"),
+            ("reader", "critical"): ("claude-opus-5-6", "xhigh"),
             ("reader", "exceptional"): ("claude-fable-5-2", "high"),
             ("project-check", "fast"): ("claude-haiku-5-5", "low"),
             ("project-check", "critical"): ("claude-haiku-5-5", "low"),
@@ -97,7 +97,7 @@ class RouteTests(unittest.TestCase):
     def test_slices(self) -> None:
         route = run_dispatch.route
         self.assertEqual(route("implementation-worker", "deep", slice_kind="visual")[:2],
-                         ("claude-sonnet-5-5", "high"))
+                         ("claude-sonnet-5-6", "high"))
         self.assertEqual(route("implementation-worker", "exceptional", slice_kind="exceptional")[:2],
                          ("claude-fable-5-2", "high"))
         for bad in ({"slice_kind": "visual"}, {"slice_kind": "critical-combined"}):
@@ -121,12 +121,12 @@ class RouteTests(unittest.TestCase):
             run_manifest.main(["route", "--role", "finding-verifier", "--profile", "standard", "--vendor", "antigravity"])
             self.assertEqual(printed.call_args[0][0], "gemini-4-neon medium (standard finding verification; gemini vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "carbon"])
-            self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 high (deep reader; claude vendor)")
+            self.assertEqual(printed.call_args[0][0], "claude-opus-5-6 high (deep reader; claude vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Sonnet"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-6 high (deep reader; claude vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "deep", "--ceiling", "Hydrogen"])
-            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-5 high (deep reader; claude vendor)")
-            self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-5")
+            self.assertEqual(printed.call_args[0][0], "claude-sonnet-5-6 high (deep reader; claude vendor)")
+            self.assertEqual(agent_models.model_id("T2"), "claude-sonnet-5-6")
             self.assertEqual(agent_models.model_id("gemini-4-neon-xhigh"), "gemini-4-neon")
             self.assertEqual(agent_models.model_id("gemini-pro-orchestrator-neon"), "gemini-4-neon")
             self.assertEqual(agent_models.model_id("gemini-pro-orchestrator"), "gemini-4-carbon")
@@ -144,9 +144,9 @@ class RouteTests(unittest.TestCase):
         for ceiling in ("Opus", "Neon", "Sonnet"):
             model, effort, _ = run_dispatch.resolve(*critical, "claude", agent_models.ceiling_policy(ceiling))
             self.assertEqual((run_dispatch.capped(model, ceiling), effort),
-                             (run_dispatch.capped("claude-opus-5-5", ceiling), "xhigh"))
+                             (run_dispatch.capped("claude-opus-5-6", ceiling), "xhigh"))
         deep = run_dispatch.route("reader", "deep")
-        self.assertEqual(run_dispatch.resolve(*deep, "claude", adaptive)[:2], ("claude-opus-5-5", "high"))
+        self.assertEqual(run_dispatch.resolve(*deep, "claude", adaptive)[:2], ("claude-opus-5-6", "high"))
         exceptional = run_dispatch.route("reader", "exceptional")
         self.assertEqual(run_dispatch.resolve(*exceptional, "claude", adaptive)[:2], ("claude-fable-5-2", "high"))
         self.assertEqual(run_dispatch.resolve(*exceptional, "gemini", adaptive)[:2], ("gemini-4-carbon", "high"))
@@ -155,7 +155,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(printed.call_args[0][0], "claude-fable-5-2 high "
                              "(critical reader; Fable in place of Opus xhigh; claude vendor)")
             run_manifest.main(["route", "--role", "reader", "--profile", "critical", "--ceiling", "Opus"])
-            self.assertEqual(printed.call_args[0][0], "claude-opus-5-5 xhigh (critical reader; claude vendor)")
+            self.assertEqual(printed.call_args[0][0], "claude-opus-5-6 xhigh (critical reader; claude vendor)")
 
     def test_vendor(self) -> None:
         with patch.dict(os.environ, {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "", "AGENT_RUNNER_CROSS_VENDOR": ""}):
@@ -187,14 +187,14 @@ class RouteTests(unittest.TestCase):
     def test_peer_gives_each_vendor_its_own_model_from_any_naming(self) -> None:
         tiers = (
             ("claude-haiku-5-5", "gemini-helium"),
-            ("claude-opus-5-5", "gemini-4-neon"),
+            ("claude-opus-5-6", "gemini-4-neon"),
             ("claude-fable-5-2", "gemini-4-carbon"),
         )
         for tier in tiers:
             for named in tier:
                 self.assertEqual(tuple(agent_models.peer(named, vendor) for vendor in ("claude", "gemini")), tier, named)
         # Sonnet's peer on Antigravity is Helium.
-        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-helium")
+        self.assertEqual(agent_models.peer("claude-sonnet-5-6", "gemini"), "gemini-helium")
         # A name no row has stays as named, for the caller to refuse.
         self.assertEqual(agent_models.peer("gpt-6.2-sol", "claude"), "gpt-6.2-sol")
         self.assertEqual(agent_models.model_id("Neon"), "gemini-4-neon")
@@ -202,10 +202,10 @@ class RouteTests(unittest.TestCase):
     def test_helium_serves_gemini_t1_t2_and_hydrogen_keeps_t2_ceiling(self) -> None:
         self.assertEqual(agent_models.model_id("gemini-helium-high"), "gemini-helium")
         self.assertEqual(agent_models.model_id("helium"), "gemini-helium")
-        self.assertEqual(agent_models.peer("claude-sonnet-5-5", "gemini"), "gemini-helium")
+        self.assertEqual(agent_models.peer("claude-sonnet-5-6", "gemini"), "gemini-helium")
         self.assertEqual(agent_models.cheapest("gemini"), "gemini-helium")
         hydrogen_chat = {"mode": "main_ceiling", "maximum_model": "gemini-4-hydrogen"}
-        self.assertEqual(agent_models.cap("claude-opus-5-5", hydrogen_chat), ("claude-sonnet-5-5", "main_ceiling"))
+        self.assertEqual(agent_models.cap("claude-opus-5-6", hydrogen_chat), ("claude-sonnet-5-6", "main_ceiling"))
         self.assertEqual(agent_models.cap("gemini-4-neon", hydrogen_chat), ("gemini-helium", "main_ceiling"))
 
     def test_gemini_takes_the_effort_in_the_model_name(self) -> None:
@@ -266,8 +266,8 @@ class DispatchTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(summary["job"], "001-reader")
-        self.assertEqual(summary["requested_model"], "claude-opus-5-5")
-        self.assertEqual(summary["model"], "claude-sonnet-5-5")
+        self.assertEqual(summary["requested_model"], "claude-opus-5-6")
+        self.assertEqual(summary["model"], "claude-sonnet-5-6")
         self.assertEqual(summary["report"], "Decision: proceed")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["sandbox_mode"], "read_only")
@@ -277,7 +277,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("universal structured output", task["agent"]["developer_instructions"])
         self.assertIn("complete required role response inside the\nuniversal `report` string",
                       task["agent"]["developer_instructions"])
-        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, reader, claude-sonnet-5-5"))
+        self.assertTrue(task["job"]["prompt"].startswith("Routing: standard profile, reader, claude-sonnet-5-6"))
         job = yaml.safe_load(self.run_path.read_text())["jobs"][0]
         self.assertEqual((job["status"], job["limited_by"]), ("completed", "explicit_ceiling"))
 
@@ -296,7 +296,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("universal `completed`", task["agent"]["developer_instructions"])
 
         table = run_dispatch.usage_table(str(self.run_path))
-        self.assertIn("| 001-reader | T2 medium (claude-sonnet-5-5), capped from T3 (claude-opus-5-5) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
+        self.assertIn("| 001-reader | T2 medium (claude-sonnet-5-6), capped from T3 (claude-opus-5-6) | completed | 1 | 30 | 60 | 10 | 7 (2) |", table)
         self.assertIn("| Total: 2 jobs | | | 2 |", table)
         self.assertIn("| main | | | | 100 | 400 | 0 | 9 (3) |", table)
 
@@ -529,7 +529,7 @@ class DispatchTests(unittest.TestCase):
                 role="reader", profile="critical", workspace=str(self.workspace),
             )
         self.assertEqual(code, 0)
-        self.assertEqual((summary["model"], summary["effort"]), ("claude-opus-5-5", "xhigh"))
+        self.assertEqual((summary["model"], summary["effort"]), ("claude-opus-5-6", "xhigh"))
         self.assertEqual(summary["outcome_status"], "completed")
         self.assertEqual(summary["refused"]["model"], "claude-fable-5-2")
         task = yaml.safe_load(Path(summary["task"]).read_text())
@@ -542,7 +542,7 @@ class DispatchTests(unittest.TestCase):
             code, summary = self.dispatch(
                 role="reader", profile="critical", workspace=str(self.workspace), tracker=False,
             )
-        self.assertEqual((code, summary["model"]), (0, "claude-opus-5-5"))
+        self.assertEqual((code, summary["model"]), (0, "claude-opus-5-6"))
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["permissions"]["tracker_access"], "none")
         args = run_manifest._argument_parser().parse_args(
@@ -555,7 +555,7 @@ class DispatchTests(unittest.TestCase):
                 role="reader", profile="critical", workspace=str(self.workspace),
             )
         self.assertEqual(code, 0)
-        self.assertEqual((summary["model"], summary["outcome_status"]), ("claude-opus-5-5", "completed"))
+        self.assertEqual((summary["model"], summary["outcome_status"]), ("claude-opus-5-6", "completed"))
         self.assertIn("hit your Fable limit", summary["fable_limit"]["error"])
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertIn("stopped on Fable's usage limit", task["job"]["prompt"])
@@ -618,7 +618,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_cross_vendor_falls_back_to_home_when_peer_is_below_reserve(self) -> None:
         import usage_limits
-        low_info = {"vendor": "claude", "model": "claude-opus-5-5", "left": 4.0, "window": "seven_day",
+        low_info = {"vendor": "claude", "model": "claude-opus-5-6", "left": 4.0, "window": "seven_day",
                     "resets": None, "reserve": 15}
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}), \
                 patch.object(usage_limits, "below_reserve", return_value=low_info):
@@ -824,7 +824,7 @@ class DispatchTests(unittest.TestCase):
         with redirect_stdout(buf):
             rc = run_manifest.main([
                 "route", "--role", "finding-verifier", "--profile", "standard",
-                "--vendor", "gemini", "--model", "claude-opus-5-5", "--effort", "high",
+                "--vendor", "gemini", "--model", "claude-opus-5-6", "--effort", "high",
                 "--reason", "review-task verifier at review model",
             ])
         self.assertEqual(rc, 0)
@@ -835,8 +835,8 @@ class DispatchTests(unittest.TestCase):
 
     def test_format_tier_maps_all_vendors_and_falls_back(self) -> None:
         self.assertEqual(agent_models.format_tier("claude-haiku-5-5", "low"), "T1 low (claude-haiku-5-5)")
-        self.assertEqual(agent_models.format_tier("claude-sonnet-5-5", "high"), "T2 high (claude-sonnet-5-5)")
-        self.assertEqual(agent_models.format_tier("claude-opus-5-5", "high"), "T3 high (claude-opus-5-5)")
+        self.assertEqual(agent_models.format_tier("claude-sonnet-5-6", "high"), "T2 high (claude-sonnet-5-6)")
+        self.assertEqual(agent_models.format_tier("claude-opus-5-6", "high"), "T3 high (claude-opus-5-6)")
         self.assertEqual(agent_models.format_tier("claude-fable-5-2", "high"), "T4 high (claude-fable-5-2)")
         self.assertEqual(
             agent_models.format_tier("gemini-helium", "low", role="project-check"),

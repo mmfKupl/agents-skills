@@ -37,10 +37,12 @@ class Model:
 
 MODELS = (
     Model("claude-haiku-5-5", "claude", "haiku", 1, serves=(1,)),
-    Model("claude-sonnet-5-5", "claude", "sonnet", 2, serves=(2,)),
-    Model("claude-opus-5-5", "claude", "opus", 3, serves=(3,)),
+    Model("claude-sonnet-5-6", "claude", "sonnet", 2, serves=(2,)),
+    Model("claude-opus-5-6", "claude", "opus", 3, serves=(3,)),
     Model("claude-fable-5-2", "claude", "fable", 4, serves=(4,)),
-    # The earlier Fable keeps its tier so that older runs and chats still resolve.
+    # Earlier models keep their tier so that older runs and chats still resolve.
+    Model("claude-sonnet-5-5", "claude", "", 2),
+    Model("claude-opus-5-5", "claude", "", 3),
     Model("claude-fable-5-1", "claude", "", 4),
     # Helium replaces Hydrogen at the same price with stronger quality (Google/Antigravity
     # 2026-12-18 and our probe), serving both lower tiers and permitting Sonnet as a ceiling.
@@ -54,7 +56,7 @@ MODELS = (
     Model("gemini-4-carbon", "gemini", "carbon", 4, serves=(4,), efforts=EFFORTS[:3]),
 )
 BY_ID = {model.id: model for model in MODELS}
-TIER_MODELS = {"t1": "claude-haiku-5-5", "t2": "claude-sonnet-5-5", "t3": "claude-opus-5-5", "t4": "claude-fable-5-2"}
+TIER_MODELS = {"t1": "claude-haiku-5-5", "t2": "claude-sonnet-5-6", "t3": "claude-opus-5-6", "t4": "claude-fable-5-2"}
 # Antigravity names its orchestrator models this way in a transcript; match the longer prefix first.
 RAW_PREFIXES = {
     "gemini-pro-orchestrator-neon": "gemini-4-neon",

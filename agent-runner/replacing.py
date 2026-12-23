@@ -31,11 +31,11 @@ def choosing(run: scheme.Run) -> Iterator[None]:
 
 
 def next_job(run: scheme.Run, job: common.Job, tried: Sequence[str], why: str, what: str,
-             beside: Sequence[str] = ()) -> common.Job | None:
+             beside: Sequence[str] = (), *, own: str | None = None) -> common.Job | None:
     """`job` on the next vendor that can take it: another one than the author's and not under its reserve, then the
     author's own. `beside` are the vendors that judge the same change next to this job and get no second one while
     another is free; on the author's own the model is then a lower one. The report marks the move."""
-    own = run.option("main_vendor") or getattr(run.module, "own_vendor", scheme.Run.vendor)(run)
+    own = own or run.option("main_vendor") or getattr(run.module, "own_vendor", scheme.Run.vendor)(run)
     seat = run.review_seats(1, own=own, tier=job.tier[0], effort=job.tier[1],
                             used=[*tried, *beside])[0]
     if not seat.vendor or seat.vendor in tried:

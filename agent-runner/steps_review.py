@@ -157,7 +157,7 @@ CONDITIONS = {
 
 
 def default_vendor() -> str:
-    return vendor_routing.normalize_order()[0]
+    return common.other_vendor(agent_vendors.home_vendor())
 
 
 def head_sha(run: scheme.Run) -> str:
@@ -612,9 +612,9 @@ def _reachable(run: scheme.Run) -> tuple[list[str], dict[str, Any] | None]:
     return [*pr, *stand_place.note(place)], place
 
 
-def own_vendor(_run: scheme.Run) -> str:
+def own_vendor(run: scheme.Run) -> str:
     """The vendor of the chat that started a review: the run's own is the reviewer's."""
-    return agent_vendors.home_vendor()
+    return run.data.get("caller_vendor") or agent_vendors.home_vendor()
 
 
 def _beside(run: scheme.Run) -> list[str]:
@@ -847,12 +847,35 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
                    inputs=inputs, reader=False)
 
 
+_CLAIM_STEPS = {"review": "review", "approach": "approach-compare", "watch": "watch"}
+
+
+def _claim_raisers(run: scheme.Run, claims: list[dict[str, Any]]) -> list[str]:
+    """The vendors that really ran the steps which raised `claims`, in order."""
+    moved = run.data.get(replacing.MOVED) or {}
+    return list(dict.fromkeys(
+        moved.get(_CLAIM_STEPS.get(str(claim.get("source") or ""), "review")) or run.vendor()
+        for claim in claims
+    ))
+
+
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     findings = _merged(run)
     repeated = F.repeats(findings)
     pending = [claim for claim in findings["claims"]
                if claim["id"] in F.unverified(findings) and claim["id"] not in repeated]
     place = stand_place.running(run, run.data["review"]["head"]) if pending else None
+    raiser: str | None = None
+    if pending:
+        raisers = _claim_raisers(run, pending)
+        raiser = raisers[0]
+        author = ((run.option("main_vendor") or own_vendor(run))
+                  if (run.option("for_develop") or (run.data.get("review") or {}).get("local")) else None)
+        avoid = set(raisers) | ({author} if author else set())
+        lead = ([v for v in vendor_routing.other_vendors(raiser) if v not in avoid]
+                or [v for v in vendor_routing.other_vendors(raiser) if v not in set(raisers)])
+        vendor, model, effort = run.second_model(verification.WHAT, *job.tier, own=raiser, lead=lead)
+        job = dataclasses.replace(job, vendor=vendor, model=model, effort=effort)
 
     def call(name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
         repeats = [claim for claim in findings["claims"] if repeated.get(claim["id"]) in [item["id"] for item in claims]]
@@ -862,7 +885,7 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
                 # The copy links its packages and built libraries here, and tests.md names the full output of each command.
                 "open_dirs": [str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()]}
 
-    asked = verification.ask(run, job, run.dir / JOBS_DIR, "verify", pending, call)
+    asked = verification.ask(run, job, run.dir / JOBS_DIR, "verify", pending, call, own=raiser)
     stand_place.warn_missed(run, place)
     for claim_id, value in asked.verdicts.items():
         F.record_verdict(findings, claim_id, value)
@@ -1029,7 +1052,7 @@ def _absolute(args: argparse.Namespace) -> None:
 
 def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     parent = common.make_run_dir("review-task", args.target or Path(args.workspace).name, args.run_dir)
-    first, moved = agent_vendors.vendor_name(args.vendor) if args.vendor else default_vendor(), None
+    first, moved = agent_vendors.vendor_name(args.vendor) if args.vendor else vendor_routing.normalize_order()[0], None
     if not args.for_develop:
         first, moved = scheme.chat_vendor("review-task", first, args.tier_ceiling)
     options = {name: getattr(args, name) for name in FILE_OPTIONS}

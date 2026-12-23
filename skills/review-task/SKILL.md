@@ -42,8 +42,10 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
 ```
 
 - Launch at once: do not read the runner's sources or the scheme's step files before
-  `start`, and leave `--vendor` out unless the user names a vendor; the run picks it and
-  moves to another one itself when a limit needs it.
+  `start`, and leave `--vendor` out unless the user names a vendor; without `--vendor`, a
+  single review starts on another vendor than this chat and moves to another one itself
+  when a limit needs it, and verifiers run on another vendor than the reviewer when
+  available (preferring a third vendor for local diffs).
 - Size: leave `--size` out unless the user names one. The run then chooses it itself, after
   it has the diff: a cheap job reads the request and the diff and judges by what a mistake
   in this change would cost, never by how many lines it has. `small` is a review without
@@ -92,7 +94,8 @@ the visible text, and after the answer continue with
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
 another vendor with enough left, else to the chat's own vendor in a clean session, or, for
-the second review of a pair, to a lower model of the first one's vendor. The report says so in Details; never hide it.
+the second review of a pair, to a lower model of the first one's vendor. Verifiers also
+run on another vendor than the one that raised the claims when available. The report says so in Details; never hide it.
 
 ## What this chat does at the report step
 

@@ -1142,6 +1142,140 @@ class ReserveTest(ReviewRunCase):
         self.drive(folder)
         self.assertTrue((folder / scheme.REPORT_FILE).read_text().startswith("> Second review of the pair"))
 
+    def test_standalone_default_vendor_is_another_vendor_than_the_chat(self) -> None:
+        for chat_vendor, expected in (("claude", "gemini"), ("gemini", "claude"), ("codex", "claude")):
+            with self.subTest(chat=chat_vendor), \
+                    mock.patch.object(agent_vendors, "home_vendor", return_value=chat_vendor):
+                self.assertEqual(steps_review.default_vendor(), expected)
+                folder = scheme.create(
+                    "review-task", target=None, workspace=str(self.repo), size="small", vendor=None,
+                    ceiling=None, headless=False, run_dir=str(self.temp / f"default-{chat_vendor}"),
+                    project=None, options={"request_file": None, "notes_file": None, "checks_file": None,
+                                           "decisions_file": None, "pair_role": None, "for_develop": False})
+                data = scheme.open_run(folder).data
+                self.assertEqual((data["vendor"], data["caller_vendor"]), (expected, chat_vendor))
+
+    def test_standalone_without_vendor_moves_under_reserve_and_explicit_vendor_stays(self) -> None:
+        def make(name: str, vendor: str | None) -> scheme.Run:
+            return scheme.open_run(scheme.create(
+                "review-task", target=None, workspace=str(self.repo), size="small", vendor=vendor, ceiling=None,
+                headless=False, run_dir=str(self.temp / name), project=None,
+                options={"request_file": None, "notes_file": None, "checks_file": None, "decisions_file": None,
+                         "pair_role": None, "for_develop": False}))
+
+        low_gemini = lambda v, m: self.low(v, m) if v == "gemini" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low_gemini):
+            run = make("move-codex", None)
+            steps_review._reserve(run)
+            self.assertEqual(run.vendor(), "codex")
+        asked: list[str] = []
+        def low_others(v: str, m: str) -> dict[str, Any] | None:
+            asked.append(v)
+            return self.low(v, m)
+        with mock.patch.object(common, "below_reserve", side_effect=low_others):
+            run = make("move-own", None)
+            steps_review._reserve(run)
+            self.assertEqual(run.vendor(), "claude")
+            self.assertNotIn("claude", asked)
+            self.assertIn("clean session", run.data["marks"][0])
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            explicit = make("explicit-claude", "claude")
+            steps_review._reserve(explicit)
+            self.assertEqual((explicit.vendor(), explicit.data["marks"]), ("claude", []))
+
+    def test_headless_standalone_without_vendor_respects_chat_access(self) -> None:
+        def make(name: str, chat_vendor: str) -> scheme.Run:
+            with mock.patch.object(agent_vendors, "home_vendor", return_value=chat_vendor), \
+                    mock.patch.object(agent_vendors, "session_vendor", return_value=chat_vendor):
+                return scheme.open_run(scheme.create(
+                    "review-task", target=None, workspace=str(self.repo), size="small", vendor=None, ceiling=None,
+                    headless=True, run_dir=str(self.temp / name), project=None,
+                    options={"request_file": None, "notes_file": None, "checks_file": None, "decisions_file": None,
+                             "pair_role": None, "for_develop": False}))
+
+        low_gemini = lambda v, m: self.low(v, m) if v == "gemini" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low_gemini):
+            run = make("hl-claude", "claude")
+            self.assertEqual(run.vendor(), "gemini")
+            steps_review._reserve(run)
+            self.assertEqual(run.vendor(), "claude")
+            self.assertIn("Codex cannot hold the chat", run.data["marks"][0])
+        low_claude = lambda v, m: self.low(v, m) if v == "claude" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low_claude):
+            run = make("hl-codex-fall", "codex")
+            self.assertEqual(run.vendor(), "claude")
+            steps_review._reserve(run)
+            self.assertEqual(run.vendor(), "gemini")
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            run = make("hl-codex-fail", "codex")
+            with self.assertRaisesRegex(common.StepFailed, "no review can run"):
+                steps_review._reserve(run)
+
+    def test_caller_vendor_persists_across_shells_and_falls_back_for_old_runs(self) -> None:
+        with mock.patch.object(agent_vendors, "home_vendor", return_value="gemini"):
+            folder = scheme.create(
+                "review-task", target=None, workspace=str(self.repo), size="small", vendor=None, ceiling=None,
+                headless=False, run_dir=str(self.temp / "persisted"), project=None, options={})
+        with mock.patch.object(agent_vendors, "home_vendor", return_value="codex"):
+            run = scheme.open_run(folder)
+            self.assertEqual(steps_review.own_vendor(run), "gemini")
+            run.data.pop("caller_vendor")
+            run.save()
+            self.assertEqual(steps_review.own_vendor(scheme.open_run(folder)), "codex")
+
+    def test_verify_findings_picks_other_vendor_and_avoids_coder_or_local_caller(self) -> None:
+        # Standalone non-local ref review on gemini -> verifier runs on claude (first other than raiser).
+        folder = self.create("ref-gem", vendor="gemini", target="feature", size="small")
+        self.drive(folder)
+        self.assertEqual(self.jobs["verify-1"].vendor, "claude")
+
+        # Standalone local diff review from Claude chat, review on gemini -> prefers codex (neither raiser nor caller).
+        self.jobs.clear()
+        folder = self.create("local-gem", vendor="gemini", size="small")
+        self.drive(folder)
+        self.assertEqual(self.jobs["verify-1"].vendor, "codex")
+
+        # Standalone local diff when codex is below reserve -> falls back to claude (other than raiser) before gemini.
+        self.jobs.clear()
+        low_codex = lambda v, m: self.low(v, m) if v == "codex" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low_codex):
+            folder = self.create("local-gem-fallback", vendor="gemini", size="small")
+            self.drive(folder)
+        self.assertEqual(self.jobs["verify-1"].vendor, "claude")
+
+        # Nested for_develop review (coder=claude, review=gemini) -> prefers codex.
+        self.jobs.clear()
+        folder = self.create("dev-gem", vendor="gemini", size="small", for_develop=True, main_vendor="claude")
+        self.drive(folder)
+        self.assertEqual(self.jobs["verify-1"].vendor, "codex")
+
+    def test_verify_findings_avoids_moved_reviewer_vendor_and_never_lowers_cross_vendor(self) -> None:
+        # Nested review started on gemini, moved to codex -> verifier must avoid codex (raiser) and claude (coder) -> gemini.
+        self.answers["review-codex"] = self.answers["review"]
+        self.answers["review"] = {**done("review", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        folder = self.create("dev-moved", vendor="gemini", size="small", for_develop=True, main_vendor="claude")
+        self.drive(folder)
+        self.assertEqual((self.jobs["review-codex"].vendor, self.jobs["verify-1"].vendor), ("codex", "gemini"))
+
+        # Review with lower_models=True: cross-vendor verifier still runs at full T3.
+        self.jobs.clear()
+        self.answers["review"] = self.answers["review-codex"]
+        folder = self.create("lowered", vendor="claude", size="small", for_develop=True, main_vendor="claude")
+        run = scheme.open_run(folder)
+        run.data["lower_models"] = True
+        run.save()
+        self.drive(folder)
+        self.assertEqual(self.jobs["verify-1"].vendor, "gemini")
+        self.assertEqual(self.jobs["verify-1"].model, common.model_for("gemini", "T3", "high", None)[0])
+
+    def test_verify_findings_with_no_claims_skips_reserve_probe(self) -> None:
+        self.answers["review"] = done("review", {"claims": [], "visible_change": False})
+        with mock.patch.object(common, "below_reserve", side_effect=self.low) as probed:
+            folder = self.create("zero-claims", vendor="claude", size="small")
+            self.drive(folder)
+        probed.assert_not_called()
+        self.assertEqual(scheme.open_run(folder).data["marks"], [])
+
 
 class PairTest(ReviewRunCase):
     def test_a_cross_review_runs_two_full_runs_and_joins_their_reports(self) -> None:
@@ -1190,6 +1324,16 @@ class PairTest(ReviewRunCase):
             code, report = steps_review.run_pair(self.pair_args(vendor="claude"))
         self.assertEqual(code, scheme.EXIT_FAILED)
         self.assertIn("report on claude", report.read_text())
+
+    def test_pair_without_vendor_from_claude_chat_under_reserve_stays_claude_and_gemini(self) -> None:
+        low_claude = lambda v, m: {"vendor": v, "left": 5.0, "reserve": 15} if v == "claude" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low_claude):
+            _, folders = steps_review._pair(self.pair_args(vendor=None))
+            runs = [scheme.open_run(folder) for folder in folders]
+            for run in runs:
+                steps_review._reserve(run)
+        self.assertEqual([(run.vendor(), bool(run.data.get("lower_models"))) for run in runs],
+                         [("claude", False), ("gemini", False)])
 
     def test_a_review_of_a_pair_that_moves_never_shares_the_model_of_the_other(self) -> None:
         _, folders = steps_review._pair(self.pair_args(vendor="claude"))

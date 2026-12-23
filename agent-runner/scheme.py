@@ -177,10 +177,11 @@ class Run:
     def chat_gap(self, vendor: str) -> str | None:
         return chat_gap(self.data["skill"], vendor)
 
-    def second_model(self, label: str, tier: str, effort: str) -> tuple[str, str, str]:
-        """The vendor, model and effort of one job that judges what the run's own vendor wrote."""
-        own = self.vendor()
-        seat = self.review_seats(1, tier=tier, effort=effort)[0]
+    def second_model(self, label: str, tier: str, effort: str, *, own: str | None = None,
+                     lead: Sequence[str] = ()) -> tuple[str, str, str]:
+        """The vendor, model and effort of one job that judges what `own` (default: the run's own vendor) wrote."""
+        own = own or self.vendor()
+        seat = self.review_seats(1, own=own, tier=tier, effort=effort, lead=lead)[0]
         if seat.moved:
             self.mark(f"{label} ran {vendor_routing.seat_note(seat, own)}")
         vendor = seat.vendor or own
@@ -208,7 +209,7 @@ class Run:
         else:
             vendor = self.vendor("main")
             model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
-        if self.data.get("lower_models"):
+        if self.data.get("lower_models") and vendor == self.vendor("main"):
             model = common.lower_model(model) or model
             effort = agent_models.effort_for(model, tier["effort"])
         profile = common.SIZE_PROFILES.get(self.size, "standard")
@@ -975,7 +976,7 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
     folder = common.make_run_dir(skill, slug, run_dir)
     if (folder / RUN_FILE).is_file():
         raise SchemeError(f"{folder} already holds a run; continue it with next")
-    caller = agent_vendors.session_id()
+    caller, origin = agent_vendors.session_id(), agent_vendors.home_vendor()
     chosen = agent_vendors.vendor_name(vendor) if vendor else getattr(module, "default_vendor", agent_vendors.home_vendor)()
     moved = None
     # The second run of a pair finds its place against the first one's vendor by itself.
@@ -989,7 +990,7 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
         "status": "created", "created": wctx.utc_now(), "options": options, "marks": [moved] if moved else [],
         "warnings": [],
         **({VERSION_KEY: installed.version().name} if installed.version() else {}),
-        **({"parent_chat": caller[1]} if caller else {}), **(extra or {}),
+        **({"parent_chat": caller[1]} if caller else {}), **({"caller_vendor": origin} if origin else {}), **(extra or {}),
     }
     wctx.save_yaml_atomic(folder / RUN_FILE, data)
     return folder

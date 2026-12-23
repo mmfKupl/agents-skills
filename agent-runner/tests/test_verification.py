@@ -164,6 +164,24 @@ class AskTest(unittest.TestCase):
         self.assertEqual(self.calls, [("verify-1", ["review-2.F1"])])
         self.assertEqual(list(asked.verdicts), ["review-2/F1"])
 
+    def test_failed_verifier_tries_other_non_raiser_before_falling_back_to_raiser(self) -> None:
+        self.run_.data["options"]["main_vendor"] = "claude"
+        tried: list[str] = []
+
+        def dispatch(jobs_dir: Path, job: Any, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            tried.append(job.vendor)
+            if job.vendor != "gemini":
+                return {"code": 3, "job": name, "role": "finding-verifier", "output": None, **self.LIMIT}
+            return {"code": 0, "job": name, "role": "finding-verifier", "execution_status": "completed",
+                    "output": {"F1": verdict("ran it")}}
+
+        job = common.Job("finding-verifier", "claude", common.model_for("claude", "T3", "high", None)[0], "high", "standard", Path("x"))
+        with mock.patch.object(common, "dispatch", side_effect=dispatch):
+            asked = verification.ask(self.run_, job, self.jobs_dir, "verify", [claim("F1", "a.py:1")],
+                                     lambda name, group: {"prompt": "F1", "workspace": "."}, own="gemini")
+        self.assertEqual(tried, ["claude", "codex", "gemini"])
+        self.assertEqual(asked.verdicts["F1"]["verdict"], "confirmed")
+
 
 if __name__ == "__main__":
     unittest.main()

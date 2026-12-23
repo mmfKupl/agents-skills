@@ -190,10 +190,20 @@ Commands: `agent-dev`, `agent-review`,
   | Antigravity | Claude | Codex | Antigravity |
   | Codex | Claude | Antigravity | Codex |
 
-- 15% reserve. A review whose vendor is not installed, is below the reserve or has limits that
-  cannot be read goes to the next other vendor with no review of this change yet, and when there is none, to the chat's own
-  vendor in a clean session. The own vendor's limit is not asked; it is the vendor of the chat, also when the
-  developer starts a review from it on another one.
+- 15% reserve. A standalone `review-task` without `--vendor` starts on the first other vendor
+  than the chat's own (`caller_vendor` is saved in `run.yaml`), under the same reserve rules as
+  reviews inside develop-task. A `--cross` pair without `--vendor` keeps the default first vendor
+  (`vendor_routing.normalize_order()[0]`), so the chat's own vendor is not reserve-checked. A review
+  whose vendor is not installed, is below the reserve or has limits that cannot be read goes to the
+  next other vendor with no review of this change yet, and when there is none, to the chat's own
+  vendor in a clean session. The own vendor's limit is not asked; it is the vendor of the chat, also
+  when the developer starts a review from it on another one.
+- `verify-findings` runs on another vendor than the one that really ran the step that raised the
+  claims (even if that step moved), chosen only when there are claims to check. Inside develop-task
+  and in a standalone review of a local diff, it prefers a vendor that is neither the raiser's nor
+  the coder's or caller's, falling back to another than the raiser's before the raiser's own. A
+  cross-vendor verifier is never lowered by `lower_models`. A verifier that fails moves to the next
+  non-raiser vendor before trying the raiser's own.
 - A vendor gets a run only when it can do every step of it. A headless run has a chat, and Codex
   holds a chat only at `full` access, so a headless review-task or brainstorm-task and both runs
   of a pair go to the next vendor that is installed and has its limit (that of the chat's own vendor is
@@ -368,7 +378,8 @@ final-check → closeout`
 | verify-findings | python → finding-verifier jobs | T3 high | T3 high | T3 high |
 | report | chat | on | on | on |
 
-- One run = one reviewer on the run's own vendor + its own verifiers. A run inside develop-task is
+- One run = one reviewer on the run's own vendor + verifiers on another vendor than the one that
+  raised the claims (when available). A run inside develop-task is
   the same run without its chat steps: the recording and the report, which develop-task makes itself, and `stand`.
 - `stand` (chat) makes one place where the change runs, before any job. The default is the repository's
   preview of the pull request, waited for and brought up again when it is not active or serves another change; a

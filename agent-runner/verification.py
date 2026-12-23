@@ -43,7 +43,7 @@ def _names(jobs_dir: Path, prefix: str, groups: list[_Group]) -> list[str]:
 
 
 def ask(run: scheme.Run, job: common.Job, jobs_dir: Path, prefix: str, claims: list[dict[str, Any]],
-        call: Callable[[str, list[dict[str, Any]]], dict[str, Any]]) -> Asked:
+        call: Callable[[str, list[dict[str, Any]]], dict[str, Any]], *, own: str | None = None) -> Asked:
     """`call` gives what one job gets: its `prompt` and the other arguments of `dispatch`.
 
     Only a verifier's own answer is a verdict. The claims of a job that failed, or whose answer cannot be used, go to
@@ -68,7 +68,7 @@ def ask(run: scheme.Run, job: common.Job, jobs_dir: Path, prefix: str, claims: l
 
         def another(group: _Group, tried: tuple[str, ...], why: str) -> common.Job | None:
             if tried not in moves:
-                moves[tried] = replacing.next_job(run, group.job, tried, why, WHAT)
+                moves[tried] = replacing.next_job(run, group.job, tried, why, WHAT, own=own)
             return moves[tried]
 
         unused: dict[tuple[str, ...], tuple[_Group, list[dict[str, Any]], list[str]]] = {}

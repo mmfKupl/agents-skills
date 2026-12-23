@@ -6,7 +6,6 @@ import io
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -21,6 +20,7 @@ import scheme
 import steps_brainstorm
 import steps_common as common
 import steps_review
+import temp_folder
 import workflow_context as wctx
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
@@ -40,7 +40,7 @@ def git(cwd: Path, *args: str) -> str:
 
 class BrainstormRunCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = Path(tempfile.mkdtemp(prefix="brainstorm-test-"))
+        self.temp = temp_folder.make(self, "brainstorm-test-")
         origin, self.repo = self.temp / "origin.git", self.temp / "repo"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True, capture_output=True)
@@ -336,7 +336,7 @@ class BrainstormStopReportTest(BrainstormRunCase):
 
 class BrainstormLaunchTest(unittest.TestCase):
     def test_project_master_starts_brainstorm_on_the_scheme(self) -> None:
-        temp = Path(tempfile.mkdtemp(prefix="brainstorm-launch-"))
+        temp = temp_folder.make(self, "brainstorm-launch-")
         repo = temp / "repo"
         repo.mkdir()
         spawned: dict[str, Any] = {}

@@ -31,6 +31,7 @@ import project_watch
 import scheme
 import usage_limits
 from test_run_chat import FAKE_AGY, FAKE_CLAUDE
+import temp_folder
 
 RUNNER_DIR = Path(__file__).resolve().parents[1]
 SHIPPED_TRIGGERS = Path(__file__).resolve().parents[2] / "skills" / "project-master" / "triggers"
@@ -181,9 +182,7 @@ else:
 
 class ProjectWatchTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = temp_folder.make(self, "watch-test-").resolve()
         self.home = self.root / "agent-projects"
         self.repo = self.root / "repo"
         self.repo.mkdir()

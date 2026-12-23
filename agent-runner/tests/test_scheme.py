@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import scheme
 import steps_common as common
+import temp_folder
 
 SKILL = "fake-task"
 MODULE = "fake_scheme_steps"
@@ -32,7 +33,7 @@ def scheme_text(steps: list[dict[str, Any]], sizes: list[str] | None = None) -> 
 
 class SchemeCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = Path(tempfile.mkdtemp(prefix="scheme-test-"))
+        self.temp = temp_folder.make(self, "scheme-test-")
         self.skills = self.temp / "skills"
         (self.skills / SKILL / "steps").mkdir(parents=True)
         for name in ("look", "write", "polish", "read"):

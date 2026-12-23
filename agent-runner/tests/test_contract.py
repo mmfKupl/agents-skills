@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -10,6 +9,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import contract as C
+import temp_folder
 
 
 def valid() -> dict[str, Any]:
@@ -27,7 +27,7 @@ def valid() -> dict[str, Any]:
 
 class ContractTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = Path(tempfile.mkdtemp(prefix="contract-test-"))
+        self.temp = temp_folder.make(self, "contract-test-")
         self.repo = self.temp / "repo"
         self.repo.mkdir()
         for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -13,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import findings
 import scheme
 import steps_common as common
+import temp_folder
 import vendor_routing
 import verification
 
@@ -50,7 +50,7 @@ class GroupsTest(unittest.TestCase):
 
 class AskTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.jobs_dir = Path(tempfile.mkdtemp(prefix="ask-test-"))
+        self.jobs_dir = temp_folder.make(self, "ask-test-")
         self.run_ = scheme.Run(self.jobs_dir, {"vendor": "claude", "options": {}}, None, None)
         self.calls: list[tuple[str, list[str]]] = []
         self.low: tuple[str, ...] = ()

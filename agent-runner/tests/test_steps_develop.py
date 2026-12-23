@@ -27,6 +27,7 @@ import stand_place
 import steps_common as common
 import steps_develop
 import steps_review
+import temp_folder
 import vendor_routing
 import workflow_context as wctx
 
@@ -59,7 +60,7 @@ def confirmed(claim_id: str, title: str, check: str = "python check.py") -> dict
 
 class DevelopRunCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = Path(tempfile.mkdtemp(prefix="develop-test-"))
+        self.temp = temp_folder.make(self, "develop-test-")
         origin, self.repo = self.temp / "origin.git", self.temp / "repo"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
         subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True, capture_output=True)
@@ -2472,7 +2473,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
 
 class DevelopLaunchTest(unittest.TestCase):
     def test_project_master_starts_develop_on_the_scheme(self) -> None:
-        temp = Path(tempfile.mkdtemp(prefix="develop-launch-"))
+        temp = temp_folder.make(self, "develop-launch-")
         repo = temp / "repo"
         repo.mkdir()
         spawned: dict[str, Any] = {}

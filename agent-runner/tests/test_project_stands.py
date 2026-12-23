@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +14,7 @@ import agent_projects  # noqa: E402
 import project_stands  # noqa: E402
 import steps_common  # noqa: E402
 from agent_projects import ProjectsError  # noqa: E402
+import temp_folder
 
 # Stands in for the repository's script: it says which project it would start and
 # writes down every call, with the heap it was given.
@@ -29,7 +29,7 @@ esac
 
 class StandTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.folder = Path(tempfile.mkdtemp())
+        self.folder = temp_folder.make(self, "stands-test-")
         self.home = self.folder / "agent-projects"
         self.home.mkdir()
         patches = [

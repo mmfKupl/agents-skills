@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -20,6 +19,7 @@ import agent_models
 import agent_vendors
 import run_dispatch
 import run_manifest
+import temp_folder
 
 FAKE_RUNNER = """#!{python}
 import hashlib, json, os, sys, yaml
@@ -216,9 +216,7 @@ class RouteTests(unittest.TestCase):
 
 class DispatchTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = temp_folder.make(self, "dispatch-test-").resolve()
         self.workspace = self.root / "repo"
         self.workspace.mkdir()
         codex_home = self.root / "codex-home"

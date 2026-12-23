@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import os
 import sys
-import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,6 +20,7 @@ import scheme
 import stand_place
 import steps_common as common
 import steps_review
+import temp_folder
 import test_steps_review as review_base
 
 HEAD = "a" * 40
@@ -30,7 +30,7 @@ LOCAL = {"status": "ready", "kind": "local", "url": "http://127.0.0.1:4200", "al
 
 class CheckTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.folder = Path(tempfile.mkdtemp(prefix="place-test-"))
+        self.folder = temp_folder.make(self, "place-test-")
         self.file = self.folder / stand_place.STAND_FILE
         (self.folder / "checkout" / "back").mkdir(parents=True)
         silent = mock.patch.object(stand_place, "silent", return_value=None)

@@ -30,6 +30,7 @@ import steps_review
 import task_context
 import vendor_routing
 import workflow_context as wctx
+import temp_folder
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
 FIX = "write the latest value under the row lock"
@@ -64,7 +65,7 @@ def placed(blocks: str, verdict: str = "not ready") -> str:
 
 class ReviewRunCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = Path(tempfile.mkdtemp(prefix="review-test-"))
+        self.temp = temp_folder.make(self, "review-test-")
         self.repo = self.temp / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")

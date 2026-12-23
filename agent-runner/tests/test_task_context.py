@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import steps_common as common
 import task_context
+import temp_folder
 import workflow_context as wctx
 
 BODY = """{0}Goal{1}
@@ -76,7 +76,7 @@ class ScopeTest(unittest.TestCase):
             task_context.scope_text("/nowhere", "ABC-7", "/nowhere/scope.md")
 
     def test_the_given_scope_wins_over_a_local_one(self) -> None:
-        folder = Path(tempfile.mkdtemp(prefix="context-test-"))
+        folder = temp_folder.make(self, "context-test-")
         for name in ("given.md", "local.md"):
             (folder / name).write_text(name, encoding="utf-8")
         with mock.patch.object(wctx, "find_local_scope_file", return_value=folder / "local.md"):

@@ -9,7 +9,7 @@ Personal agent skills, custom agents, and their runner: backup and sync reposito
 - `agent-runner/` - one-shot supervised Claude Code and Antigravity job runner (`agent-runner`; Codex is not implemented), atomic run-manifest companion (`agent-run-manifest`), vendor-agnostic `project-master` manager (`agent-projects`), and the skill scheme interpreter that runs `agent-review`, `agent-dev` and `agent-brainstorm` (see `agent-runner/SCHEMES.md`), with zero-LLM context prefetching and quota-aware multi-vendor routing (`vendor_routing.py`)
 - `scripts/install-skills.sh` - install skills, custom agents, and the runner into local Codex
 - `scripts/update-machine.sh` - update a machine where project runs go on: skills, roles, and texts at once, agent-runner and trigger changes once nothing runs
-- `scripts/vm/` - the VM's Remote Control launcher `claude-rc`, the watching service's drop-in, and `restart-rc.sh`, which restarts Remote Control and its chats with Claude Code's low-memory stop of background commands off and tells each chat to go on
+- `scripts/vm/` - the VM's Remote Control launcher `claude-rc` and the watching service's drop-in
 - `scripts/backup-local-skills.sh` - copy local non-system skills and custom agents back into this repository
 
 System skills from `.system` are intentionally not stored here.

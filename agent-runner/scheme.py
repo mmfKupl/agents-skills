@@ -490,6 +490,12 @@ def _chat_errors(run: Run, steps: list[Step]) -> dict[str, str]:
         try:
             if step.name in validators:
                 validators[step.name](run)
+            if step.spec.get("artifact") == REPORT_FILE and common.answers_by(run.data, common.ANSWER_BY_CHAT):
+                report = artifact.read_text(encoding="utf-8")
+                needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+                if "decided without you" not in needs.lower() and "### decided without you" not in report.lower():
+                    raise ValueError("report.md must list each chat decision under ### Needs from you starting with "
+                                     "'Decided without you:' (or in a ### Decided without you section)")
         except ValueError as error:
             errors[step.name] = str(error)
     return errors
@@ -538,6 +544,10 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
         parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("marks"):
             parts.append("The run puts these lines above the report:\n" + "\n".join(f"> {mark}" for mark in run.data["marks"]))
+        if step.spec.get("artifact") == REPORT_FILE and common.answers_by(run.data, common.ANSWER_BY_CHAT):
+            parts.append("The chat took decisions without asking the developer (put each under `### Needs from you` "
+                         "starting with `Decided without you:` in both report.md and the chat reply):\n"
+                         + "\n".join(f"- {mark}" for mark in common.chat_decision_marks(run.data)))
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("warnings"):
             parts.append("The run recorded these warnings (put unverified risks in `### Not checked` "
                          "and tooling friction in `### Suggestions`):\n"
@@ -719,6 +729,9 @@ def advance(run: Run, headless: bool) -> str:
                 continue
             pending.append(position)
         if pending:
+            before = getattr(run.module, "before_drive", None)
+            if before:
+                before(run)
             started = wctx.utc_now()
             prior_jobs = {
                 position: list(record_of(run, position, run.scheme.steps[position]).get("jobs") or [])
@@ -787,6 +800,11 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
     needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
     if run.data.get("question") and run.data["question"] not in needs:
         report = common.add_to_section(report, "Needs from you", [run.data["question"]])
+    if status != "completed" and common.answers_by(run.data, common.ANSWER_BY_CHAT):
+        needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+        if "decided without you" not in needs.lower() and "### decided without you" not in report.lower():
+            report = common.add_to_section(report, "Needs from you",
+                                           [f"- {mark}" for mark in common.chat_decision_marks(run.data)])
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
         # A report with no Details section, such as brainstorm's, keeps them under Suggestions.
@@ -910,6 +928,9 @@ def drive(run: Run) -> int:
             run.data.update(status="running", pid=os.getpid(), finished=None, question=None, error=None,
                             report_path=None, report_copy=None)
             run.save()
+            before = getattr(run.module, "before_drive", None)
+            if before:
+                before(run)
             state = advance(run, headless)
         except (_Stopped, KeyboardInterrupt) as stopped:
             reason = str(stopped) or "stopped by KeyboardInterrupt"
@@ -1082,6 +1103,8 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     given = following.add_mutually_exclusive_group()
     given.add_argument("--answer", help="the developer's answer to the run's question")
     given.add_argument("--answer-file", help="a file with the developer's answer")
+    given.add_argument("--chat-decision", help="a decision the chat took without asking the developer; never dismisses a P0-P2 finding")
+    given.add_argument("--chat-decision-file", help="a file with the chat's own decision")
     status = commands.add_parser("status", help="print a run's steps")
     status.add_argument("run_dir")
     stop = commands.add_parser("stop", help="stop a run and release its ticket and stands")
@@ -1123,6 +1146,11 @@ def main(skill: str, argv: list[str] | None = None) -> int:
                 common.answer(run, Path(args.answer_file).expanduser().read_text(encoding="utf-8"))
             elif args.answer is not None:
                 common.answer(run, args.answer)
+            elif args.chat_decision_file:
+                common.answer(run, Path(args.chat_decision_file).expanduser().read_text(encoding="utf-8"),
+                              by=common.ANSWER_BY_CHAT)
+            elif args.chat_decision is not None:
+                common.answer(run, args.chat_decision, by=common.ANSWER_BY_CHAT)
             return drive(run)
         if args.command == "promote":
             run = open_run(Path(args.run_dir).expanduser().resolve())

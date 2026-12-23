@@ -654,6 +654,11 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("cannot tell", report)
         self.assertTrue(report.rstrip().split("\n### ")[-1].startswith("Verdict\n\ncannot tell"))
         self.assertTrue((folder / steps_review.CHECKOUT_DIR).is_dir())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = scheme.main("review-task", ["next", str(folder), "--chat-decision", "skip verify"])
+        self.assertEqual(code, 2)
+        self.assertIn("--answer", err.getvalue())
 
     def test_a_malformed_review_fails_the_run(self) -> None:
         self.answers["review"] = done("review", {"claims": [{"title": "half a claim"}]})

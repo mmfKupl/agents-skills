@@ -301,6 +301,33 @@ class BrainstormApproveTest(BrainstormRunCase):
         self.write(folder, "approve.yaml", yaml.safe_dump(approve))
         _, printed = self.drive(folder)
         self.assertIn("## Step report", printed)
+        self.write(folder, scheme.REPORT_FILE, REPORT)
+        _, refused = self.drive(folder)
+        self.assertIn("approve.yaml lists decisions", refused)
+
+    def test_chat_decision_refused_in_interactive_and_allowed_in_autopilot(self) -> None:
+        inter = self.to_approve(mode="interactive")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = scheme.main("brainstorm-task", ["next", str(inter), "--chat-decision", "no grace period"])
+        self.assertEqual(code, 2)
+        self.assertIn("--answer", err.getvalue())
+
+        auto = self.to_approve(mode="autopilot")
+        self.write(auto, "approve.yaml", yaml.safe_dump({"holes": {}, "decisions": [], "questions": []}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main("brainstorm-task", ["next", str(auto), "--chat-decision", "Repaired missing tool file."])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("Decided without you: Repaired missing tool file.", out.getvalue())
+        self.write(auto, scheme.REPORT_FILE, REPORT)
+        _, refused = self.drive(auto)
+        self.assertIn("Decided without you", refused)
+        self.write(auto, scheme.REPORT_FILE, REPORT.replace(
+            "### Needs from you\n\nnone",
+            "### Needs from you\n\n- Decided without you: Repaired missing tool file."))
+        self.assertEqual(self.drive(auto)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.status(auto), "completed")
 
 
 class BrainstormStopReportTest(BrainstormRunCase):

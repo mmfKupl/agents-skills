@@ -320,6 +320,56 @@ class LoopTest(SchemeCase):
         with self.assertRaises(scheme.SchemeError):
             common.answer(scheme.open_run(folder), "  \n")
 
+    def test_chat_decision_is_recorded_rendered_and_checked_apart_from_developer_answers(self) -> None:
+        answered: list[bool] = []
+        self.module.STEPS["ask"] = lambda run, step: {} if answered else (_ for _ in ()).throw(common.Stop("Which table?"))
+        (self.skills / SKILL / "steps" / "report.md").write_text("Write report.\n", encoding="utf-8")
+        folder = self.start([{"name": "ask"}, {"name": "report", "chat": True, "artifact": scheme.REPORT_FILE}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        # Simulate an old run.yaml answer with no `by` field: treated as developer's.
+        run = scheme.open_run(folder)
+        run.data["answers"] = [{"question": "Old?", "answer": "Keep old format."}]
+        run.save()
+        self.assertEqual(common.developer_answer_count(run.data), 1)
+        decision_file = self.temp / "decision.txt"
+        decision_file.write_text("Use orders table for pre-v17 fallback.\n", encoding="utf-8")
+        answered.append(True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main(SKILL, ["next", str(folder), "--chat-decision-file", str(decision_file)])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        printed = out.getvalue()
+        self.assertIn("## The developer's answers", printed)
+        self.assertIn("Answer: Keep old format.", printed)
+        self.assertIn("## Decisions taken by the chat without asking the developer", printed)
+        self.assertIn("Decision: Use orders table for pre-v17 fallback.", printed)
+        self.assertIn("Decided without you: Use orders table for pre-v17 fallback.", printed)
+        data = yaml.safe_load((folder / scheme.RUN_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(data["answers"][1]["by"], common.ANSWER_BY_CHAT)
+        self.assertEqual(common.developer_answer_count(data), 1)
+        # Report without Decided without you is refused.
+        (folder / scheme.REPORT_FILE).write_text("### Needs from you\n\nnone\n", encoding="utf-8")
+        _, refused = self.drive(folder)
+        self.assertIn("must list each chat decision under ### Needs from you", refused)
+        # Report with Decided without you passes and carries the banner.
+        (folder / scheme.REPORT_FILE).write_text(
+            "### Needs from you\n\n- Decided without you: Use orders table for pre-v17 fallback.\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        final_report = (folder / scheme.REPORT_FILE).read_text(encoding="utf-8")
+        self.assertTrue(final_report.startswith("> Decided without you: Use orders table for pre-v17 fallback."))
+
+    def test_stop_report_lists_chat_decisions_in_banner_and_needs_from_you(self) -> None:
+        self.module.STEPS["ask"] = lambda run, step: (_ for _ in ()).throw(common.Stop("Still stuck?"))
+        folder = self.start([{"name": "ask"}])
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = scheme.main(SKILL, ["next", str(folder), "--chat-decision", "Repaired missing tool file."])
+        self.assertEqual(code, scheme.EXIT_STOP)
+        report = (folder / scheme.REPORT_FILE).read_text(encoding="utf-8")
+        self.assertIn("> Decided without you: Repaired missing tool file.", report)
+        needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+        self.assertIn("Decided without you: Repaired missing tool file.", needs)
+
     def test_a_question_from_the_chat_stops_the_run(self) -> None:
         folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])
         self.drive(folder)

@@ -37,8 +37,13 @@ ownership, requirements fidelity, and bounded loops stay as the skill says.
   developer's language (plain status and elapsed time, no internal step/job names), arm one
   one-shot `schedule(DurationSeconds=900, TimerCondition="<task_id>", ...)` timer if the
   command is still running, and end your turn. The timer cancels itself as soon as the
-  command finishes. Never poll in a loop. To abort cleanly and release ticket and stands,
-  run `agent-dev stop <run folder>` (or `agent-review`/`agent-brainstorm stop`).
+  command finishes. Never poll in a loop. While a runner command is still working on a
+  step, never read partial `findings.yaml` or in-progress job outputs to put a design
+  question to the developer before the step finishes or exits 3; and on exit 3, never use
+  `--answer` for this chat's own decision — pass `--chat-decision` when the skill's rule
+  allows deciding without asking, and ask the developer otherwise. To abort cleanly and
+  release ticket and stands, run `agent-dev stop <run folder>` (or
+  `agent-review`/`agent-brainstorm stop`).
 - Antigravity's own `invoke_subagent` and `define_subagent` are not used: they take no
   effort and cannot pick a role.
 - When filtering large MCP tool outputs saved to `.system_generated/steps/<N>/output.txt`,

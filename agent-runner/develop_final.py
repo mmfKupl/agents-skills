@@ -38,7 +38,7 @@ def _later_fixes(run: scheme.Run) -> int:
 def may_push(run: scheme.Run) -> bool:
     """Whether the run may push code once more. An answer the developer gave after the limit was named allows one push.
     A fix that changed nothing counts too, or a finding its author denies would be asked about for ever."""
-    state, told = state_of(run), len(run.data.get("answers") or [])
+    state, told = state_of(run), common.developer_answer_count(run.data)
     used = max(state.get("pushes", 0), 1 + _later_fixes(run))
     if used < state.get("push_limit", MAX_PUSHES):
         return True
@@ -252,7 +252,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             record["turns"].append(name)
             record["asking"] = None
             run.save()
-        rounds, told = record["rounds"], len(run.data.get("answers") or [])
+        rounds, told = record["rounds"], common.developer_answer_count(run.data)
         if not rounds or rounds[-1].get("closed"):
             rounds.append({"verdicts": {}, "reviews": [], "told": told, "pushes": state.get("pushes", 0)})
         current, number = rounds[-1], len(rounds)

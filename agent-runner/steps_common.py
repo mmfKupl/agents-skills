@@ -31,6 +31,9 @@ import workflow_context as wctx
 TIERS = {"T1": 1, "T2": 2, "T3": 3, "T4": 4}
 SIZE_PROFILES = {"small": "fast", "standard": "standard", "hard": "deep", "draft": "fast"}
 STOP_STATUSES = ("blocked", "needs_approval", "interrupted", "context_exhausted")
+ANSWER_BY_DEVELOPER = "developer"
+ANSWER_BY_CHAT = "chat"
+DECIDED_WITHOUT_YOU = "Decided without you"
 RUNS_FOLDER = "scheme-runs"
 VIDEO_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v")
 MAX_FRAMES = 24
@@ -385,25 +388,88 @@ def check_no_disposable_links(report: str, run_dir: Path, names: tuple[str, ...]
                 )
 
 
-def answer(run: Any, text: str) -> None:
-    """Keeps the developer's answer to the run's question; every later agent and chat turn reads it."""
+def answers_by(data: dict[str, Any], who: str | None = None) -> list[dict[str, Any]]:
+    """Recorded answers/decisions from `run.yaml`; a missing `by` means the developer."""
+    items = list(data.get("answers") or [])
+    if who is None:
+        return items
+    return [item for item in items if (item.get("by") or ANSWER_BY_DEVELOPER) == who]
+
+
+def developer_answer_count(data: dict[str, Any]) -> int:
+    return len(answers_by(data, ANSWER_BY_DEVELOPER))
+
+
+def chat_decision_marks(data: dict[str, Any]) -> list[str]:
+    marks: list[str] = []
+    for item in answers_by(data, ANSWER_BY_CHAT):
+        first = " ".join(str(item.get("answer") or "").split())[:220]
+        if first:
+            marks.append(f"{DECIDED_WITHOUT_YOU}: {first}")
+    return marks
+
+
+def answer(run: Any, text: str, *, by: str = ANSWER_BY_DEVELOPER) -> None:
+    """Keeps the developer's answer or a chat decision to the run's question; every later agent and chat turn reads it."""
     text = text.strip()
     if not text:
         raise SchemeError("the answer is empty")
-    run.data.setdefault("answers", []).append({"question": run.data.get("question") or "", "answer": text})
+    if by == ANSWER_BY_CHAT:
+        check = getattr(run.module, "check_chat_decision", None)
+        if check:
+            check(run, text)
+    entry: dict[str, Any] = {"question": run.data.get("question") or "", "answer": text}
+    if by != ANSWER_BY_DEVELOPER:
+        entry["by"] = by
+    run.data.setdefault("answers", []).append(entry)
+    if by == ANSWER_BY_CHAT:
+        marks = chat_decision_marks(run.data)
+        if marks:
+            run.mark(marks[-1])
+    else:
+        hook = getattr(run.module, "on_developer_answer", None)
+        if hook:
+            hook(run)
     run.save()
 
 
-def answers_text(run: Any) -> str:
-    answers = run.data.get("answers") or []
-    if not answers:
-        return ""
-    lines = ["## The developer's answers", "They decide over the ticket and the earlier plan where the two differ."]
-    for item in answers:
-        if item.get("question"):
-            lines.append(f"Question: {item['question']}")
-        lines.append(f"Answer: {item['answer']}")
-    return "\n\n".join(lines)
+def format_answers(data: dict[str, Any], *, who: str | None = None) -> str:
+    sections: list[str] = []
+    if who in (None, ANSWER_BY_DEVELOPER):
+        dev = answers_by(data, ANSWER_BY_DEVELOPER)
+        if dev:
+            lines = ["## The developer's answers", "They decide over the ticket and the earlier plan where the two differ."]
+            for item in dev:
+                if item.get("question"):
+                    lines.append(f"Question: {item['question']}")
+                lines.append(f"Answer: {item['answer']}")
+            sections.append("\n\n".join(lines))
+    if who in (None, ANSWER_BY_CHAT):
+        chat = answers_by(data, ANSWER_BY_CHAT)
+        if chat:
+            lines = [
+                "## Decisions taken by the chat without asking the developer",
+                "The chat chose these to keep every written requirement without stopping. They do NOT override the ticket, "
+                "the Scope, or the developer's answers, and they NEVER dismiss a confirmed finding.",
+            ]
+            for item in chat:
+                if item.get("question"):
+                    lines.append(f"Question: {item['question']}")
+                lines.append(f"Decision: {item['answer']}")
+            sections.append("\n\n".join(lines))
+    return "\n\n".join(sections)
+
+
+def answers_text(run: Any, *, who: str | None = None) -> str:
+    return format_answers(run.data, who=who)
+
+
+def developer_answers_text(run: Any) -> str:
+    return format_answers(run.data, who=ANSWER_BY_DEVELOPER)
+
+
+def chat_decisions_text(run: Any) -> str:
+    return format_answers(run.data, who=ANSWER_BY_CHAT)
 
 
 def add_to_section(report: str, name: str, lines: list[str]) -> str:

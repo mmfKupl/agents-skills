@@ -37,7 +37,12 @@ lifecycle rules stay exactly as the skill describes them.
 - Start a runner call with Bash `run_in_background: true` and wait for its completion
   notification instead of polling, when it is a writer (`implementation-worker`), a
   `reviewer`, an approach or challenge `reader`, a review chat, or any job you expect to
-  take more than two minutes. The developer can talk to the chat meanwhile.
+  take more than two minutes. The developer can talk to the chat meanwhile. While a
+  runner command is still working on a step, answer check-ins with plain status and
+  elapsed time only: never read partial `findings.yaml` or in-progress job outputs to put
+  a design question to the developer before the step finishes or exits 3. On exit 3, never
+  use `--answer` for this chat's own decision — pass `--chat-decision` when the skill's
+  rule allows deciding without asking, and ask the developer otherwise.
 - Start the short roles in the foreground, with `timeout: 600000` and no redirect of
   the output: a `finding-verifier` on one finding and `project-check`. They take a minute or two, and the report
   comes back in the same call. A background job costs two more calls, the "waiting"

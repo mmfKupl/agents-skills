@@ -160,7 +160,20 @@ Commands: `agent-dev`, `agent-review`,
 - Any stop ends with run status `needs_user_input` and the question under
   `### Needs from you` in `report.md`. The interpreter files the report at the end of
   every run, including stops and failures. Exit codes: 0 done or waiting for the chat,
-  3 needs user input, 1 failed.
+  3 needs user input, 1 failed, 2 bad arguments or refused decision.
+- `next --answer` / `--answer-file` records the developer's answer (`by` omitted, meaning
+  developer). `next --chat-decision` / `--chat-decision-file` records a decision the chat
+  took without asking (`by: chat` in `run.yaml` answers). Job packets show the two under
+  separate headings; nested reviews put chat decisions in `author-notes.md` (not
+  `decisions.md`), and `develop_fix.check_again` lets only the developer's answers dismiss
+  a claim. Every chat decision is marked `> Decided without you: ...` and required under
+  `### Needs from you` (or `### Decided without you`) in `report.md`. Chat decisions never
+  reset developer-answer counters (pushes, rounds, waits), are refused (exit 2) at a fix
+  stop while `fix.md` holds a confirmed P0–P2 defect, when trying to dismiss a P0–P2
+  finding, on open final-check/settle/push-limit/scope stops, in standalone reviews, and
+  in interactive brainstorms. A hash of `scope.md` is kept in the run: if `scope.md`
+  changes after a chat decision without a developer `--answer`, the run stops (exit 3)
+  with a question naming the diff.
 - `status` prints the scheme with each step's state, size, tier and usage.
 - A stand is taken by the step that needs it (`agent-projects stand take`), and the interpreter
   guarantees `stand done` at run end, at a stop and on failure. The stand of a headless run belongs to the
@@ -285,8 +298,14 @@ final-check → closeout`
   its `Base-SHA`; a Scope of the ticket without that header is kept too, and the run says that
   those changes could not be listed. `scope.md` is taken from a finished brainstorm-task run, or from the
   ticket with a first line `Scope-source:` that says where it stands there, and then needs a goal and
-  requirements. The run stops with a question when a requirement of the ticket or a decision
-  of the developer would have to change, or when the Scope proves wrong during the work.
+  requirements. Earlier rule S3 stopped for the developer whenever a requirement of the
+  ticket or a decision of theirs had to change, or whenever the Scope proved wrong during
+  the work; the second part no longer always stops for the developer — when the Scope
+  proves wrong during the work but one small option still meets every written requirement
+  of the ticket and the Scope, the chat may decide it with `--chat-decision` and list it
+  under `Decided without you`, while changes to a ticket requirement, a developer
+  decision, `scope.md` itself, or leaving a confirmed P0–P2 finding unfixed still stop for
+  the developer.
 - `contract` (chat) writes `contract.yaml`: `criteria` (the definition of done of a
   draft; refused beside a Scope, which holds the requirements), `owned_paths`,
   `verify` (list of `{name, cwd, argv}`; argv lists only, no shell, cwd inside the

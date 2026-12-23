@@ -29,6 +29,7 @@ JOBS_DIR = "jobs"
 WORK_DIR = "worktree"
 CONTRACT_FILE = "contract.yaml"
 SCOPE_FILE = "scope.md"
+SCOPE_SNAPSHOT = ".scope-baseline.md"
 TICKET_TEXT_FILE = "ticket-text.md"
 WORKER_REQUEST_FILE = "worker-request.md"
 SETUP_FILE = "setup.md"
@@ -190,6 +191,21 @@ def criteria_files() -> list[Path]:
     return [root / name for name in steps_review.CRITERIA]
 
 
+def scope_hash(run: scheme.Run) -> str:
+    path = run.dir / SCOPE_FILE
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+
+
+def record_scope_hash(run: scheme.Run) -> None:
+    path = run.dir / SCOPE_FILE
+    if not path.is_file():
+        return
+    state = state_of(run)
+    state["scope_hash"] = scope_hash(run)
+    (run.dir / SCOPE_SNAPSHOT).write_bytes(path.read_bytes())
+    run.save()
+
+
 def scope_changes(run: scheme.Run, work: Path) -> None:
     """Adds to the run's Scope what changed in its modules since it was written; the Scope itself stays whole."""
     path = run.dir / SCOPE_FILE
@@ -204,6 +220,7 @@ def scope_changes(run: scheme.Run, work: Path) -> None:
     if found["note"]:
         lines.append(f"Not compared: {found['note']}.")
     path.write_text("\n\n".join([text, SCOPE_CHANGES, "\n".join(lines) or "Nothing."]) + "\n", encoding="utf-8")
+    record_scope_hash(run)
 
 
 def _media_section(run: scheme.Run) -> str:

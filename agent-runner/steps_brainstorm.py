@@ -227,6 +227,11 @@ def _check_report(run: scheme.Run) -> None:
     missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
     if missing:
         raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")
+    approve = run.dir / APPROVE_FILE
+    if approve.is_file() and (wctx.load_yaml_mapping(approve).get("decisions") or []):
+        needs = report.partition("### Needs from you")[2].partition("\n### ")[0].strip()
+        if needs.lower() == "none" or not needs:
+            raise ValueError("approve.yaml lists decisions taken for the developer; list them under ### Needs from you")
 
 
 def _criteria_files() -> list[Path]:
@@ -307,6 +312,13 @@ def finish(run: scheme.Run, status: str) -> None:
         _file(run)
     except OSError as error:
         run.warn([f"the Scope or the report was not filed: {error}"])
+
+
+def check_chat_decision(run: scheme.Run, _text: str) -> None:
+    if run.option("mode") == "interactive":
+        raise scheme.SchemeError(
+            "an interactive brainstorm cannot be answered with --chat-decision: ask the developer and continue with `--answer`"
+        )
 
 
 def launch(args: argparse.Namespace) -> int | None:

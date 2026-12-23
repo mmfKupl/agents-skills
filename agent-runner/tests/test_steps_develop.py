@@ -905,6 +905,11 @@ class DevelopChecksTest(DevelopRunCase):
                 self.assertIn(f"waited {steps_develop.MAX_WAIT_EXITS} times", scheme.open_run(folder).data["question"])
         # Plain next without --answer stays stopped.
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        # A chat decision does not reset real_waits: the run stays stopped.
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "keep waiting"])
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["real_waits"], steps_develop.MAX_WAIT_EXITS)
         # Answering resets real_waits and advances monotonically to wait-9.txt.
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -2141,6 +2146,124 @@ class DevelopFixTest(DevelopRunCase):
         steps_develop._finish_merge_left_open(scheme.open_run(folder))
         self.assertIn("nested:sync-fix-1-round-1-review-1:small:gemini", self.events)
         self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'old'\n")
+
+    def chat_decision(self, folder: Path, text: str) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", text])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_fix_stop_with_confirmed_p1_refuses_chat_decision(self) -> None:
+        # Path of run 2026-12-23-develop-task-uib-7044-91bfcb: fix stops with replan_required while fix.md has a confirmed P1.
+        self.review_claims = {"review-2": [confirmed("F1", "Unescaped badge text injects HTML")]}
+        original = self.worker
+
+        def stop_on_fix(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "fix":
+                return {"code": 3, "job": "job-fix", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": "Escaping needs a new template helper."}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_on_fix):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("(defect P1)", (folder / "fix.md").read_text(encoding="utf-8"))
+        code, output = self.chat_decision(folder, "review-2/F1 is not fixed in this change")
+        self.assertEqual(code, 2)
+        self.assertIn("--answer", output)
+        self.assertEqual(scheme.open_run(folder).data.get("answers") or [], [])
+
+    def test_chat_decision_allowed_on_implement_replan_goes_to_notes_not_decisions_and_never_dismisses_in_recheck(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original, stopped = self.worker, []
+
+        def stop_once(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement" and not stopped:
+                stopped.append(True)
+                return {"code": 3, "job": "job-implement", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": "Pre-v17 models regenerate stepId on load."}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_once):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            code, output = self.chat_decision(folder, "Option A: fallback to workflow.id for pre-v17 models.")
+        self.assertEqual(code, scheme.EXIT_DONE, output)
+        self.assertIn("## Step closeout", output)
+        self.assertIn("## Decisions taken by the chat without asking the developer", self.prompts["implement"])
+        self.assertNotIn("## The developer's answers", self.prompts["implement"])
+        launch_opts = self.launches["review"]["options"]
+        self.assertIsNone(launch_opts["decisions_file"])
+        self.assertIsNotNone(launch_opts["notes_file"])
+        self.assertIn("Option A: fallback to workflow.id", Path(launch_opts["notes_file"]).read_text(encoding="utf-8"))
+        recheck = self.prompts["fix-round-1-review-F1"]
+        self.assertNotIn("If the developer's answer resolves or dismisses a claim", recheck)
+        self.assertIn("never use them to dismiss a confirmed finding", recheck)
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        _, refused = self.drive(folder)
+        self.assertIn("Decided without you", refused)
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### Needs from you\n\nnone",
+                           "### Needs from you\n\n- Decided without you: Option A: fallback to workflow.id for pre-v17 models."),
+            encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_chat_decision_followed_by_changed_scope_stops_and_names_the_change(self) -> None:
+        original, stopped = self.worker, []
+
+        def stop_once(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement" and not stopped:
+                stopped.append(True)
+                return {"code": 3, "job": "job-implement", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": "Need clarification."}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_once):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            scope_path = folder / steps_develop.SCOPE_FILE
+            scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R11: backticks not supported\n",
+                                  encoding="utf-8")
+            code, _ = self.chat_decision(folder, "Use fallback without changing requirements.")
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("scope.md changed after a chat decision", question)
+        self.assertIn("R11: backticks not supported", question)
+        self.assertEqual(self.answer(folder, "Approved the R11 scope edit."), scheme.EXIT_DONE)
+        # Editing scope.md later, after a chat decision is already on record, also stops with a diff.
+        scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R12: silently dropped\n", encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("R12: silently dropped", scheme.open_run(folder).data["question"])
+
+    def test_chat_decision_is_refused_on_final_check_stop_and_never_unlocks_push(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {f"fix-round-{n}-review-F1": "confirmed" for n in (1, 2, 3)}
+        folder, _ = self.to_stop()
+        code, output = self.chat_decision(folder, "Ignore F1 and push anyway.")
+        self.assertEqual(code, 2)
+        self.assertIn("--answer", output)
+        run = scheme.open_run(folder)
+        self.assertFalse(develop_final.may_push(run))
+        run.data.setdefault("answers", []).append({"question": "q", "answer": "chat says push", "by": common.ANSWER_BY_CHAT})
+        run.save()
+        self.assertFalse(develop_final.may_push(scheme.open_run(folder)))
+
+    def test_chat_decision_trying_to_dismiss_p0_p2_finding_is_refused_anywhere(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        with self.assertRaisesRegex(scheme.SchemeError, "--answer"):
+            steps_develop.check_chat_decision(run, "Skip P1 finding as out of scope.")
 
 
 class DevelopFinalCheckTest(DevelopRunCase):

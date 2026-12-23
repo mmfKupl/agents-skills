@@ -13,8 +13,8 @@ A good report:
 
 - says what changed as the user sees it, with one real example;
 - puts every confirmed finding that is still open, every unverified claim and every
-  decision the run took for the developer under `Needs from you` or `Accepted risks`,
-  never drops one;
+  decision the run or chat took without asking under `Needs from you` (each chat decision
+  starting with `Decided without you:`) or `Accepted risks`, never drops one;
 - lists every row of `not-fixed.yaml` (`id`, `kind`, `severity`, `title`, `where`, `why`)
   under `Not fixed` in `Final review`, each with its full id, such as `review-2/F3`, its
   severity, title and place, and why it stayed: these are the confirmed findings the run

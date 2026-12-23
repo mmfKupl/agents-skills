@@ -1143,6 +1143,13 @@ def _check_pr_option(args: argparse.Namespace) -> None:
     args.pr = args.pr.strip()
 
 
+def check_chat_decision(_run: scheme.Run, _text: str) -> None:
+    raise scheme.SchemeError(
+        "a review cannot be answered with --chat-decision: ask the developer and continue with `--answer`, "
+        "or put open product choices in report.md under Needs from you"
+    )
+
+
 def launch(args: argparse.Namespace) -> int | None:
     _absolute(args)
     _check_pr_option(args)

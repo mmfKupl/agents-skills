@@ -25,6 +25,8 @@ agent-dev start <ticket | nothing> --workspace <repo> \
   [--size small|standard|hard|draft] [--vendor claude|gemini|codex] [--tier-ceiling T2|T3|T4] \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-dev next <run folder>      # after writing what a chat step asked for
+agent-dev next <run folder> --answer "<text>" | --answer-file <file>                 # developer's reply
+agent-dev next <run folder> --chat-decision "<text>" | --chat-decision-file <file>   # chat's own decision
 agent-dev status <run folder>    # each step, its state, tier and usage
 agent-dev stop <run folder>      # stop a run and release its ticket and stands
 agent-dev promote <run folder> [--size standard]   # a finished draft becomes a full run
@@ -36,16 +38,18 @@ ticket prefix from the repository's own skill or this skill's reference for it, 
 only when no prefix is known.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
-artifacts it names, then run `agent-dev next`. Exit 3 means the run needs the developer:
-its question is under `Needs from you` in the run's `report.md`; after the developer
-answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
-`--answer-file <file>`), and every later step and agent reads it. Exit 1 means it failed;
-`status` shows where.
+artifacts it names, then run `agent-dev next`. Exit 3 means the run stopped with a
+question under `Needs from you` in the run's `report.md`. Continue with
+`--answer` / `--answer-file` only for what the developer themselves replied, or with
+`--chat-decision` / `--chat-decision-file` when this chat may decide by itself under the
+rule below; every later step and agent reads them under separate headings. Exit 1 means
+it failed; `status` shows where.
 
 Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
-in chat: continue a stopped run with `agent-dev next --answer` (edit `contract.yaml` only
-when the stop asks), handle a conflict after sync with another `decision: sync`, and move
-a draft forward with `agent-dev promote`.
+in chat: continue a stopped run with `agent-dev next --answer` or `--chat-decision`
+(edit `contract.yaml` only when the stop asks; never edit `scope.md` after a chat decision
+without the developer's approval), handle a conflict after sync with another
+`decision: sync`, and move a draft forward with `agent-dev promote`.
 
 Sizes, from the request and the code it touches:
 
@@ -89,10 +93,28 @@ and marks that in the report; when no review can run, nothing is pushed.
   `.agent-reports/<date>-<ticket or two-word name>-develop.md`. Then give the short chat
   report.
 
+## When to decide without asking, and when to stop
+
+- **Decide by yourself** when one option meets every written requirement of the ticket and
+  the Scope and its cost is small — and also when this chat repaired an environment failure
+  without changing the task (for example, a missing file of the tooling). On an exit 3 stop,
+  pass the decision with `--chat-decision` (or `--chat-decision-file`), tell the developer
+  in your next message, and list every such decision under `### Needs from you` starting
+  with `Decided without you:` in both `report.md` and the chat reply.
+- **Ask the developer** (stop, put the question in visible text, and continue with
+  `--answer` / `--answer-file` after they reply) when requirements contradict each other,
+  when the choice is costly, when it changes what the ticket asks for, or when a confirmed
+  `P0`–`P2` finding would be left unfixed (or a push/fix limit is reached).
+- **Never use `--answer` for this chat's own decision.** `--answer` is strictly for what
+  the developer replied. Never use `--chat-decision` to dismiss a confirmed `P0`–`P2`
+  finding or to rewrite `scope.md`.
+- **Never put a design question to the developer while the run is still working on the
+  step that will answer it.** While `start` or `next` is running in the background, answer
+  check-ins with plain status and elapsed time only; do not read partial `findings.yaml`
+  or in-progress job outputs to ask early.
+
 At any chat step, when the run cannot go on without the developer, write the question to
-the file the packet names instead. Ask only about a costly requirement, a conflict
-between requirements or a real blocker; take the recommended option for the rest and say
-so under `Needs from you`. Never ask for leave to do side actions: do the ones the
+the file the packet names instead. Never ask for leave to do side actions: do the ones the
 repository's rules require, such as the issues they say to file, and put the rest under
 `Follow-ups` with ready-to-post text.
 
@@ -111,7 +133,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <links to posted video, screenshots, and Storybook stories, or why none>
 
 ### Needs from you
-<numbered questions with options and recommendation; any minor requirement amendment made without asking; or none>
+<numbered questions with options and recommendation; each chat decision prefixed with `Decided without you:`; or none>
 
 ### Follow-ups
 <out-of-scope items with ready-to-post text, one line each; or none>

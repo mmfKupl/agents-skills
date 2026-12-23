@@ -541,6 +541,14 @@ scheme runs continue with `agent-review`, `agent-dev` or `agent-brainstorm`
 their words (for a brainstorm-task question in `approve.yaml`, write its `answer` there
 instead and run `next` without it); every later step and agent of the run reads the answer,
 while plain prompt-chat runs use `agent-run-manifest chat-resume <run_dir> --prompt-file <file>`.
+Never use `--answer` or `--answer-file` for this chat's own decision: decide by yourself
+with `--chat-decision` / `--chat-decision-file` only when one option meets every written
+requirement of the ticket and the Scope and its cost is small — or when this chat repaired
+an environment failure without changing the task (such as a missing tooling file) — and
+tell the developer in your next message. Ask the developer when requirements contradict
+each other, when the choice is costly, when it changes what the ticket asks for, or when a
+confirmed `P0`–`P2` finding would be left unfixed; and never put a design question to the
+developer while a run is still working on the step that will answer it.
 Run the continuation in the background when long-running. Not for a run whose chat is
 open, which shows as `chat` in the event: the developer answers in that chat.
 

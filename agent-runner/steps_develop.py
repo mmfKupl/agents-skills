@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -36,10 +37,11 @@ import workflow_context as wctx
 # The interpreter takes `nested_launches` and `work_dir` from this module.
 from develop_fix import NOT_FIXED_FILE, REQUEST_FILE, fix, is_production, nested_launches, review_dirs
 from develop_work import (
-    CONTRACT_FILE, OUTPUT_TAIL, SCOPE_FILE, SETUP_FILE, TICKET_TEXT_FILE, WORK_DIR, WORKER_REQUEST_FILE, base_branch, catch_up,
-    commit_owned, contract_of, criteria_files, finish_open_merge, gh, git, has_scope, head_of, held_before_merge, is_ancestor,
-    merge_owed, merge_target, pr_view, read, resolved_files, scope_changes, state_of, tail, target_ref, verify_until_green,
-    work_dir, worker_packet, worker_turn, worktree,
+    CONTRACT_FILE, OUTPUT_TAIL, SCOPE_FILE, SCOPE_SNAPSHOT, SETUP_FILE, TICKET_TEXT_FILE, WORK_DIR, WORKER_REQUEST_FILE,
+    base_branch, catch_up, commit_owned, contract_of, criteria_files, finish_open_merge, gh, git, has_scope, head_of,
+    held_before_merge, is_ancestor, merge_owed, merge_target, pr_view, read, record_scope_hash, resolved_files,
+    scope_changes, scope_hash, state_of, tail, target_ref, verify_until_green, work_dir, worker_packet, worker_turn,
+    worktree,
 )
 
 PROG = "agent-dev"
@@ -92,12 +94,14 @@ def _check_scope(run: scheme.Run) -> None:
         missing = [name for name in ("Goal", "Requirements") if name.lower() not in task_context.scope_sections(text)]
         if missing:
             raise ValueError(f"{SCOPE_FILE} is not a whole Scope: it has no {' and no '.join(missing)} section")
+        record_scope_hash(run)
         return
     if wctx.load_yaml_mapping(inner).get("status") != "completed":
         raise ValueError(f"the brainstorm-task run in {inner.parent} is not finished; continue it with `next`")
     header = wctx.parse_scope_header(text)
     if not header["base_sha"] or not header["owning_modules"]:
         raise ValueError(f"{SCOPE_FILE} must be the whole Scope, with its Base-SHA and Owning-modules lines at the top")
+    record_scope_hash(run)
 
 
 def _is_ui_path(path: str) -> bool:
@@ -126,6 +130,7 @@ def _take_scope(run: scheme.Run, ticket: str | None) -> Path | None:
     scope = wctx.find_local_scope_file(run.workspace, ticket)
     if scope:
         shutil.copyfile(scope, run.dir / SCOPE_FILE)
+        record_scope_hash(run)
     return scope
 
 
@@ -206,6 +211,8 @@ def prepare(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         worktree(run)
     run.save()
     scope_changes(run, work)
+    if has_scope(run) and not state.get("scope_hash"):
+        record_scope_hash(run)
     return {"base": target_ref(run), "start_head": start, "jobs": jobs}
 
 
@@ -408,7 +415,7 @@ def _wait_with_chat(run: scheme.Run, work: Path, look: Callable[[int], Path | No
     """Waits with `look`, whose output the chat judges each time; with none there is nothing to judge."""
     state, jobs, turns = state_of(run), [], []
     while True:
-        answers = len(run.data.get("answers") or [])
+        answers = common.developer_answer_count(run.data)
         if answers > state.get("wait_answers", 0):
             state.update(real_waits=0, wait_answers=answers)
             run.save()
@@ -604,6 +611,54 @@ def promoted(run: scheme.Run, draft: str) -> None:
         # They stood in for the Scope.
         data.pop("criteria", None)
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def on_developer_answer(run: scheme.Run) -> None:
+    """An explicit developer answer approves any Scope edit made alongside it."""
+    if has_scope(run):
+        record_scope_hash(run)
+    else:
+        state_of(run).pop("scope_hash", None)
+
+
+def _scope_diff(run: scheme.Run) -> str:
+    baseline, current = run.dir / SCOPE_SNAPSHOT, run.dir / SCOPE_FILE
+    if not current.is_file():
+        return "scope.md was removed."
+    if not baseline.is_file():
+        return f"scope.md hash changed ({str(state_of(run).get('scope_hash') or '')[:12]} -> {scope_hash(run)[:12]})."
+    diff = "\n".join(difflib.unified_diff(
+        baseline.read_text(encoding="utf-8").splitlines(), current.read_text(encoding="utf-8").splitlines(),
+        fromfile="scope.md (before)", tofile="scope.md (now)", n=1, lineterm="",
+    ))
+    return diff[:2000] if diff else "scope.md changed."
+
+
+def before_drive(run: scheme.Run) -> None:
+    """Stop with a question to the developer if scope.md changed after a chat decision."""
+    expected = state_of(run).get("scope_hash")
+    if not expected or not common.answers_by(run.data, common.ANSWER_BY_CHAT):
+        return
+    if scope_hash(run) != expected:
+        raise common.Stop(
+            "scope.md changed after a chat decision without the developer's approval:\n\n"
+            f"```diff\n{_scope_diff(run)}\n```\n\n"
+            "Ask the developer to approve this Scope change and continue with `--answer`, or restore scope.md."
+        )
+
+
+def check_chat_decision(run: scheme.Run, text: str) -> None:
+    """Refuse --chat-decision where only the developer may decide."""
+    ask = "ask the developer and continue with `--answer`"
+    if develop_fix.has_open_p0_p2(run):
+        raise scheme.SchemeError(f"--chat-decision is refused while a confirmed P0-P2 finding or final-check stop is open: {ask}")
+    if develop_fix.tries_to_dismiss_p0_p2(run, text):
+        raise scheme.SchemeError(f"--chat-decision cannot dismiss or waive a confirmed P0-P2 finding: {ask}")
+    if state_of(run).get("limit_told") is not None:
+        raise scheme.SchemeError(f"--chat-decision cannot override the push limit: {ask}")
+    scope_step = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == "scope"), None)
+    if scope_step and scheme.record_of(run, *scope_step).get("status") == "needs_user_input":
+        raise scheme.SchemeError(f"--chat-decision cannot answer a stopped scope step: {ask}")
 
 
 def launch(args: argparse.Namespace) -> int | None:

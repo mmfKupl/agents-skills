@@ -61,6 +61,8 @@ A deviation from the request that the pull request description, the notes or the
 ticket names as deliberate is `needs_a_decision` when the code does what the claim
 says: the author chose it, and the owner decides whether it stays. When
 `Decisions already taken` or `The developer's answers` accepts it, it is `did_not_hold_up`.
+`Decisions taken by the chat without asking the developer` were not approved by the owner
+and never accept a deviation or dismiss a confirmed finding.
 
 Answer each claim, under its id, with one verdict:
 

@@ -88,9 +88,20 @@ The command prints the run folder and, when it reaches the evidence or the repor
 for this chat: the step text, the files to read, and the command that continues the
 run (`agent-review next <run folder>`). Write the artifact, run that command, and
 repeat while it prints a packet. `agent-review status <run folder>` shows the steps.
-When the run cannot go on without the developer, it stops with a question; ask it in
-the visible text, and after the answer continue with
-`agent-review next <run folder> --answer "<their answer>"` (or `--answer-file <file>`).
+When the run stops (exit 3), its question is in `report.md` under `Needs from you`.
+Decide by yourself only when one option meets every written requirement of the ticket and
+the Scope and its cost is small — or when this chat repaired an environment failure without
+changing the task (for example, a missing file of the tooling) — pass it with
+`--chat-decision` (or `--chat-decision-file`), and tell the developer in your next message
+(note: `agent-review` itself refuses `--chat-decision`, because a review does not change
+code or waive findings; put open product choices in `report.md` under `Needs from you`, or
+resume a repaired environment stop with plain `agent-review next <run folder>`). Ask the
+developer and continue with `agent-review next <run folder> --answer "<their answer>"`
+(or `--answer-file <file>`) when requirements contradict each other, when the choice is
+costly, when it changes what the ticket asks for, or when a confirmed `P0`–`P2` finding
+would be left unfixed. Never use `--answer` for this chat's own decision, and never put a
+design question to the developer while the run is still working on the step that will
+answer it.
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
 another vendor with enough left, else to the chat's own vendor in a clean session, or, for

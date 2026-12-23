@@ -16,12 +16,13 @@ DEFAULT_SIZE_CAP = 1200
 # A module may import only the modules of this package that are listed for it.
 LAYERS = {
     "safe_files": set(),
+    "installed": set(),
     "cli_supervisor": set(),
     "agent_models": set(),
     "vendor_claude": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
     "vendor_gemini": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
     "vendor_codex": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
-    "agent_vendors": {"agent_models", "vendor_claude", "vendor_gemini", "vendor_codex"},
+    "agent_vendors": {"agent_models", "installed", "vendor_claude", "vendor_gemini", "vendor_codex"},
     "main_chat": {"agent_models", "agent_vendors"},
     "usage_limits": {"agent_models", "agent_vendors"},
     "vendor_routing": {"agent_models", "agent_vendors", "main_chat", "usage_limits"},
@@ -33,7 +34,7 @@ LAYERS = {
                      "vendor_routing", "workflow_context"},
     # The flow layer, from the interpreter up to the steps of each skill.
     "scheme_chat": {"run_chat", "steps_common", "workflow_context"},
-    "scheme": {"agent_models", "agent_vendors", "run_chat", "run_dispatch", "scheme_chat", "steps_common", "vendor_routing",
+    "scheme": {"agent_models", "agent_vendors", "installed", "run_chat", "run_dispatch", "scheme_chat", "steps_common", "vendor_routing",
                "workflow_context"},
     "replacing": {"agent_models", "agent_vendors", "scheme", "steps_common"},
     "task_context": {"replacing", "scheme", "steps_common", "workflow_context"},

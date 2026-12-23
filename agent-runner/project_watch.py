@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 import agent_models
 import agent_projects as projects
 import agent_vendors
+import installed
 import project_messages as messages
 import project_stands
 import run_chat
@@ -239,8 +240,9 @@ def trigger_folders() -> list[Path]:
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     # A trigger saved on this machine wins over a ready one with the same name. Claude
     # Code's skills are links into the repository, so they are never older than copies.
+    own = installed.version()
     return [projects.home() / "triggers",
-            *(base / "skills" / "project-master" / "triggers" for base in (claude, gemini, codex))]
+            *(base / "skills" / "project-master" / "triggers" for base in ([own] if own else (claude, gemini, codex)))]
 
 
 def _trigger(path: Path) -> dict[str, Any]:
@@ -1270,7 +1272,8 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
     run_dir.mkdir(parents=True)
     prompt_file = run_dir / "trigger-prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
-    command = [sys.executable, "-m", "run_manifest", "chat", "--workspace", repository, "--model", model,
+    start, added = _runner_call("agent-run-manifest")
+    command = [*start, "chat", "--workspace", repository, "--model", model,
                "--effort", effort, "--prompt-file", str(prompt_file), "--run-dir", str(run_dir),
                # Nobody is there to approve a tool call, so the level is a hard limit instead.
                "--access", access]
@@ -1280,10 +1283,10 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
         origin_ref = _sync_project_repo(Path(repository))
         if origin_ref:
             command += ["--ref", origin_ref]
-    modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
     environment = {
-        **{key: value for key, value in os.environ.items() if key not in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE)},
-        "PYTHONPATH": os.pathsep.join(item for item in modules if item),
+        **{key: value for key, value in os.environ.items()
+           if key not in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, installed.VERSION_ENV)},
+        **added,
         **({projects.EVENT_VARIABLE: str(event)} if event is not None else {}),
         **({projects.PAIR_VARIABLE: str(pair)} if pair is not None else {}),
     }
@@ -1292,6 +1295,18 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
                                    start_new_session=True, env=environment)
     _children[process.pid] = process
     return process.pid
+
+
+def _runner_call(command: str, call: str = "") -> tuple[list[str], dict[str, str]]:
+    """How this code starts `command` of the runner, and what the environment of that process gets. An installed
+    version starts the command by its name without naming a version, so a new run begins in the version that
+    is current then; a checkout starts its own code."""
+    own = installed.version()
+    if own:
+        return [str(own.parent.parent / "bin" / command)], {}
+    modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
+    start = ["-c", f"import scheme, sys; raise SystemExit(scheme.{call}(sys.argv[1:]))"] if call else ["-m", "run_manifest"]
+    return [sys.executable, *start], {"PYTHONPATH": os.pathsep.join(item for item in modules if item)}
 
 
 def _alive(pid: int | None, marker: str = "") -> bool:
@@ -1404,12 +1419,12 @@ def _check(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                 # a check is short, and the event is not held for it.
                 routes = _by_order(state, trigger["vendors"], check["model"], check["effort"], False)[0]
                 vendor = event["check_vendor"] = routes[0][0] if routes else trigger["vendors"][0]
-            command = [sys.executable, "-m", "run_manifest", "dispatch", "--no-manifest", "--workspace",
+            start, added = _runner_call("agent-run-manifest")
+            command = [*start, "dispatch", "--no-manifest", "--workspace",
                        project["repository"], "--role", "project-check", "--profile", "fast", "--vendor", vendor,
                        "--model", check["model"], "--effort", check["effort"], "--reason", "trigger check",
                        "--prompt-file", str(folder / "packet.md")]
-            modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
-            environment = {**os.environ, "PYTHONPATH": os.pathsep.join(item for item in modules if item)}
+            environment = {**{key: value for key, value in os.environ.items() if key != installed.VERSION_ENV}, **added}
             with (folder / "summary.yaml").open("wb") as out, (folder / "runner.log").open("ab") as log:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=log,
                                            start_new_session=True, env=environment)
@@ -1536,22 +1551,18 @@ def _spawn_scheme(
     if notes_path is not None:
         cli_args += ["--notes-file", str(notes_path)]
 
-    modules = [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH")]
+    start, added = _runner_call(SCHEME_CLI_NAMES[skill], entry_fn)
     base_env = agent_vendors.scrub_env(os.environ)
     for stale_key in (projects.EVENT_VARIABLE, projects.PAIR_VARIABLE, "AGENT_PROJECTS_PROJECT"):
         base_env.pop(stale_key, None)
     environment = {
         **base_env,
-        "PYTHONPATH": os.pathsep.join(item for item in modules if item),
+        **added,
         projects.EVENT_VARIABLE: str(event["id"]),
         "AGENT_PROJECTS_PROJECT": project_name,
         **({projects.PAIR_VARIABLE: str(pair_id)} if pair_id else {}),
     }
-    command = [
-        sys.executable, "-c",
-        f"import scheme, sys; raise SystemExit(scheme.{entry_fn}(sys.argv[1:]))",
-        *cli_args,
-    ]
+    command = [*start, *cli_args]
     with (run_dir / "scheme.log").open("ab") as log:
         process = subprocess.Popen(
             command, cwd=repository, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -3994,7 +4005,8 @@ def open_run(number: int, title: str | None, *, open_antigravity: bool = False) 
     # A chat that was opened before keeps its title and Remote Control; given again, they start a copy of it.
     options = [] if event.get("chat") else ["--remote-control", title, "--name", title]
     done = subprocess.run([agent_vendors.binary("claude"), "--bg", "--resume", session, *options], cwd=copy,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
+                          env={key: value for key, value in os.environ.items() if key != installed.VERSION_ENV})
     if done.returncode != 0:
         raise ProjectsError(f"the chat did not open: {(done.stdout.strip().splitlines() or ['claude failed'])[-1]}")
     with _state() as state:

@@ -957,6 +957,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class VersionTest(SchemeCase):
+    def test_a_run_names_the_installed_version_that_started_it_and_its_next_call_goes_there(self) -> None:
+        with mock.patch.object(scheme.installed, "version", return_value=self.temp / "versions" / "v1"):
+            folder = self.start([{"name": "prepare"}])
+        self.assertEqual(yaml.safe_load((folder / scheme.RUN_FILE).read_text())[scheme.VERSION_KEY], "v1")
+        for arguments in (["status", str(folder)], ["next", str(folder)]):
+            with mock.patch.object(scheme.installed, "continue_in") as moved, contextlib.redirect_stdout(io.StringIO()):
+                scheme.main(SKILL, arguments)
+            moved.assert_called_once_with("v1", "agent-fake", arguments)
+        # The run's version may know a command that this one does not: it takes over before the arguments are read.
+        later = ["wait-for-something", "--answer", "a long answer is no path " * 20, str(folder), "--new-option"]
+        with mock.patch.object(scheme.installed, "continue_in", side_effect=SystemExit(0)) as moved, self.assertRaises(SystemExit):
+            scheme.main(SKILL, later)
+        moved.assert_called_once_with("v1", "agent-fake", later)
+
+    def test_a_run_from_a_checkout_names_no_version_and_a_start_moves_nowhere(self) -> None:
+        folder = self.start([{"name": "prepare"}])
+        self.assertNotIn(scheme.VERSION_KEY, yaml.safe_load((folder / scheme.RUN_FILE).read_text()))
+        with mock.patch.object(scheme.installed, "continue_in") as moved, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            scheme.main(SKILL, ["status", str(folder)])
+            # A start is a new run, also when it is given the folder of an old one.
+            scheme.main(SKILL, ["start", "--workspace", str(self.temp), "--run-dir", str(folder)])
+        moved.assert_called_once_with(None, "agent-fake", ["status", str(folder)])
+
+
 class ArtifactProblemTest(unittest.TestCase):
     def test_unreadable_yaml_is_a_refusal_the_chat_can_fix(self) -> None:
         import steps_develop

@@ -8,7 +8,7 @@ Personal agent skills, custom agents, and their runner: backup and sync reposito
 - `agents/` - custom agent TOML files that can be copied into `${CODEX_HOME:-$HOME/.codex}/agents`
 - `agent-runner/` - one-shot supervised Claude Code, Antigravity and Codex job runner (`agent-runner`), atomic run-manifest companion (`agent-run-manifest`), vendor-agnostic `project-master` manager (`agent-projects`), and the skill scheme interpreter that runs `agent-review`, `agent-dev` and `agent-brainstorm` (see `agent-runner/SCHEMES.md`), with zero-LLM context prefetching and quota-aware multi-vendor routing (`vendor_routing.py`)
 - `scripts/install-skills.sh` - install skills, custom agents, and the runner into local Codex
-- `scripts/update-machine.sh` - update a machine where project runs go on: skills, roles, and texts at once, agent-runner and trigger changes once nothing runs
+- `scripts/update-machine.sh` - update a machine where project runs go on, at once: the runner is installed as a new version beside the ones in use, a run stays in the version that started it, and a new run starts in the new one
 - `scripts/vm/` - the VM's Remote Control launcher `claude-rc` and the watching service's drop-in
 - `scripts/backup-local-skills.sh` - copy local non-system skills and custom agents back into this repository
 
@@ -32,6 +32,30 @@ The installer creates a dedicated runner virtual environment at
 `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner`. Set `AGENT_RUNNER_PYTHON` when
 the preferred Python 3.10+ interpreter is not discoverable as `python3.12`,
 `python3.11`, `python3.10`, or `python3`.
+
+The runner is installed as versions side by side, so that an update never waits for
+the runs that go on:
+
+- `tools/agent-runner/versions/<time>-<commit>/` is one version: the `agent-runner`
+  code, the `skills` and the `agents` of that commit. The environment itself holds
+  only the dependencies.
+- `tools/agent-runner/current` names the version a new run starts in.
+- `tools/agent-runner/bin/<command>` is `scripts/agent-launcher.py`. It starts the
+  command in the version named by `AGENT_RUNNER_VERSION`, which a run and everything
+  it starts pass on, and otherwise in `current`.
+- A scheme run writes its version into `run.yaml` (`runner_version`), and `next`,
+  `status` and `stop` go on in that version (`agent-runner/installed.py`): the run
+  keeps the steps, the texts and the roles it started with. When that version is no
+  longer on the machine, the run goes on in `current`; a version stays while it is one
+  of the newest 20 or younger than 14 days.
+- The installer starts every command with the new version and the new launcher before
+  it moves anything, so a version that does not start never replaces one that works.
+- A machine that had the runner installed into the environment as a package keeps that
+  package until no process from before the first install of versions is left.
+
+What the versions share is not kept apart: the data under `~/agent-projects`, the
+dependencies, and the skills that chats read. A change to the format of shared data
+must still be readable by the versions that run.
 
 ## Install into Claude Code
 

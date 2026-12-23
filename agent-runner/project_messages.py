@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import agent_projects as projects
+import installed
 from agent_projects import ProjectsError
 
 MESSAGES_VARIABLE = "AGENT_PROJECTS_MESSAGES"
@@ -232,8 +233,10 @@ def files() -> list[Path]:
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     gemini = Path(os.environ.get("GEMINI_CONFIG_DIR") or Path.home() / ".gemini" / "config")
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    # Claude Code's skills are links into the repository, so they are never older than copies.
-    return [*(base / "skills" / "project-master" / "messages.yaml" for base in (codex, gemini, claude)),
+    # Claude Code's skills are links into the repository, so they are never older than copies. An installed
+    # version reads its own file.
+    own = installed.version()
+    return [*(base / "skills" / "project-master" / "messages.yaml" for base in ([own] if own else (codex, gemini, claude))),
             projects.home() / "messages.yaml"]
 
 

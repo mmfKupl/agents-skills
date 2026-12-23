@@ -12,6 +12,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Mapping
 
+import installed
 import vendor_claude
 import vendor_codex
 import vendor_gemini
@@ -119,7 +120,8 @@ def default_chrome_bin(env: Mapping[str, str] | None = None) -> str | None:
 def scrub_env(env: Mapping[str, str]) -> dict[str, str]:
     """A copy of `env` without the variables of the chat that started this process, so
     that a child CLI does not take itself for that chat or write to its ticket record."""
-    cleaned = {key: value for key, value in env.items() if key not in SESSION_VARS}
+    # Nor the version of the runner: only the runner's own processes pass it on, and a chat starts new runs.
+    cleaned = {key: value for key, value in env.items() if key not in (*SESSION_VARS, installed.VERSION_ENV)}
     entries = [item for item in cleaned.get("PATH", "").split(os.pathsep) if item]
     if "/usr/bin" in entries:
         node_bins = sorted(

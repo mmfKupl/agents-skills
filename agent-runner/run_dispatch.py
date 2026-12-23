@@ -21,6 +21,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import installed
 import review_access
 import run_manifest as manifest
 
@@ -160,7 +161,7 @@ def resolve(
 def role_instructions(role: str, structured: bool = False) -> str:
     if tomllib is None:
         raise agent_models.RunnerError("reading role files needs Python 3.11 or newer")
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    home = installed.version() or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     path = home / "agents" / f"{role}.toml"
     try:
         contract = tomllib.loads(path.read_text(encoding="utf-8"))["developer_instructions"]

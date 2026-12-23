@@ -30,6 +30,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import installed
 import run_chat
 import run_dispatch
 import scheme_chat
@@ -55,6 +56,7 @@ CHAT_TIMEOUT_MINUTES = 90.0
 # A step the run can do without holds the steps after it no longer than this.
 OPTIONAL_TIMEOUT_MINUTES = 120.0
 SKILLS_ENV = "AGENT_SCHEME_SKILLS"
+VERSION_KEY = "runner_version"  # in run.yaml: the installed version that started the run
 # In run.yaml until the first packet for an interactive chat, which carries the advice about that chat's model.
 HINT_DUE = "chat_model_hint_due"
 
@@ -1021,6 +1023,7 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
         "mode": "headless" if headless else "interactive", "ceiling": ceiling, "project": project,
         "status": "created", "created": wctx.utc_now(), "options": options, "marks": [moved] if moved else [],
         "warnings": [],
+        **({VERSION_KEY: installed.version().name} if installed.version() else {}),
         **({"parent_chat": caller[1]} if caller else {}), **(extra or {}),
     }
     wctx.save_yaml_atomic(folder / RUN_FILE, data)
@@ -1127,8 +1130,18 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     return parser
 
 
+def _in_its_version(module: ModuleType, argv: list[str]) -> None:
+    """A run goes on in the installed version that started it, with that version's steps and texts. The run is
+    found before the arguments are read: its version may know a command or an option that this one does not."""
+    file = installed.run_file(argv, RUN_FILE)
+    with contextlib.suppress(OSError, ValueError, yaml.YAMLError):  # a run file nobody can read is reported below
+        if file:
+            installed.continue_in(wctx.load_yaml_mapping(file).get(VERSION_KEY), getattr(module, "PROG", ""), argv)
+
+
 def main(skill: str, argv: list[str] | None = None) -> int:
     module = module_of(skill)
+    _in_its_version(module, sys.argv[1:] if argv is None else argv)
     args = _parser(skill, module).parse_args(argv)
     try:
         if args.command == "status":

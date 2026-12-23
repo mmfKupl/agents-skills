@@ -16,9 +16,7 @@ Linear language rule.
 
 Read it from the task branch's `.agents/skills/develop-please`; when the branch does not
 have that folder yet, from `git show origin/dev:.agents/skills/develop-please/<file>`.
-Never read the older `.codex/skills/develop-please` copy. Until that folder reaches
-`origin/dev` (uibakery PR #7788), read the same files from
-`~/.local/share/uibakery-develop-please-override`; drop this sentence after the merge.
+Never read the older `.codex/skills/develop-please` copy.
 Read its `SKILL.md` and `references/linear.md`, and `references/e2e-preview.md`,
 `references/validation.md` and `references/e2e-auto.md` when their conditions apply.
 

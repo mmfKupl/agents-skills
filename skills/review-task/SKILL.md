@@ -92,16 +92,17 @@ When the run stops (exit 3), its question is in `report.md` under `Needs from yo
 Decide by yourself only when one option meets every written requirement of the ticket and
 the Scope and its cost is small — or when this chat repaired an environment failure without
 changing the task (for example, a missing file of the tooling) — pass it with
-`--chat-decision` (or `--chat-decision-file`), and tell the developer in your next message
-(note: `agent-review` itself refuses `--chat-decision`, because a review does not change
-code or waive findings; put open product choices in `report.md` under `Needs from you`, or
-resume a repaired environment stop with plain `agent-review next <run folder>`). Ask the
-developer and continue with `agent-review next <run folder> --answer "<their answer>"`
-(or `--answer-file <file>`) when requirements contradict each other, when the choice is
-costly, when it changes what the ticket asks for, or when a confirmed `P0`–`P2` finding
-would be left unfixed. Never use `--answer` for this chat's own decision, and never put a
-design question to the developer while the run is still working on the step that will
-answer it.
+`agent-review next <run folder> --chat-decision "<decision>"` (or `--chat-decision-file <file>`),
+tell the developer in your next message, and list every such decision under `### Needs from you`
+starting with `Decided without you:` in both `report.md` and the chat reply. A chat decision
+never changes a verdict or dismisses a finding (only a verifier gives verdicts); put open
+product choices in `report.md` under `Needs from you`. Ask the developer and continue with
+`agent-review next <run folder> --answer "<their answer>"` (or `--answer-file <file>`) when
+requirements contradict each other, when the choice is costly, or when it changes what the
+ticket asks for. Never use `--answer` for this chat's own decision, and never put a design
+question to the developer while the run is still working on the step that will answer it. A
+run started before this change continues on its older version, which does not know
+`--chat-decision`; there the chat asks the developer as before.
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
 another vendor with enough left, else to the chat's own vendor in a clean session, or, for

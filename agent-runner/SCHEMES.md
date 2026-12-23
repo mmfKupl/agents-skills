@@ -163,17 +163,25 @@ Commands: `agent-dev`, `agent-review`,
   3 needs user input, 1 failed, 2 bad arguments or refused decision.
 - `next --answer` / `--answer-file` records the developer's answer (`by` omitted, meaning
   developer). `next --chat-decision` / `--chat-decision-file` records a decision the chat
-  took without asking (`by: chat` in `run.yaml` answers). Job packets show the two under
+  took without asking (`by: chat` in `run.yaml` answers), accepted by `agent-dev`,
+  `agent-review` (where a chat decision never changes a verdict), and `agent-brainstorm` in
+  `autopilot`, and refused in `interactive` brainstorms. Job packets show the two under
   separate headings; nested reviews put chat decisions in `author-notes.md` (not
   `decisions.md`), and `develop_fix.check_again` lets only the developer's answers dismiss
-  a claim. Every chat decision is marked `> Decided without you: ...` and required under
-  `### Needs from you` (or `### Decided without you`) in `report.md`. Chat decisions never
-  reset developer-answer counters (pushes, rounds, waits), are refused (exit 2) at a fix
-  stop while `fix.md` holds a confirmed P0–P2 defect, when trying to dismiss a P0–P2
-  finding, on open final-check/settle/push-limit/scope stops, in standalone reviews, and
-  in interactive brainstorms. A hash of `scope.md` is kept in the run: if `scope.md`
-  changes after a chat decision without a developer `--answer`, the run stops (exit 3)
-  with a question naming the diff.
+  a claim. Every chat decision (including decisions taken without asking in an inner
+  brainstorm run) is marked `> Decided without you: ...` and required under
+  `### Needs from you` (or `### Decided without you`) in `report.md`, and `Decided without
+  you:` lines do not count as pending questions for the developer. Chat decisions never
+  reset developer-answer counters (pushes, rounds, waits); in `develop-task` they are
+  refused (exit 2) at a fix stop (needs_user_input, failed, or stopped) while `fix.md`
+  holds a confirmed P0–P2 defect (for a pure environment repair there, plain `next`
+  continues), when an open final-check or settle round holds an unclosed P0–P2 claim (a
+  final-check round open only for red checks or a skipped walk repeats the poll or walk
+  without pushing), when trying to dismiss a confirmed P0–P2 finding by its id (including
+  `also_ids`), on an active push limit, or while `scope.md` is missing or invalid. A hash
+  of `scope.md` is compared at every `next` whether or not a chat decision is recorded: any
+  change the runner did not make stops the run (exit 3) with the diff, and the baseline
+  moves only when the developer answers that Scope question starting with `approve-scope`.
 - `status` prints the scheme with each step's state, size, tier and usage.
 - A stand is taken by the step that needs it (`agent-projects stand take`), and the interpreter
   guarantees `stand done` at run end, at a stop and on failure. The stand of a headless run belongs to the
@@ -212,11 +220,13 @@ Commands: `agent-dev`, `agent-review`,
   vendor in a clean session. The own vendor's limit is not asked; it is the vendor of the chat, also
   when the developer starts a review from it on another one.
 - `verify-findings` runs on another vendor than the one that really ran the step that raised the
-  claims (even if that step moved), chosen only when there are claims to check. Inside develop-task
+  claims (and avoids all vendors tried for a step when saved claims from a replaced job were
+  kept), chosen only when there are claims to check. Inside develop-task
   and in a standalone review of a local diff, it prefers a vendor that is neither the raiser's nor
   the coder's or caller's, falling back to another than the raiser's before the raiser's own. A
-  cross-vendor verifier is never lowered by `lower_models`. A verifier that fails moves to the next
-  non-raiser vendor before trying the raiser's own.
+  cross-vendor verifier is never lowered by `lower_models`; when the chosen verifier falls back to
+  the review run's own vendor under `lower_models`, its model is lowered. A verifier that fails
+  moves to the next non-raiser vendor before trying the raiser's own.
 - A vendor gets a run only when it can do every step of it. A headless run has a chat, and Codex
   holds a chat only at `full` access, so a headless review-task or brainstorm-task and both runs
   of a pair go to the next vendor that is installed and has its limit (that of the chat's own vendor is

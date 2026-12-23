@@ -82,7 +82,8 @@ def _check_contract(run: scheme.Run) -> None:
                          "the worker cannot open the tracker and reads the ticket there")
 
 
-def _check_scope(run: scheme.Run) -> None:
+def _validate_scope(run: scheme.Run) -> bool:
+    """Validate scope.md without side effects; returns True when backed by an inner brainstorm run."""
     text, inner = read(run.dir / SCOPE_FILE), run.dir / BRAINSTORM_DIR / scheme.RUN_FILE
     if not text:
         raise ValueError(f"{SCOPE_FILE} is empty")
@@ -94,13 +95,55 @@ def _check_scope(run: scheme.Run) -> None:
         missing = [name for name in ("Goal", "Requirements") if name.lower() not in task_context.scope_sections(text)]
         if missing:
             raise ValueError(f"{SCOPE_FILE} is not a whole Scope: it has no {' and no '.join(missing)} section")
-        record_scope_hash(run)
-        return
+        return False
     if wctx.load_yaml_mapping(inner).get("status") != "completed":
         raise ValueError(f"the brainstorm-task run in {inner.parent} is not finished; continue it with `next`")
     header = wctx.parse_scope_header(text)
     if not header["base_sha"] or not header["owning_modules"]:
         raise ValueError(f"{SCOPE_FILE} must be the whole Scope, with its Base-SHA and Owning-modules lines at the top")
+    return True
+
+
+def _carry_brainstorm_decisions(run: scheme.Run, inner_dir: Path) -> None:
+    """Carry decisions taken without asking in the inner brainstorm-task run into this run."""
+    inner_data = wctx.load_yaml_mapping(inner_dir / scheme.RUN_FILE)
+    items: list[tuple[str, str]] = [
+        (str(item.get("question") or ""), str(item.get("answer") or "").strip())
+        for item in common.answers_by(inner_data, common.ANSWER_BY_CHAT)
+        if str(item.get("answer") or "").strip()
+    ]
+    approve_file = inner_dir / "approve.yaml"
+    if approve_file.is_file():
+        approve = wctx.load_yaml_mapping(approve_file)
+        for raw in approve.get("decisions") or []:
+            if isinstance(raw, dict):
+                decision = str(raw.get("decision") or "").strip()
+                why = str(raw.get("why") or "").strip()
+                text = f"{decision} ({why})" if decision and why else decision
+            else:
+                text = str(raw or "").strip()
+            if text:
+                items.append(("brainstorm-task autopilot decision", text))
+    if not items:
+        return
+    existing = {(item.get("by"), item.get("answer")) for item in run.data.get("answers") or []}
+    added = False
+    for question, text in items:
+        if (common.ANSWER_BY_CHAT, text) in existing:
+            continue
+        run.data.setdefault("answers", []).append({
+            "question": question, "answer": text, "by": common.ANSWER_BY_CHAT, "source": "brainstorm",
+        })
+        existing.add((common.ANSWER_BY_CHAT, text))
+        run.mark(f"{common.DECIDED_WITHOUT_YOU}: {' '.join(text.split())}")
+        added = True
+    if added:
+        run.save()
+
+
+def _check_scope(run: scheme.Run) -> None:
+    if _validate_scope(run):
+        _carry_brainstorm_decisions(run, run.dir / BRAINSTORM_DIR)
     record_scope_hash(run)
 
 
@@ -613,12 +656,33 @@ def promoted(run: scheme.Run, draft: str) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
-def on_developer_answer(run: scheme.Run) -> None:
-    """An explicit developer answer approves any Scope edit made alongside it."""
+SCOPE_APPROVAL_WORD = "approve-scope"
+_SCOPE_APPROVAL = re.compile(rf"^\s*{re.escape(SCOPE_APPROVAL_WORD)}(?::|\b)", re.I)
+
+
+def _step_done(run: scheme.Run, name: str) -> bool:
+    found = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == name), None)
+    return bool(found and scheme.record_of(run, *found).get("status") in ("done", "skipped"))
+
+
+def _scope_locked(run: scheme.Run) -> bool:
+    return bool(state_of(run).get("scope_exists")) or _step_done(run, "scope")
+
+
+def on_developer_answer(run: scheme.Run, text: str = "") -> None:
+    """Move the Scope baseline only when the developer agrees to the pending Scope question."""
+    state = state_of(run)
+    pending = state.get("scope_change_pending")
+    if not isinstance(pending, dict):
+        return
+    if not _SCOPE_APPROVAL.match(text) or scope_hash(run) != pending.get("hash"):
+        return
+    state.pop("scope_change_pending", None)
     if has_scope(run):
         record_scope_hash(run)
     else:
-        state_of(run).pop("scope_hash", None)
+        state.pop("scope_hash", None)
+        (run.dir / SCOPE_SNAPSHOT).unlink(missing_ok=True)
 
 
 def _scope_diff(run: scheme.Run) -> str:
@@ -635,30 +699,60 @@ def _scope_diff(run: scheme.Run) -> str:
 
 
 def before_drive(run: scheme.Run) -> None:
-    """Stop with a question to the developer if scope.md changed after a chat decision."""
-    expected = state_of(run).get("scope_hash")
-    if not expected or not common.answers_by(run.data, common.ANSWER_BY_CHAT):
+    """Stop with a question to the developer if scope.md changed without their approval."""
+    state = state_of(run)
+    expected = state.get("scope_hash")
+    if not expected or not _scope_locked(run):
         return
-    if scope_hash(run) != expected:
-        raise common.Stop(
-            "scope.md changed after a chat decision without the developer's approval:\n\n"
-            f"```diff\n{_scope_diff(run)}\n```\n\n"
-            "Ask the developer to approve this Scope change and continue with `--answer`, or restore scope.md."
-        )
+    current = scope_hash(run)
+    if current == expected:
+        if state.pop("scope_change_pending", None) is not None:
+            run.save()
+        return
+    state["scope_change_pending"] = {"hash": current}
+    run.save()
+    raise common.Stop(
+        "scope.md changed without the developer's approval:\n\n"
+        f"```diff\n{_scope_diff(run)}\n```\n\n"
+        f"Ask the developer whether to approve this Scope change. If they agree, continue with "
+        f"`--answer \"{SCOPE_APPROVAL_WORD}: <their reply>\"` (the first word must be `{SCOPE_APPROVAL_WORD}`); "
+        f"otherwise restore {SCOPE_FILE} from {SCOPE_SNAPSHOT} and continue."
+    )
+
+
+def _push_limit_blocks_chat(run: scheme.Run) -> bool:
+    state = state_of(run)
+    limit_told = state.get("limit_told")
+    if limit_told is None or common.developer_answer_count(run.data) > limit_told:
+        return False
+    if state.get("sync_verify_pending"):
+        return True
+    rounds = (state.get("final") or {}).get("rounds") or []
+    if rounds and rounds[-1].get("open") and not rounds[-1].get("open_claims"):
+        return False
+    return True
 
 
 def check_chat_decision(run: scheme.Run, text: str) -> None:
     """Refuse --chat-decision where only the developer may decide."""
     ask = "ask the developer and continue with `--answer`"
+    if state_of(run).get("scope_change_pending"):
+        raise scheme.SchemeError(f"--chat-decision cannot approve a change to scope.md: {ask}")
     if develop_fix.has_open_p0_p2(run):
-        raise scheme.SchemeError(f"--chat-decision is refused while a confirmed P0-P2 finding or final-check stop is open: {ask}")
+        raise scheme.SchemeError(
+            f"--chat-decision is refused while a confirmed P0-P2 finding is open: {ask}. "
+            "If you only repaired the environment with nothing else decided, run plain `next` and tell the developer."
+        )
     if develop_fix.tries_to_dismiss_p0_p2(run, text):
         raise scheme.SchemeError(f"--chat-decision cannot dismiss or waive a confirmed P0-P2 finding: {ask}")
-    if state_of(run).get("limit_told") is not None:
+    if _push_limit_blocks_chat(run):
         raise scheme.SchemeError(f"--chat-decision cannot override the push limit: {ask}")
     scope_step = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == "scope"), None)
     if scope_step and scheme.record_of(run, *scope_step).get("status") == "needs_user_input":
-        raise scheme.SchemeError(f"--chat-decision cannot answer a stopped scope step: {ask}")
+        try:
+            _validate_scope(run)
+        except ValueError as error:
+            raise scheme.SchemeError(f"--chat-decision cannot answer a stopped scope step: {ask}") from error
 
 
 def launch(args: argparse.Namespace) -> int | None:

@@ -477,13 +477,14 @@ def _fix_file_has_p0_p2(path: Path) -> bool:
 
 
 def confirmed_p0_p2_ids(run: scheme.Run) -> set[str]:
-    """Full and bare ids of confirmed P0-P2 defects across the run's reviews."""
+    """Full and bare ids of confirmed P0-P2 defects across the run's reviews, including grouped duplicates."""
     ids: set[str] = set()
     for claim in confirmed(run, review_dirs(run))[0]:
         if claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES:
-            ids.add(claim["id"])
-            if "/" in claim["id"]:
-                ids.add(claim["id"].split("/", 1)[1])
+            for cid in (claim["id"], *(claim.get("also_ids") or ())):
+                ids.add(cid)
+                if "/" in cid:
+                    ids.add(cid.split("/", 1)[1])
     return ids
 
 
@@ -491,7 +492,7 @@ def has_open_p0_p2(run: scheme.Run) -> bool:
     """Whether the run is stopped on open confirmed P0-P2 defects or a fix/final-check/settle stop holding one."""
     state = state_of(run)
     fix_step = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == "fix"), None)
-    if fix_step and scheme.record_of(run, *fix_step).get("status") == "needs_user_input":
+    if fix_step and scheme.record_of(run, *fix_step).get("status") in ("needs_user_input", "failed", "stopped"):
         if _fix_file_has_p0_p2(run.dir / "fix.md") or bool(confirmed_p0_p2_ids(run)):
             return True
     final = state.get("final") or {}
@@ -500,14 +501,23 @@ def has_open_p0_p2(run: scheme.Run) -> bool:
         return True
     rounds = final.get("rounds") or []
     if rounds and rounds[-1].get("open"):
-        return True
+        last = rounds[-1]
+        if "open_p0_p2" in last:
+            if last["open_p0_p2"]:
+                return True
+        else:
+            p0_p2 = confirmed_p0_p2_ids(run)
+            verdicts = last.get("verdicts") or {}
+            if any(v.get("verdict") != "did_not_hold_up" and (cid in p0_p2 or "/S" in cid) for cid, v in verdicts.items()):
+                return True
     for record in (state.get("settled") or {}).values():
         if record.get("asking") and _fix_file_has_p0_p2(run.dir / f"{record['asking']}.md"):
             return True
         s_rounds = record.get("rounds") or []
         if s_rounds:
-            open_verdicts = [v for v in (s_rounds[-1].get("verdicts") or {}).values()
-                             if v.get("verdict") != "did_not_hold_up"]
+            p0_p2 = confirmed_p0_p2_ids(run)
+            open_verdicts = [v for cid, v in (s_rounds[-1].get("verdicts") or {}).items()
+                             if v.get("verdict") != "did_not_hold_up" and cid in p0_p2]
             if open_verdicts and (record.get("fixes", 0) >= record.get("limit", FIX_ROUNDS)
                                   or all(v.get("verdict") in UNDECIDED for v in open_verdicts)):
                 return True
@@ -515,9 +525,7 @@ def has_open_p0_p2(run: scheme.Run) -> bool:
 
 
 def tries_to_dismiss_p0_p2(run: scheme.Run, text: str) -> bool:
-    """Whether `text` tries to dismiss, waive, or skip a confirmed P0-P2 finding."""
+    """Whether `text` tries to dismiss, waive, or skip a confirmed P0-P2 finding by its id."""
     if not _DISMISS_WORDS.search(text):
         return False
-    if re.search(r"\bP[012]\b", text):
-        return True
     return any(re.search(rf"(?<![\w/-]){re.escape(claim_id)}(?![\w-])", text) for claim_id in confirmed_p0_p2_ids(run))

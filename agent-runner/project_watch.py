@@ -2016,7 +2016,19 @@ def _suggestion_count(section: str) -> int:
 
 def _question_count(needs: str) -> int:
     """How many blocking decisions `Needs from you` asks; optional `+1` skipped-by-default
-    items without numbered `1.` questions do not count as blocking questions."""
+    items and `Decided without you` lines do not count as blocking questions."""
+    kept: list[str] = []
+    decided = False
+    for line in needs.splitlines():
+        stripped = line.strip()
+        if stripped:
+            if re.match(r"^(?:[-*]\s+)?(?:\*\*)?decided without you\b", stripped, re.I):
+                decided = True
+            elif not line[:1].isspace():
+                decided = False
+        if not decided:
+            kept.append(line)
+    needs = "\n".join(kept)
     if not _says_something(needs):
         return 0
     numbered = re.findall(r"(?m)^\s*[0-9]+[.)]\s", needs)

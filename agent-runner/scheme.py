@@ -178,10 +178,10 @@ class Run:
         return chat_gap(self.data["skill"], vendor)
 
     def second_model(self, label: str, tier: str, effort: str, *, own: str | None = None,
-                     lead: Sequence[str] = ()) -> tuple[str, str, str]:
+                     lead: Sequence[str] = (), used: Sequence[str] = ()) -> tuple[str, str, str]:
         """The vendor, model and effort of one job that judges what `own` (default: the run's own vendor) wrote."""
         own = own or self.vendor()
-        seat = self.review_seats(1, own=own, tier=tier, effort=effort, lead=lead)[0]
+        seat = self.review_seats(1, own=own, tier=tier, effort=effort, lead=lead, used=used)[0]
         if seat.moved:
             self.mark(f"{label} ran {vendor_routing.seat_note(seat, own)}")
         vendor = seat.vendor or own
@@ -210,8 +210,7 @@ class Run:
             vendor = self.vendor("main")
             model, effort = common.model_for(vendor, tier["tier"], tier["effort"], self.data.get("ceiling"))
         if self.data.get("lower_models") and vendor == self.vendor("main"):
-            model = common.lower_model(model) or model
-            effort = agent_models.effort_for(model, tier["effort"])
+            model, effort = common.lower_job_model(model, tier["effort"])
         profile = common.SIZE_PROFILES.get(self.size, "standard")
         return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step),
                           step.spec.get("tracker", True), (tier["tier"], tier["effort"]))
@@ -490,12 +489,8 @@ def _chat_errors(run: Run, steps: list[Step]) -> dict[str, str]:
         try:
             if step.name in validators:
                 validators[step.name](run)
-            if step.spec.get("artifact") == REPORT_FILE and common.answers_by(run.data, common.ANSWER_BY_CHAT):
-                report = artifact.read_text(encoding="utf-8")
-                needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
-                if "decided without you" not in needs.lower() and "### decided without you" not in report.lower():
-                    raise ValueError("report.md must list each chat decision under ### Needs from you starting with "
-                                     "'Decided without you:' (or in a ### Decided without you section)")
+            if step.spec.get("artifact") == REPORT_FILE:
+                common.check_report_chat_decisions(run.data, artifact.read_text(encoding="utf-8"))
         except ValueError as error:
             errors[step.name] = str(error)
     return errors
@@ -802,9 +797,9 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
         report = common.add_to_section(report, "Needs from you", [run.data["question"]])
     if status != "completed" and common.answers_by(run.data, common.ANSWER_BY_CHAT):
         needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
-        if "decided without you" not in needs.lower() and "### decided without you" not in report.lower():
-            report = common.add_to_section(report, "Needs from you",
-                                           [f"- {mark}" for mark in common.chat_decision_marks(run.data)])
+        missing_marks = [f"- {mark}" for mark in common.chat_decision_marks(run.data) if mark not in needs]
+        if missing_marks and "### decided without you" not in report.lower():
+            report = common.add_to_section(report, "Needs from you", missing_marks)
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
         # A report with no Details section, such as brainstorm's, keeps them under Suggestions.

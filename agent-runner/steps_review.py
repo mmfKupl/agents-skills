@@ -571,6 +571,8 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
     replaced = [claim for folder in folders[:-1] for claim in _kept_claims(folder)]
+    if replaced:
+        run.update(kept_replaced_claims=sorted({*(run.data.get("kept_replaced_claims") or ()), step}))
     kept = (F.add_saved(_kept_claims(folders[-1]), replaced)
             if (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
             else [])
@@ -851,12 +853,17 @@ _CLAIM_STEPS = {"review": "review", "approach": "approach-compare", "watch": "wa
 
 
 def _claim_raisers(run: scheme.Run, claims: list[dict[str, Any]]) -> list[str]:
-    """The vendors that really ran the steps which raised `claims`, in order."""
+    """The vendors that raised `claims`, including tried vendors of steps whose saved claims were kept."""
     moved = run.data.get(replacing.MOVED) or {}
-    return list(dict.fromkeys(
-        moved.get(_CLAIM_STEPS.get(str(claim.get("source") or ""), "review")) or run.vendor()
-        for claim in claims
-    ))
+    tried = run.data.get(replacing.TRIED) or {}
+    kept = set(run.data.get("kept_replaced_claims") or ())
+    vendors: list[str] = []
+    for claim in claims:
+        step = _CLAIM_STEPS.get(str(claim.get("source") or ""), "review")
+        vendors.append(moved.get(step) or run.vendor())
+        if step in kept:
+            vendors.extend(tried.get(step) or ())
+    return list(dict.fromkeys(vendors))
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -874,7 +881,9 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
         avoid = set(raisers) | ({author} if author else set())
         lead = ([v for v in vendor_routing.other_vendors(raiser) if v not in avoid]
                 or [v for v in vendor_routing.other_vendors(raiser) if v not in set(raisers)])
-        vendor, model, effort = run.second_model(verification.WHAT, *job.tier, own=raiser, lead=lead)
+        vendor, model, effort = run.second_model(verification.WHAT, *job.tier, own=raiser, lead=lead, used=raisers[1:])
+        if run.data.get("lower_models") and vendor == run.vendor():
+            model, effort = common.lower_job_model(model, job.tier[1])
         job = dataclasses.replace(job, vendor=vendor, model=model, effort=effort)
 
     def call(name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1141,13 +1150,6 @@ def _check_pr_option(args: argparse.Namespace) -> None:
     if not wctx.parse_pr_url(args.pr):
         raise scheme.SchemeError(f"--pr needs the full URL of the pull request, got {args.pr!r}")
     args.pr = args.pr.strip()
-
-
-def check_chat_decision(_run: scheme.Run, _text: str) -> None:
-    raise scheme.SchemeError(
-        "a review cannot be answered with --chat-decision: ask the developer and continue with `--answer`, "
-        "or put open product choices in report.md under Needs from you"
-    )
 
 
 def launch(args: argparse.Namespace) -> int | None:

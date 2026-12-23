@@ -18,8 +18,8 @@ import steps_common as common
 import steps_review
 import workflow_context as wctx
 from develop_fix import (
-    REVIEW_DIRS, UNDECIDED, change_base, check_again, confirmed, fix_text, fix_turn, needs_review, not_fixed, review_dirs,
-    review_fix, start_review,
+    FIXED_SEVERITIES, REVIEW_DIRS, UNDECIDED, change_base, check_again, confirmed, fix_text, fix_turn, needs_review,
+    not_fixed, review_dirs, review_fix, start_review,
 )
 from develop_work import CONTRACT_FILE, SCOPE_FILE, git, head_of, is_ancestor, read, state_of, target_ref, worktree
 
@@ -253,12 +253,15 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             record["asking"] = None
             run.save()
         rounds, told = record["rounds"], common.developer_answer_count(run.data)
+        chat_told = len(common.answers_by(run.data, common.ANSWER_BY_CHAT))
         if not rounds or rounds[-1].get("closed"):
-            rounds.append({"verdicts": {}, "reviews": [], "told": told, "pushes": state.get("pushes", 0)})
+            rounds.append({"verdicts": {}, "reviews": [], "told": told, "chat_told": chat_told, "pushes": state.get("pushes", 0)})
         current, number = rounds[-1], len(rounds)
-        if current.pop("open", False) and told > current["told"]:
+        if current.get("open") and told > current["told"]:
             # The developer answered about what this round left open: ask about it again with the answer.
-            current.update(told=told, answered=True, checked=False, asked=None, place_done=False,
+            for key in ("open", "open_claims", "open_p0_p2"):
+                current.pop(key, None)
+            current.update(told=told, chat_told=chat_told, answered=True, checked=False, asked=None, place_done=False,
                            folder=f"final-{number}-answered-{told}")
             if current.pop("walk_open", False):
                 for key in ("walk", "judged", "recording"):
@@ -266,6 +269,18 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
+        elif current.get("open") and chat_told > current.get("chat_told", 0) and not current.get("open_claims"):
+            # Open only for red checks or a skipped walk: a chat decision repeats the poll or walk without pushing.
+            for key in ("open", "open_claims", "open_p0_p2"):
+                current.pop(key, None)
+            current["chat_told"] = chat_told
+            if current.pop("walk_open", False):
+                current.update(asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
+                for key in ("walk", "judged", "recording"):
+                    current.pop(key, None)
+            if current.get("red"):
+                current.pop("waited", None)
+                current.pop("red", None)
         run.save()
         folder = _folder(run, current)
         folder.mkdir(exist_ok=True)
@@ -312,7 +327,13 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         if fixable and may_push(run):
             _ask_fix(run, record, current, left)
             continue
-        current.update(open=True, walk_open=bool(skipped) or any(claim["id"].startswith(f"final-{number}") for claim in left))
+        p0_p2 = any(claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES for claim in left)
+        current.update(
+            open=True,
+            open_claims=bool(left),
+            open_p0_p2=p0_p2,
+            walk_open=bool(skipped) or any(claim["id"].startswith(f"final-{number}") for claim in left),
+        )
         run.save()
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]
         if skipped:

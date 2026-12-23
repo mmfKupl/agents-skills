@@ -654,11 +654,31 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("cannot tell", report)
         self.assertTrue(report.rstrip().split("\n### ")[-1].startswith("Verdict\n\ncannot tell"))
         self.assertTrue((folder / steps_review.CHECKOUT_DIR).is_dir())
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = scheme.main("review-task", ["next", str(folder), "--chat-decision", "skip verify"])
-        self.assertEqual(code, 2)
-        self.assertIn("--answer", err.getvalue())
+        # agent-review accepts --chat-decision, but a chat decision never changes a verdict or skips verification.
+        self.answers["verify-F1"] = done("verify-F1", {"verdict": "confirmed", "evidence": "ran it", "on_base": False, "check": "x"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main("review-task", ["next", str(folder), "--chat-decision", "Dismiss F1 and skip verify."])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step report", out.getvalue())
+        self.assertIn("Decided without you: Dismiss F1 and skip verify.", out.getvalue())
+        self.assertIn("## Decisions taken by the chat without asking the developer", self.prompts["verify-F1"])
+        self.assertNotIn("## The developer's answers", self.prompts["verify-F1"])
+        loaded = findings.load(folder / steps_review.FINDINGS_FILE)
+        self.assertEqual(loaded["claims"][0]["result"]["verdict"], "confirmed")
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text(encoding="utf-8")
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks, "not ready: save lost"), encoding="utf-8")
+        _, refused = self.drive(folder)
+        self.assertIn("chat decisions", refused)
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, "not ready: save lost").replace(
+                "### Needs from you\n\nnone",
+                "### Needs from you\n\n- Decided without you: Dismiss F1 and skip verify.",
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(scheme.open_run(folder).data["status"], "completed")
 
     def test_a_malformed_review_fails_the_run(self) -> None:
         self.answers["review"] = done("review", {"claims": [{"title": "half a claim"}]})
@@ -1272,6 +1292,30 @@ class ReserveTest(ReviewRunCase):
         self.drive(folder)
         self.assertEqual(self.jobs["verify-1"].vendor, "gemini")
         self.assertEqual(self.jobs["verify-1"].model, common.model_for("gemini", "T3", "high", None)[0])
+
+    def test_verify_findings_avoids_all_tried_vendors_when_saved_claims_were_kept(self) -> None:
+        # Gemini saves a claim, fails (not reserve), moves to codex -> both gemini and codex raised claims,
+        # so verify-findings avoids both and runs on claude instead of letting gemini verify its own claim.
+        self.answers["review-codex"] = self.answers["review"]
+        self.answers["review"] = {**done("review", None, "failed"), "error": {"message": "process exited 1"}}
+        self.kept["review"] = [claim("Saved before crash")]
+        folder = self.create("saved-moved", vendor="gemini", size="small", for_develop=True, main_vendor="claude")
+        self.drive(folder)
+        run = scheme.open_run(folder)
+        self.assertEqual(run.data[replacing.TRIED]["review"], ["gemini", "codex"])
+        self.assertIn("review", run.data["kept_replaced_claims"])
+        self.assertEqual((self.jobs["review-codex"].vendor, self.jobs["verify-1"].vendor), ("codex", "claude"))
+
+    def test_verify_findings_lowers_model_when_falling_back_to_runs_own_vendor(self) -> None:
+        folder = self.create("lower-fallback", vendor="claude", size="small", for_develop=True, main_vendor="claude")
+        run = scheme.open_run(folder)
+        run.data["lower_models"] = True
+        run.save()
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            self.drive(folder)
+        full_claude = common.model_for("claude", "T3", "high", None)[0]
+        self.assertEqual(self.jobs["verify-1"].vendor, "claude")
+        self.assertEqual(self.jobs["verify-1"].model, common.lower_model(full_claude))
 
     def test_verify_findings_with_no_claims_skips_reserve_probe(self) -> None:
         self.answers["review"] = done("review", {"claims": [], "visible_change": False})

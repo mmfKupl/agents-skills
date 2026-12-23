@@ -350,13 +350,40 @@ class LoopTest(SchemeCase):
         # Report without Decided without you is refused.
         (folder / scheme.REPORT_FILE).write_text("### Needs from you\n\nnone\n", encoding="utf-8")
         _, refused = self.drive(folder)
-        self.assertIn("must list each chat decision under ### Needs from you", refused)
+        self.assertIn("chat decisions", refused)
         # Report with Decided without you passes and carries the banner.
         (folder / scheme.REPORT_FILE).write_text(
             "### Needs from you\n\n- Decided without you: Use orders table for pre-v17 fallback.\n", encoding="utf-8")
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
         final_report = (folder / scheme.REPORT_FILE).read_text(encoding="utf-8")
         self.assertTrue(final_report.startswith("> Decided without you: Use orders table for pre-v17 fallback."))
+
+    def test_report_check_requires_every_chat_decision_and_marks_are_not_silently_cut(self) -> None:
+        (self.skills / SKILL / "steps" / "report.md").write_text("Write report.\n", encoding="utf-8")
+        folder = self.start([{"name": "report", "chat": True, "artifact": scheme.REPORT_FILE}])
+        long_text = "Repaired missing tool file " + ("x" * 260) + " tail-marker"
+        run = scheme.open_run(folder)
+        for text in ("First small choice.", "Second small choice.", long_text):
+            common.answer(run, text, by=common.ANSWER_BY_CHAT)
+        marks = common.chat_decision_marks(scheme.open_run(folder).data)
+        self.assertEqual(len(marks), 3)
+        self.assertIn("tail-marker", marks[2])
+        # Listing only 1 of 3 decisions is refused.
+        (folder / scheme.REPORT_FILE).write_text(
+            "### Needs from you\n\n- Decided without you: First small choice.\n", encoding="utf-8")
+        _, refused = self.drive(folder)
+        self.assertIn("lists 1 of 3 chat decisions", refused)
+        # Listing all 3 distinct decisions passes.
+        (folder / scheme.REPORT_FILE).write_text(
+            "### Needs from you\n\n"
+            "- Decided without you: First small choice.\n"
+            "- Decided without you: Second small choice.\n"
+            f"- Decided without you: {long_text}\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        final_report = (folder / scheme.REPORT_FILE).read_text(encoding="utf-8")
+        self.assertIn("tail-marker", final_report)
 
     def test_stop_report_lists_chat_decisions_in_banner_and_needs_from_you(self) -> None:
         self.module.STEPS["ask"] = lambda run, step: (_ for _ in ()).throw(common.Stop("Still stuck?"))

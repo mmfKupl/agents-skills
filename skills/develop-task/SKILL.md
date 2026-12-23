@@ -47,8 +47,8 @@ it failed; `status` shows where.
 
 Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
 in chat: continue a stopped run with `agent-dev next --answer` or `--chat-decision`
-(edit `contract.yaml` only when the stop asks; never edit `scope.md` after a chat decision
-without the developer's approval), handle a conflict after sync with another
+(edit `contract.yaml` only when the stop asks; never edit `scope.md` without the
+developer's approval), handle a conflict after sync with another
 `decision: sync`, and move a draft forward with `agent-dev promote`.
 
 Sizes, from the request and the code it touches:
@@ -100,11 +100,16 @@ and marks that in the report; when no review can run, nothing is pushed.
   without changing the task (for example, a missing file of the tooling). On an exit 3 stop,
   pass the decision with `--chat-decision` (or `--chat-decision-file`), tell the developer
   in your next message, and list every such decision under `### Needs from you` starting
-  with `Decided without you:` in both `report.md` and the chat reply.
+  with `Decided without you:` in both `report.md` and the chat reply. After repairing an
+  environment failure with nothing else decided (for example during a fix stop while a
+  confirmed `P0`–`P2` finding is open, where `--chat-decision` is refused), run plain
+  `agent-dev next <run folder>` and tell the developer in your next message.
 - **Ask the developer** (stop, put the question in visible text, and continue with
   `--answer` / `--answer-file` after they reply) when requirements contradict each other,
   when the choice is costly, when it changes what the ticket asks for, or when a confirmed
-  `P0`–`P2` finding would be left unfixed (or a push/fix limit is reached).
+  `P0`–`P2` finding would be left unfixed (or a push/fix limit is reached). A run started
+  before this change continues on its older version, which does not know `--chat-decision`;
+  there the chat asks the developer as before.
 - **Never use `--answer` for this chat's own decision.** `--answer` is strictly for what
   the developer replied. Never use `--chat-decision` to dismiss a confirmed `P0`–`P2`
   finding or to rewrite `scope.md`.

@@ -2280,7 +2280,7 @@ class DevelopFixTest(DevelopRunCase):
             code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertIn("(defect P1)", (folder / "fix.md").read_text(encoding="utf-8"))
-        code, output = self.chat_decision(folder, "review-2/F1 is not fixed in this change")
+        code, output = self.chat_decision(folder, "Use the helper from utils.")
         self.assertEqual(code, 2)
         self.assertIn("--answer", output)
         self.assertEqual(scheme.open_run(folder).data.get("answers") or [], [])
@@ -2344,9 +2344,9 @@ class DevelopFixTest(DevelopRunCase):
             code, _ = self.chat_decision(folder, "Use fallback without changing requirements.")
         self.assertEqual(code, scheme.EXIT_STOP)
         question = scheme.open_run(folder).data["question"]
-        self.assertIn("scope.md changed after a chat decision", question)
+        self.assertIn("scope.md changed without the developer's approval", question)
         self.assertIn("R11: backticks not supported", question)
-        self.assertEqual(self.answer(folder, "Approved the R11 scope edit."), scheme.EXIT_DONE)
+        self.assertEqual(self.answer(folder, "approve-scope: Approved the R11 scope edit."), scheme.EXIT_DONE)
         # Editing scope.md later, after a chat decision is already on record, also stops with a diff.
         scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R12: silently dropped\n", encoding="utf-8")
         code, _ = self.drive(folder)
@@ -2357,7 +2357,7 @@ class DevelopFixTest(DevelopRunCase):
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         self.recheck_verdicts = {f"fix-round-{n}-review-F1": "confirmed" for n in (1, 2, 3)}
         folder, _ = self.to_stop()
-        code, output = self.chat_decision(folder, "Ignore F1 and push anyway.")
+        code, output = self.chat_decision(folder, "Use the helper from utils.")
         self.assertEqual(code, 2)
         self.assertIn("--answer", output)
         run = scheme.open_run(folder)
@@ -2371,8 +2371,175 @@ class DevelopFixTest(DevelopRunCase):
         self.drive(folder)
         self.contract(folder)
         run = scheme.open_run(folder)
+        # No findings yet: bare "P1" + "skips" must NOT be refused.
+        steps_develop.check_chat_decision(run, "the hook no longer skips lint and the P1 fix is kept")
+        # Add a real confirmed P1 finding with a grouped duplicate (also_ids).
+        review_dir = folder / "review"
+        review_dir.mkdir(exist_ok=True)
+        (review_dir / steps_review.FINDINGS_FILE).write_text(yaml.safe_dump({"claims": [
+            confirmed("F1", "The old value wins"),
+            {**confirmed("F2", "Same bug in recording"), "same_as": "F1"},
+        ]}), encoding="utf-8")
+        develop_work.state_of(run)["reviews"] = ["review"]
+        run.save()
+        run = scheme.open_run(folder)
         with self.assertRaisesRegex(scheme.SchemeError, "--answer"):
-            steps_develop.check_chat_decision(run, "Skip P1 finding as out of scope.")
+            steps_develop.check_chat_decision(run, "Skip F1 as out of scope.")
+        with self.assertRaisesRegex(scheme.SchemeError, "--answer"):
+            steps_develop.check_chat_decision(run, "Waive review/F2 for follow-up.")
+        with self.assertRaisesRegex(scheme.SchemeError, "--answer"):
+            steps_develop.check_chat_decision(run, "Leave F2 unfixed.")
+        # Still allows unrelated text that mentions P1 without naming any confirmed finding id.
+        steps_develop.check_chat_decision(run, "the hook no longer skips lint and the P1 fix is kept")
+        # Fix step ending as failed or stopped with confirmed P1 also refuses neutral chat decisions.
+        fix_index, fix_step = next((i, s) for i, s in enumerate(run.scheme.steps) if s.name == "fix")
+        for status in ("failed", "stopped"):
+            with self.subTest(fix_status=status):
+                scheme._write_record(run, fix_index, fix_step, {"status": status})
+                with self.assertRaisesRegex(scheme.SchemeError, "--answer"):
+                    steps_develop.check_chat_decision(scheme.open_run(folder), "Use the helper from utils.")
+
+    def test_scope_step_refusal_applies_only_while_scope_is_missing_or_invalid(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        # Question written while scope.md is missing: both scope and contract become needs_user_input.
+        (folder / scheme.QUESTION_FILE).write_text("Need gh auth.\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        code, output = self.chat_decision(folder, "Logged gh in.")
+        self.assertEqual(code, 2)
+        self.assertIn("stopped scope step", output)
+        # Now scope.md is complete and valid, while contract stopped on a question.
+        self.scope(folder)
+        steps_develop.check_chat_decision(scheme.open_run(folder), "Logged gh in.")
+
+    def test_inner_brainstorm_decisions_are_carried_into_develop_report(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.scope(folder)
+        inner_dir = folder / steps_develop.BRAINSTORM_DIR
+        (inner_dir / scheme.RUN_FILE).write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "status": "completed",
+            "answers": [{"question": "Tooling?", "answer": "Repaired missing tool file.", "by": common.ANSWER_BY_CHAT}],
+        }), encoding="utf-8")
+        (inner_dir / "approve.yaml").write_text(yaml.safe_dump({
+            "holes": {},
+            "decisions": [{"decision": "No grace period", "why": "simplest", "settled_by": "autopilot default"}],
+            "questions": [],
+        }), encoding="utf-8")
+        self.contract(folder)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("Decided without you: Repaired missing tool file.", printed)
+        self.assertIn("Decided without you: No grace period (simplest)", printed)
+        run = scheme.open_run(folder)
+        self.assertEqual(common.developer_answer_count(run.data), 0)
+        self.assertEqual(len(common.answers_by(run.data, common.ANSWER_BY_CHAT)), 2)
+        # Report listing only one of the two decisions is refused; listing both passes.
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### Needs from you\n\nnone",
+                           "### Needs from you\n\n- Decided without you: Repaired missing tool file."),
+            encoding="utf-8",
+        )
+        _, refused = self.drive(folder)
+        self.assertIn("lists 1 of 2 chat decisions", refused)
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### Needs from you\n\nnone",
+                           "### Needs from you\n\n- Decided without you: Repaired missing tool file.\n"
+                           "- Decided without you: No grace period (simplest)"),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_scope_edit_without_chat_decision_or_with_unrelated_or_no_answer_still_stops(self) -> None:
+        original, stops = self.worker, [0]
+
+        def stop_twice(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement" and stops[0] < 2:
+                stops[0] += 1
+                return {"code": 3, "job": f"job-implement-{stops[0]}", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": f"Which helper #{stops[0]}?"}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        # Complete scope, contract, prepare and stop at implement (scope_hash is set, no chat decision on record).
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_twice):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            scope_path = folder / steps_develop.SCOPE_FILE
+            # (a) Plain next with no chat decision on record must still stop when scope.md changed.
+            scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R11: backticks not supported\n", encoding="utf-8")
+            code, _ = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_STOP)
+            question = scheme.open_run(folder).data["question"]
+            self.assertIn("R11: backticks not supported", question)
+            self.assertIn("approve-scope", question)
+            # A developer "no" without restoring scope.md must NOT approve the edit.
+            self.assertEqual(self.answer(folder, "No, keep the old Scope."), scheme.EXIT_STOP)
+            self.assertIn("R11: backticks not supported", scheme.open_run(folder).data["question"])
+            # Explicit agreement starting with approve-scope moves the baseline and continues to the second stop.
+            self.assertEqual(self.answer(folder, "approve-scope: keep R11"), scheme.EXIT_STOP)
+            self.assertIn("Which helper #2?", scheme.open_run(folder).data["question"])
+            # (b) Stopped on an unrelated question: editing scope.md and answering that question must NOT approve it.
+            scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R12: silently dropped\n", encoding="utf-8")
+            self.assertEqual(self.answer(folder, "Use helper A."), scheme.EXIT_STOP)
+            self.assertIn("R12: silently dropped", scheme.open_run(folder).data["question"])
+            # Restoring scope.md to baseline lets the run continue without approving R12.
+            scope_path.write_bytes((folder / steps_develop.SCOPE_SNAPSHOT).read_bytes())
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+
+    def test_fix_stop_refusal_tells_chat_to_run_plain_next_after_environment_repair(self) -> None:
+        self.review_claims = {"review-2": [confirmed("F1", "Unescaped badge text injects HTML")]}
+        original, fail_once = self.worker, [True]
+
+        def fail_verify_once(run: scheme.Run, name: str) -> list[str]:
+            if name == "fix-verify" and fail_once[0]:
+                fail_once[0] = False
+                raise common.Stop("verify failed because a tool file is missing")
+            return []
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(develop_fix, "verify_until_green", side_effect=fail_verify_once):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        code, output = self.chat_decision(folder, "Restored the missing tool file.")
+        self.assertEqual(code, 2)
+        self.assertIn("plain `next`", output)
+        # Plain next continues fix without calling the worker a second time.
+        with mock.patch.object(develop_fix, "verify_until_green", side_effect=fail_verify_once), \
+                mock.patch.object(common, "dispatch_worker", side_effect=original):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual(self.events.count("worker:fix"), 1)
+
+    def test_chat_decision_repolls_red_checks_at_push_limit_and_limit_told_clears_after_developer_answer(self) -> None:
+        self.checks_answers = [
+            [{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1"}],
+            [{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/2"}],
+            [{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/3"}],
+        ]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        pushes_before = develop_work.state_of(scheme.open_run(folder))["pushes"]
+        self.assertEqual(pushes_before, develop_final.MAX_PUSHES)
+        # Runner disk freed: CI is now green, no findings open. Chat decision re-polls without pushing.
+        self.checks_answers = []
+        code, printed = self.chat_decision(folder, "Freed runner disk and reran CI.")
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("## Step closeout", printed)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], pushes_before)
+        # limit_told must not keep refusing after a developer answer was recorded.
+        run = scheme.open_run(folder)
+        develop_work.state_of(run)["limit_told"] = 0
+        run.data.setdefault("answers", []).append({"question": "Push?", "answer": "Yes"})
+        run.save()
+        steps_develop.check_chat_decision(scheme.open_run(folder), "Repaired tooling.")
 
 
 class DevelopFinalCheckTest(DevelopRunCase):
@@ -2701,6 +2868,25 @@ class DevelopFinalCheckTest(DevelopRunCase):
             printed = self.go(folder)
         self.assertIn(str(folder / "final-2" / stand_place.STAND_FILE), printed)
         self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], 2)
+
+    def test_chat_decision_rewalks_skipped_walk_without_push(self) -> None:
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.go(folder)
+        (folder / "final-1" / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: preview down\n", encoding="utf-8")
+        self.go(folder, scheme.EXIT_STOP)
+        pushes_before = develop_work.state_of(scheme.open_run(folder))["pushes"]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "Preview is up again."])
+        self.assertEqual(code, scheme.EXIT_DONE, out.getvalue() + err.getvalue())
+        self.assertIn("Find where the pushed change runs", out.getvalue())
+        again = develop_work.state_of(scheme.open_run(folder))["final"]["rounds"][0]["folder"]
+        self.place(folder, again)
+        self.assertIn("Walk the scenarios", self.go(folder))
+        self.walk(folder, again)
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], pushes_before)
 
 
 class DevelopLaunchTest(unittest.TestCase):

@@ -21,14 +21,21 @@ agent-brainstorm next <run folder>/brainstorm     # after each packet, until it 
 brainstorm-task takes its short form. Its packets come to you: write what each one asks for and call `next`
 again. Start it once; when `<run folder>/brainstorm` is already there, continue it with `next`. When it has
 finished, copy `<run folder>/brainstorm/scope.md` whole to `scope.md` in the run folder. Its report stays in
-its own folder; do not give it in the chat.
+its own folder; do not give it in the chat (decisions taken without asking in that brainstorm run are carried into this
+run's report under `Decided without you`).
 
 Then go on by yourself with what else this packet asks for. The Scope does not wait for an approval.
 
+When the inner brainstorm-task run (which runs in `autopilot`) ends with exit code 3, decide by yourself with
+`agent-brainstorm next <run folder>/brainstorm --chat-decision "<decision>"` when one option meets every written
+requirement and its cost is small — or after repairing an environment failure without changing the task — and tell the
+developer in your next message.
+
 The developer decides only what nobody else can. Write a question to this run's question file and stop when:
 
-- brainstorm-task ended with a question (exit code 3). Pass on its question with your recommendation. Once
-  it is answered, continue it with `agent-brainstorm next <run folder>/brainstorm --answer "<the answer>"`;
+- brainstorm-task ended with a question (exit code 3) that needs the developer (requirements contradict each other, the
+  choice is costly, or it changes what the ticket asks for). Pass on its question with your recommendation. Once it is
+  answered, continue it with `agent-brainstorm next <run folder>/brainstorm --answer "<the answer>"`;
 - a requirement of the ticket, or a decision the developer already took, would have to change;
 - the Scope proposes several pull requests. This run makes one: ask which part it is, and name the one you
   would start with.

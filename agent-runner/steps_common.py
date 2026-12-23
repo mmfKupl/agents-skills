@@ -106,6 +106,11 @@ def lower_model(model: str) -> str | None:
     return max(below, key=lambda other: other.tier).id if below else None
 
 
+def lower_job_model(model: str, effort: str) -> tuple[str, str]:
+    lowered = lower_model(model) or model
+    return lowered, agent_models.effort_for(lowered, effort)
+
+
 def below_reserve(vendor: str, model: str) -> dict[str, Any] | None:
     """What keeps a job of `model` off `vendor`: less than the reserve is `left` of its limit, or, with `left`
     None, the limit cannot be read, as when its CLI is signed out. None when nothing does."""
@@ -400,13 +405,38 @@ def developer_answer_count(data: dict[str, Any]) -> int:
     return len(answers_by(data, ANSWER_BY_DEVELOPER))
 
 
+_DECIDED_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?decided without you\b[:* ]*(\S.*)$", re.I | re.M)
+_DECIDED_SECTION = re.compile(r"^###\s+decided without you\b[^\n]*\n", re.I | re.M)
+
+
 def chat_decision_marks(data: dict[str, Any]) -> list[str]:
     marks: list[str] = []
     for item in answers_by(data, ANSWER_BY_CHAT):
-        first = " ".join(str(item.get("answer") or "").split())[:220]
+        first = " ".join(str(item.get("answer") or "").split())
         if first:
             marks.append(f"{DECIDED_WITHOUT_YOU}: {first}")
     return marks
+
+
+def check_report_chat_decisions(data: dict[str, Any], report: str) -> None:
+    expected = list(dict.fromkeys(mark.lower() for mark in chat_decision_marks(data)))
+    if not expected:
+        return
+    needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+    found = len({match.group(1).strip().lower() for match in _DECIDED_LINE.finditer(needs)})
+    section = _DECIDED_SECTION.search(report)
+    if section:
+        body = report[section.end():].partition("\n### ")[0]
+        items = {
+            line.strip().lower() for line in body.splitlines()
+            if line.strip() and line.strip() != "---" and line.strip().lower() != "none" and not line[:1].isspace()
+        }
+        found = max(found, len(items))
+    if found < len(expected):
+        raise ValueError(
+            f"report.md lists {found} of {len(expected)} chat decisions; list each under ### Needs from you "
+            "starting with 'Decided without you:' (or one item per decision in a ### Decided without you section)"
+        )
 
 
 def answer(run: Any, text: str, *, by: str = ANSWER_BY_DEVELOPER) -> None:
@@ -429,7 +459,7 @@ def answer(run: Any, text: str, *, by: str = ANSWER_BY_DEVELOPER) -> None:
     else:
         hook = getattr(run.module, "on_developer_answer", None)
         if hook:
-            hook(run)
+            hook(run, text)
     run.save()
 
 

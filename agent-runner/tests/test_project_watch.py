@@ -2931,6 +2931,15 @@ run:
         self.assertIn("1 P1", verdict_line)
         self.assertIn("1 P2", verdict_line)
 
+    def test_question_count_ignores_decided_without_you_lines(self) -> None:
+        self.assertEqual(project_watch._question_count("- Decided without you: Option A: fallback to workflow.id.\n"), 0)
+        self.assertEqual(
+            project_watch._question_count("- **Decided without you:** Repaired tooling.\n  continued line\n- Decided without you: Kept default.\n"),
+            0,
+        )
+        self.assertEqual(project_watch._question_count("1. Keep old format?\n\n- Decided without you: Repaired tooling.\n"), 1)
+        self.assertEqual(project_watch._question_count("Should we keep the old API?\n- Decided without you: Repaired tooling.\n"), 1)
+
     def test_sync_project_repo_fast_forwards_local_default_branch_to_origin_default(self) -> None:
         import subprocess
         upstream = self.root / "upstream.git"

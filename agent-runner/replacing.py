@@ -14,8 +14,9 @@ import agent_vendors
 import scheme
 import steps_common as common
 
-# In run.yaml: the vendor each moved job went to, by its first name.
+# In run.yaml: the vendor each moved job went to, and all vendors tried for it, by its first name.
 MOVED = "moved_jobs"
+TRIED = "tried_jobs"
 
 
 @contextlib.contextmanager
@@ -41,9 +42,8 @@ def next_job(run: scheme.Run, job: common.Job, tried: Sequence[str], why: str, w
     if not seat.vendor or seat.vendor in tried:
         return None
     model, effort = common.model_for(seat.vendor, *job.tier, run.data.get("ceiling"))
-    if seat.lower:
-        model = common.lower_model(model) or model
-        effort = agent_models.effort_for(model, job.tier[1])
+    if seat.lower or (run.data.get("lower_models") and seat.vendor == run.vendor()):
+        model, effort = common.lower_job_model(model, job.tier[1])
     run.mark(f"{what} ran on {agent_vendors.label(seat.vendor)}{' with a lower model' if seat.lower else ''}, because "
              f"{agent_vendors.label(tried[-1])} did not finish it: {why}.")
     return replace(job, vendor=seat.vendor, model=model, effort=effort)
@@ -70,6 +70,9 @@ def dispatch(run: scheme.Run, job: common.Job, name: str, what: str, send: Calla
             following = next_job(run, job, tried, why, what, beside())
             if following is None:
                 return summary
-            run.update(**{MOVED: {**run.data.get(MOVED, {}), name: following.vendor}})
+            run.update(**{
+                MOVED: {**run.data.get(MOVED, {}), name: following.vendor},
+                TRIED: {**run.data.get(TRIED, {}), name: [*tried, following.vendor]},
+            })
         run.warn(common.warnings_of([summary]))
         job = following

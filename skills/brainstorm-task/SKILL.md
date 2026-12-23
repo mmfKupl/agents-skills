@@ -45,17 +45,20 @@ known.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-brainstorm next`. Exit 3 means the run stopped with a
-question under `Needs from you` in the run's `report.md`. In `autopilot`, decide by
-yourself when one option meets every written requirement of the ticket and the Scope and
-its cost is small — or when this chat repaired an environment failure without changing the
-task (for example, a missing file of the tooling) — pass it with `--chat-decision` (or
-`--chat-decision-file`), tell the developer in your next message, and list every such
-decision under `### Needs from you` starting with `Decided without you:`. Ask the developer
-and continue with `--answer` / `--answer-file` in `interactive` mode, or when requirements
-contradict each other, when the choice is costly, when it changes what the ticket asks for,
-or when a confirmed `P0`–`P2` finding would be left unfixed. Never use `--answer` for this
-chat's own decision, and never put a design question to the developer while the run is still
-working on the step that will answer it. Exit 1 means it failed; `status` shows where.
+question under `Needs from you` in the run's `report.md`. `agent-brainstorm` accepts
+`--chat-decision` / `--chat-decision-file` in `autopilot` and refuses it in `interactive`,
+where the developer asked for the questions. In `autopilot`, decide by yourself when one
+option meets every written requirement of the ticket and the Scope and its cost is small —
+or when this chat repaired an environment failure without changing the task (for example, a
+missing file of the tooling) — pass it with `--chat-decision` (or `--chat-decision-file`),
+tell the developer in your next message, and list every such decision under
+`### Needs from you` starting with `Decided without you:`. Ask the developer and continue
+with `--answer` / `--answer-file` in `interactive` mode, or when requirements contradict
+each other, when the choice is costly, or when it changes what the ticket asks for. Never
+use `--answer` for this chat's own decision, and never put a design question to the
+developer while the run is still working on the step that will answer it. A run started
+before this change continues on its older version, which does not know `--chat-decision`;
+there the chat asks the developer as before. Exit 1 means it failed; `status` shows where.
 
 Modes: `autopilot` is the default and asks nothing; the Scope it returns still waits for
 the developer's word before develop-task builds it, except when develop-task itself

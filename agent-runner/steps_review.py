@@ -525,8 +525,8 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
             inputs: Path | None = None, reader: bool = True) -> str:
     request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
     parts = [text.read_text(encoding="utf-8").strip(), request if reader else wctx.without_tracker(request)]
-    if scheme.answers_text(run):
-        parts.append(scheme.answers_text(run))
+    if common.answers_text(run):
+        parts.append(common.answers_text(run))
     if diff and run.option("before_merge"):
         parts.append(BEFORE_MERGE.format(before=run.option("before_merge")))
     if criteria:

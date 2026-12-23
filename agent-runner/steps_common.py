@@ -44,6 +44,10 @@ FRAME_TIME = re.compile(r"\[Parsed_showinfo_(\d+) @ [^\]]+\] n:\s*\d+\s+pts:\s*-
 FRAME_END_GAP_SECONDS = 0.5
 
 
+class SchemeError(ValueError):
+    """A scheme file that does not load; the message names the file and the step."""
+
+
 class StepFailed(RuntimeError):
     """A step that cannot go on; the run ends as failed."""
 
@@ -379,6 +383,40 @@ def check_no_disposable_links(report: str, run_dir: Path, names: tuple[str, ...]
                     f"report links into {name}/, which is deleted on finish; "
                     "link PR files on GitHub at the reviewed/pushed commit SHA, or in the main repo for local diffs"
                 )
+
+
+def answer(run: Any, text: str) -> None:
+    """Keeps the developer's answer to the run's question; every later agent and chat turn reads it."""
+    text = text.strip()
+    if not text:
+        raise SchemeError("the answer is empty")
+    run.data.setdefault("answers", []).append({"question": run.data.get("question") or "", "answer": text})
+    run.save()
+
+
+def answers_text(run: Any) -> str:
+    answers = run.data.get("answers") or []
+    if not answers:
+        return ""
+    lines = ["## The developer's answers", "They decide over the ticket and the earlier plan where the two differ."]
+    for item in answers:
+        if item.get("question"):
+            lines.append(f"Question: {item['question']}")
+        lines.append(f"Answer: {item['answer']}")
+    return "\n\n".join(lines)
+
+
+def add_to_section(report: str, name: str, lines: list[str]) -> str:
+    heading = f"### {name}"
+    if heading not in report:
+        return report.rstrip() + f"\n\n{heading}\n\n" + "\n".join(lines) + "\n"
+    head, _, rest = report.partition(heading)
+    body, separator, tail = rest.partition("\n### ")
+    kept = [line for line in body.strip().splitlines() if line.strip().lower() != "none"]
+    # A rule that closes the section stays below the added lines.
+    rule = bool(kept) and kept[-1].strip() == "---"
+    merged = "\n".join(part for part in ("\n".join(kept[:-1] if rule else kept).strip(), *lines) if part)
+    return f"{head}{heading}\n\n{merged}\n" + ("\n---\n" if rule else "") + (f"\n### {tail}" if separator else "")
 
 
 def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:

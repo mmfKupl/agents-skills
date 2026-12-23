@@ -318,7 +318,7 @@ class LoopTest(SchemeCase):
         folder = self.start([{"name": "ask"}])
         self.drive(folder)
         with self.assertRaises(scheme.SchemeError):
-            scheme.answer(scheme.open_run(folder), "  \n")
+            common.answer(scheme.open_run(folder), "  \n")
 
     def test_a_question_from_the_chat_stops_the_run(self) -> None:
         folder = self.start([{"name": "write", "chat": True, "artifact": "out.md"}])

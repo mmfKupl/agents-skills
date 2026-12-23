@@ -165,7 +165,7 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     form = MEDIA_TEXT.sub("", task_context.read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
-             form, "# The Scope", task_context.read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
+             form, "# The Scope", task_context.read(run.dir / SCOPE_FILE), common.answers_text(run)]
     summary = replacing.dispatch(run, job, "challenge", "The challenge of the Scope", lambda job, name: common.dispatch(
         run.dir / JOBS_DIR, job, name, "\n\n".join(filter(None, parts)) + "\n", workspace=_state(run)["repo"],
         output_schema=CHALLENGE_SCHEMA, **_reader_copy(run)))

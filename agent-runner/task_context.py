@@ -176,7 +176,7 @@ def dispatch_solution(run: scheme.Run, job: common.Job, jobs_dir: Path, name: st
                       extra: tuple[str, ...] = (), **copy: Any) -> dict[str, Any]:
     """One agent solves the task by itself, from the request and the repository without the change."""
     parts = [read(job.text), (request if job.tracker else wctx.without_tracker(request)).strip(), *extra,
-             scheme.answers_text(run)]
+             common.answers_text(run)]
     return replacing.dispatch(run, job, name, "The independent solution", lambda job, name: common.dispatch(
         jobs_dir, job, name, "\n\n".join(filter(None, parts)) + "\n", workspace=workspace, output_schema=SOLUTION_SCHEMA, **copy))
 

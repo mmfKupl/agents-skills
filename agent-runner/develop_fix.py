@@ -96,7 +96,7 @@ def _notes_file(run: scheme.Run) -> str | None:
 
 def _launch(run: scheme.Run, work: Path, folder: str, seat: dict[str, Any], size: str, base: str,
             request: Path, before_merge: str | None = None, **more: Any) -> dict[str, Any]:
-    checks, decisions, answers = run.dir / CHECKS_FILE, run.dir / DECISIONS_FILE, scheme.answers_text(run)
+    checks, decisions, answers = run.dir / CHECKS_FILE, run.dir / DECISIONS_FILE, common.answers_text(run)
     ticket_text = run.dir / TICKET_TEXT_FILE
     checks.write_text(yaml.safe_dump([command.as_check() for command in contract_of(run).verify], sort_keys=False),
                       encoding="utf-8")
@@ -306,7 +306,7 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
     vendor, model, effort = run.second_model("the check of a fix", "T3", "high")
     text = scheme.load("review-task").root / "steps" / "verify-findings.md"
     job = common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
-    answers, said, work = scheme.answers_text(run), _answers(run, turns), worktree(run)
+    answers, said, work = common.answers_text(run), _answers(run, turns), worktree(run)
     note = ("The change now holds a fix for each claim, or its author answered that it does not reproduce. Run each check "
             "again on the change as it is now and judge by what you see, not by the author's answer. Answer `confirmed` "
             "only when the problem is still there. Wrap multi-step or env-setting checks in a scratch script rather than "

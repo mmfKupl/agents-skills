@@ -256,8 +256,8 @@ def worker_turn(run: scheme.Run, name: str, text: str, *, holds_task: bool = Fal
     gets the task before `text`, unless `text` `holds_task` already."""
     state, work = state_of(run), worktree(run)
     job = _worker_job(run)
-    if scheme.answers_text(run):
-        text = f"{text}\n\n{scheme.answers_text(run)}"
+    if common.answers_text(run):
+        text = f"{text}\n\n{common.answers_text(run)}"
     summary = common.dispatch_worker(run.dir / JOBS_DIR, job, name, text, manifest=manifest_of(run, work),
                                      resume_job=state.get("worker_job"), read_dirs=[str(run.dir)],
                                      session_task="" if holds_task else _session_task(run))

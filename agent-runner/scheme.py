@@ -61,8 +61,7 @@ VERSION_KEY = "runner_version"  # in run.yaml: the installed version that starte
 HINT_DUE = "chat_model_hint_due"
 
 
-class SchemeError(ValueError):
-    """A scheme file that does not load; the message names the file and the step."""
+SchemeError = common.SchemeError
 
 
 class _Stopped(BaseException):
@@ -532,8 +531,8 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
     parts = [f"# {run.scheme.skill}: {', '.join(step.name for step in steps)}",
              *([] if headless else _first_packet_hint(run)),
              f"Run folder: {run.dir}. Write the artifacts there."]
-    if answers_text(run):
-        parts.append(answers_text(run))
+    if common.answers_text(run):
+        parts.append(common.answers_text(run))
     for step in steps:
         parts.append(f"## Step {step.name}\n\n{run.scheme.text(step).read_text(encoding='utf-8').strip()}")
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("marks"):
@@ -555,27 +554,6 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
     return "\n\n".join(parts) + "\n"
 
 
-def answer(run: Run, text: str) -> None:
-    """Keeps the developer's answer to the run's question; every later agent and chat turn reads it."""
-    text = text.strip()
-    if not text:
-        raise SchemeError("the answer is empty")
-    run.data.setdefault("answers", []).append({"question": run.data.get("question") or "", "answer": text})
-    run.save()
-
-
-def answers_text(run: Run) -> str:
-    answers = run.data.get("answers") or []
-    if not answers:
-        return ""
-    lines = ["## The developer's answers", "They decide over the ticket and the earlier plan where the two differ."]
-    for item in answers:
-        if item.get("question"):
-            lines.append(f"Question: {item['question']}")
-        lines.append(f"Answer: {item['answer']}")
-    return "\n\n".join(lines)
-
-
 def _question(run: Run) -> str | None:
     path = run.dir / QUESTION_FILE
     text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
@@ -595,8 +573,8 @@ def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Cal
         if question:
             raise common.Stop(question)
         parts = [f"# {run.scheme.skill}: a decision", f"Run folder: {run.dir}.", text.read_text(encoding="utf-8").strip()]
-        if answers_text(run):
-            parts.append(answers_text(run))
+        if common.answers_text(run):
+            parts.append(common.answers_text(run))
         readable = [str(path) for path in files if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -798,19 +776,6 @@ def _end_records(run: Run, indexes: list[int], started: str, status: str, **extr
                                             **{key: value for key, value in extra.items() if value}})
 
 
-def _add_to_section(report: str, name: str, lines: list[str]) -> str:
-    heading = f"### {name}"
-    if heading not in report:
-        return report.rstrip() + f"\n\n{heading}\n\n" + "\n".join(lines) + "\n"
-    head, _, rest = report.partition(heading)
-    body, separator, tail = rest.partition("\n### ")
-    kept = [line for line in body.strip().splitlines() if line.strip().lower() != "none"]
-    # A rule that closes the section stays below the added lines.
-    rule = bool(kept) and kept[-1].strip() == "---"
-    merged = "\n".join(part for part in ("\n".join(kept[:-1] if rule else kept).strip(), *lines) if part)
-    return f"{head}{heading}\n\n{merged}\n" + ("\n---\n" if rule else "") + (f"\n### {tail}" if separator else "")
-
-
 def _complete_report(run: Run, status: str, text: str) -> Path:
     path = run.dir / REPORT_FILE
     if not path.is_file():
@@ -820,12 +785,12 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
     report = path.read_text(encoding="utf-8")
     needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
     if run.data.get("question") and run.data["question"] not in needs:
-        report = _add_to_section(report, "Needs from you", [run.data["question"]])
+        report = common.add_to_section(report, "Needs from you", [run.data["question"]])
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
         # A report with no Details section, such as brainstorm's, keeps them under Suggestions.
         home = "Details" if "### Details" in report else "Suggestions"
-        report = _add_to_section(report, home, ["- The harness: " + line.replace("\n", "\n  ") for line in warnings])
+        report = common.add_to_section(report, home, ["- The harness: " + line.replace("\n", "\n  ") for line in warnings])
     marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
     if marks:
         report = "\n".join(marks) + "\n\n" + report
@@ -1154,9 +1119,9 @@ def main(skill: str, argv: list[str] | None = None) -> int:
         if args.command == "next":
             run = open_run(Path(args.run_dir).expanduser().resolve())
             if args.answer_file:
-                answer(run, Path(args.answer_file).expanduser().read_text(encoding="utf-8"))
+                common.answer(run, Path(args.answer_file).expanduser().read_text(encoding="utf-8"))
             elif args.answer is not None:
-                answer(run, args.answer)
+                common.answer(run, args.answer)
             return drive(run)
         if args.command == "promote":
             run = open_run(Path(args.run_dir).expanduser().resolve())

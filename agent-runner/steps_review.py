@@ -90,6 +90,8 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--for-develop", {"action": "store_true", "help": "a step of develop-task: findings only, no report chat"}),
     ("--base", {"help": "the base the change is measured from; by default the repository's main branch"}),
     ("--pr", {"help": "with a ticket target: the URL of the ticket's pull request, when the run cannot find it"}),
+    # Set by `launch` when no --size was given: the run chooses its size itself.
+    ("--size-open", {"action": "store_true", "help": argparse.SUPPRESS}),
 ]
 
 
@@ -142,6 +144,8 @@ def names_scenario(warnings: list[str]) -> bool:
 CONDITIONS = {
     "needs_stand": lambda run: not run.data.get("reused") and not run.option("for_develop"),
     "reused": lambda run: bool(run.data.get("reused")),
+    "size_open": lambda run: bool(run.option("size_open")) and not (
+        run.data.get("reused") or run.option("for_develop") or run.option("recording") or run.option("pair_role")),
     # A run with `recording` judges only the recording another run made of the change.
     "no_new_review": lambda run: bool(run.data.get("reused") or run.option("recording")),
     "for_develop": lambda run: bool(run.option("for_develop")),
@@ -326,7 +330,9 @@ def _reserve(run: scheme.Run) -> None:
 def _key(run: scheme.Run, change: dict[str, Any], ticket: str | None) -> str:
     texts = [task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file", "ticket_file")]
     texts.append(task_context.scope_text(run.workspace, ticket, run.option("scope_file")))
-    payload = json.dumps([ticket, change.get("base"), change["diff"], texts, run.size, run.vendor(), bool(run.data.get("lower_models")),
+    # A run that chooses its size is not the review of a named size: the choice comes after this key.
+    size = "open" if CONDITIONS["size_open"](run) else run.size
+    payload = json.dumps([ticket, change.get("base"), change["diff"], texts, size, run.vendor(), bool(run.data.get("lower_models")),
                           bool(run.option("for_develop")), run.option("pair_role") == "secondary", run.option("recording")])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
@@ -368,7 +374,7 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         for name in REUSED_FILES:
             (run.dir / name).write_text((earlier / name).read_text(encoding="utf-8"), encoding="utf-8")
         _reuse_evidence(run, earlier)
-        run.data["reused"] = str(earlier)
+        run.data.update(reused=str(earlier), size=wctx.load_yaml_mapping(earlier / scheme.RUN_FILE).get("size", run.size))
         run.mark(f"The same diff was reviewed already; this is that review: {earlier}")
     if run.option("recording"):
         _copy_evidence(Path(run.option("recording")), run.dir)
@@ -527,8 +533,8 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
         parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
     if diff:
         where = inputs or run.dir
-        parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}; "
-                     f"the test output is {where / 'tests.md'}.")
+        tested = f"; the test output is {where / 'tests.md'}" if (where / "tests.md").is_file() else ""
+        parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}{tested}.")
     return "\n\n".join([*parts, *extra]) + "\n"
 
 
@@ -666,6 +672,31 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
     (run.dir / APPROACH_FILE).write_text(text, encoding="utf-8")
     return {"jobs": [common.job_record(blind)]}
+
+
+MODE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["size", "reason"],
+               "properties": {"size": {"type": "string", "enum": ["small", "standard", "hard"]}, "reason": {"type": "string"}}}
+
+
+def mode(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    """The size of a review that was started without one, chosen by what the task is and never by the length of
+    its diff. A job that gives no answer leaves the size the run began with."""
+    prompt = _prompt(run, job.text, diff=True, criteria=False, reader=job.tracker)
+    summary = replacing.dispatch(run, job, "mode", "The choice of the review's size", lambda job, name: common.dispatch(
+        run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), output_schema=MODE_SCHEMA,
+        read_dirs=[str(run.dir)]))
+    answer = summary.get("output") if not common.job_problem(summary) else None
+    size = answer.get("size") if isinstance(answer, dict) else None
+    if size not in run.scheme.sizes:
+        run.warn([f"nobody chose the size of the review ({common.job_problem(summary) or 'no usable answer'}); "
+                  f"it stays {run.size}"])
+        return {"jobs": [common.job_record(summary)], "size": run.size}
+    run.update(size=size)
+    launch = run.dir / "launch.md"
+    launch.write_text(launch.read_text(encoding="utf-8").replace("- Size: standard;", f"- Size: {size};", 1), encoding="utf-8")
+    run.mark(f"The run chose the size `{size}` itself: {str(answer.get('reason') or '').strip() or 'no reason given'} "
+             "Start the review with `--size` to set it.")
+    return {"jobs": [common.job_record(summary)], "size": size}
 
 
 def approach_compare(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -939,7 +970,7 @@ def check_recording(folder: Path, *, may_be_needless: bool = False) -> None:
 
 
 STEPS = {"context": context, "checkout": checkout, "tests": tests}
-AGENTS = {"review": review, "approach": approach, "approach-compare": approach_compare, "watch": watch,
+AGENTS = {"mode": mode, "review": review, "approach": approach, "approach-compare": approach_compare, "watch": watch,
           "verify-findings": verify_findings}
 WITHOUT = {stand_place.STEP: stand_place.without}
 VALIDATORS = {stand_place.STEP: _check_stand, "evidence": _check_evidence, "report": _check_report}
@@ -1092,6 +1123,9 @@ def _check_pr_option(args: argparse.Namespace) -> None:
 def launch(args: argparse.Namespace) -> int | None:
     _absolute(args)
     _check_pr_option(args)
+    # Without a size a single review chooses it by the task (the `mode` step); the two of a pair stay alike.
+    given, fixed = getattr(args, "size", None), args.cross or getattr(args, "pair_role", None) or getattr(args, "for_develop", False)
+    args.size_open, args.size = given is None and not fixed, given or "standard"
     if not args.cross:
         return None
     code, report = run_pair(args)

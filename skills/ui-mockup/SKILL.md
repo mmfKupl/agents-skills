@@ -11,7 +11,7 @@ Show how a proposed UI change or redesign could look and behave **before** produ
 
 - In Claude Code, read [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md) first; in Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigravity.md`](../develop-task/references/antigravity.md) first.
 - Update the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type `draft` when invoked standalone (`D` means mockups are delivered and cleaned up). When called inside an outer skill such as `brainstorm-task`, keep the outer workflow's title and type.
-- **Main-chat model check (standalone interactive chat only):** skip when `AGENT_WORKFLOW_INNER=1`, `AGENT_RUNNER_HEADLESS_CHAT=1`, or an `M` ceiling is active; otherwise run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check ui-mockup` once at entry and show its one-line `message` once in your first reply if `fit != ok` without stopping work.
+- **Main-chat model check (standalone interactive chat only):** skip when `AGENT_WORKFLOW_INNER=1`, `AGENT_RUNNER_HEADLESS_CHAT=1`, or an `M` ceiling is active; otherwise run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check ui-mockup` once at entry; if `fit != ok`, show its one-line `message` and stop: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer.
 
 ## Core Contract
 

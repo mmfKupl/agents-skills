@@ -28,7 +28,7 @@ import usage_limits
 import vendor_routing
 import workflow_context as wctx
 
-TIERS = {"T2": 2, "T3": 3, "T4": 4}
+TIERS = {"T1": 1, "T2": 2, "T3": 3, "T4": 4}
 SIZE_PROFILES = {"small": "fast", "standard": "standard", "hard": "deep", "draft": "fast"}
 STOP_STATUSES = ("blocked", "needs_approval", "interrupted", "context_exhausted")
 RUNS_FOLDER = "scheme-runs"

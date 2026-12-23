@@ -5,7 +5,7 @@ description: "Review a ticket, a branch, or a diff twice at once, by Claude and 
 
 # Cross Review
 
-In a project chat or manual fallback, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` once in your reply without stopping work.
+In a project chat or manual fallback, run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check cross-review`; if `fit != ok`, show its one-line `message` and stop: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer.
 
 Two families of models miss different things, so the developer often wants both to
 review a change. Two reviews help only when neither saw the other: both start at once,

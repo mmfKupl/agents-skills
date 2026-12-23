@@ -698,6 +698,58 @@ def frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
     return cut, ""
 
 
+class ModeTest(ReviewRunCase):
+    def test_a_review_started_without_a_size_takes_the_one_the_task_asks_for(self) -> None:
+        self.answers["mode"] = done("mode", {"size": "small", "reason": "A style fix of one screen."})
+        folder = self.create(size_open=True)
+        self.drive(folder)
+        run = scheme.open_run(folder)
+        self.assertEqual(run.size, "small")
+        self.assertEqual((self.jobs["mode"].model, self.jobs["mode"].role), ("claude-haiku-5-5", "reader"))
+        self.assertIn("never by how many lines it has", self.prompts["mode"])
+        self.assertIn(str(folder / "diff.patch"), self.prompts["mode"])
+        self.assertNotIn("tests.md", self.prompts["mode"])
+        self.assertIn("- Size: small;", (folder / "launch.md").read_text())
+        # A small review has no independent approach.
+        self.assertEqual(sorted(self.prompts), ["mode", "review", "verify-F1", "verify-F2"])
+        self.assertEqual(run.data["marks"], ["The run chose the size `small` itself: A style fix of one screen. "
+                                             "Start the review with `--size` to set it."])
+
+    def test_a_deeper_size_is_taken_too_and_no_answer_leaves_the_review_as_it_began(self) -> None:
+        self.answers["mode"] = done("mode", {"size": "hard", "reason": "It changes who may read a project."})
+        folder = self.create(size_open=True)
+        self.drive(folder)
+        self.assertEqual((scheme.open_run(folder).size, self.jobs["review"].effort), ("hard", "xhigh"))
+        self.answers["mode"] = done("mode", {"size": "deep", "reason": "?"})
+        other = self.create("b", size_open=True)
+        self.drive(other)
+        run = scheme.open_run(other)
+        self.assertEqual((run.size, run.data["marks"]), ("standard", []))
+        self.assertTrue(any("nobody chose the size of the review" in line for line in run.data["warnings"]))
+
+    def test_a_named_size_and_the_two_reviews_of_a_pair_are_not_judged(self) -> None:
+        self.drive(self.create())
+        self.drive(self.create("develop", for_develop=True, size_open=True))
+        self.assertNotIn("mode", self.prompts)
+        # The same diff with a named size is another review than the one whose size the run chose, and the other way round.
+        self.answers["mode"] = done("mode", {"size": "small", "reason": "A style fix."})
+        chosen = self.create("chosen", size_open=True)
+        self.drive(chosen)
+        self.assertNotIn("reused", scheme.open_run(chosen).data)
+        self.assertNotEqual(scheme.open_run(chosen).data["review"]["key"],
+                            scheme.open_run(self.temp / "runs" / "a").data["review"]["key"])
+        with self.assertRaisesRegex(scheme.SchemeError, "T1 is for a reader"):
+            scheme._check_sizes(Path("x"), scheme.Step("review", "agent", {"agent": "reviewer", "sizes": {
+                "small": {"tier": "T1", "effort": "low"}}}), ("small",))
+        for given, cross, role, expected in ((None, False, None, (True, "standard")), ("hard", False, None, (False, "hard")),
+                                             (None, True, None, (False, "standard")), (None, False, "primary", (False, "standard"))):
+            args = argparse.Namespace(size=given, cross=cross, pair_role=role, target="UIB-1", pr=None, workspace=str(self.repo))
+            with mock.patch.object(steps_review, "run_pair", return_value=(0, self.temp / "none")), \
+                    mock.patch.object(steps_review, "_absolute"), mock.patch.object(steps_review, "_check_pr_option"):
+                steps_review.launch(args)
+            self.assertEqual((args.size_open, args.size), expected)
+
+
 class EvidenceTest(ReviewRunCase):
     def setUp(self) -> None:
         super().setUp()

@@ -47,7 +47,7 @@ is missing, stop and tell the developer to run `scripts/install-skills.sh` from 
 agents-skills repository.
 
 - `init`: create the folder; safe to repeat.
-- `model-check project-master`: run once at chat entry; if `fit != ok`, show its one-line `message` once in your first reply without stopping work (recommended main-chat model for a project chat is `T1–T2`).
+- `model-check project-master`: run once at chat entry; if `fit != ok`, show its one-line `message` and stop: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer (recommended main-chat model for a project chat is `T1–T2`).
 - `project create | show | list | chat`: projects. `project stop | start | remove` belong to
   `$project-stop` and `$project-remove`; run them only through those commands.
 - `ticket take | release | note | show`: who works on a ticket, and its history.

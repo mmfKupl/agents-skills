@@ -1534,7 +1534,7 @@ def _spawn_scheme(
     entry_fn = SCHEME_ENTRIES[skill]
     cli_args = [
         "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
-        "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
+        "--project", project_name, "--vendor", vendor, *(["--size", options["size"]] if options.get("size") else []),
     ]
     if agent_models.tier_label(resolved_model, run["effort"]) == "T4":
         cli_args += ["--tier-ceiling", "T4"]

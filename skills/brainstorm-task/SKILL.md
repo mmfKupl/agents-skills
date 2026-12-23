@@ -24,7 +24,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 
 ## How to run
 
-- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work. The first packet of the run repeats the line; do not show it twice.
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` and stop before anything else: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer. An answer they gave earlier in this chat stands, and after a switch the check runs again. The first packet of the run repeats the line; do not ask twice.
 
 ```bash
 agent-brainstorm start <ticket | topic> --workspace <repo> \

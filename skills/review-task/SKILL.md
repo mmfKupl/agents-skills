@@ -21,7 +21,7 @@ At entry follow [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with the type
 When this skill's `references/` holds a file named after the repository, read it before
 `start`: it lists that repository's exceptions.
 
-- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check review-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work. The first packet of the run repeats the line; do not show it twice.
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check review-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` and stop before anything else: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer. An answer they gave earlier in this chat stands, and after a switch the check runs again. The first packet of the run repeats the line; do not ask twice.
 
 ## How a review runs
 
@@ -36,21 +36,24 @@ rest. Start it from this chat:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|ref> \
-  --workspace /absolute/repo --size <small|standard|hard> [--vendor claude|gemini|codex] \
+  --workspace /absolute/repo [--size small|standard|hard] [--vendor claude|gemini|codex] \
   [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
   [--pr <PR URL>]
 ```
 
 - Launch at once: do not read the runner's sources or the scheme's step files before
-  `start`, take the size the rules below give without raising it unasked, and leave
-  `--vendor` out unless the user names a vendor; the run picks it and moves to
-  another one itself when a limit needs it.
-- Size: `standard` by default, with an independent approach: beside the review, one job
-  solves the request from the ticket alone, without the diff, the pull request
-  description, or the notes, and then a second job turns each material difference the review
-  missed into a claim; `small` for a short
-  low-risk change (no independent approach); `hard` when the user asks for a very detailed review or the
-  change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
+  `start`, and leave `--vendor` out unless the user names a vendor; the run picks it and
+  moves to another one itself when a limit needs it.
+- Size: leave `--size` out unless the user names one. The run then chooses it itself, after
+  it has the diff: a cheap job reads the request and the diff and judges by what a mistake
+  in this change would cost, never by how many lines it has. `small` is a review without
+  the independent approach, for a narrow change whose mistake would be seen at once;
+  `standard` adds the independent approach: beside the review, one job solves the request
+  from the ticket alone, without the diff, the pull request description, or the notes, and
+  then a second job turns each material difference the review missed into a claim; `hard`
+  is for a change whose mistake would be costly or hard to see or undo. The report says
+  which size the run chose and why. `--tier-ceiling T4` only when the user asks for the
+  strongest model.
 - Without a target the current local diff is reviewed against the base branch.
 - The target is a ticket (or a git ref), never a pull request. A bare number the
   developer writes is a ticket number, never a pull request: add the repository's ticket
@@ -153,7 +156,7 @@ the section its verdict gives it.
 ## Tests of the change
 
 A test the change adds or changes needs a passed run on the head that you can read:
-a CI job whose log names it, a recorded run with command, commit, and result, or your
+a check of the pull request that runs its suite and passed on that head (the repository's reference says which check runs what), a recorded run with command, commit, and result, or your
 own run. A green job that does not run it, or a sentence that it passed, is not such a
 run. `tests.md` in the run folder gives one line per command the run was given, with
 the path of its full output, the first failure whole, and the pull request's checks in

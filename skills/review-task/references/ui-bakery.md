@@ -60,3 +60,22 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review wait-preview <ru
 - Signing in: a job registers an account of its own with `POST <address>/api/auth/register`;
   the body is at the end of
   [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md).
+
+## Which check of the pull request runs which tests
+
+`tests.md` lists the checks of the reviewed head. The Azure pipeline `next-pr`
+(`front/build/templates/pr-check-template.yaml`) decides by the changed paths what runs:
+
+- `next-pr (Test FrontJob)` runs when anything under `front/` changed, and runs these
+  unit suites: Automations lib, Components lib and schema, Fields, Bakery, Core, Common,
+  UI Kit, Oven, Workbench, Datasource, Chat and Streaming. A unit test of one of these
+  that the change adds or touches ran there. Any other suite, such as
+  `bakery-sandbox-api`, the Automations server, or a test that needs a database or
+  Docker, is not proven by this job.
+- `next-pr (Test BackJob)` runs when `back/projects/bakery`, `back/projects/bakery-cloud`
+  or `back/projects/pom.xml` changed, and runs the backend's tests.
+- A job that is missing from the list did not run, because its part did not change.
+
+When the job of a part passed on the reviewed head, do not run that part's unit tests
+again for the report. Playwright e2e tests are not in these jobs: a changed spec counts
+as run only when `/suggest-e2e` or `/e2e-preview` ran it on this head.

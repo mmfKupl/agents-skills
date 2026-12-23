@@ -698,7 +698,8 @@ class ChatModelHintTest(SchemeCase):
             _, later = self.drive(self.temp / "run")
         check.assert_called_once_with(SKILL, depth=None, has_scope=None)
         packet = printed[printed.index(f"# {SKILL}: write"):]
-        self.assertIn("Show the developer this line in your next reply", packet)
+        self.assertIn("show them this line, ask whether to go on with this model", packet)
+        self.assertIn("stop until they answer", packet)
         self.assertIn("> T4 is overkill here, T2 is enough", packet)
         self.assertIn("## Step polish", later)
         self.assertNotIn("T4 is overkill", later)
@@ -716,12 +717,12 @@ class ChatModelHintTest(SchemeCase):
                 mock.patch.object(scheme.run_chat, "start", return_value=(1, "status: failed\nerror: no model here\n")):
             printed = self.start_from_cli("--headless")
         check.assert_not_called()
-        self.assertNotIn("Show the developer this line", printed)
+        self.assertNotIn("show them this line", printed)
         with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill",
                                return_value={"fit": "ok", "message": None}):
             printed = self.start_from_cli("--run-dir", str(self.temp / "fitting"))
         self.assertIn("## Step write", printed)
-        self.assertNotIn("Show the developer this line", printed)
+        self.assertNotIn("show them this line", printed)
 
 
 class HeadlessTest(SchemeCase):

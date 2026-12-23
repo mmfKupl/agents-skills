@@ -10,9 +10,11 @@ and the review-task skill, whose Output section is the format.
 
 What this step adds:
 
-- the change's own tests, when `tests.md` shows no passed run of them on the reviewed
-  head. A suite that passed in CI on that head is not run again: it goes on the Checks
-  line in Details with its job and result;
+- the change's own tests, only when `tests.md` shows no passed run of them on the reviewed
+  head. A suite that passed in CI on that head is not run again, not even to see it pass
+  here: it goes on the Checks line in Details with its job and result. Which check of
+  the pull request runs which tests is in the repository's reference; without one, a
+  passed check whose name says it tests that part of the code is such a run;
 - checks the jobs could not run: a test the reviewer names in its warnings as one it
   wanted run and could not, which you run now on this machine; a look at the rendered UI
   with screenshots when no recording was made, on the place `stand.yaml` names; a test

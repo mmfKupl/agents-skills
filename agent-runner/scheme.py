@@ -49,7 +49,7 @@ REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "bra
 TOP_KEYS = ("skill", "sizes", "steps")
 STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
              "tracker", "text", "optional")
-SCHEME_TIERS = ("T2", "T3")
+SCHEME_TIERS = ("T1", "T2", "T3")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
 CHAT_TURNS = 3
 CHAT_TIMEOUT_MINUTES = 90.0
@@ -302,9 +302,9 @@ def _check_sizes(file: Path, step: Step, sizes: tuple[str, ...]) -> None:
             continue
         if not isinstance(setting, dict) or set(setting) != {"tier", "effort"}:
             raise SchemeError(f"{where}: size {size} needs exactly tier and effort")
-        if setting["tier"] not in SCHEME_TIERS:
+        if setting["tier"] not in SCHEME_TIERS or (setting["tier"] == "T1" and step.spec.get("agent") != "reader"):
             raise SchemeError(f"{where}: tier {setting['tier']} is not one of {', '.join(SCHEME_TIERS)}; "
-                              "a stronger tier comes from --tier-ceiling, never from a scheme")
+                              "a stronger tier comes from --tier-ceiling, never from a scheme, and T1 is for a reader that judges no finding")
         if setting["effort"] not in agent_models.EFFORTS:
             raise SchemeError(f"{where}: effort {setting['effort']} is not one of {', '.join(agent_models.EFFORTS)}")
 
@@ -523,8 +523,8 @@ def _first_packet_hint(run: Run) -> list[str]:
         return []
     run.save()
     hint = chat_model_hint(run)
-    return [f"Show the developer this line in your next reply, unless you already did, and go on without waiting for an "
-            f"answer:\n> {hint}"] if hint else []
+    return ["Unless the developer already answered this in this chat, show them this line, ask whether to go on with this "
+            f"model or to wait while they switch it, and stop until they answer:\n> {hint}"] if hint else []
 
 
 def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) -> str:
@@ -1103,7 +1103,7 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     start = commands.add_parser("start", help="make the run folder and run up to the first chat step")
     start.add_argument("target", nargs="?")
     start.add_argument("--workspace", default=os.getcwd())
-    start.add_argument("--size", default="standard")
+    start.add_argument("--size")
     start.add_argument("--vendor", choices=agent_vendors.NAMES)
     start.add_argument("--tier-ceiling", choices=("T2", "T3", "T4"))
     start.add_argument("--headless", action="store_true")
@@ -1175,7 +1175,7 @@ def main(skill: str, argv: list[str] | None = None) -> int:
         if launched is not None:
             return launched
         names = [flag.lstrip("-").replace("-", "_") for flag, _settings in getattr(module, "OPTIONS", ())]
-        folder = create(skill, target=args.target, workspace=args.workspace, size=args.size, vendor=args.vendor,
+        folder = create(skill, target=args.target, workspace=args.workspace, size=args.size or "standard", vendor=args.vendor,
                         ceiling=args.tier_ceiling, headless=args.headless, run_dir=args.run_dir,
                         project=args.project, options={name: getattr(args, name) for name in names})
         print(f"run: {folder}")

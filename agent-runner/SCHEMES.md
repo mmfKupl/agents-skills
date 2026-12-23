@@ -357,6 +357,7 @@ final-check → closeout`
 |---|---|---|---|---|
 | context | python | on | on | on |
 | checkout | python (disposable copy at the head) | on | on | on |
+| mode | agent reader, `tracker: false`, `when: size_open` (no `--size` was given): chooses the size by what a mistake in the change would cost | T1 low | T1 low | T1 low |
 | stand | chat, `optional`, `when: needs_stand` | on | on | on |
 | tests | python: runs the given checks and the tests `stand.yaml` names, attaches the output | on | on | on |
 | review | agent reviewer in its own copy, the run's vendor | T3 high | T3 high | T3 xhigh |

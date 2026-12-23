@@ -87,7 +87,7 @@ ceiling to the runner; it does not read the chat for it.
 
 When reporting the resolved policy or any job, format each model as `<tier> <effort> (<exact model id>)` for the vendor that ran (for example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`).
 
-In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript of Antigravity or Claude Code and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill or too weak. Surface the note once without blocking work; skip in headless/inner runs (`AGENT_WORKFLOW_INNER=1` / `AGENT_RUNNER_HEADLESS_CHAT=1`) or when an explicit `M` ceiling is active.
+In an interactive chat invoking a core workflow skill (`develop-task`, `review-task`, `brainstorm-task`, `project-master`, `cross-review`), `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check <skill>` reads the active transcript of Antigravity or Claude Code and returns a one-line recommendation (`fit != ok`) when the chat's model is overkill or too weak. Show the note and stop: ask the developer whether to go on with this model or to wait while they switch it, and do nothing more until they answer; an answer given earlier in the chat stands. Skip in headless/inner runs (`AGENT_WORKFLOW_INNER=1` / `AGENT_RUNNER_HEADLESS_CHAT=1`) or when an explicit `M` ceiling is active.
 
 ## Task titles
 

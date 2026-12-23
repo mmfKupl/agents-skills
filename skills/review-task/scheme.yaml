@@ -4,6 +4,14 @@ steps:
   - name: context
   - name: checkout
     unless: reused
+  - name: mode
+    agent: reader
+    tracker: false
+    when: size_open
+    sizes:
+      small: {tier: T1, effort: low}
+      standard: {tier: T1, effort: low}
+      hard: {tier: T1, effort: low}
   - name: stand
     chat: true
     optional: true

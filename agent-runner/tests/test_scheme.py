@@ -48,6 +48,7 @@ class SchemeCase(unittest.TestCase):
             mock.patch.dict(scheme.REGISTRY, {SKILL: MODULE}),
             mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(self.skills)}),
             mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
+            mock.patch.object(scheme.vendor_routing, "is_vendor_installed", return_value=True),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -101,6 +102,16 @@ class ValidationTest(SchemeCase):
         self.write_scheme([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"}])
         loaded = scheme.load(SKILL)
         self.assertEqual([step.kind for step in loaded.steps], ["python", "chat"])
+
+    def test_a_step_may_take_the_text_of_another_skill(self) -> None:
+        shared = self.skills / "other-task" / "steps"
+        shared.mkdir(parents=True)
+        (shared / "solve.md").write_text("Solve it.\n", encoding="utf-8")
+        spec = {"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T3", "effort": "high"}}}
+        self.write_scheme([{**spec, "text": "other-task/steps/solve.md"}])
+        loaded = scheme.load(SKILL)
+        self.assertEqual(loaded.text(loaded.steps[0]).read_text(), "Solve it.\n")
+        self.refused([{**spec, "text": "other-task/steps/absent.md"}], "no text other-task/steps/absent.md")
 
     def test_errors_name_the_step_and_the_problem(self) -> None:
         tier = {"standard": {"tier": "T3", "effort": "high"}}
@@ -160,19 +171,55 @@ class LoopTest(SchemeCase):
         t4_run.data["lower_models"] = True
         self.assertEqual((t4_run.job(step).model, t4_run.job(step).effort), ("gemini-4-neon", "xhigh"))
 
+    def test_a_launch_sets_the_size_and_the_state_of_its_nested_run(self) -> None:
+        self.write_scheme([{"name": "inner", "run": SKILL, "sizes": {"standard": {"size": "standard"}}}])
+        folder = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="claude", ceiling=None,
+                               headless=True, run_dir=str(self.temp / "outer"), project=None, options={})
+        run = scheme.open_run(folder)
+        self.module.nested_launches = lambda _run, _step: [
+            {"folder": "inner", "vendor": "gemini", "workspace": str(self.temp), "size": "small",
+             "data": {"seated": True, "lower_models": True}}]
+        with mock.patch.object(scheme, "drive", return_value=scheme.EXIT_DONE):
+            scheme._run_nested(run, run.scheme.steps[0])
+        child = scheme.open_run(folder / "inner")
+        self.assertEqual((child.size, child.data["seated"], child.data["lower_models"]), ("small", True, True))
+
+    def test_the_lower_model_of_a_second_review_never_serves_t1_only(self) -> None:
+        self.assertEqual(common.lower_model("claude-opus-5-6"), "claude-sonnet-5-6")
+        self.assertIsNone(common.lower_model("claude-sonnet-5-6"))
+
     def test_a_second_vendor_step_falls_back_to_main_below_reserve_even_when_headless(self) -> None:
         self.write_scheme([{"name": "look", "agent": "reader", "vendor": "second",
                             "sizes": {"standard": {"tier": "T3", "effort": "high"}}}])
         folder = scheme.create(SKILL, target=None, workspace=str(self.temp), size="standard", vendor="gemini",
                                ceiling=None, headless=True, run_dir=str(self.temp / "run-reserve"), project=None,
                                options={})
-        low = {"vendor": "claude", "left": 8.0, "reserve": 15}
-        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "claude" else None), \
+        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: {
+                "vendor": v, "left": 8.0, "reserve": 15} if v != "gemini" else None), \
                 mock.patch.object(scheme.agent_vendors, "home_vendor", return_value="claude"):
             self.drive(folder)
         self.assertEqual(self.calls, ["look:gemini-4-neon"])
         marks = scheme.open_run(folder).data["marks"]
         self.assertTrue(any("look ran on Antigravity" in mark and "under the reserve of 15%" in mark for mark in marks))
+
+    def test_a_vendor_whose_limits_cannot_be_read_gets_no_review(self) -> None:
+        self.write_scheme([{"name": "prepare"}])
+        run = scheme.open_run(self.start([{"name": "prepare"}]))
+        asked: list[str] = []
+
+        def windows(vendor: str, model: str, state: Any = None) -> tuple[Any, bool]:
+            asked.append(vendor)
+            return (None, False) if vendor == "codex" else ({"name": "seven_day", "left": 80.0}, True)
+
+        with mock.patch.object(common.usage_limits, "vendor_limiting_window", side_effect=windows), \
+                mock.patch.object(common.usage_limits, "configured_reserve", return_value=15):
+            seats = run.review_seats(2)
+        self.assertEqual([seat.vendor for seat in seats], ["gemini", "claude"])
+        self.assertIn("the usage limits of Codex could not be read", seats[1].moved)
+        self.assertNotIn("claude", asked)
+        with mock.patch.object(common.usage_limits, "vendor_limiting_window", side_effect=windows), \
+                mock.patch.object(common.usage_limits, "configured_reserve", return_value=0):
+            self.assertEqual([seat.vendor for seat in run.review_seats(2)], ["gemini", "codex"])
 
     def test_a_chat_step_is_done_only_when_its_artifact_exists(self) -> None:
         folder = self.start([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"},

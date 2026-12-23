@@ -12,7 +12,8 @@ from typing import Any
 import yaml
 
 KEYS = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "wait", "setup", "visible_change", "media")
-REQUIRED = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "visible_change")
+# `criteria` may be left out: a run with a Scope takes the requirements from it.
+REQUIRED = ("owned_paths", "verify", "commit_message", "branch", "base", "pr", "visible_change")
 PR_KEYS = ("title", "body_file", "draft")
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "cmd.exe", "powershell", "pwsh")
 
@@ -149,7 +150,7 @@ def parse(data: Any, repo: Path, run_dir: Path) -> Contract:
     wait = data.get("wait")
     setup = data.get("setup")
     return Contract(
-        criteria=_strings(data["criteria"], "criteria"), owned_paths=owned, verify=verify,
+        criteria=_strings(data["criteria"], "criteria") if "criteria" in data else (), owned_paths=owned, verify=verify,
         commit_message=_text(data["commit_message"], "commit_message"), branch=branch, base=base,
         pr=_pr(data["pr"], run_dir), wait=None if wait is None else _argv(wait, "wait"),
         visible_change=data["visible_change"], media=_media(data.get("media"), run_dir),

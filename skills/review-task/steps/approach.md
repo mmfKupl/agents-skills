@@ -1,24 +1,43 @@
 # Solve the task from scratch
 
-Say how you would solve this task in this repository, before seeing how it was solved.
-A second, independent solution shows where the change took a longer road, missed an
-existing helper, or skipped part of the request; a reviewer who reads the diff first
+Say how you would solve this task in this repository, before seeing how anyone solved
+it. An independent solution shows where a draft or a change took a longer road, missed an
+existing helper, or skipped part of the request; a reader who starts from a solution
 tends to accept its shape.
 
-You get the request and the repository at its base revision. You do not get the diff,
-the pull request description, or the author's notes: they would steer you to the
-shape the change took. When you read the ticket in the tracker, use only the problem,
-goal, requirements, and any linked Scope/spec. Ignore any `Solution` or implementation
-summary in the description, PR links, and earlier review findings; do not read ticket
-comments unless the description has no requirements or explicitly points to a
-requirement decision in comments.
+You get the request and the repository without the change. You get nothing of anyone's
+solution: no draft, no diff, no pull request description. When you read the ticket in
+the tracker, use only the problem, the goal, the requirements, the product owner's
+decisions and any linked Scope or spec, and pass over a `Solution` or implementation
+section, pull request links, and earlier review findings.
 
-A good answer:
+What a Scope's technical approach says about data, configuration, contracts and rollout
+is part of the task. The parts it names as changing are one way to do it: solve the task
+elsewhere when that is better, and say so.
 
-- names the files and the existing code it would change or reuse, with paths;
-- lists each requested behaviour and where it would be implemented;
-- names the tests it would add and what each proves;
-- estimates the size of the change in lines of production code and of tests;
-- stays with what the request asks for, with no options nobody asked for.
+Start from what exists: find the closest analog in the repository, how the same problem
+is already solved for a neighbouring feature, and say it in one or two plain sentences
+with its path.
 
-Return the approach as plain text in `approach`.
+Then look for at least two approaches that act at different places: where a value comes
+from (the server instead of the browser), where it is checked, whether the path is
+needed at all. For each approach say:
+
+- where it acts and what changes, with the files and the existing code it changes or
+  reuses, by path;
+- whether it closes the whole problem class the goal names or only the reported case;
+- its size in lines of production code and of tests, and what it risks;
+- the case that would break with it, if any.
+
+Drop an approach that widens the task, changes behaviour that must stay, or adds risk
+without benefit. When only one sensible approach is left, say so and why; an invented
+alternative helps nobody.
+
+Say which one you recommend and why, leading with the goal, then size and familiarity.
+For the recommended one:
+
+- list each requested behaviour and where it would be implemented;
+- name the tests you would add and what each proves;
+- stay with what the request asks for, with no options nobody asked for.
+
+Return Markdown in `approach`.

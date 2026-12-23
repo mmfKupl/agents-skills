@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,11 +17,14 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import develop_fix
+import develop_work
 import project_watch
 import scheme
 import steps_common as common
 import steps_develop
 import steps_review
+import vendor_routing
 import workflow_context as wctx
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
@@ -31,6 +34,17 @@ REPORT = "\n".join(f"### {name}\n\nnone\n" for name in steps_develop.REPORT_SECT
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout
+
+
+@contextlib.contextmanager
+def patch_work(name: str, **how: Any) -> Any:
+    """Patches a function of `develop_work` in every module that calls it."""
+    modules = [module for module in (develop_work, develop_fix, steps_develop) if hasattr(module, name)]
+    with contextlib.ExitStack() as stack:
+        double = mock.Mock(**how)
+        for module in modules:
+            stack.enter_context(mock.patch.object(module, name, double))
+        yield double
 
 
 def confirmed(claim_id: str, title: str, check: str = "python check.py") -> dict[str, Any]:
@@ -62,6 +76,7 @@ class DevelopRunCase(unittest.TestCase):
         self.pr: dict[str, Any] | None = None
         self.checks_answers: list[list[dict[str, str]]] = []
         self.launches: dict[str, dict[str, Any]] = {}
+        self.prompts: dict[str, str] = {}
         for patcher in (
             mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
             mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
@@ -71,8 +86,10 @@ class DevelopRunCase(unittest.TestCase):
             mock.patch.object(common, "release_stands"),
             mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
             mock.patch.object(steps_review.agent_vendors, "home_vendor", return_value="claude"),
-            mock.patch.object(steps_develop, "_manifest", return_value=self.temp / "manifest.yaml"),
-            mock.patch.object(steps_develop, "_gh", side_effect=self.gh),
+            mock.patch.object(develop_work, "manifest_of", return_value=self.temp / "manifest.yaml"),
+            mock.patch.object(develop_work, "gh", side_effect=self.gh),
+            mock.patch.object(steps_develop, "gh", side_effect=self.gh),
+            mock.patch.object(vendor_routing, "is_vendor_installed", return_value=True),
             mock.patch.object(steps_develop, "sleep"),
             mock.patch.object(scheme, "nested", side_effect=self.nested),
         ):
@@ -81,20 +98,21 @@ class DevelopRunCase(unittest.TestCase):
 
     def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         self.events.append(f"dispatch:{name}")
-        if name == "plan":
-            output: dict[str, Any] = {"plan": "Change app.py so that the latest value wins."}
-        else:
-            claim_id = name.removeprefix("recheck-")
-            output = {"verdict": self.recheck_verdicts.get(claim_id, "did_not_hold_up"), "evidence": "rerun"}
+        self.prompts[name] = prompt
+        verdict = self.recheck_verdicts.get(name, "did_not_hold_up")
+        output = {"verdict": verdict, "evidence": "rerun", "on_base": False, "check": "python check.py"}
         return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
 
     def worker(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         self.events.append(f"worker:{name}")
+        self.prompts[name] = prompt
         work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
-        if name == "implement" or "-fix-" in name:
+        if name == "implement" or "verify-fix-" in name:
             (work / "value.txt").write_text(self.worker_value + "\n", encoding="utf-8")
         if name == "fix":
             (work / self.fix_file).write_text("VALUE = 'latest'\n", encoding="utf-8")
+        if re.fullmatch(r".*fix-\d", name) and "verify" not in name:
+            (work / self.fix_file).write_text(f"VALUE = '{name}'\n", encoding="utf-8")
         if name == "checks-fix":
             (work / "app.py").write_text("VALUE = 'green'\n", encoding="utf-8")
         return {"code": 0, "job": f"job-{name}", "role": job.role, "execution_status": "completed"}
@@ -130,10 +148,27 @@ class DevelopRunCase(unittest.TestCase):
                              ceiling=None, headless=False, run_dir=str(self.temp / "runs" / size), project=None,
                              options={"request_file": None, "notes_file": None})
 
+    def scope(self, folder: Path) -> str:
+        """What the chat's `scope` step leaves for a ticket or a request without a Scope."""
+        base = git(self.repo, "rev-parse", "origin/main").strip()
+        text = f"Base-SHA: {base}\nOwning-modules: app.py, value.txt\n\nRequirements:\n- the latest value wins\n"
+        (folder / steps_develop.SCOPE_FILE).write_text(text, encoding="utf-8")
+        inner = folder / steps_develop.BRAINSTORM_DIR / scheme.RUN_FILE
+        inner.parent.mkdir(exist_ok=True)
+        inner.write_text("status: completed\n", encoding="utf-8")
+        return text
+
     def contract(self, folder: Path, **changes: Any) -> None:
+        data = scheme.open_run(folder).data
+        if data["size"] != "draft" and not (folder / steps_develop.SCOPE_FILE).is_file():
+            self.scope(folder)
+        if data.get("ticket"):
+            (folder / steps_develop.TICKET_TEXT_FILE).write_text("A second save is lost.\n\nAda: also on slow networks.\n",
+                                                                 encoding="utf-8")
         (folder / "pr-body.md").write_text("Keeps the latest value.\n", encoding="utf-8")
+        criteria = {"criteria": ["the latest value wins"]} if data["size"] == "draft" else {}
         data = {
-            "criteria": ["the latest value wins"], "owned_paths": ["app.py", "value.txt"],
+            **criteria, "owned_paths": ["app.py", "value.txt"],
             "verify": [{"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]}],
             "commit_message": "fix: keep the latest value", "branch": "fix/latest", "base": "main",
             "pr": {"title": "fix: keep the latest value", "body_file": "pr-body.md", "draft": False},
@@ -182,8 +217,8 @@ class DevelopRunCase(unittest.TestCase):
 class DevelopFlowTest(DevelopRunCase):
     def test_standard_reviews_before_the_push_and_finishes_after_the_report(self) -> None:
         folder = self.to_closeout()
-        self.assertEqual(self.events[:2], ["dispatch:plan", "worker:implement"])
-        self.assertLess(self.events.index("nested:review:standard:gemini"), self.events.index("gh:pr create"))
+        self.assertEqual(self.events[0], "worker:implement")
+        self.assertLess(self.events.index("nested:review-2:standard:codex"), self.events.index("gh:pr create"))
         self.assertIn("gh:ready-pr", self.events)
         self.assertEqual(self.record(folder, "evidence")["status"], "skipped")
         self.assertEqual(git(self.temp / "origin.git", "log", "-1", "--format=%s", "fix/latest").strip(),
@@ -195,7 +230,7 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertFalse((folder / steps_develop.WORK_DIR).exists())
         copies = list((self.repo / ".agent-reports").glob("*-develop*.md"))
         self.assertEqual(len(copies), 1); self.assertIn(f"report copy: {copies[0]}", printed)
-        self.assertEqual(self.record(folder, "push")["head_sha"], steps_develop._state(scheme.open_run(folder))["pushed"])
+        self.assertEqual(self.record(folder, "push")["head_sha"], develop_work.state_of(scheme.open_run(folder))["pushed"])
 
     def test_the_commit_holds_only_the_owned_paths(self) -> None:
         litter = [sys.executable, "-c",
@@ -243,7 +278,7 @@ class DevelopFlowTest(DevelopRunCase):
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertIn("outside owned_paths", scheme.open_run(folder).data["question"])
-        self.assertNotIn("dispatch:recheck-review-F1", self.events)
+        self.assertFalse([event for event in self.events if event.startswith("dispatch:")])
         self.assertNotIn("gh:pr create", self.events)
         # Adding the file to owned_paths (or reverting it) and resuming must not rerun the fix worker.
         self.contract(folder, owned_paths=["value.txt", "app.py"])
@@ -403,7 +438,7 @@ class DevelopFlowTest(DevelopRunCase):
         self.drive(folder)
         self.contract(folder, owned_paths=["value.txt"])
         run = scheme.open_run(folder)
-        work = steps_develop._work(run)
+        work = develop_work.worktree(run)
         (work / "value.txt").write_text("good\n", encoding="utf-8")
         git(work, "add", "value.txt")
         git(work, "commit", "-qm", "ours")
@@ -413,17 +448,17 @@ class DevelopFlowTest(DevelopRunCase):
         merge = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", "origin/main"],
                                capture_output=True, text=True, check=False)
         self.assertNotEqual(merge.returncode, 0)
-        self.assertTrue(steps_develop._merging(work))
+        self.assertTrue(develop_work.merging(work))
         # Resolve only the owned conflict and leave theirs.txt staged from the merge + an untracked file.
         (work / "value.txt").write_text("good\n", encoding="utf-8")
         git(work, "add", "value.txt")
         (work / "scratch.txt").write_text("untracked\n", encoding="utf-8")
-        steps_develop._check_unowned(run, work)
+        develop_work._check_unowned(run, work)
         self.assertTrue(any("?? scratch.txt" in mark for mark in run.data["marks"]))
         # A worktree edit to an unowned file still stops even while merging, without resetting the merge index.
         (work / "theirs.txt").write_text("dirty in worktree\n", encoding="utf-8")
         with self.assertRaises(common.Stop) as caught:
-            steps_develop._check_unowned(run, work)
+            develop_work._check_unowned(run, work)
         self.assertIn("outside owned_paths", caught.exception.question)
         self.assertIn("AM theirs.txt", caught.exception.question)
         self.assertEqual(git(work, "show", ":theirs.txt"), "from someone else\n")
@@ -484,59 +519,28 @@ class DevelopFlowTest(DevelopRunCase):
 
     def test_the_closeout_reads_the_sync_checks_and_setup_output(self) -> None:
         folder = self.to_closeout()
+        for name in ("sync-verify", "checks-verify", "fix", "fix-2-verify"):
+            (folder / f"{name}.md").write_text("x\n", encoding="utf-8")
         names = [path.name for path in steps_develop.CHAT_FILES["closeout"](scheme.open_run(folder))]
-        self.assertIn("sync-verify.md", names)
-        self.assertIn("checks-verify.md", names)
-        self.assertIn(steps_develop.SETUP_FILE, names)
+        for name in ("sync-verify.md", "checks-verify.md", "fix.md", "fix-2-verify.md", steps_develop.SETUP_FILE,
+                     develop_fix.NOT_FIXED_FILE):
+            self.assertEqual(names.count(name), 1, name)
 
-    def test_a_fresh_scope_skips_the_plan(self) -> None:
-        with mock.patch.object(steps_develop.wctx, "find_local_scope_file", return_value=self.repo / "app.py"), \
-                mock.patch.object(steps_develop.wctx, "check_fresh_scope", return_value={"fresh": True, "reason": "ok"}):
-            self.to_closeout()
-        self.assertNotIn("dispatch:plan", self.events)
-
-    def test_hard_reviews_on_both_vendors_and_fixes_their_union(self) -> None:
+    def test_hard_gets_three_reviews_and_fixes_their_union(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")],
-                              "review-main": [confirmed("F1", "A second save is dropped")]}
+                              "review-3": [confirmed("F1", "A second save is dropped")]}
         folder = self.to_closeout("hard")
-        self.assertIn("nested:review:hard:gemini", self.events)
-        self.assertIn("nested:review-main:hard:claude", self.events)
-        self.assertEqual(self.launches["review"]["options"]["pair_role"], "secondary")
-        self.assertEqual(self.launches["review"]["options"]["main_vendor"], "claude")
+        self.assertEqual([event for event in self.events if event.startswith("nested:review")],
+                         ["nested:review:hard:gemini", "nested:review-2:hard:codex", "nested:review-3:hard:claude"])
+        for launch in self.launches.values():
+            self.assertIsNone(launch["options"]["pair_role"])
+            self.assertEqual(launch["options"]["main_vendor"], "claude")
         fix = (folder / "fix.md").read_text(encoding="utf-8")
         self.assertIn("review/F1: The old value wins", fix)
-        self.assertIn("review-main/F1: A second save is dropped", fix)
-        self.assertIn("dispatch:recheck-review-F1", self.events)
-        self.assertIn("dispatch:recheck-review-main-F1", self.events)
+        self.assertIn("review-3/F1: A second save is dropped", fix)
+        self.assertIn("dispatch:fix-round-1-review-F1", self.events)
+        self.assertIn("dispatch:fix-round-1-review-3-F1", self.events)
         self.assertLess(self.events.index("worker:fix"), self.events.index("gh:pr create"))
-
-    def test_second_vendor_steps_fall_back_to_main_below_reserve(self) -> None:
-        seen_vendors: dict[str, str] = {}
-        original = self.dispatch
-
-        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-            seen_vendors[name] = job.vendor
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        low = {"vendor": "claude", "left": 6.0, "reserve": 15}
-        folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="standard", vendor="gemini",
-                               ceiling=None, headless=False, run_dir=str(self.temp / "runs" / "reserve-gemini"),
-                               project=None, options={"request_file": None, "notes_file": None})
-        with mock.patch.object(common, "dispatch", side_effect=capture), \
-                mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "claude" else None):
-            code, _ = self.drive(folder)
-            self.assertEqual(code, scheme.EXIT_DONE)
-            self.contract(folder)
-            code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_DONE)
-        self.assertEqual(seen_vendors["plan"], "gemini")
-        self.assertEqual(seen_vendors["recheck-review-F1"], "gemini")
-        self.assertEqual(self.launches["review"]["vendor"], "gemini")
-        self.assertEqual(self.launches["recheck-review"]["vendor"], "gemini")
-        marks = scheme.open_run(folder).data["marks"]
-        for step_name in ("plan", "review", "recheck", "recheck-review"):
-            self.assertTrue(any(f"{step_name} ran on Antigravity" in mark for mark in marks), (step_name, marks))
 
     def test_draft_opens_a_draft_pr_and_promote_reviews_before_making_it_ready(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
@@ -558,7 +562,7 @@ class DevelopFlowTest(DevelopRunCase):
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
         self.assertNotIn("worker:implement", self.events)
-        self.assertLess(self.events.index("nested:review:standard:gemini"), self.events.index("gh:pr ready"))
+        self.assertLess(self.events.index("nested:review-2:standard:codex"), self.events.index("gh:pr ready"))
         self.assertIn("worker:fix", self.events)
         self.assertIn("gh:pr checks", self.events)
         self.assertIn("## Step closeout", printed)
@@ -589,10 +593,10 @@ class DevelopMediaTest(DevelopRunCase):
 
     def test_the_worker_gets_the_ticket_media_with_a_video_as_its_frames(self) -> None:
         folder = self.media_run()
-        frame = folder / steps_develop.MEDIA_FRAMES_DIR / "2-bug" / "frame-004.5s.png"
+        frame = folder / develop_work.MEDIA_FRAMES_DIR / "2-bug" / "frame-004.5s.png"
         with mock.patch.object(common, "video_frames", return_value=([(frame, 4.5)], "")) as cut:
             prompt = self.implement_prompt(folder)
-        cut.assert_called_once_with(folder.resolve() / "media" / "bug.webm", folder / steps_develop.MEDIA_FRAMES_DIR / "2-bug")
+        cut.assert_called_once_with(folder.resolve() / "media" / "bug.webm", folder / develop_work.MEDIA_FRAMES_DIR / "2-bug")
         media = prompt.split("## Ticket media", 1)[1]
         self.assertIn(f"- {folder.resolve() / 'media' / 'design.png'}", media)
         self.assertIn(f"  - {frame} (4.5 s)", media)
@@ -645,20 +649,14 @@ class DevelopVerifyTest(DevelopRunCase):
                          (scheme.EXIT_STOP, ["worker:implement", "worker:verify-fix-1"]))
         self.assertEqual(list((self.repo / ".agent-reports").glob("*-develop*.md")), [])
 
-    def test_command_env_and_tail_and_plan_read_dirs(self) -> None:
-        clipped = steps_develop._tail("HEAD_ERR " + ("x" * 1000) + " TAIL_ERR", "", limit=120)
+    def test_command_env_and_tail(self) -> None:
+        clipped = develop_work.tail("HEAD_ERR " + ("x" * 1000) + " TAIL_ERR", "", limit=120)
         self.assertTrue("HEAD_ERR" in clipped and "TAIL_ERR" in clipped)
         fake_home = self.temp / "fh"
         chrome = fake_home / ".cache/ms-playwright/chromium-1/chrome-linux64/chrome"
         chrome.parent.mkdir(parents=True); chrome.write_text("#!/bin/sh\n"); chrome.chmod(0o755)
         with mock.patch("pathlib.Path.home", return_value=fake_home), mock.patch("shutil.which", return_value=None):
             self.assertEqual((common.command_env({"PATH": "/e"})["CHROME_BIN"], common.command_env({"PATH": "/e", "CHROME_BIN": "/c"})["CHROME_BIN"]), (str(chrome), "/c"))
-        proj = self.temp / "ph"; rdir = proj / "p/reports"; (proj / "tickets").mkdir(parents=True); rdir.mkdir(parents=True)
-        (rdir / "r.md").write_text("p\n")
-        (proj / "tickets/UIB-42.md").write_text("---\n" + yaml.safe_dump({"ticket": "UIB-42", "projects": ["p"], "taken": [], "reports": [{"path": str(rdir / "r.md")}], "links": {}}) + "---\n")
-        run = scheme.open_run(self.create("standard", target="UIB-42")); run.data["ticket"] = "UIB-42"
-        with mock.patch.object(common.projects, "home", return_value=proj):
-            self.assertIn(str(rdir.resolve()), steps_develop._plan_read_dirs(run))
 
     def test_the_worker_resumes_its_own_session(self) -> None:
         self.worker_value = "bad"
@@ -691,58 +689,21 @@ class DevelopVerifyTest(DevelopRunCase):
 
 
 class DevelopRecheckTest(DevelopRunCase):
-    def test_a_finding_still_there_stops_before_the_push(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        self.recheck_verdicts = {"review-F1": "confirmed"}
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertIn("review/F1 The old value wins: confirmed", scheme.open_run(folder).data["question"])
-        self.assertNotIn("gh:pr create", self.events)
-
-    def test_a_production_fix_gets_one_review_of_the_fix_only(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
-        folder = self.to_closeout("small")
-        self.assertIn("nested:recheck-review:small:gemini", self.events)
-        request = (folder / "recheck-request.md").read_text(encoding="utf-8")
-        self.assertIn("Review only the fix", request)
-        self.assertIn(self.record(folder, "fix")["commit"] or "", git(self.repo, "log", "--all", "--format=%H"))
-
     def test_a_branch_name_gives_no_ticket_and_the_readers_are_told_to_find_it(self) -> None:
         git(self.repo, "checkout", "-qb", "abc-12-latest-value")
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         folder = self.to_closeout("small")
-        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "recheck-review")],
+        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "fix-round-1-review-1")],
                          [None, None])
         self.assertIn(wctx.TICKET_FINDING, (folder / "ticket.md").read_text(encoding="utf-8"))
         worker = (folder / steps_develop.WORKER_REQUEST_FILE).read_text(encoding="utf-8")
         self.assertNotIn("## Ticket", worker)
         self.assertNotIn(wctx.TICKET_READING, worker)
 
-    def test_a_plan_off_the_tracker_is_not_told_to_find_the_ticket(self) -> None:
-        run = scheme.open_run(self.create())
-        steps_develop._state(run)["repo"] = str(self.repo)
-        (run.dir / "ticket.md").write_text(f"# The request\n\n{wctx.TICKET_FINDING}\n", encoding="utf-8")
-        step = next(step for step in run.scheme.steps if step.name == "plan")
-        prompts: list[str] = []
-
-        def dispatch(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            prompts.append(args[3])
-            return self.dispatch(*args, **kwargs)
-
-        with mock.patch.object(common, "dispatch", side_effect=dispatch):
-            steps_develop.plan(run, step, dataclasses.replace(run.job(step), tracker=False))
-            steps_develop.plan(run, step, run.job(step))
-        self.assertIn("# The request", prompts[0])
-        self.assertNotIn(wctx.TICKET_READING, prompts[0])
-        self.assertIn(wctx.TICKET_FINDING, prompts[1])
-
     def test_a_ticket_target_reaches_the_review_and_the_recheck_but_not_the_worker_as_a_reading_task(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         folder = self.to_closeout("small", "ABC-12")
-        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "recheck-review")],
+        self.assertEqual([self.launches[name]["options"]["ticket"] for name in ("review", "fix-round-1-review-1")],
                          ["ABC-12", "ABC-12"])
         self.assertEqual(Path(self.launches["review"]["options"]["request_file"]).name, steps_develop.REQUEST_FILE)
         self.assertNotIn("Ticket ABC-12", (folder / steps_develop.REQUEST_FILE).read_text(encoding="utf-8"))
@@ -755,7 +716,7 @@ class DevelopRecheckTest(DevelopRunCase):
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         self.fix_file = "app_test.py"
         self.to_closeout("small")
-        self.assertNotIn("nested:recheck-review:small:gemini", self.events)
+        self.assertNotIn("fix-round-1-review-1", self.launches)
 
     def test_a_large_test_only_fix_gets_a_recheck_review(self) -> None:
         self.review_claims, orig = {"review": [confirmed("F1", "old")]}, self.worker
@@ -766,39 +727,12 @@ class DevelopRecheckTest(DevelopRunCase):
             return {"code": 0, "job": "job-fix", "role": job.role, "execution_status": "completed"}
         with mock.patch.object(common, "dispatch_worker", side_effect=big_fix):
             self.to_closeout("small", owned_paths=["app.py", "value.txt", "app_test.py"])
-        self.assertIn("nested:recheck-review:small:gemini", self.events)
-
-    def test_recheck_reuses_passing_verdicts_and_forwards_developer_answer(self) -> None:
-        self.review_claims, self.recheck_verdicts = {"review": [confirmed("F1", "1"), confirmed("F2", "2")]}, {"review-F1": "did_not_hold_up", "review-F2": "could_not_check"}
-        seen: list[tuple[str, str]] = []
-        def capture(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kw: Any) -> dict[str, Any]:
-            seen.append((name, prompt)); (jobs_dir / f"{name}.yaml").parent.mkdir(parents=True, exist_ok=True); (jobs_dir / f"{name}.yaml").write_text("code: 0\n")
-            return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": {"verdict": self.recheck_verdicts.get(name.removesuffix("-2").removeprefix("recheck-"), "did_not_hold_up"), "evidence": "ok"}}
-        folder = self.create("small"); self.drive(folder); self.contract(folder)
-        with mock.patch.object(common, "dispatch", side_effect=capture):
-            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP); seen.clear(); self.recheck_verdicts["review-F2"] = "did_not_hold_up"
-            with mock.patch.object(steps_develop, "_run_verify", side_effect=AssertionError("reused")), contextlib.redirect_stdout(io.StringIO()):
-                code = scheme.main("develop-task", ["next", str(folder), "--answer", "F2 accepted"])
-        self.assertEqual((code, [n for n, _ in seen], "F2 accepted" in seen[0][1]), (scheme.EXIT_DONE, ["recheck-review-F2-2"], True))
-
-    def test_a_new_finding_in_the_fix_stops_and_resolves_on_answer(self) -> None:
-        self.review_claims = {"review": [confirmed("F1", "The old value wins")],
-                              "recheck-review": [confirmed("F1", "The fix drops the first save")]}
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        code, _ = self.drive(folder)
-        self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertIn("The fix drops the first save: new in the fix", scheme.open_run(folder).data["question"])
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = scheme.main("develop-task", ["next", str(folder), "--answer", "F1 accepted"])
-        self.assertEqual(code, scheme.EXIT_DONE)
-        self.assertEqual(self.record(folder, "recheck")["status"], "done")
+        self.assertIn("nested:fix-round-1-review-1:small:gemini", self.events)
 
     def test_nothing_confirmed_skips_the_fix_round(self) -> None:
         folder = self.to_closeout("small")
         self.assertNotIn("worker:fix", self.events)
-        self.assertEqual(self.record(folder, "recheck")["skipped"], "the review confirmed nothing to fix")
+        self.assertEqual(self.record(folder, "recheck")["skipped"], "the reviews confirmed nothing to fix")
 
     def test_duplicate_confirmed_defects_share_one_fix_card_and_one_recheck(self) -> None:
         first = {**confirmed("F1", "The old value wins"), "source": "review"}
@@ -807,10 +741,10 @@ class DevelopRecheckTest(DevelopRunCase):
         self.review_claims = {"review": [first, second]}
         folder = self.to_closeout("small")
         fix = (folder / "fix.md").read_text(encoding="utf-8")
-        self.assertIn("### review/F1 (also review/F2): The old value wins (defect)", fix)
+        self.assertIn("### review/F1 (also review/F2): The old value wins (defect P1)", fix)
         self.assertNotIn("### review/F2:", fix)
-        self.assertEqual([event for event in self.events if event.startswith("dispatch:recheck-")],
-                         ["dispatch:recheck-review-F1"])
+        self.assertEqual([event for event in self.events if event.startswith("dispatch:")],
+                         ["dispatch:fix-round-1-review-F1"])
 
     def test_distinct_confirmed_defects_with_overlapping_where_keep_separate_fix_cards_and_rechecks(self) -> None:
         first = {**confirmed("F1", "Missing signature check", "python check_sig.py"), "source": "review",
@@ -823,13 +757,13 @@ class DevelopRecheckTest(DevelopRunCase):
         self.review_claims = {"review": [first, second, older]}
         folder = self.to_closeout("small")
         fix = (folder / "fix.md").read_text(encoding="utf-8")
-        self.assertIn("### review/F1: Missing signature check (defect)", fix)
-        self.assertIn("### review/F2: Expired token accepted (defect)", fix)
+        self.assertIn("### review/F1: Missing signature check (defect P1)", fix)
+        self.assertIn("### review/F2: Expired token accepted (defect P2)", fix)
         self.assertIn("exp == now passes", fix)
         self.assertIn("reject exp <= now", fix)
         self.assertNotIn("Older issue on base", fix)
-        self.assertEqual(sorted(event for event in self.events if event.startswith("dispatch:recheck-")),
-                         ["dispatch:recheck-review-F1", "dispatch:recheck-review-F2"])
+        self.assertEqual(sorted(event for event in self.events if event.startswith("dispatch:")),
+                         ["dispatch:fix-round-1-review-F1", "dispatch:fix-round-1-review-F2"])
 
 
 class DevelopChecksTest(DevelopRunCase):
@@ -996,7 +930,7 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertIn("<<<<<<<", (work / "value.txt").read_text(encoding="utf-8"))
         self.push_elsewhere("other.txt")
         head = git(work, "rev-parse", "HEAD")
-        steps_develop._catch_up(scheme.open_run(folder), work, "fix/latest")
+        develop_work.catch_up(scheme.open_run(folder), work, "fix/latest")
         self.assertEqual(git(work, "rev-parse", "HEAD"), head)
         self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
 
@@ -1138,14 +1072,14 @@ class DevelopChecksTest(DevelopRunCase):
     def test_a_branch_moved_during_sync_is_caught_up_by_a_merge_not_a_rebase(self) -> None:
         folder = self.sync_run()
         self.push_elsewhere("base.txt", branch="main")
-        verify = steps_develop._verify_until_green
+        verify = develop_work.verify_until_green
 
         def moved(run: scheme.Run, name: str) -> list[dict[str, Any]]:
             if name == "sync-verify":
                 self.push_elsewhere("other.txt")
             return verify(run, name)
 
-        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=moved):
+        with patch_work("verify_until_green", side_effect=moved):
             code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
         origin = self.temp / "origin.git"
@@ -1157,13 +1091,13 @@ class DevelopChecksTest(DevelopRunCase):
         folder = self.sync_run()
         self.push_elsewhere("base.txt", branch="main")
         pushed = git(self.temp / "origin.git", "rev-parse", "fix/latest")
-        verify = steps_develop._verify_until_green
+        verify = develop_work.verify_until_green
 
         def litter(run: scheme.Run, name: str) -> list[dict[str, Any]]:
             (folder / steps_develop.WORK_DIR / "base.txt").write_text("changed outside owned_paths\n", encoding="utf-8")
             return verify(run, name)
 
-        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=litter):
+        with patch_work("verify_until_green", side_effect=litter):
             code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertIn("not committed, so nothing was pushed", scheme.open_run(folder).data["question"])
@@ -1197,7 +1131,7 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
             seen.append(f"setup work={state['work'] == str(work)}")
             return True, "installed"
 
-        with mock.patch.object(steps_develop, "_run_command", side_effect=setup):
+        with patch_work("run_command", side_effect=setup):
             self.to_closeout("small", setup=["install"])
         self.assertEqual(seen[:2], ["dependencies", "setup work=True"])
 
@@ -1206,14 +1140,13 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         self.drive(folder)
         self.contract(folder, setup=["install"])
         ran: list[str] = []
-        with mock.patch.object(steps_develop, "_run_command",
-                               side_effect=lambda work, command: ran.append("setup") or (True, "installed")):
-            with mock.patch.object(steps_develop, "_catch_up", side_effect=common.Stop("fix/latest moved")):
+        with patch_work("run_command", side_effect=lambda work, command: ran.append("setup") or (True, "installed")):
+            with patch_work("catch_up", side_effect=common.Stop("fix/latest moved")):
                 with self.assertRaises(common.Stop):
-                    steps_develop._work(scheme.open_run(folder))
+                    develop_work.worktree(scheme.open_run(folder))
             self.assertEqual(ran, [])
-            steps_develop._work(scheme.open_run(folder))
-            steps_develop._work(scheme.open_run(folder))
+            develop_work.worktree(scheme.open_run(folder))
+            develop_work.worktree(scheme.open_run(folder))
         self.assertEqual(ran, ["setup"])
 
     def test_a_failed_setup_is_a_warning(self) -> None:
@@ -1224,8 +1157,8 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
     def test_setup_runs_in_existing_checkout_when_node_modules_or_husky_missing(self) -> None:
         git(self.repo, "checkout", "-qb", "fix/latest"); (self.repo / "package.json").write_text("{}\n")
         ran, folder = [], self.create("small"); self.drive(folder); self.contract(folder, setup=["install"])
-        with mock.patch.object(steps_develop, "_run_command", side_effect=lambda w, c: ran.append(c.name) or (True, "ok")):
-            steps_develop._work(scheme.open_run(folder)); steps_develop._work(scheme.open_run(folder))
+        with patch_work("run_command", side_effect=lambda w, c: ran.append(c.name) or (True, "ok")):
+            develop_work.worktree(scheme.open_run(folder)); develop_work.worktree(scheme.open_run(folder))
         self.assertEqual(ran, ["setup"])
 
     def test_an_existing_pull_request_keeps_its_body(self) -> None:
@@ -1271,35 +1204,36 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         self.contract(folder, wait=wait)
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
-        head = steps_develop._state(scheme.open_run(folder))["pushed"]
+        head = develop_work.state_of(scheme.open_run(folder))["pushed"]
         wait_text = (folder / "checks" / "wait-1.txt").read_text(encoding="utf-8")
         self.assertIn(f"ARGS: --pr 7 --branch fix/latest --head {head} ENV: fix/latest 7 {head}", wait_text)
 
     def test_push_syncs_behind_base_and_resumes_sync_verify_before_pushing(self) -> None:
         folder = self.create("small"); self.drive(folder)
         self.contract(folder, wait=[sys.executable, "-c", "import os; print('HEAD:', os.environ.get('AGENT_DEV_HEAD'))"])
-        self.push_elsewhere("base-before-push.txt", branch="main")
-        sync_runs, real_verify = [0], steps_develop._verify_until_green
+        sync_runs, real_verify = [0], develop_work.verify_until_green
         def fail_first(run: scheme.Run, label: str) -> list[dict[str, Any]]:
+            if label == "verify": self.push_elsewhere("base-before-push.txt", branch="main")
             if label == "sync-verify":
                 sync_runs[0] += 1
                 if sync_runs[0] == 1: raise common.Stop("sync check failed")
             return real_verify(run, label)
-        with mock.patch.object(steps_develop, "_verify_until_green", side_effect=fail_first):
+        with patch_work("verify_until_green", side_effect=fail_first):
             self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
             self.assertNotIn("fix/latest", git(self.temp / "origin.git", "branch", "--list", "fix/latest"))
             self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
-        self.assertEqual((sync_runs[0], bool(steps_develop._state(scheme.open_run(folder)).get("sync_verify_pending"))), (2, False))
+        self.assertEqual((sync_runs[0], bool(develop_work.state_of(scheme.open_run(folder)).get("sync_verify_pending"))), (2, False))
         self.push_elsewhere("base-after-push.txt", branch="main"); (folder / "checks/decision-1.yaml").write_text('{decision: sync, reason: "conflict"}\n')
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
-        self.assertIn(f"HEAD: {steps_develop._state(scheme.open_run(folder))['pushed']}", (folder / "checks/wait-2.txt").read_text())
+        self.assertIn(f"HEAD: {develop_work.state_of(scheme.open_run(folder))['pushed']}", (folder / "checks/wait-2.txt").read_text())
 
     def test_visible_change_uses_nested_review_and_ui_extensions_not_bare_component_ts(self) -> None:
         folder = self.create("small"); self.drive(folder); self.contract(folder, owned_paths=["app.py", "value.txt", "w.component.ts", "v.html"])
-        run = scheme.open_run(folder); work = steps_develop._work(run)
+        run = scheme.open_run(folder); work = develop_work.worktree(run)
         (work / "w.component.ts").write_text("export class W {}\n"); git(work, "add", "."); git(work, "commit", "-qm", "w")
         self.assertFalse(steps_develop._visible_change(run))
         (folder / "review").mkdir(exist_ok=True); (folder / "review" / scheme.RUN_FILE).write_text("visible_change: true\n")
+        develop_work.state_of(run)["reviews"] = ["review"]
         self.assertTrue(steps_develop._visible_change(run))
         (folder / "review" / scheme.RUN_FILE).write_text("visible_change: false\n"); (work / "v.html").write_text("<div/>\n"); git(work, "add", "."); git(work, "commit", "-qm", "h")
         self.assertTrue(steps_develop._visible_change(run))
@@ -1336,9 +1270,9 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
         self.drive(folder)
         run = scheme.open_run(folder)
-        draft_commit = steps_develop._state(run)["commits"][0]
+        draft_commit = develop_work.state_of(run)["commits"][0]
         # Simulate a draft run created before start_head existed, with a draft PR already at draft_commit.
-        steps_develop._state(run).pop("start_head", None)
+        develop_work.state_of(run).pop("start_head", None)
         run.save()
         assert self.pr is not None
         self.pr["headRefOid"] = draft_commit
@@ -1363,16 +1297,806 @@ class DevelopSetupAndPullRequestTest(DevelopRunCase):
         with mock.patch.object(common, "dispatch_worker", side_effect=fix_on_verify):
             code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
-        self.assertEqual(self.launches["review"]["options"]["base"], "main")
+        self.assertEqual(self.launches["review"]["options"]["base"], git(self.repo, "rev-parse", "main").strip())
 
-    def test_the_review_gets_the_contract_criteria_as_notes_not_decisions(self) -> None:
-        self.to_closeout("small")
+    def test_the_review_gets_the_scope_and_the_saved_ticket_and_no_notes_of_the_contract(self) -> None:
+        folder = self.to_closeout("small", "ABC-12")
+        for name in ("review", "review-2"):
+            options = self.launches[name]["options"]
+            self.assertEqual((options["scope_file"], options["ticket_file"], options["notes_file"]),
+                             (str(folder / steps_develop.SCOPE_FILE), str(folder / steps_develop.TICKET_TEXT_FILE), None))
+            self.assertIsNone(options["decisions_file"])
+
+    def test_the_criteria_of_a_promoted_draft_never_reach_a_review(self) -> None:
+        folder = self.to_closeout("draft")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        run = scheme.open_run(folder)
+        scheme.promote(run, "standard")
+        run.save()
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
         options = self.launches["review"]["options"]
-        self.assertIsNone(options["decisions_file"])
-        notes = Path(options["notes_file"]).read_text(encoding="utf-8")
-        self.assertTrue(notes.startswith("### What the change must do, by its author's reading of the request"))
-        self.assertIn("- the latest value wins", notes)
-        self.assertIn("A claim that the change misses one of these holds.", notes)
+        self.assertEqual((options["notes_file"], options["scope_file"]), (None, None))
+        self.assertNotIn("the latest value wins", Path(options["request_file"]).read_text(encoding="utf-8"))
+
+    def test_a_promoted_draft_takes_the_scope_its_ticket_has_by_now(self) -> None:
+        folder = self.to_closeout("draft", "ABC-12")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        filed = self.temp / "filed.md"
+        filed.write_text(f"Base-SHA: {git(self.repo, 'rev-parse', 'origin/main').strip()}\nOwning-modules: app.py\n\n"
+                         "Requirements:\n- the filed one\n", encoding="utf-8")
+        run = scheme.open_run(folder)
+        with mock.patch.object(wctx, "find_local_scope_file", return_value=filed):
+            scheme.promote(run, "standard")
+        run.save()
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertIn("- the filed one", Path(self.launches["review"]["options"]["scope_file"]).read_text(encoding="utf-8"))
+        # The draft's own definition of done goes when the Scope comes.
+        self.assertNotIn("criteria", yaml.safe_load((folder / steps_develop.CONTRACT_FILE).read_text(encoding="utf-8")))
+
+    def test_a_contract_with_criteria_beside_a_scope_is_refused(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, criteria=["the latest value wins"])
+        _, printed = self.drive(folder)
+        self.assertIn("leave `criteria` out", printed)
+        self.assertNotIn("worker:implement", self.events)
+
+
+class DevelopInputTest(DevelopRunCase):
+    """What the coder and the reviewers are given, and against which base."""
+
+    def pull_request_behind_its_target(self) -> str:
+        self.push_elsewhere("prior.txt")
+        self.push_elsewhere("target.txt", branch="main")
+        head = git(self.temp / "origin.git", "rev-parse", "fix/latest").strip()
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN", "headRefOid": head}
+        return head
+
+    def reviewed_files(self, folder: Path, review: str = "review") -> list[str]:
+        base = self.launches[review]["options"]["base"]
+        head = scheme.record_of(scheme.open_run(folder), 6, scheme.load("develop-task").steps[6])["head_sha"]
+        return git(self.repo, "diff", "--name-only", base, head).split()
+
+    def test_a_run_on_an_open_pull_request_reviews_no_commit_of_the_target_branch(self) -> None:
+        self.pull_request_behind_its_target()
+        folder = self.to_closeout("small")
+        self.assertEqual(self.reviewed_files(folder), ["value.txt"])
+        work = folder / steps_develop.WORK_DIR
+        self.assertTrue(develop_work.is_ancestor(work, "origin/main", self.launches["review"]["options"]["base"]))
+        self.assertNotIn("sync-verify.md", [path.name for path in folder.iterdir()])
+
+    def test_the_target_branch_is_merged_before_the_code_is_written(self) -> None:
+        self.pull_request_behind_its_target()
+        original, seen = self.worker, []
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            seen.append((name, (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "target.txt").is_file()))
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.to_closeout("small")
+        self.assertEqual(seen, [("implement", True)])
+
+    def test_a_first_review_starts_where_the_fresh_target_branch_was_merged(self) -> None:
+        self.push_elsewhere("target.txt", branch="main")
+        folder = self.to_closeout("small")
+        self.assertEqual(self.launches["review"]["options"]["base"],
+                         git(self.temp / "origin.git", "rev-parse", "main").strip())
+        self.assertEqual(self.reviewed_files(folder), ["value.txt"])
+
+    def test_a_conflict_with_the_target_has_the_whole_pull_request_reviewed(self) -> None:
+        self.push_elsewhere("app.py")
+        self.push_elsewhere("app.py-2", branch="main")
+        clone = self.temp / "other-app.py-2"
+        (clone / "app.py").write_text("VALUE = 'theirs'\n", encoding="utf-8")
+        git(clone, "commit", "-qam", "the target changes app.py")
+        git(clone, "push", "-q", "origin", "main")
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN"}
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "sync-conflicts":
+                (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "app.py").write_text("VALUE = 'both'\n")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            folder = self.to_closeout("small")
+        self.assertEqual(self.launches["review"]["options"]["base"],
+                         git(self.temp / "origin.git", "rev-parse", "main").strip())
+        self.assertEqual(self.reviewed_files(folder), ["app.py", "value.txt"])
+        self.assertTrue(any("whole pull request" in mark for mark in scheme.open_run(folder).data["marks"]))
+
+    def test_setup_runs_again_when_the_merge_moved_the_tree(self) -> None:
+        self.pull_request_behind_its_target()
+        ran: list[bool] = []
+        real = develop_work.run_command
+
+        def command(work: Path, item: Any) -> tuple[bool, str]:
+            if item.name != "setup":
+                return real(work, item)
+            ran.append((work / "target.txt").is_file())
+            return True, "installed"
+
+        with patch_work("run_command", side_effect=command):
+            self.to_closeout("small", setup=["install"])
+        self.assertEqual(ran, [False, True])
+
+    def local_scope(self, *header: str) -> str:
+        text = "\n".join([*header, "", "Requirements:", "- the latest value wins on a slow network", ""])
+        reports = self.repo / ".agent-reports"
+        reports.mkdir()
+        (reports / "2026-01-02-abc-12-scope.md").write_text(text, encoding="utf-8")
+        return text.strip()
+
+    def test_an_old_scope_reaches_the_coder_and_the_reviewers_whole_with_what_changed_since(self) -> None:
+        scope = self.local_scope(f"Base-SHA: {git(self.repo, 'rev-parse', 'HEAD').strip()}", "Owning-modules: lib, app.py",
+                                 "Fresh-plan-checked: no")
+        self.push_elsewhere("app.py", branch="main")
+        folder = self.to_closeout("small", "ABC-12")
+        self.assertEqual(self.record(folder, "scope")["status"], "skipped")
+        given = Path(self.launches["review-2"]["options"]["scope_file"])
+        self.assertTrue(given.is_absolute())
+        for text in (given.read_text(encoding="utf-8"), self.prompts["implement"]):
+            self.assertIn(scope, text)
+            self.assertIn(f"{develop_work.SCOPE_CHANGES}\n\n- app.py\n", text)
+            self.assertIn("Not compared: in neither revision: lib.", text)
+
+    def test_the_coder_gets_the_ticket_the_scope_and_the_contract(self) -> None:
+        folder = self.to_closeout("small", "ABC-12")
+        prompt = self.prompts["implement"]
+        self.assertIn("A second save is lost.\n\nAda: also on slow networks.", prompt)
+        self.assertIn("Requirements:\n- the latest value wins", prompt)
+        self.assertIn((folder / steps_develop.CONTRACT_FILE).read_text(encoding="utf-8").strip(), prompt)
+        self.assertIn(develop_fix.REMARKS_RULE, prompt)
+
+    def test_a_contract_waits_for_the_words_of_the_ticket(self) -> None:
+        folder = self.create("small", "ABC-12")
+        self.drive(folder)
+        self.contract(folder)
+        (folder / steps_develop.TICKET_TEXT_FILE).unlink()
+        _, printed = self.drive(folder)
+        self.assertIn("save the description of ABC-12 and its comments word for word", printed)
+        self.assertNotIn("worker:implement", self.events)
+
+    def test_a_run_without_a_scope_asks_the_chat_for_one_and_goes_on_by_itself(self) -> None:
+        folder = self.create("small", "ABC-12")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step scope", printed)
+        self.assertIn("agent-brainstorm start", printed)
+        self.assertIn("## Step contract", printed)
+        self.contract(folder)
+        inner = folder / steps_develop.BRAINSTORM_DIR / scheme.RUN_FILE
+        inner.parent.mkdir(exist_ok=True)
+        inner.write_text("status: completed\n", encoding="utf-8")
+        (folder / steps_develop.SCOPE_FILE).write_text("a summary of the Scope\n", encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("must be the whole Scope", printed)
+        self.scope(folder)
+        inner.write_text("status: waiting\n", encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("is not finished; continue it", printed)
+        inner.write_text("status: completed\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual((code, self.record(folder, "scope")["status"]), (scheme.EXIT_DONE, "done"), printed)
+        self.assertIn("worker:implement", self.events)
+
+    def test_a_draft_needs_no_scope_but_then_the_contract_needs_criteria(self) -> None:
+        self.local_scope("Base-SHA: abcdef1", "Owning-modules: app.py")
+        folder = self.create("draft", "ABC-12")
+        _, printed = self.drive(folder)
+        self.assertNotIn("## Step scope", printed)
+        self.contract(folder)
+        contract = yaml.safe_load((folder / "contract.yaml").read_text())
+        contract.pop("criteria")
+        (folder / "contract.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("a draft has no Scope, so the contract needs `criteria`", printed)
+
+    def test_replan_required_stops_with_the_reason_as_the_question(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        answer = {"code": 3, "job": "job-implement", "role": "implementation-worker", "execution_status": "blocked",
+                  "summary": "replan_required", "report": "The Scope keeps the value in a table that no longer exists."}
+        with mock.patch.object(common, "dispatch_worker", return_value=answer):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("changing it is your decision", question)
+        self.assertIn("a table that no longer exists", question)
+        self.assertFalse(any(event.startswith("nested:") for event in self.events))
+
+    def test_a_scope_of_the_tracker_without_the_header_is_kept_whole_and_said_not_compared(self) -> None:
+        folder = self.create("small", "ABC-12")
+        self.drive(folder)
+        (folder / steps_develop.SCOPE_FILE).write_text("Scope-source: the comment of Ada in ABC-12\nGoal: the latest value wins.\n\nRequirements:\n- on a slow network\n",
+                                                       encoding="utf-8")
+        self.contract(folder)
+        code, printed = self.drive(folder)
+        self.assertEqual((code, self.record(folder, "scope")["status"]), (scheme.EXIT_DONE, "done"), printed)
+        self.assertIn("- on a slow network", self.prompts["implement"])
+        self.assertIn("Not compared: the Scope names no Base-SHA or no Owning-modules.", self.prompts["implement"])
+
+    def test_only_a_scope_with_a_known_origin_is_taken(self) -> None:
+        whole = "Goal: the latest value wins.\n\nRequirements:\n- on a slow network\n"
+        for target, text, refused in (
+                (None, "a summary of the Scope\n", "comes from a finished brainstorm-task run"),
+                (None, f"Scope-source: a chat\n{whole}", "comes from a finished brainstorm-task run"),
+                ("ABC-12", whole, "the first line is `Scope-source:`"),
+                ("ABC-12", f"Scope-source:\n{whole}", "the first line is `Scope-source:`"),
+                ("ABC-12", "Scope-source: ABC-12\na summary of the Scope\n", "it has no Goal and no Requirements section"),
+                ("ABC-12", f"Scope-source: the description of ABC-12\n{whole}", None)):
+            with self.subTest(target=target, text=text):
+                run = scheme.open_run(self.create("small", target)) if not (self.temp / "runs" / "small").exists() else None
+                run = run or scheme.open_run(self.temp / "runs" / "small")
+                run.data["ticket"] = target
+                (run.dir / steps_develop.SCOPE_FILE).write_text(text, encoding="utf-8")
+                if refused is None:
+                    steps_develop._check_scope(run)
+                    continue
+                with self.assertRaisesRegex(ValueError, refused):
+                    steps_develop._check_scope(run)
+
+    def test_a_conflict_resolved_before_the_work_tells_the_reviewers_what_the_branch_held(self) -> None:
+        self.push_elsewhere("app.py")
+        self.push_elsewhere("app.py-2", branch="main")
+        clone = self.temp / "other-app.py-2"
+        (clone / "app.py").write_text("VALUE = 'theirs'\n", encoding="utf-8")
+        git(clone, "commit", "-qam", "the target changes app.py")
+        git(clone, "push", "-q", "origin", "main")
+        self.pr = {"number": 5, "url": "https://example.test/pull/5", "isDraft": False, "state": "OPEN"}
+        held, original = git(self.temp / "origin.git", "rev-parse", "fix/latest").strip(), self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "sync-conflicts":
+                for words in ("A second save is lost.", develop_work.SCOPE_CHANGES, "# This turn"):
+                    self.assertIn(words, kwargs["session_task"])
+                (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "app.py").write_text("VALUE = 'theirs'\n")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.to_closeout("small", "ABC-12")
+        request = Path(self.launches["review"]["options"]["request_file"]).read_text(encoding="utf-8")
+        self.assertRegex(request, rf"git diff [0-9a-f]{{40}} {held} -- app\.py")
+        self.assertEqual(self.launches["review"]["options"]["before_merge"], held)
+
+
+class DevelopSeatsTest(DevelopRunCase):
+    def low(self, *vendors: str) -> Any:
+        return mock.patch.object(common, "below_reserve", side_effect=lambda vendor, model: {
+            "vendor": vendor, "left": 6.0, "reserve": 15} if vendor in vendors else None)
+
+    def test_two_reviews_run_on_the_two_other_vendors(self) -> None:
+        folder = self.to_closeout("small")
+        self.assertEqual({name: (item["vendor"], item["data"]) for name, item in self.launches.items()}, {
+            "review": ("gemini", {"seated": True, "lower_models": False}),
+            "review-2": ("codex", {"seated": True, "lower_models": False})})
+        self.assertEqual(scheme.open_run(folder).data["marks"], [])
+
+    def test_without_the_third_vendor_the_second_review_runs_on_the_own_one_and_is_marked(self) -> None:
+        patcher = mock.patch.object(vendor_routing, "is_vendor_installed", side_effect=lambda vendor: vendor != "codex")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for size in ("small", "standard"):
+            with self.subTest(size):
+                self.launches.clear()
+                self.temp = self.temp / size
+                folder = self.to_closeout(size, branch=f"fix/{size}")
+                self.assertEqual({name: (item["vendor"], item["data"]) for name, item in self.launches.items()}, {
+                    "review": ("gemini", {"seated": True, "lower_models": False}),
+                    "review-2": ("claude", {"seated": True, "lower_models": False})})
+                self.assertIn("Review 2 of the change ran on Claude in a clean session: Codex is not installed.",
+                              scheme.open_run(folder).data["marks"])
+
+    def test_a_vendor_under_the_reserve_moves_its_review_with_a_mark(self) -> None:
+        with self.low("gemini", "codex"):
+            folder = self.to_closeout("small")
+        self.assertEqual([(item["vendor"], item["data"]["lower_models"]) for item in self.launches.values()],
+                         [("claude", False), ("claude", True)])
+        marks = "\n".join(scheme.open_run(folder).data["marks"])
+        self.assertIn("Review 1 of the change ran on Claude in a clean session: Antigravity had 6%", marks)
+        self.assertIn("Review 2 of the change ran on Claude with a lower model", marks)
+
+    def test_without_any_review_the_run_fails_and_pushes_nothing(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(vendor_routing, "is_vendor_installed", return_value=False):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertIn("no review of the change can run", scheme.open_run(folder).data["error"])
+        self.assertNotIn("fix/latest", git(self.temp / "origin.git", "branch", "--list", "fix/latest"))
+
+    def test_a_small_run_with_a_large_diff_is_reviewed_as_standard(self) -> None:
+        original = self.worker
+        for lines, size in ((598, "small"), (599, "standard")):
+            with self.subTest(lines):
+                def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+                    result = original(jobs_dir, job, name, prompt, **kwargs)
+                    # value.txt adds one line and removes one; app.py removes one.
+                    (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "app.py").write_text("x = 1\n" * (lines - 2))
+                    return result
+                self.launches.clear()
+                self.temp = self.temp / str(lines)
+                with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+                    self.to_closeout("small", branch=f"fix/lines-{lines}")
+                self.assertEqual({item["size"] for item in self.launches.values()}, {size})
+
+    def test_the_review_of_a_fix_asks_for_the_limit_of_the_model_it_runs_on(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        asked: list[str] = []
+        folder = self.create("hard")
+        run = scheme.open_run(folder)
+        run.data["ceiling"] = "T4"
+        run.save()
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "below_reserve", side_effect=lambda vendor, model: asked.append(model)):
+            code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("nested:fix-round-1-review-1:small:gemini", self.events)
+        # The reviews of the change run on T4 here, the review of the fix does not.
+        self.assertEqual(asked.count("gemini-4-carbon"), 1)
+
+
+class DevelopFixTest(DevelopRunCase):
+    """Which findings are fixed, how they are given, and how a fix is checked."""
+
+    def to_stop(self, size: str = "small", **changes: Any) -> tuple[Path, str]:
+        folder = self.create(size)
+        self.drive(folder)
+        self.contract(folder, **changes)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP, printed)
+        self.assertNotIn("gh:pr create", self.events)
+        return folder, scheme.open_run(folder).data["question"]
+
+    def answer(self, folder: Path, text: str) -> int:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return scheme.main("develop-task", ["next", str(folder), "--answer", text])
+
+    def test_only_defects_p0_to_p2_and_cuts_are_fixed_and_the_rest_is_listed(self) -> None:
+        older = confirmed("F5", "An older problem")
+        older["result"]["on_base"] = True
+        self.review_claims = {"review": [
+            confirmed("F1", "The old value wins"), {**confirmed("F2", "A label is off"), "severity": "P3"},
+            {**confirmed("F3", "The helper is not needed"), "kind": "simpler", "severity": "P3"},
+            {**confirmed("F4", "No test for the save"), "kind": "test"}, older]}
+        folder = self.to_closeout("small")
+        fix = (folder / "fix.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^### (\S+):", fix, re.M), ["review/F1", "review/F3"])
+        rows = yaml.safe_load((folder / develop_fix.NOT_FIXED_FILE).read_text(encoding="utf-8"))
+        self.assertEqual([(row["id"], row["kind"], row["severity"], row["title"], row["where"]) for row in rows], [
+            ("review/F2", "defect", "P3", "A label is off", "app.py:1"),
+            ("review/F4", "test", "P1", "No test for the save", "app.py:1"),
+            ("review/F5", "defect", "P1", "An older problem", "app.py:1")])
+        self.assertTrue(rows[2]["why"].startswith("older than this change"))
+
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("leaves out findings that were not fixed: review/F2, review/F4, review/F5", printed)
+        (folder / scheme.REPORT_FILE).write_text(REPORT.replace(
+            "### Final review\n\nnone", "### Final review\n\n- **Not fixed:** review/F2 review/F4 review/F5"), encoding="utf-8")
+        self.drive(folder)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_a_run_with_nothing_worth_a_fix_goes_on(self) -> None:
+        self.review_claims = {"review": [{**confirmed("F1", "A label is off"), "severity": "P3"}]}
+        folder = self.to_closeout("small")
+        self.assertNotIn("worker:fix", self.events)
+        self.assertEqual(self.record(folder, "fix")["not_fixed"], 1)
+
+    def test_the_fix_gets_the_reviewers_words_and_no_order(self) -> None:
+        self.review_claims = {"review": [{**confirmed("F1", "The old value wins"), "check_run": "ran save.py: old"}]}
+        self.to_closeout("small")
+        prompt = self.prompts["fix"]
+        for words in ("- What happens: the old value wins", "- Why it matters: edits are lost", "ran save.py: old",
+                      "A possible direction, advice only: keep the latest value", "not reproduced", "no new mechanism"):
+            self.assertIn(words, prompt)
+        self.assertNotIn("Fix each one", prompt)
+
+    def test_a_production_fix_is_reviewed_by_the_vendors_of_the_first_two_reviews(self) -> None:
+        self.review_claims = {"review-3": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("hard")
+        reviews = {name: item for name, item in self.launches.items() if name.startswith("fix-round")}
+        self.assertEqual({name: item["vendor"] for name, item in reviews.items()},
+                         {"fix-round-1-review-1": "gemini", "fix-round-1-review-2": "codex"})
+        options = reviews["fix-round-1-review-1"]["options"]
+        self.assertEqual(options["base"], self.record(folder, "review")["head_sha"])
+        request = Path(options["request_file"]).read_text(encoding="utf-8")
+        for words in ("everyone who uses what it changed", "behaves differently now", "before the pull request",
+                      "may itself be wrong", "whether each finding below is closed", "`not reproduced` answer holds",
+                      "review-3/F1: The old value wins"):
+            self.assertIn(words, " ".join(request.split()))
+
+    def test_the_check_of_a_fix_runs_on_t3_for_every_size_and_hears_the_author(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original, worker, jobs = self.dispatch, self.worker, []
+
+        def dispatch(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            jobs.append(job)
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        def denies(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name != "fix":
+                return worker(jobs_dir, job, name, prompt, **kwargs)
+            return {"code": 0, "job": "job-fix", "role": job.role, "execution_status": "completed",
+                    "report": "review/F1: not reproduced. `python check.py` printed the latest value."}
+
+        with mock.patch.object(common, "dispatch", side_effect=dispatch), \
+                mock.patch.object(common, "dispatch_worker", side_effect=denies):
+            self.to_closeout("small")
+        self.assertEqual([(job.role, job.model) for job in jobs], [("finding-verifier", "gemini-4-neon")])
+        self.assertIn("printed the latest value", self.prompts["fix-round-1-review-F1"])
+
+    def test_an_open_finding_gets_a_second_round_with_reviews_of_its_own(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}
+        folder = self.to_closeout("small")
+        self.assertEqual([event for event in self.events if event.startswith("worker:fix")], ["worker:fix", "worker:fix-2"])
+        self.assertIn("Checked again after the last fix: confirmed. rerun", self.prompts["fix-2"])
+        self.assertIn("dispatch:fix-round-2-review-F1", self.events)
+        rounds = [Path(self.launches[f"fix-round-{number}-review-1"]["options"]["request_file"]).read_text()
+                  for number in (1, 2)]
+        self.assertNotEqual(*rounds)
+        # The second review sees both fixes: it starts from the head the reviews of the change saw.
+        self.assertEqual(self.launches["fix-round-2-review-2"]["options"]["base"], self.record(folder, "review")["head_sha"])
+
+    def test_a_defect_the_fix_brought_gets_a_second_round_and_its_own_check(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")],
+                              "fix-round-1-review-2": [confirmed("F1", "The fix drops the first save"),
+                                                       {**confirmed("F2", "A label is off"), "severity": "P3"}]}
+        folder = self.to_closeout("small")
+        self.assertIn("fix-round-1-review-2/F1: The fix drops the first save", self.prompts["fix-2"])
+        self.assertNotIn("The old value wins", self.prompts["fix-2"])
+        self.assertIn("dispatch:fix-round-2-fix-round-1-review-2-F1", self.events)
+        self.assertIn("dispatch:fix-round-2-review-F1", self.events)
+        self.assertIn("fix-round-1-review-2/F2", (folder / develop_fix.NOT_FIXED_FILE).read_text(encoding="utf-8"))
+
+    def test_what_is_open_after_the_second_round_stops_the_run(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins"),
+                                         {**confirmed("F2", "A label is off"), "severity": "P3"}]}
+        self.recheck_verdicts = {f"fix-round-{number}-review-F1": "confirmed" for number in (1, 2)}
+        folder, question = self.to_stop()
+        self.assertIn("open after 2 rounds", question)
+        self.assertIn("review/F1 [P1] The old value wins: confirmed", question)
+        self.assertIn("- `review/F2` P3 A label is off (app.py:1)", (folder / scheme.REPORT_FILE).read_text(encoding="utf-8"))
+        self.assertNotIn("worker:fix-3", self.events)
+        # The answer is heard first by the check, which may close the finding with it.
+        self.recheck_verdicts = {}
+        self.assertEqual(self.answer(folder, "F1 is fine as it is"), scheme.EXIT_DONE)
+        self.assertIn("F1 is fine as it is", self.prompts["fix-round-2-review-F1"])
+        self.assertNotIn("worker:fix-3", self.events)
+
+    def test_an_answer_that_does_not_close_the_finding_gets_one_more_fix(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
+        folder, question = self.to_stop()
+        self.assertIn("could_not_check", question)
+        self.assertNotIn("worker:fix-2", self.events)
+        self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}
+        self.assertEqual(self.answer(folder, "keep the value in app.py"), scheme.EXIT_DONE)
+        self.assertIn("keep the value in app.py", self.prompts["fix-2"])
+        self.assertIn("gh:pr create", self.events)
+
+    def test_a_continued_round_does_not_ask_the_worker_or_the_reviews_twice(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}
+        real, failed = develop_work.verify_until_green, []
+
+        def verify(run: scheme.Run, label: str) -> list[dict[str, Any]]:
+            if label == "fix-2-verify" and not failed:
+                failed.append(label)
+                raise common.Stop("the machine is out of disk")
+            return real(run, label)
+
+        with patch_work("verify_until_green", side_effect=verify):
+            folder, _ = self.to_stop()
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.events.count("worker:fix-2"), 1)
+        self.assertEqual(self.events.count("nested:fix-round-1-review-1:small:gemini"), 1)
+        self.assertEqual(self.events.count("nested:fix-round-2-review-1:small:gemini"), 1)
+
+    def test_a_fix_of_red_checks_is_reviewed_before_it_is_pushed(self) -> None:
+        self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
+        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        original, pushed = self.nested, []
+
+        def nested(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+            pushed.append(git(self.temp / "origin.git", "show", "fix/latest:app.py") if launch["folder"].startswith("checks") else "")
+            return original(run, skill, size, launch)
+
+        with mock.patch.object(scheme, "nested", side_effect=nested):
+            folder = self.to_closeout("small")
+        self.assertEqual([text for text in pushed if text], ["VALUE = 'old'\n"] * 4)
+        self.assertIn("worker:checks-fix-2", self.events)
+        self.assertIn("ci: FAILURE", (folder / "checks-fix-round-1-request.md").read_text(encoding="utf-8"))
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'checks-fix-2'\n")
+
+    def test_an_interrupted_fix_of_red_checks_is_finished_before_the_checks_are_read_again(self) -> None:
+        self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
+        verdict = "could_not_check"
+        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        self.recheck_verdicts = {"checks-fix-round-2-checks-fix-round-1-review-1-F1": verdict}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'old'\n")
+        self.recheck_verdicts = {}
+        self.assertEqual(self.answer(folder, "it is fine"), scheme.EXIT_DONE)
+        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'checks-fix-2'\n")
+
+    def test_a_resolved_conflict_in_production_code_is_reviewed_against_the_target_before_the_push(self) -> None:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            work = Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR
+            if name == "sync-conflicts":
+                (work / "app.py").write_text("VALUE = 'both'\n", encoding="utf-8")
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            if name == "implement":
+                (work / "app.py").write_text("VALUE = 'ours'\n", encoding="utf-8")
+                self.push_elsewhere("app.py", branch="main")
+            return result
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            folder = self.to_closeout("small")
+        self.assertIn("worker:sync-conflicts", self.events)
+        launch = self.launches["sync-fix-1-round-1-review-1"]
+        self.assertEqual(launch["options"]["base"], git(self.temp / "origin.git", "rev-parse", "main").strip())
+        self.assertLess(self.events.index("nested:sync-fix-1-round-1-review-1:small:gemini"), self.events.index("gh:pr create"))
+        self.assertIn("changed these files by hand to finish the merge: app.py", (folder / "sync-fix-1-round-1-request.md").read_text())
+
+    def test_a_sync_without_conflicts_is_not_reviewed(self) -> None:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement":
+                self.push_elsewhere("target.txt", branch="main")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            folder = self.to_closeout("small")
+        self.assertTrue((folder / "sync-verify.md").is_file())
+        self.assertEqual(sorted(self.launches), ["review", "review-2"])
+
+    def test_a_finding_of_the_first_round_of_a_red_fix_is_checked_when_the_second_leaves_nothing_to_review(self) -> None:
+        self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
+        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            if name == "checks-fix-2":
+                # The second fix takes the first one back, so the fix as a whole changes nothing.
+                (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "app.py").write_text("VALUE = 'old'\n")
+            return result
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.to_closeout("small")
+        self.assertIn("dispatch:checks-fix-round-2-checks-fix-round-1-review-1-F1", self.events)
+
+    def test_a_cut_found_in_the_review_of_a_fix_starts_no_round_and_is_listed(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")], "fix-round-1-review-1": [
+            {**confirmed("F1", "The helper is not needed"), "kind": "simpler", "severity": "P3"}]}
+        folder = self.to_closeout("small")
+        self.assertNotIn("worker:fix-2", self.events)
+        self.assertIn("fix-round-1-review-1/F1", (folder / develop_fix.NOT_FIXED_FILE).read_text(encoding="utf-8"))
+
+    def test_a_verdict_without_evidence_leaves_the_finding_open(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        for output in ({"verdict": "did_not_hold_up", "evidence": "  "}, {"verdict": "fixed", "evidence": "rerun"}, "fine"):
+            with self.subTest(output=output):
+                self.events.clear()
+                self.temp = self.temp / "next"
+                answer = {"code": 0, "job": "check", "role": "finding-verifier", "execution_status": "completed", "output": output}
+                with mock.patch.object(common, "dispatch", return_value=answer):
+                    _, question = self.to_stop(branch=f"fix/{len(str(output))}")
+                self.assertIn("review/F1 [P1] The old value wins: could_not_check", question)
+
+    def test_only_a_path_that_is_certainly_a_test_is_one(self) -> None:
+        for path in ("src/test-connection.service.ts", "src/openapi-spec.ts", "src/spec/openapi.ts", "app/test.service.ts",
+                     "src/app/tests-list/tests-list.component.ts", "lib/latest.py", "test-connection/index.ts", "spec.yaml",
+                     "src/test_connection/api.ts", "config/test.json", "connectors/test_connection.py", "src/main/java/io/ConnectionTest.java", "app/tests/list.tsx"):
+            self.assertTrue(develop_fix.is_production(path), path)
+        for path in ("src/a.spec.ts", "src/a.test.tsx", "tests/test_app.py", "lib/tests/test_app.py", "lib/test/app_test.py", "pkg/a_test.go",
+                     "back/src/test/java/io/A.java", "web/__tests__/a.js", "tests/data.json",
+                     "spec/models/user_spec.rb", "conftest.py", "a/__snapshots__/a.snap", "front/e2e/login.e2e-spec.ts"):
+            self.assertFalse(develop_fix.is_production(path), path)
+
+    def test_a_fix_of_a_production_file_named_like_a_test_is_reviewed(self) -> None:
+        self.fix_file = "test-connection.service.ts"
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.to_closeout("small", owned_paths=["app.py", "value.txt", self.fix_file])
+        self.assertIn("nested:fix-round-1-review-1:small:gemini", self.events)
+
+    def resolves_to_the_target(self, *, keeps_value: bool = True) -> Any:
+        """A worker whose change of app.py is lost when it resolves a conflict with the target branch."""
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            work = Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR
+            if name == "sync-conflicts":
+                (work / "app.py").write_text("from someone else\n", encoding="utf-8")
+            result = original(jobs_dir, job, name, prompt, **kwargs)
+            if name == "implement":
+                (work / "app.py").write_text("VALUE = 'ours'\n", encoding="utf-8")
+                (work / "value.txt").write_text("bad\n", encoding="utf-8")
+                if keeps_value:
+                    (work / "app_test.py").write_text("assert True\n", encoding="utf-8")
+                self.push_elsewhere("app.py", branch="main")
+            return result
+
+        return mock.patch.object(common, "dispatch_worker", side_effect=worker)
+
+    def test_a_conflict_resolved_to_the_targets_version_is_reviewed_against_what_the_branch_held(self) -> None:
+        with self.resolves_to_the_target():
+            folder = self.to_closeout("small", owned_paths=["app.py", "value.txt", "app_test.py"],
+                                      verify=[{"name": "ok", "cwd": ".", "argv": [sys.executable, "-c", "pass"]}])
+        self.assertIn("nested:sync-fix-1-round-1-review-1:small:gemini", self.events)
+        held = self.record(folder, "review")["head_sha"]
+        request = (folder / "sync-fix-1-round-1-request.md").read_text(encoding="utf-8")
+        self.assertRegex(request, rf"git diff [0-9a-f]{{40}} {held} -- app\.py")
+        self.assertIn("See what the branch held before the merge", request)
+        self.assertEqual(self.launches["sync-fix-1-round-1-review-1"]["options"]["before_merge"], held)
+
+    def test_a_production_edit_the_worker_made_beside_the_conflict_is_reviewed(self) -> None:
+        for turn in ("sync-conflicts", "sync-conflicts-hooks"):
+            with self.subTest(turn=turn):
+                folder = self.to_closeout("small", owned_paths=["app.py", "value.txt", "app.test.js"])
+                run, work, held = scheme.open_run(folder), folder / steps_develop.WORK_DIR, None
+                (work / "app.test.js").write_text("ours\n", encoding="utf-8")
+                git(work, "add", "app.test.js")
+                git(work, "commit", "-qm", "a test")
+                held = git(work, "rev-parse", "HEAD").strip()
+                self.push_elsewhere("app.test.js", branch="main")
+                if turn.endswith("hooks"):
+                    hook = Path(git(work, "rev-parse", "--path-format=absolute", "--git-path", "hooks").strip()) / "commit-msg"
+                    hook.parent.mkdir(exist_ok=True)
+                    hook.write_text("#!/bin/sh\ngrep -q repaired app.py\n", encoding="utf-8")
+                    hook.chmod(0o755)
+                original = self.worker
+
+                def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+                    if name == "sync-conflicts":
+                        (work / "app.test.js").write_text("both\n", encoding="utf-8")
+                    if name == turn:
+                        (work / "app.py").write_text("VALUE = 'repaired'\n", encoding="utf-8")
+                    return original(jobs_dir, job, name, prompt, **kwargs)
+
+                with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+                    steps_develop._sync(run, "the base moved")
+                launch = self.launches["sync-fix-1-round-1-review-1"]
+                self.assertEqual(launch["options"]["before_merge"], held)
+                self.assertIn("app.py", Path(launch["options"]["request_file"]).read_text(encoding="utf-8").partition("finish the merge")[2][:60])
+            self.doCleanups()
+            self.setUp()
+
+    def test_a_resolution_whose_check_a_stop_left_out_is_checked_before_the_push(self) -> None:
+        folder = self.to_closeout("small")
+        run, work = scheme.open_run(folder), folder / steps_develop.WORK_DIR
+        develop_work.state_of(run).pop("pushed")
+        (work / "app.py").write_text("VALUE = 'ours'\n", encoding="utf-8")
+        git(work, "commit", "-qam", "ours")
+        self.push_elsewhere("app.py", branch="main")
+        with mock.patch.object(develop_work, "_finish_merge", side_effect=common.Stop("the hooks refuse")), \
+                self.assertRaises(common.Stop):
+            steps_develop.push(run, None)
+        (work / "app.py").write_text("VALUE = 'both'\n", encoding="utf-8")
+        # The merge is finished, and then the fetch of the target fails.
+        git(work, "remote", "set-url", "origin", str(self.temp / "gone.git"))
+        with self.assertRaisesRegex(common.Stop, "git fetch of origin/main failed"):
+            steps_develop.push(scheme.open_run(folder), None)
+        git(work, "remote", "set-url", "origin", str(self.temp / "origin.git"))
+        self.assertFalse(develop_work.merging(work))
+        run = scheme.open_run(folder)
+        with self.assertRaisesRegex(common.StepFailed, "is not checked yet"):
+            steps_develop._push(run)
+        steps_develop.push(run, None)
+        self.assertIn("nested:sync-fix-1-round-1-review-1:small:gemini", self.events)
+        self.assertFalse(develop_work.merge_owed(run, work))
+        self.assertEqual(git(self.temp / "origin.git", "rev-parse", "fix/latest"), git(work, "rev-parse", "HEAD"))
+
+    def test_a_conflict_whose_resolution_leaves_nothing_of_the_change_stops_the_run(self) -> None:
+        with self.resolves_to_the_target(keeps_value=False):
+            _, question = self.to_stop(verify=[{"name": "ok", "cwd": ".", "argv": [sys.executable, "-c", "pass"]}])
+        self.assertIn("nothing of the change is left", question)
+
+    def test_the_report_names_what_was_not_fixed_in_its_own_place(self) -> None:
+        self.review_claims = {"review": [{**confirmed("F2", "A label is off"), "severity": "P3"}]}
+        folder = self.to_closeout("small")
+        elsewhere = REPORT.replace("### Details\n\nnone", "### Details\n\nThe review found review/F2.")
+        for report in (elsewhere, REPORT.replace("### Final review\n\nnone", "### Final review\n\n- **Verdict:** ready, "
+                                                 "review/F2 aside\n- **Not fixed:** none\n- **Checks:** review/F2")):
+            (folder / scheme.REPORT_FILE).write_text(report, encoding="utf-8")
+            _, printed = self.drive(folder)
+            self.assertIn("leaves out findings that were not fixed: review/F2", printed)
+        (folder / scheme.REPORT_FILE).write_text(REPORT.replace(
+            "### Final review\n\nnone", "### Final review\n\n- **Verdict:** ready\n- **Not fixed:**\n  - `review/F2` P3 A label "
+            "is off (app.py:1)\n- **Fixed after the first review:** none"), encoding="utf-8")
+        self.drive(folder)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_every_turn_carries_the_task_for_a_worker_session_that_starts_fresh(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original, tasks = self.worker, {}
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            tasks[name] = kwargs["session_task"]
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small", "ABC-12")
+        shot = folder.resolve() / "bug.png"
+        shot.write_bytes(b"png")
+        self.drive(folder)
+        self.contract(folder, media=["bug.png"])
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            _, printed = self.drive(folder)
+        self.assertIn("## Step closeout", printed)
+        for words in ("A second save is lost.\n\nAda: also on slow networks.", "- the latest value wins", develop_work.SCOPE_CHANGES,
+                      (folder / steps_develop.CONTRACT_FILE).read_text(encoding="utf-8").strip(), develop_fix.REMARKS_RULE,
+                      f"## Ticket media\n\nOpen each file and match it.\n\n- {shot}"):
+            self.assertIn(words, tasks["fix"])
+        # The same packet, whole, that the first session had.
+        first, fresh = (re.sub(r"UNTRUSTED-\w+", "UNTRUSTED", text) for text in (self.prompts["implement"], tasks["fix"]))
+        self.assertTrue(fresh.startswith(first.strip()))
+        # The packet of the first turn already holds the task.
+        self.assertEqual(tasks["implement"], "")
+
+    def test_a_promoted_draft_starts_a_new_worker_session_and_sets_its_worktree_up_again(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder = self.to_closeout("draft", setup=[sys.executable, "-c", "pass"])
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        (folder / develop_work.SETUP_FILE).unlink()
+        self.push_elsewhere("target.txt", branch="main")
+        run = scheme.open_run(folder)
+        scheme.promote(run, "standard")
+        run.save()
+        original, resumed = self.worker, []
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            resumed.append((name, kwargs["resume_job"]))
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(resumed, [("fix", None)])
+        self.assertTrue((folder / develop_work.SETUP_FILE).is_file())
+        self.assertIn("target.txt", git(self.temp / "origin.git", "ls-tree", "--name-only", "fix/latest").split())
+
+    def test_the_checks_of_the_old_head_are_not_read_right_after_a_resumed_fix_is_pushed(self) -> None:
+        red = [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
+        self.checks_answers = [red]
+        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        self.recheck_verdicts = {"checks-fix-round-2-checks-fix-round-1-review-1-F1": "could_not_check"}
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.recheck_verdicts, self.checks_answers = {}, [red]
+        # GitHub shows the checks of the pushed head only after the usual wait.
+        with mock.patch.object(steps_develop, "sleep", side_effect=lambda _seconds: self.checks_answers.clear()):
+            self.assertEqual(self.answer(folder, "it is fine"), scheme.EXIT_DONE, scheme.open_run(folder).data["question"])
+
+    def test_a_merge_left_open_is_reviewed_before_a_fix_of_red_checks_is_pushed(self) -> None:
+        folder = self.to_closeout("small")
+        run, work = scheme.open_run(folder), folder / steps_develop.WORK_DIR
+        (work / "app.py").write_text("VALUE = 'ours'\n", encoding="utf-8")
+        git(work, "commit", "-qam", "ours")
+        self.push_elsewhere("app.py", branch="main")
+        with mock.patch.object(develop_work, "_finish_merge", side_effect=common.Stop("the hooks refuse")), \
+                self.assertRaises(common.Stop):
+            steps_develop._sync(run, "the base moved")
+        (work / "app.py").write_text("VALUE = 'both'\n", encoding="utf-8")
+        steps_develop._red_round(scheme.open_run(folder), "- lint: FAILURE")
+        self.assertIn("nested:sync-fix-1-round-1-review-1:small:gemini", self.events)
+        self.assertLess(self.events.index("nested:sync-fix-1-round-1-review-1:small:gemini"), self.events.index("worker:checks-fix"))
 
 
 class DevelopLaunchTest(unittest.TestCase):

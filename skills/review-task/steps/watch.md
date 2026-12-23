@@ -31,6 +31,9 @@ Return each difference as a claim with `kind: defect`:
 - `what_happens`: what the frame shows and what it should show;
 - `why_it_matters`: the requirement or expected state it breaks;
 - `how_to_check`: the frame or screenshot to open and what to look for;
+- `check_run`: the frames and screenshots you opened and what they showed;
+- `base_behaviour`: what the same screen did before the change, when the diff or the
+  request shows it, or that the recording does not show it;
 - `fix_direction`: one or two sentences.
 
 When a difference is one the review already claimed, still return it with `same_as` set

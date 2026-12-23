@@ -25,27 +25,28 @@ When this skill's `references/` holds a file named after the repository, read it
 
 The review is a scheme, [`scheme.yaml`](scheme.yaml), that the runner walks step by
 step. Python does what needs no model (context, a checkout of the change, its tests),
-read-only jobs read the change, and this chat writes the report at the last step.
+a reviewer works in a disposable copy of the change, where it runs tests and probes and
+reads the ticket and the pull request itself, and this chat writes the report at the last step.
 When the reviewer says a user can see the change, this chat first records it on a stand
 (the evidence step), a job watches the recording, and its claims are verified with the
 rest. Start it from this chat:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|ref> \
-  --workspace /absolute/repo --size <small|standard|hard> [--vendor claude|gemini] \
+  --workspace /absolute/repo --size <small|standard|hard> [--vendor claude|gemini|codex] \
   [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
   [--pr <PR URL>]
 ```
 
 - Launch at once: do not read the runner's sources or the scheme's step files before
   `start`, take the size the rules below give without raising it unasked, and leave
-  `--vendor` out unless the user names a vendor; the run picks it and moves to the
-  other one itself when a limit needs it.
+  `--vendor` out unless the user names a vendor; the run picks it and moves to
+  another one itself when a limit needs it.
 - Size: `standard` by default, with an independent approach: after the review, one job
   solves the request from the ticket alone, without the diff, the pull request
   description, or the notes, and a second job turns each material difference the review
   missed into a claim; `small` for a short
-  low-risk change (no independent approach, a lower tier); `hard` when the user asks for a very detailed review or the
+  low-risk change (no independent approach); `hard` when the user asks for a very detailed review or the
   change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
 - Without a target the current local diff is reviewed against the base branch.
 - The target is a ticket (or a git ref), never a pull request. A bare number the
@@ -85,8 +86,8 @@ the visible text, and after the answer continue with
 If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
-the other vendor in a clean session, or, for the second review of a pair, to a lower
-model of the same vendor. The report says so in Details; never hide it.
+another vendor with enough left, else to the chat's own vendor in a clean session, or, for
+the second review of a pair, to a lower model of the first one's vendor. The report says so in Details; never hide it.
 
 ## What this chat does at the report step
 

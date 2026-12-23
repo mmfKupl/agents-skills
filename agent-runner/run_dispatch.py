@@ -21,6 +21,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import review_access
 import run_manifest as manifest
 
 try:
@@ -29,10 +30,13 @@ except ImportError:  # Python 3.10
     tomllib = None
 
 PROFILES = ("fast", "standard", "deep", "critical", "exceptional")
-ROLES = ("implementation-worker", "finding-verifier", "reader", "project-check")
+ROLES = ("implementation-worker", "finding-verifier", "reviewer", "reader", "project-check")
+# These write temporary tests and probes, so they work in a disposable copy.
+COPY_ROLES = ("finding-verifier", "reviewer")
 SLUGS = {
     "implementation-worker": "implementation",
     "finding-verifier": "verifier",
+    "reviewer": "reviewer",
     "reader": "reader",
     "project-check": "check",
 }
@@ -60,7 +64,7 @@ SLICES = {
 }
 def budget_for(profile: str, model: str, role: str | None = None) -> tuple[int, int, int, int]:
     vendor = agent_vendors.get(agent_models.vendor_of(model))
-    table = getattr(vendor, "READER_BUDGETS", vendor.BUDGETS) if role == "reader" else vendor.BUDGETS
+    table = getattr(vendor, "READER_BUDGETS", vendor.BUDGETS) if role in ("reader", "reviewer") else vendor.BUDGETS
     return table[profile]
 
 
@@ -130,7 +134,7 @@ def target_vendor(role: str, vendor: str) -> str:
         return home
     if vendor in agent_vendors.NAMES:
         return vendor
-    if vendor == "cross" and role in ("reader", "finding-verifier"):
+    if vendor == "cross" and role in ("reader", *COPY_ROLES):
         return agent_vendors.cross_vendor(home)
     return home
 
@@ -150,7 +154,7 @@ def resolve(
     upgrade = claude_upgrade(model, effort, vendor, policy)
     if upgrade:
         return *upgrade, f"{rule}; Fable in place of Opus {effort}"
-    return agent_models.peer(model, vendor), effort, rule
+    return *agent_models.peer_route(model, effort, vendor), rule
 
 
 def role_instructions(role: str, structured: bool = False) -> str:
@@ -171,8 +175,9 @@ def build_task(
     *, job_id: str, role: str, profile: str, model: str, effort: str, prompt: str,
     workspace: str, unrestricted: bool, read_dirs: list[str] | None = None,
     persist_session: bool = False, resume_session: str | None = None,
-    prior_session_usage: dict[str, int] | None = None,
+    prior_session_usage: dict[str, int] | None = None, session_task: str = "",
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
+    read_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
     if role == "implementation-worker":
         sandbox = "danger_full_access" if unrestricted else "workspace_write"
@@ -181,6 +186,8 @@ def build_task(
     elif role == "finding-verifier":
         # It adds temporary tests and probes, and its workspace is a disposable copy.
         sandbox = "workspace_write"
+    elif role == "reviewer":
+        sandbox = review_access.SANDBOX_MODE
     else:
         sandbox = "read_only"
     soft, hard, grace, attempts = budget_for(profile, model, role)
@@ -194,6 +201,8 @@ def build_task(
         job_block["resume_session"] = resume_session
     if prior_session_usage:
         job_block["prior_session_usage"] = prior_session_usage
+    if session_task:
+        job_block["session_task"] = session_task
     if output_schema is not None:
         job_block["output_schema"] = output_schema
     if claims_dir:
@@ -212,7 +221,8 @@ def build_task(
             "sandbox_mode": sandbox,
             "approval_policy": "never",
             "network_access": sandbox == "danger_full_access",
-            "tracker_access": "read_only" if role == "reader" and tracker else "none",
+            "tracker_access": "read_only" if role in ("reader", "reviewer") and tracker else "none",
+            **(review_access.permissions(read_hosts) if role == "reviewer" else {}),
         },
         "supervision": {
             "context": {
@@ -792,9 +802,10 @@ def dispatch(
     runner: str | None = None, read_dirs: list[str] | None = None,
     include_diff: str | None = None, requirements_file: str | None = None,
     attach_reports: list[str] | None = None, ephemeral_copy: bool = False,
-    ref: str | None = None, resume_job: str | None = None,
+    ref: str | None = None, resume_job: str | None = None, session_task: str = "",
     print_report: bool = False, respect_reserve: bool = False,
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
+    read_hosts: list[str] | None = None,
 ) -> tuple[int, str]:
     if _STOPPING.is_set():
         raise agent_models.RunnerError("stopped by signal")
@@ -873,7 +884,7 @@ def dispatch(
 
     def plan(policy: dict[str, Any]) -> tuple[str, str, str]:
         if model:
-            return agent_models.peer(chosen_model, target), chosen_effort, rule
+            return *agent_models.peer_route(chosen_model, chosen_effort, target), rule
         return resolve(chosen_model, chosen_effort, rule, target, policy)
 
     def header(selected: str) -> str:
@@ -884,17 +895,17 @@ def dispatch(
 
     if ephemeral_copy and run_manifest is not None:
         raise agent_models.RunnerError("--ephemeral-copy requires --no-manifest with --workspace")
-    if role == "finding-verifier" and not ephemeral_copy:
+    if role in COPY_ROLES and not ephemeral_copy:
         # The job may write in its workspace, so the workspace must be a copy made for
         # it, never a run's worktree or the checkout the caller works in.
         if run_manifest is not None or not workspace:
             raise agent_models.RunnerError(
-                "finding-verifier works in a disposable copy: use --no-manifest with --workspace (or --ephemeral-copy)"
+                f"{role} works in a disposable copy: use --no-manifest with --workspace (or --ephemeral-copy)"
             )
         copy, here = Path(workspace).resolve(), Path.cwd().resolve()
         if here == copy or copy in here.parents:
             raise agent_models.RunnerError(
-                "finding-verifier needs a disposable copy as --workspace (or --ephemeral-copy), not the checkout you are in"
+                f"{role} needs a disposable copy as --workspace (or --ephemeral-copy), not the checkout you are in"
             )
     if ref and not ephemeral_copy:
         raise agent_models.RunnerError("--ref on dispatch requires --ephemeral-copy")
@@ -924,7 +935,7 @@ def dispatch(
                 policy = manifest._model_policy(document["run"])
                 requested, job_effort, job_rule = plan(policy)
                 selected = agent_models.cap(requested, policy)[0]
-                job_effort = agent_models.effort_for(selected, job_effort)
+                job_effort = agent_models.cap_effort(selected, job_effort, policy)
                 resume_session: str | None = None
                 prior_session_usage: dict[str, int] | None = None
                 resumed_from = None
@@ -948,7 +959,7 @@ def dispatch(
                         workspace=document["run"]["workspace"], unrestricted=unrestricted,
                         read_dirs=effective_read_dirs or None,
                         persist_session=(role == "implementation-worker"),
-                        resume_session=resume_session, prior_session_usage=prior_session_usage,
+                        resume_session=resume_session, prior_session_usage=prior_session_usage, session_task=session_task,
                         output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
                     )
                     draft.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
@@ -969,7 +980,7 @@ def dispatch(
             job_id = job_id or SLUGS[role]
             requested, job_effort, job_rule = plan(agent_models.ceiling_policy(ceiling))
             selected = capped(requested, ceiling)
-            job_effort = agent_models.effort_for(selected, job_effort)
+            job_effort = agent_models.cap_effort(selected, job_effort, agent_models.ceiling_policy(ceiling))
             job_dir = Path(tempfile.mkdtemp(prefix="agent-job-")) / job_id
             job_dir.mkdir(mode=0o700)
             target_ws = Path(workspace).resolve()
@@ -982,7 +993,7 @@ def dispatch(
                 workspace=str(target_ws), unrestricted=unrestricted,
                 read_dirs=effective_read_dirs or None,
                 persist_session=(role == "implementation-worker"),
-                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
+                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir, read_hosts=read_hosts,
             )
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
@@ -1112,7 +1123,8 @@ def dispatch(
                 runner=runner, read_dirs=read_dirs, include_diff=include_diff,
                 requirements_file=requirements_file, attach_reports=attach_reports,
                 ephemeral_copy=ephemeral_copy, print_report=print_report,
-                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir,
+                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir, read_hosts=read_hosts,
+                session_task=session_task,
             )
         retry = yaml.safe_load(output)
         retry[key] = {"job": job_id, "model": requested, "error": error["message"]}

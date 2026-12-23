@@ -797,8 +797,8 @@ def main(argv: list[str] | None = None) -> int:
             vendor = run_dispatch.target_vendor(args.role, args.vendor)
             if args.model:
                 override_model = agent_models.model_id(args.model)
-                selected = run_dispatch.capped(agent_models.peer(override_model, vendor), args.ceiling)
-                effort = args.effort
+                model, effort = agent_models.peer_route(override_model, args.effort, vendor)
+                selected = run_dispatch.capped(model, args.ceiling)
                 rule = f"override: {args.reason}"
             else:
                 model, effort, rule = run_dispatch.route(args.role, args.profile, slice_kind=args.slice_kind)
@@ -806,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
                     model, effort, rule, vendor, agent_models.ceiling_policy(args.ceiling)
                 )
                 selected = run_dispatch.capped(model, args.ceiling)
-            effort = agent_models.effort_for(selected, effort)
+            effort = agent_models.cap_effort(selected, effort, agent_models.ceiling_policy(args.ceiling))
             output = f"{selected} {effort} ({rule}; {vendor} vendor)"
         elif args.command == "usage":
             import run_dispatch

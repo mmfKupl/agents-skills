@@ -24,8 +24,7 @@ What this step adds:
   recording keeps the section its verdict gives it. When you re-check one live on a stand
   of your own, a failing Playwright assertion is added to its line as what you saw, and
   a confirmed card stays a card whatever a look shows;
-- the three sections a reader uses to remember the task, unless the launch says the
-  report is for develop-task;
+- the three sections a reader uses to remember the task;
 - Simpler code and tests, from the verified simplification and test claims;
 - a search of the tracker for a ticket that already covers each confirmed finding and
   each older problem, when you have the tracker's tools.

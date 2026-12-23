@@ -79,7 +79,7 @@ Validation:
 Technical approach:
 Output contract:            [only for a substantial exact artifact or contract]
 Implementation constraints: [only for approved constraints that prevent a wrong implementation]
-Delivery slices:            [only for one coherent task with separable dependent responsibilities]
+Delivery slices:            [only when each part can be merged by itself without complications]
 Out of scope:               [only for explicit or credible boundary ambiguities]
 Skipped by default (+N):    [optional agent-identified edge cases excluded unless developer replies +N]
 Later work:                 [only for explicitly deferred work]
@@ -88,27 +88,38 @@ Assumptions:                [only in autopilot or when a decision could not be o
 UI mockups ([Mockup]):      [only when mockups were captured via ui-mockup: media/artifact link and optional non-binding .patch reference]
 ```
 
-A requirement states an observable outcome, not a mechanism. How data is
+A Scope says what has to be true after the change, for everyone and everything
+the change touches, and how to check it: a user, the code or service that calls
+the changed code, stored data, whoever deploys it. A requirement states an
+outcome that can be checked from outside, not a mechanism. How data is
 matched, stored, locked, cached, batched, or kept consistent is a requirement
 only when the user chose it, and then it goes in Implementation constraints.
 Every requirement names the reachable scenario that would break without it.
+The names of files, classes, functions, actions, selectors and tests stay out
+of Requirements and Validation: the builder follows them to the letter and the
+reviewers check the code against them, so such a line becomes a defect nobody
+questions. The test of a line: when the builder does it another way and every
+requirement still holds, is that a mistake? If not, it is a hint.
 Protection against a hypothetical race, an optimization, and a fix for an
 existing bug next to the task go in Later work or a separate ticket unless the
 user explicitly asks for them now.
 
 - Goal: one outcome sentence with no mechanism in it, as the goal step says.
-- Requirements: user-visible behavior, permissions, compatibility rules,
+- Requirements: what a user sees, what a caller of the changed code gets, what
+  is stored, what a deploy needs: behavior, permissions, compatibility rules,
   boundaries, and other accepted behavior.
-- Validation: the agreed exact scenarios and artifacts, required test levels,
-  permission matrices, and edge cases, not "add tests"; include stories or
-  fixtures for a new supported variant, but no coverage table or
-  justification of excluded test levels.
+- Validation: the agreed exact scenarios, each as what is done and what must
+  come out, with the required test levels, permission matrices, and edge
+  cases, not "add tests" and not assertions on the code's internals; include
+  stories or fixtures for a new supported variant, but no coverage table or
+  justification of excluded test levels. An existing spec, story or e2e flow
+  to extend is a hint.
 - Technical approach: how the task will be built, at the level of the system's
-  parts, not of files. It is the plan `develop-task` starts from: there a fresh plan
-  from the requirements and a check of this one against the code are compared with
-  it, and an important difference goes to the developer before any code. Unlike
-  Implementation constraints it binds nothing by itself. Always these five points,
-  each `none` with the reason when nothing changes:
+  parts, not of files. It is what the builder of `develop-task` starts from. What its
+  five points say about data, configuration, contracts and rollout is part of the
+  task: a rollout step that nobody does is a defect. How the code is shaped binds
+  nobody, unlike Implementation constraints. Always these five points, each `none`
+  with the reason when nothing changes:
   - **Parts that change**: the backend, a service, the frontend, a build, a job, a
     library, each with what changes in it in one line; and a part a reader would
     expect to change but that does not;
@@ -122,7 +133,8 @@ user explicitly asks for them now.
   - **Rollout**: the order of deploys and steps, what works while old and new
     versions run together, and how to roll back.
 
-  At most the three or four places in the code that matter (not a file list and not code).
+  At most the three or four places in the code that matter, as hints: where to
+  start, never what to write there (not a file list and not code).
 - Implementation constraints: only approved technical rules whose omission
   could cause a materially wrong solution. An owner, file, class, helper, or
   test location only when the user required it or it is part of the approved

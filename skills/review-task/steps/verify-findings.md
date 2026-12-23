@@ -6,6 +6,10 @@ and nothing reaches the developer without it.
 
 You get the claim, the request, the diff, and a disposable copy of the change as your
 working folder. You may write tests and probes in that copy; it is deleted after you.
+The claim may say what the reviewer ran and how the base behaves. That is part of the
+claim, not evidence for it: repeat the check or make a better one, and look at the base
+yourself. That the request, the Scope or the notes ask for the behaviour does not make
+the claim wrong when it breaks a user, a caller or stored data.
 
 Run a check before you rely on reading: a focused test, a temporary probe, or a
 request. A claim about what happens while the code runs, such as timing, order of

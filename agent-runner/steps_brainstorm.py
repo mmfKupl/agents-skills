@@ -20,6 +20,7 @@ import contract as C
 import scheme
 import steps_common as common
 import steps_review
+import task_context
 import workflow_context as wctx
 
 PROG = "agent-brainstorm"
@@ -34,15 +35,11 @@ CHALLENGE_CONTRACT = f"{CHALLENGE_DIR}/contract.yaml"
 APPROVE_FILE = "approve.yaml"
 # Challenge builds the contract from the Scope alone, without the tracker.
 TRACKER_LINE = " Read the ticket and its comments in the tracker with your own tools."
-# Nor does it save the ticket's media, so it is not told to, and the contract's form has no media for it.
-MEDIA_TEXT = re.compile(r"\nWhen you read it, save its screenshots.*?(?=\n\n)|\nmedia:[^\n]*\n  - media/<file>", re.S)
+# Nor does it save the ticket's text and media, so it is not told to, and the contract's form has no media for it.
+MEDIA_TEXT = re.compile(r"\nWhen you read it, save its description.*?(?=\n\n)|\nmedia:[^\n]*\n  - media/<file>", re.S)
 VISUAL_CHOICE = re.compile(r"^\W*visual choice\W*:\W*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 SCOPE_SECTIONS = ("Goal", "Requirements", "Validation", "Technical approach")
 REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you", "Suggestions")
-APPROACHES_SCHEMA: dict[str, Any] = {
-    "type": "object", "additionalProperties": False, "required": ["approaches"],
-    "properties": {"approaches": {"type": "string"}},
-}
 CHALLENGE_SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False, "required": ["contract", "pr_body", "guesses"],
     "properties": {
@@ -64,24 +61,6 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
 
 def _state(run: scheme.Run) -> dict[str, Any]:
     return run.data.setdefault("brainstorm", {})
-
-
-def _read(path: str | Path | None) -> str:
-    return Path(path).read_text(encoding="utf-8").strip() if path and Path(path).is_file() else ""
-
-
-def _ticket_text(run: scheme.Run, ticket: str | None) -> str:
-    parts = ["# The request"]
-    for title, name in (("Request", "request_file"), ("Notes", "notes_file")):
-        text = _read(run.option(name))
-        if text:
-            parts.append(f"## {title}\n\n{text}")
-    if ticket:
-        record = wctx.ticket_record_context(ticket)
-        parts.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
-        if record.get("available") and record.get("content"):
-            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
-    return "\n\n".join(parts) + "\n"
 
 
 def _context_text(run: scheme.Run, snap: dict[str, Any], scope_path: Path, baseline: Path | None) -> str:
@@ -111,7 +90,9 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     baseline = wctx.find_local_scope_file(run.workspace, ticket)
     if baseline:
         shutil.copyfile(baseline, run.dir / BASELINE_FILE)
-    (run.dir / "ticket.md").write_text(_ticket_text(run, ticket), encoding="utf-8")
+    (run.dir / "ticket.md").write_text(task_context.request_text(
+        ticket=ticket, request=task_context.read(run.option("request_file")),
+        notes=task_context.read(run.option("notes_file"))), encoding="utf-8")
     (run.dir / "context.md").write_text(_context_text(run, snap, scope_path, baseline), encoding="utf-8")
     _state(run).update(repo=snap["repo_root"], base_ref=snap["base_ref"], base_sha=snap["base_sha"],
                        base_behind=bool(snap.get("base_behind")),
@@ -123,12 +104,12 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 
 
 def _visual_choice(run: scheme.Run) -> bool:
-    found = VISUAL_CHOICE.search(_read(run.dir / "research.md"))
+    found = VISUAL_CHOICE.search(task_context.read(run.dir / "research.md"))
     return bool(found) and found.group(1).lower() == "yes"
 
 
 def _check_research(run: scheme.Run) -> None:
-    if not VISUAL_CHOICE.search(_read(run.dir / "research.md")):
+    if not VISUAL_CHOICE.search(task_context.read(run.dir / "research.md")):
         raise ValueError("research.md has no line `Visual choice: yes` or `Visual choice: no`")
 
 
@@ -140,14 +121,10 @@ def _reader_copy(run: scheme.Run) -> dict[str, Any]:
 
 
 def approaches(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    ticket = _read(run.dir / "ticket.md")
-    parts = [job.text.read_text(encoding="utf-8").strip(), ticket if job.tracker else wctx.without_tracker(ticket),
-             _read(run.dir / "goal.md"),
-             scheme.answers_text(run)]
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "approaches", "\n\n".join(filter(None, parts)) + "\n",
-                              workspace=_state(run)["repo"], output_schema=APPROACHES_SCHEMA, **_reader_copy(run))
-    output = steps_review._output(run, summary)
-    (run.dir / "approaches.md").write_text(str(output["approaches"]).strip() + "\n", encoding="utf-8")
+    summary = task_context.dispatch_solution(
+        run, job, run.dir / JOBS_DIR, "approaches", task_context.read(run.dir / "ticket.md"),
+        workspace=_state(run)["repo"], extra=(task_context.read(run.dir / "goal.md"),), **_reader_copy(run))
+    (run.dir / "approaches.md").write_text(task_context.solution_text(run, summary), encoding="utf-8")
     _state(run)["fresh_plan"] = True
     run.save()
     return {"jobs": [common.job_record(summary)]}
@@ -158,7 +135,7 @@ def _has_section(text: str, name: str) -> bool:
 
 
 def _check_scope(run: scheme.Run) -> None:
-    state, text = _state(run), _read(run.dir / SCOPE_FILE)
+    state, text = _state(run), task_context.read(run.dir / SCOPE_FILE)
     header = wctx.parse_scope_header(text)
     problems = [f"no {name} section" for name in SCOPE_SECTIONS if not _has_section(text, name)]
     if state.get("base_sha") and header["base_sha"] != state["base_sha"]:
@@ -185,12 +162,12 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 
 
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    form = MEDIA_TEXT.sub("", _read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
+    form = MEDIA_TEXT.sub("", task_context.read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
-             form, "# The Scope", _read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
+             form, "# The Scope", task_context.read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
     summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",
                               workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA, **_reader_copy(run))
-    output = steps_review._output(run, summary)
+    output = task_context.job_output(run, summary)
     guesses = [{"id": f"G{index}", "what": item["what"].strip(), "why": item["why"].strip()}
                for index, item in enumerate(output["guesses"], 1)]
     problem = _contract_problem(run, str(output["contract"]), str(output["pr_body"]))
@@ -244,7 +221,7 @@ def _check_approve(run: scheme.Run) -> None:
 
 
 def _check_report(run: scheme.Run) -> None:
-    report = _read(run.dir / scheme.REPORT_FILE)
+    report = task_context.read(run.dir / scheme.REPORT_FILE)
     missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
     if missing:
         raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")

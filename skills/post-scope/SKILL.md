@@ -62,7 +62,7 @@ Translate the scope; keep code, names, values, and quoted output as they are.
 ticket as its `issue`. Keep the canonical single-line metadata headers (`Base-SHA:`,
 `Owning-modules:`, `Fresh-plan-checked:`) at the **very top** of the document (within the
 first lines, above the date/source line and any `Changes from previous version` section)
-so `$develop-task`'s Fresh Scope check always parses them. Below those headers, include a
+so `$develop-task` always finds the Scope and its modules by them. Below those headers, include a
 line with the date, the source, and whether the developer approved it, then the whole
 canonical scope (each section a heading). On a later post, update the same document and
 place `Changes from previous version` directly after the date line. Never make a second

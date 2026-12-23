@@ -1158,16 +1158,25 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
             continue
         models = [agent_models.model_id(str(model)) for model in (run["model"], other["model"])]
         vendors = [run_chat.chat_route(model, "auto")[0] for model in models]
+        skill = _scheme_skill(run)
+        if skill:
+            # The second review keeps away from the vendor the first one really runs on.
+            with contextlib.suppress(scheme.SchemeError):
+                moved, note = scheme.chat_vendor(skill, vendors[0])
+                if note:
+                    vendors[0] = event["first_vendor"] = moved
+                    models[0] = agent_models.peer(models[0], moved)
         # Two agents are told apart by their names, two models of one agent by the models'.
         names = ([_vendor_name(vendor) for vendor in vendors] if vendors[0] != vendors[1]
                  else [model.split("-")[1].capitalize() if model.startswith("claude-") else model for model in models])
+        names[1] += " (second)" if names[0] == names[1] else ""
         state["next_id"] = state.get("next_id", 0) + 1
         event.update(pair=event["id"], who=names[0])
         state["events"].append({
             **{key: value for key, value in event.items() if key in (
                 "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
             "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
-            "model": other["model"], "who": names[1], "pair": event["id"],
+            "model": other["model"], "who": names[1], "pair": event["id"], "first_vendor": vendors[0],
             **({"effort": other["effort"], "routed": other["vendor"]} if "vendor" in other else {}),
             # Its start is the start of the pair, which the first run tells.
             "known": True})
@@ -1510,10 +1519,12 @@ def _spawn_scheme(
         "start", event["ticket"], "--headless", "--workspace", repository, "--run-dir", str(run_dir),
         "--project", project_name, "--vendor", vendor, "--size", options.get("size", "standard"),
     ]
-    if agent_models.get(agent_models.peer(resolved_model, "claude")).tier >= 4:
+    if agent_models.tier_label(resolved_model, run["effort"]) == "T4":
         cli_args += ["--tier-ceiling", "T4"]
     if pair_id and skill == "review-task":
         cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
+        if event.get("first_vendor"):
+            cli_args += ["--main-vendor", event["first_vendor"]]
     if options.get("mode"):
         cli_args += ["--mode", options["mode"]]
     if notes_path is not None:
@@ -1604,6 +1615,12 @@ def _access(event: dict[str, Any], run: dict[str, Any]) -> str:
         return str(run.get("access") or "no_writes")
     skill = (str(run.get("command") or "").lstrip("/$").split() or [""])[0]
     return "no_writes" if skill in READING_SKILLS else "full"
+
+
+def _chat_access(event: dict[str, Any], run: dict[str, Any]) -> str:
+    """The access a vendor's chat must be able to hold for this run: a scheme names that of its own chats."""
+    skill = _scheme_skill(run)
+    return scheme.chat_access(skill) if skill else _access(event, run)
 
 
 def _quiet(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
@@ -2369,22 +2386,30 @@ def _second_falls_back(event: dict[str, Any], triggers: dict[str, dict[str, Any]
             and not event.get("limited") and _falls_back_itself(_run(event, triggers)))
 
 
+def _vendor_route(claude: str, effort: str, vendor: str) -> tuple[str, str]:
+    """The model and effort of `vendor` for a run named as the Claude model, on the same tier."""
+    model, own_effort = agent_models.peer_route(claude, effort, vendor)
+    return model, agent_models.effort_for(model, own_effort)
+
+
 def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
-              free: bool) -> tuple[list[tuple[str, str, str]], list[str], list[dict[str, Any]]]:
+              free: bool, access: str | None = None) -> tuple[list[tuple[str, str, str]], list[str], list[dict[str, Any]]]:
     """Go through a trigger's vendor order for a run named as the Claude `model`: the routes
     (vendor, its peer model, effort) of the vendors with at least the reserve left, in order;
     the notes on the vendors that have not; and the low windows. A vendor whose limits cannot
     be read, or that has hit its limit, is not one that has the reserve. A run the developer
-    sent on takes the first vendor whatever is left."""
+    sent on takes the first vendor whatever is left. A vendor whose chats cannot hold
+    `access` gets no run that needs it."""
     reserve = int(state.get("reserve", RESERVE_PERCENT))
     claude = agent_models.peer(agent_models.model_id(str(model)), "claude")
     routes: list[tuple[str, str, str]] = []
     notes: list[str] = []
     lows: list[dict[str, Any]] = []
     for vendor in order:
-        peer_model = agent_models.peer(claude, vendor)
-        route = (vendor, peer_model, agent_models.effort_for(peer_model, effort))
-        if free and not routes:
+        route = (vendor, *_vendor_route(claude, effort, vendor))
+        if access and access not in agent_vendors.get(vendor).CHAT_ACCESS:
+            notes.append(f"{vendor} cannot hold a chat to `{access}`")
+        elif free and not routes:
             routes.append(route)
         elif vendor in state["limited"]:
             notes.append(f"{vendor} has reached its usage limit")
@@ -2417,7 +2442,8 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
         if event["state"] != "waiting" or event.get("routed") or not order:
             continue
         run = _run(event, triggers)
-        routes, notes, _ = _by_order(state, order, run["model"], run["effort"], _by_developer(event))
+        routes, notes, _ = _by_order(state, order, run["model"], run["effort"], _by_developer(event),
+                                      _chat_access(event, run))
         if not routes:
             continue
         vendor, model, effort = routes[0]
@@ -2430,7 +2456,7 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
             # The second run sees the low reserve itself and runs on the first vendor with a lower model.
             other = next((name for name in order if name != vendor), None) or common.other_vendor(vendor)
             claude = agent_models.peer(agent_models.model_id(str(run["model"])), "claude")
-            event["pair_with"] = {"vendor": other, "model": agent_models.peer(claude, other), "effort": effort}
+            event["pair_with"] = dict(zip(("vendor", "model", "effort"), (other, *_vendor_route(claude, run["effort"], other))))
         else:
             skipped = [_vendor_name(other) for other in order if other not in (route[0] for route in routes)]
             event["alone"] = say("second_reserve", vendors=", ".join(skipped), reserve=int(state.get("reserve", RESERVE_PERCENT)))
@@ -2451,7 +2477,7 @@ def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[
     if order:
         if event.get("routed"):
             return None
-        routes, notes, lows = _by_order(state, order, run["model"], run["effort"], False)
+        routes, notes, lows = _by_order(state, order, run["model"], run["effort"], False, _chat_access(event, run))
         if routes:
             return None
         return {**(lows[0] if lows else {"vendor": order[0], "unreadable": True}),
@@ -2602,7 +2628,8 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
         model, effort = ANALYSIS_RUN
         trigger_obj = triggers.get(reviews[0].get("trigger") or "") or {}
         if trigger_obj.get("vendors"):
-            routes = _by_order(state, trigger_obj["vendors"], model, effort, False)[0]
+            routes = _by_order(state, trigger_obj["vendors"], model, effort, False,
+                               _access({"asked": {}}, {"command": "/cross-review"}))[0]
             if routes:
                 model, effort = routes[0][1], routes[0][2]
         state["events"].append({
@@ -3564,7 +3591,7 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
                 if run.get("access") == "notes":
                     goes[key] = f"claude {run['model']} {run['effort']}"
                     continue
-                routes = _by_order(state, trigger["vendors"], run["model"], run["effort"], False)[0]
+                routes = _by_order(state, trigger["vendors"], run["model"], run["effort"], False, _chat_access({}, run))[0]
                 text = " + ".join(f"{vendor} {model.split('-')[1] if model.startswith('claude-') else model.rsplit('-', 1)[-1]} {effort}"
                                   for vendor, model, effort in routes[:2 if run.get("second") else 1])
                 one = run.get("second") and len(routes) == 1
@@ -3669,19 +3696,14 @@ def _pair_models(model: str, effort: str, *, vendors: list[str] | None = None) -
     if not agent_models.known(claude):
         raise ProjectsError(f"the model {model!r} has no peer on the other agent; name a Claude model or a peer of one")
     if vendors and len(vendors) >= 2:
-        first_v, second_v = agent_vendors.vendor_name(vendors[0]), agent_vendors.vendor_name(vendors[1])
-        first_m, second_m = agent_models.peer(claude, first_v), agent_models.peer(claude, second_v)
-        return [
-            (first_m, agent_models.effort_for(first_m, effort), _vendor_name(first_v)),
-            (second_m, agent_models.effort_for(second_m, effort), _vendor_name(second_v)),
-        ]
+        pair = [agent_vendors.vendor_name(vendor) for vendor in vendors[:2]]
+        return [(*_vendor_route(claude, effort, vendor), _vendor_name(vendor)) for vendor in pair]
     try:
         other = agent_vendors.cross_vendor("claude")
     except agent_models.RunnerError as error:
         raise ProjectsError(str(error)) from error
-    other_m = agent_models.peer(claude, other)
     return [(claude, agent_models.effort_for(claude, effort), "Claude"),
-            (other_m, agent_models.effort_for(other_m, effort), _vendor_name(other))]
+            (*_vendor_route(claude, effort, other), _vendor_name(other))]
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,
@@ -3708,11 +3730,15 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                   if isinstance(run, dict) and run.get("command", "").lstrip("/$").split()[:1] == [skill.group(1)]),
                  DEFAULT_RUN)
     if pair:
-        # What a review usually gets, and its peer: honor an active trigger's `vendors` order when set.
+        # What a review usually gets, and its peer: honor an active trigger's `vendors` order when set,
+        # but for a vendor whose chat cannot run this step.
+        access = _chat_access({"asked": {}}, {"command": text})
         pair_vendors = next(
             (triggers[name]["vendors"] for name in on if name in triggers and triggers[name].get("vendors")),
             None,
         )
+        pair_vendors = [vendor for vendor in pair_vendors or []
+                        if access in agent_vendors.get(agent_vendors.vendor_name(vendor)).CHAT_ACCESS]
         runs = _pair_models(model or usual[0], effort or usual[1], vendors=pair_vendors)
         for each, level, _ in runs:
             problem = _model_problem(each, level)
@@ -3758,9 +3784,10 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
         events, answer = _queue_asked(project, ticket, [{
             "trigger": None, "run": skill.group(1), "title": title, "url": url, "what": "asked for by the developer",
             "state": "waiting", "asked": {"command": text, "model": each, "effort": level}, "who": who,
+            **({"first_vendor": run_chat.chat_route(runs[0][0], "auto")[0]} if number else {}),
             **({"about": " ".join(about.split())[:80]} if about and about.strip() else {}),
             "known": True,
-        } for each, level, who in runs])
+        } for number, (each, level, who) in enumerate(runs)])
         queue = answer["queue"]
         starting = queue["running"] + 1 < queue["limit"]
         lines = [say("asked", line=_line(ticket, title, url, say("where_starting" if starting else "where_waiting",
@@ -4016,6 +4043,7 @@ UNIT_ENV_ALLOWLIST = (
     "CODEX_AGENT_RUNNER",
     "AGENT_RUNNER_CLAUDE_BIN",
     "AGENT_RUNNER_ANTIGRAVITY_BIN",
+    "AGENT_RUNNER_CODEX_BIN",
     "AGENT_RUNNER_CROSS_VENDOR",
     "AGENT_RUNNER_RESERVE_PERCENT",
     "AGENT_RUNNER_VENDOR_ORDER",

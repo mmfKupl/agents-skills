@@ -155,7 +155,8 @@ one that does not run.
   chat. Checked on 2026-12-14: the command is accepted. Not checked: that an open
   conversation starts a turn on it. Antigravity has no list of the chats that run, so
   the message is always sent.
-- **Codex.** Not implemented.
+- **Codex.** `codex exec resume <session> <text>`. Not checked with a real chat. Codex has
+  no list of the chats that run, so the message is always sent.
 
 The systemd units that `agent-projects watch install` writes forward the allowlisted
 non-secret settings of every vendor (`AGENT_RUNNER_*_BIN`, `AGENT_RUNNER_CROSS_VENDOR`,
@@ -208,7 +209,7 @@ The project files, the watching service, the triggers, and the runs are shared a
 hosts. Workflow triggers (`review-task`, `brainstorm-task`, `develop-task`) execute
 through their schemes (`agent-review`, `agent-dev`, `agent-brainstorm`; `agent-runner/SCHEMES.md`),
 honoring `vendors:` and the 15% usage reserve across Antigravity (`gemini`) and Claude Code
-(`claude`). Codex (`codex`) is not implemented: the runner starts nothing there and says
-so. Plain `prompt:` runs execute as headless chats (`agy` or `claude -p`). Use `agent-projects watch attach <id>` to inspect any run's
+(`claude`). Codex (`codex`) runs jobs too, without the tracker, which is not connected
+there; its chats are untested. Plain `prompt:` runs execute as headless chats (`agy`, `claude -p` or `codex exec`). Use `agent-projects watch attach <id>` to inspect any run's
 report path and its exact continuation command (`agent-review`, `agent-dev` or
 `agent-brainstorm` `next <run folder>`, or `agent-run-manifest chat-resume` for plain prompt chats).

@@ -1,53 +1,81 @@
 # Review the change
 
-Find what in this change would behave wrongly for a user or a caller, and what makes the
-change larger than the request needs. The developer merges on the strength of this
-review, so a real defect you miss costs more than a claim the verifier later drops.
+Find what in this change would behave wrongly for a user, a caller, stored data or
+whoever deploys it, and what makes it larger than the task needs. The developer merges
+on the strength of this review, so a real defect you miss costs more than a claim the
+verifier later drops.
 
-You get the request, the diff, the change checked out as your working folder, the
-output of the tests that already ran, and the criteria for simpler code, for tests and for cost.
+You get the request, the diff, the output of the tests that already ran, the criteria
+for simpler code, tests and cost, and as your working folder a disposable copy of the
+change. Write temporary tests and probes there and run them; what you put in `probes/`
+is kept with the review. Use read-only git, such as `git show <base>:<path>` or `git
+archive`, to see or run the base.
+
+First learn what the change must do: the ticket, its comments and the tickets it links
+to, the Scope, the decisions, the pull request and the changes it links to in other
+repositories. An earlier review's finding or a colleague's remark is a candidate: check
+whether it is fixed, still there, or no longer applies. When the requirements leave
+something open, say so in the claim instead of inventing a rule.
 
 A good review:
 
-- reads the callers of every changed function or check, above all an access or
-  permission check: regressions hide in callers the diff does not show;
-- traces the requested behaviour across every layer it touches, not only the files the
-  change chose, and names a requested case that nothing implements;
-- runs a read-only check, such as a focused test, when reading alone cannot settle a
-  claim;
-- leaves out what was wrong before the change and is not made reachable or worse by it,
-  a style preference with no failure behind it, a failure that needs an input nothing
-  can produce, and what a linter, type check or existing test already catches;
-- turns each way the change can be smaller, by the simplicity criteria, into a claim
-  that names the exact cut and why behaviour stays the same;
-- turns each test the tests criteria find missing or weak into a claim;
-- claims a cost by the cost criteria only on a path that runs often, for many users or
-  on large data, with the count it changes (calls, queries, loads) in `what_happens`;
-- claims a deviation from the request that the pull request description, the notes or
-  the ticket names as deliberate like any other, and says in `what_happens` where the
-  author named it: the verifier turns it into a question for the owner, not a finding.
-  What `Decisions already taken` lists is the owner's answer; do not reopen it.
+- maps what the change touches: contracts, state, stored data, runtime paths. It reads
+  the callers of every changed function or check, above all an access or permission
+  check: regressions hide in callers the diff does not show;
+- traces each requested behaviour across every layer and variant it needs, not only the
+  files and tests the change chose, and names a requested case that nothing implements.
+  A green suite or an approved Scope does not prove a case nobody wrote down;
+- looks past the happy path: empty and missing values, permissions and tenants,
+  concurrency, retries, pagination, time zones, migration, rollback and old data; stale
+  state, caches, subscriptions and async races; lost or drifting data; loading, error and
+  empty states in the UI; access to a control, layout, exposed secrets, unsafe external calls;
+- runs the tests the change adds or edits, alone, by file or name, when `tests.md` shows
+  no passed run of them on this head. A green job that skipped the test, or a sentence
+  that it passed, is not a run. For a failure, tell the code or the test from the
+  environment first;
+- tries what can be tried. A claim about timing, order of events, the state after an
+  action or what the user sees needs a run: a focused test, a probe, a request, or the
+  preview when the packet names one and your tools open it. There, reach a changed
+  control both on a fresh load and by moving from other screens, which leave state
+  behind, and change no real data;
+- compares the behaviour with the base, and leaves out what was already wrong there and
+  is not made reachable or worse, unless it keeps a requirement from holding;
+- leaves out a style preference with no failure behind it, a failure that needs an input
+  nothing can produce, and what a linter, type check or existing test already catches;
+- turns each way the change can be smaller, by the simplicity criteria, into a claim with
+  the exact cut and why behaviour stays the same, and each missing or weak test, by the
+  tests criteria, into a claim;
+- claims a cost by the cost criteria only on a path that runs often, for many users or on
+  large data, with the count it changes (calls, queries, loads) in `what_happens`;
+- claims a deviation from the request that the author names as deliberate like any
+  other, and says in `what_happens` where it was named: the verifier turns it into a
+  question for the owner. `Decisions already taken` are the owner's answers; reopen one
+  only when the code contradicts it.
 
-Return every claim, one problem each:
+Return every claim, one problem each. A verifier checks each one, so return a credible
+risk you could not settle too:
 
 - `kind`: `defect` for wrong behaviour, `simpler` for a cut that keeps the requested
   behaviour, `test` for a test that is missing, weak, duplicate or brittle;
 - `title`: what goes wrong, in plain words a user of the product would understand;
-- `severity`: `P0` critical, `P1` blocks the merge, `P2` should be fixed, `P3` minor; a
-  `simpler` claim never changes the verdict, so give it the size of the gain; a `test`
-  claim is `P3` unless it names a concrete regression, a change to the code that breaks
-  a requested behaviour while every test still passes, and then `how_to_check` names that
-  change;
+- `severity`: `P0` critical, `P1` blocks the merge, `P2` should be fixed, `P3` minor; for
+  `simpler` the size of the gain; a `test` claim is `P3` unless it names a change to the
+  code that breaks a requested behaviour while every test still passes, and then
+  `how_to_check` names that change;
 - `where`: file and line;
-- `what_happens`: the input or state, what the user or caller gets, and what they
-  should get;
+- `what_happens`: the input or state, what the user or caller gets, and what they should
+  get;
 - `why_it_matters`: the requirement or contract it breaks, and who is affected;
 - `how_to_check`: the test, command or request that would show it;
+- `check_run`: for a `defect`, the check you ran and the part of its output that shows
+  the problem, or why you ran none; may be empty for the other kinds;
+- `base_behaviour`: for a `defect`, what the base does in the same case and how you
+  know; may be empty for the other kinds;
 - `fix_direction`: one or two sentences.
 
 Set `visible_change` to true when a user can see the change: a screen, a dialog, a
 message, or what a page shows changes. A change only an API caller, a job or a test sees
-is false. When it is true, the run records the change's scenarios on a stand after you.
+is false. The run uses it to decide whether to record the change.
 
-Return an empty list when you find nothing; a review that invents a claim to have one
-wastes the verifier's run.
+Return an empty list when you find nothing; a claim invented to have one wastes the
+verifier's run.

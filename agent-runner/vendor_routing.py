@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Any, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Sequence
 
 import agent_models
 import agent_vendors
@@ -48,6 +49,87 @@ def is_vendor_installed(vendor: str) -> bool:
         return True
     except RunnerError:
         return False
+
+
+@dataclass(frozen=True)
+class Seat:
+    """Where one review of a change runs. `vendor` is None when it cannot run; `moved` says why it
+    is not where it was planned, `lower` that it takes a lower model of its vendor."""
+
+    vendor: str | None
+    lower: bool = False
+    moved: str = ""
+
+
+# The first two reviews go to other vendors than the author's; a third goes to the author's own.
+CROSS_REVIEWS = 2
+
+
+def other_vendors(own: str) -> tuple[str, ...]:
+    return tuple(name for name in agent_vendors.NAMES if name != own)
+
+
+def review_seats(own: str, count: int, low: Callable[[str], str | None], has_lower: Callable[[str], bool], *,
+                 lead: Sequence[str] = (), used: Sequence[str] = (),
+                 gap: Callable[[str], str | None] | None = None) -> list[Seat]:
+    """The vendors of `count` reviews of one change written on `own`: the one place that chooses them.
+
+    A review goes to the first other vendor that is installed, has its limit (`low` returns None) and
+    has no review of this change yet, `used` included; `lead` names the vendor to try first for each.
+    A vendor with a `gap`, a step of the run it cannot do, gets none.
+    When none is left it goes to `own`, whose limit is not asked. Two reviews never share a model, so
+    a second one on `own` takes a lower model, and one with no model left does not run.
+    """
+    taken, known, seats = list(used), {}, []
+
+    def unable(vendor: str) -> str | None:
+        if not is_vendor_installed(vendor):
+            return f"{agent_vendors.label(vendor)} is not installed"
+        return gap(vendor) if gap else None
+
+    def problem(vendor: str) -> str | None:
+        if vendor not in known:
+            known[vendor] = unable(vendor) or low(vendor)
+        return known[vendor]
+
+    for number in range(count):
+        first = lead[number] if number < len(lead) else own if number >= CROSS_REVIEWS else None
+        reasons: list[str] = []
+        chosen = None
+        for vendor in sorted(other_vendors(own), key=lambda name: name != first) if first != own else ():
+            if vendor in taken:
+                continue
+            reason = problem(vendor)
+            if reason is None:
+                chosen = vendor
+                break
+            reasons.append(reason)
+        moved = "; ".join(reasons)
+        if chosen:
+            seats.append(Seat(chosen, moved=moved))
+        elif unable(own):
+            seats.append(Seat(None, moved="; ".join([*reasons, str(unable(own))])))
+        elif own not in taken:
+            chosen = own
+            seats.append(Seat(own, moved=moved or ("" if first == own else "no other vendor is left for it")))
+        elif taken.count(own) == 1 and has_lower(own):
+            chosen = own
+            seats.append(Seat(own, lower=True, moved=moved or (
+                "its own model already reviews this change" if first == own else "no other vendor is left for it")))
+        else:
+            seats.append(Seat(None, moved=moved or "no vendor or model is left for it"))
+        if chosen:
+            taken.append(chosen)
+    return seats
+
+
+def seat_note(seat: Seat, own: str) -> str:
+    """How a moved review is marked in a report, after its name."""
+    if seat.vendor is None:
+        return f"did not run: {seat.moved}."
+    where = f"on {agent_vendors.label(seat.vendor)}"
+    where += " with a lower model" if seat.lower else " in a clean session" if seat.vendor == own else ""
+    return f"{where}: {seat.moved}."
 
 
 def _probe_candidate(
@@ -209,7 +291,7 @@ def select_vendor(
             "vendor": None,
             "model": None,
             "status": "unavailable",
-            "reason": "no supported agent CLI (agy, claude) is installed",
+            "reason": "no supported agent CLI (claude, agy, codex) is installed",
             "candidates": probed,
             "session_vendor": session_vendor,
         }
@@ -301,8 +383,9 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2 (gemini-helium-medium)",
             "claude": "T2 (claude-sonnet-5-6)",
+            "codex": "T2 (gpt-6.3-astra, medium)",
         },
-        "reason_high": "код, планирование и Final Review всё равно запускаются через agent-dev / agent-runner на нужных моделях; основному чату хватает T2",
+        "reason_high": "код и ревью всё равно запускаются через agent-dev / agent-runner на нужных моделях; основному чату хватает T2",
         "reason_weak": "основной чат формулирует Implementation Contract, правит тесты и разбирает падения CI — на T1 выше риск ошибок",
     },
     "review-task": {
@@ -311,6 +394,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-6)",
+            "codex": "T1–T2 (gpt-6.1-terra / gpt-6.3-astra, medium)",
         },
         "reason_high": "само ревью выполняет agent-review на старших моделях; основной чат только запускает его, показывает отчёт и отвечает на вопросы",
         "reason_weak": "для запуска agent-review и показа отчёта хватает T1–T2",
@@ -321,6 +405,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-6)",
+            "codex": "T1–T2 (gpt-6.1-terra / gpt-6.3-astra, medium)",
         },
         "reason_high": "оба независимых ревью и их сравнение идут в отдельных запусках; основному чату достаточно T1–T2",
         "reason_weak": "для оркестрации двойного ревью хватает T1–T2",
@@ -331,6 +416,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T1–T2 (gemini-helium-low / medium)",
             "claude": "T1–T2 (claude-haiku-5-5 / claude-sonnet-5-6)",
+            "codex": "T1–T2 (gpt-6.1-terra / gpt-6.3-astra, medium)",
         },
         "reason_high": "чат проекта только вызывает команды agent-projects и показывает готовый статус — код и ревью он не делает",
         "reason_weak": "для диспетчера проекта хватает T1–T2",
@@ -341,6 +427,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2–T3 (gemini-helium-high / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-6 / claude-opus-5-6)",
+            "codex": "T2–T3 (gpt-6.3-astra, medium / high)",
         },
         "reason_high": "T4 здесь избыточен для обычного brainstorm (если это не глубокая архитектурная задача)",
         "reason_weak": "архитектурный разбор, интервью и текст скоупа пишет сам основной чат — на T1 качество решений заметно ниже",
@@ -351,6 +438,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2–T3 (gemini-helium-medium / gemini-4-neon-medium)",
             "claude": "T2–T3 (claude-sonnet-5-6 / claude-opus-5-6)",
+            "codex": "T2–T3 (gpt-6.3-astra, medium / high)",
         },
         "reason_high": "T4 здесь избыточен для разбора комментариев ревью",
         "reason_weak": "разбор замечаний, проверка по коду и аргументация ответов идут в основном чате — на T1 выше риск согласиться с ошибкой ревьюера",
@@ -361,6 +449,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         "recommended": {
             "gemini": "T2 (gemini-helium-medium)",
             "claude": "T2 (claude-sonnet-5-6)",
+            "codex": "T2 (gpt-6.3-astra, medium)",
         },
         "reason_high": "для быстрых UI-мокапов в Storybook и съёмки Playwright хватает T2–T3, T4 избыточен",
         "reason_weak": "правки Angular/Storybook-компонентов и Playwright-сценария идут прямо в основном чате — на T1 выше риск сломать сборку или вёрстку",
@@ -395,6 +484,11 @@ def _classify_main_model(
             tier_min, tier_max, tier_label = 3, 3, "T3"
         else:
             tier_min, tier_max, tier_label = 2, 2, "T2"
+    elif normalized.startswith("gpt-") and ("astra" in lower or "terra" in lower):
+        vendor = "codex"
+        # On Codex the effort sets the tier.
+        tier = 1 if "terra" in lower else {"high": 3, "xhigh": 4, "max": 4}.get(eff or "", 2)
+        tier_min, tier_max, tier_label = tier, tier, f"T{tier}"
     elif normalized.startswith("claude-") or any(k in lower for k in ("haiku", "sonnet", "opus", "fable")):
         vendor = "claude"
         if "haiku" in normalized:
@@ -405,6 +499,12 @@ def _classify_main_model(
             tier_min, tier_max, tier_label = 4, 4, "T4"
         else:
             tier_min, tier_max, tier_label = 3, 3, "T3"
+    elif normalized.startswith("gpt-"):
+        vendor = "codex"
+        # A GPT model the runner has no row for, such as an older one, has no known tier.
+        label = agent_models.tier_label(normalized, eff or "")
+        tier_min = tier_max = int(label[1:]) if label else 0
+        tier_label = label or "unknown"
     else:
         vendor = agent_vendors.vendor_name(vendor_hint.lower()) if vendor_hint else agent_vendors.home_vendor()
         tier_min, tier_max, tier_label = 0, 0, "unknown"
@@ -485,10 +585,9 @@ def check_main_model_for_skill(
 
     classified = _classify_main_model(raw_model, effort=detected_effort, vendor_hint=detected_vendor)
     v_key = classified["vendor"] if classified["vendor"] in agent_vendors.NAMES else agent_vendors.DEFAULT
-    recommended = policy["recommended"][v_key]
-
     min_tier = int(policy["min_tier"])
     max_tier = int(policy["max_tier"])
+    recommended = policy["recommended"][v_key]
     if skill_name == "brainstorm-task" and (depth or "").strip().lower() == "architectural":
         max_tier = max(max_tier, 4)
 

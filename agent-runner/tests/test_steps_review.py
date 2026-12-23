@@ -17,10 +17,14 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import agent_vendors
 import findings
+import project_watch
 import scheme
 import steps_common as common
 import steps_review
+import task_context
+import vendor_routing
 import workflow_context as wctx
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
@@ -34,7 +38,8 @@ def git(cwd: Path, *args: str) -> str:
 def claim(title: str, kind: str = "defect", severity: str = "P1") -> dict[str, str]:
     return {"kind": kind, "title": title, "severity": severity, "where": "app.py:2",
             "what_happens": "a second save keeps the first value", "why_it_matters": "edits are lost",
-            "how_to_check": "save twice and read back", "fix_direction": FIX}
+            "how_to_check": "save twice and read back", "fix_direction": FIX,
+            "check_run": "saved twice, got 'first'", "base_behaviour": "the base keeps the second value"}
 
 
 def done(name: str, output: Any, status: str = "completed") -> dict[str, Any]:
@@ -73,6 +78,8 @@ class ReviewRunCase(unittest.TestCase):
         self.read_dirs: dict[str, Any] = {}
         self.kept: dict[str, list[Any]] = {}
         self.claims_dirs: dict[str, Any] = {}
+        self.jobs: dict[str, common.Job] = {}
+        self.sent: dict[str, dict[str, Any]] = {}
         self.answers: dict[str, dict[str, Any]] = {
             "review": done("review", {"claims": [claim("Second save is lost"),
                                                  claim("The fallback value is never used", "simpler", "P3")],
@@ -87,6 +94,7 @@ class ReviewRunCase(unittest.TestCase):
             mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
             mock.patch.object(common.projects, "home", return_value=self.temp / "no-home"),
             mock.patch.object(common, "dispatch", side_effect=self.dispatch),
+            mock.patch.object(vendor_routing, "is_vendor_installed", return_value=True),
             mock.patch.object(common, "below_reserve", return_value=None),
             mock.patch.object(common, "release_stands"),
             mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
@@ -99,6 +107,7 @@ class ReviewRunCase(unittest.TestCase):
         self.prompts[name] = prompt
         self.read_dirs[name] = kwargs.get("read_dirs")
         self.claims_dirs[name] = kwargs.get("claims_dir")
+        self.jobs[name], self.sent[name] = job, kwargs
         for number, value in enumerate(self.kept.get(name, []), 1):
             text = value if isinstance(value, str) else json.dumps(value)
             (kwargs["claims_dir"] / f"{number}.json").write_text(text, encoding="utf-8")
@@ -190,6 +199,28 @@ class ReviewFlowTest(ReviewRunCase):
             "Partial review: the review step stopped at its context limit (2 claims kept); not read: "
             "the job did not list what it skipped."])
 
+    def test_a_reader_stopped_at_its_limit_keeps_the_claims_its_answer_leaves_out(self) -> None:
+        self.answers["review"] = {**done("review", {"claims": [claim("Second save is lost")], "visible_change": False}),
+                                  "stopped_at_limit": True, "warnings": ["the spec diffs"]}
+        self.kept["review"] = [claim("Second save is lost"), claim("The first value leaks into later saves"),
+                               {**claim("Second save is lost"), "what_happens": "Only with an empty value"}]
+        self.answers["verify-F2"] = self.answers["verify-F3"] = self.answers["verify-F1"]
+        folder = self.create()
+        self.drive(folder)
+        result = findings.load(folder / steps_review.FINDINGS_FILE)
+        # The same claim is one; another failure at the same place under the same title is a claim of its own.
+        self.assertEqual([item["title"] for item in result["claims"]],
+                         ["Second save is lost", "The first value leaks into later saves", "Second save is lost"])
+        self.assertEqual(result["claims"][2]["what_happens"], "Only with an empty value")
+
+    def test_the_reviewer_and_the_verifier_compare_with_the_change_before_its_merge(self) -> None:
+        self.drive(self.create())
+        self.assertNotIn("before its merge", self.prompts["review"] + self.prompts["verify-F1"])
+        self.drive(self.create("merged", before_merge="abc1234"))
+        for job in ("review", "verify-F1"):
+            self.assertIn("What worked at abc1234 and does not now was\nlost in the merge", self.prompts[job])
+            self.assertIn("`on_base`, only when abc1234 has it too", self.prompts[job])
+
     def test_a_reader_that_failed_early_with_kept_claims_gets_a_partial_review_mark(self) -> None:
         self.answers["review"] = done("review", None, "failed")
         self.kept["review"] = [claim("Second save is lost")]
@@ -271,14 +302,90 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertFalse((folder / steps_review.CLAIM_FILES[0][1]).exists())
         self.assertNotIn("approach", self.prompts)
 
-    def test_a_request_file_spares_the_readers_the_ticket_reading_and_the_launch_counts_lines(self) -> None:
+    def test_a_request_file_does_not_replace_the_ticket_and_the_launch_counts_lines(self) -> None:
         request = self.temp / "request.md"
         request.write_text("Keep the last saved value.", encoding="utf-8")
         folder = self.create(ticket="ABC-7", request_file=str(request))
         self.drive(folder)
-        self.assertIn("## Ticket ABC-7", self.prompts["review"])
-        self.assertNotIn(wctx.TICKET_READING, self.prompts["review"])
+        for name in ("review", "approach-compare"):
+            self.assertIn(f"## Ticket ABC-7\n\n{wctx.TICKET_READING}", self.prompts[name])
+        self.assertIn(task_context.BLIND_TICKET_READING, self.prompts["approach"])
         self.assertIn("- app.py (+1/-1)", (folder / "launch.md").read_text())
+
+    def test_the_reviewer_gets_the_scope_whole_and_is_told_to_test_it(self) -> None:
+        scope = self.temp / "given-scope.md"
+        scope.write_text("Goal: no edit is lost.\nTechnical approach:\n- a fallback in the job\nKey places in the code: app.py\nOut of scope:\n- the API\n",
+                         encoding="utf-8")
+        self.drive(self.create("with-scope", ticket="ABC-7", scope_file=str(scope)))
+        for name in ("review", "verify-F1"):
+            self.assertIn("a fallback in the job\nKey places in the code: app.py", self.prompts[name])
+            self.assertIn(task_context.YARDSTICK, self.prompts[name])
+        self.assertIn("no edit is lost", self.prompts["approach"])
+        self.assertIn("- the API", self.prompts["approach"])
+        self.assertIn("a fallback in the job\nOut of scope", self.prompts["approach"])
+
+    def test_a_local_scope_of_the_ticket_is_found_and_another_scope_is_another_review(self) -> None:
+        reports = self.repo / ".agent-reports"
+        reports.mkdir()
+        (reports / "2026-12-01-abc-7-scope.md").write_text("Goal: no edit is lost.\n", encoding="utf-8")
+        run = scheme.open_run(self.create(ticket="ABC-7"))
+        before = steps_review._key(run, {"diff": "x"}, "ABC-7")
+        steps_review._write_request(run, "ABC-7", {"pr": None, "pr_info": {}, "branch": None})
+        self.assertIn("no edit is lost", (run.dir / "ticket.md").read_text())
+        (reports / "2026-12-01-abc-7-scope.md").write_text("Goal: the first edit wins.\n", encoding="utf-8")
+        self.assertNotEqual(before, steps_review._key(run, {"diff": "x"}, "ABC-7"))
+
+    def test_the_same_diff_for_another_ticket_or_base_is_another_review(self) -> None:
+        run = scheme.open_run(self.create())
+        key = steps_review._key(run, {"diff": "x", "base": "a"}, "ABC-7")
+        self.assertEqual(key, steps_review._key(run, {"diff": "x", "base": "a"}, "ABC-7"))
+        self.assertNotEqual(key, steps_review._key(run, {"diff": "x", "base": "a"}, "ABC-8"))
+        self.assertNotEqual(key, steps_review._key(run, {"diff": "x", "base": "b"}, "ABC-7"))
+
+    def test_the_review_runs_as_a_reviewer_in_a_copy_of_its_own(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        self.assertEqual(self.jobs["review"].role, "reviewer")
+        self.assertTrue(self.sent["review"]["ephemeral_copy"])
+        self.assertEqual(self.sent["review"]["workspace"], str(folder / steps_review.CHECKOUT_DIR))
+        self.assertEqual(self.sent["review"]["read_hosts"], [])
+
+    def test_everything_that_judges_runs_on_t3_at_every_size(self) -> None:
+        steps = {step.name: step for step in scheme.load("review-task").steps}
+        for name in ("review", "approach", "verify-findings"):
+            self.assertEqual({size["tier"] for size in steps[name].spec["sizes"].values()}, {"T3"}, name)
+        self.assertIn("small", steps["review"].spec["sizes"])
+        self.assertIn("small", steps["verify-findings"].spec["sizes"])
+
+    def test_a_nested_review_shows_its_jobs_the_same_as_a_standalone_one(self) -> None:
+        seen = []
+        for name, nested in (("alone", False), ("nested", True)):
+            self.prompts.clear()
+            folder = self.create(name, ticket="ABC-7", for_develop=nested)
+            self.drive(folder)
+            texts = [*self.prompts.items(), ("launch", (folder / "launch.md").read_text())]
+            seen.append({key: text.replace(str(folder), "RUN") for key, text in texts})
+        self.assertEqual(seen[0], seen[1])
+
+    def test_the_reviewer_is_told_what_it_can_open_and_only_a_ready_preview_is_named(self) -> None:
+        run = scheme.open_run(self.create())
+        run.data["review"] = {"repo": str(self.repo), "head": "abc", "pr": 7, "pr_info": {"url": "https://github.com/acme/app/pull/7"}}
+        for state, hosts in ((("ready", "https://pr-7.example.com/app"), ["pr-7.example.com"]), (("pending", ""), []),
+                             (("ready", "https://127.0.0.1/app"), [])):
+            with self.subTest(state=state), mock.patch.object(steps_review, "_deployment_state", return_value=state):
+                notes, found = steps_review._reachable(run)
+            self.assertEqual(found, hosts)
+            self.assertIn("review-threads 7 --repo acme/app", notes[0])
+            self.assertEqual("https://pr-7.example.com/app" in notes[0], bool(hosts))
+
+    def test_a_defect_without_its_check_is_kept_and_the_run_says_so(self) -> None:
+        bare = {**claim("Second save is lost"), "check_run": " "}
+        self.answers["review"] = done("review", {"claims": [bare], "visible_change": False})
+        folder = self.create()
+        self.drive(folder)
+        kept = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+        self.assertEqual([item["check_run"] for item in kept], [findings.UNSTATED])
+        self.assertTrue(any("does not say what it ran" in line for line in scheme.open_run(folder).data["warnings"]))
 
     def test_every_claim_gets_a_verifier_packet_without_severity_or_fix(self) -> None:
         self.drive(self.create())
@@ -616,7 +723,7 @@ class EvidenceTest(ReviewRunCase):
         self.assertFalse((run.dir / "shot" / "frames").exists())
 
     def test_the_review_key_differs_only_for_the_second_run_of_a_pair(self) -> None:
-        keys = [steps_review._key(scheme.open_run(self.create(str(role), pair_role=role)), {"diff": "x"})
+        keys = [steps_review._key(scheme.open_run(self.create(str(role), pair_role=role)), {"diff": "x"}, None)
                 for role in (None, "primary", "secondary")]
         self.assertEqual(keys[0], keys[1])
         self.assertNotEqual(keys[1], keys[2])
@@ -700,6 +807,15 @@ class ReserveTest(ReviewRunCase):
         self.assertLess(common.agent_models.get(job.model).tier, common.agent_models.get(first_model).tier)
         self.assertIn("Second review of the pair on Claude with a lower model", run.data["marks"][0])
 
+    def test_the_second_run_on_the_first_ones_vendor_takes_a_lower_model_or_does_not_run(self) -> None:
+        run = scheme.open_run(self.create("lower", vendor="claude", pair_role="secondary", main_vendor="claude"))
+        steps_review._reserve(run)
+        self.assertEqual((run.vendor(), run.data["lower_models"]), ("claude", True))
+        # Below its T3 model Codex has only a T1 one, and no review runs on that.
+        run = scheme.open_run(self.create("none", vendor="codex", pair_role="secondary", main_vendor="codex"))
+        with self.assertRaisesRegex(common.StepFailed, "no review can run"):
+            steps_review._reserve(run)
+
     def test_a_single_review_below_reserve_moves_to_the_main_vendor(self) -> None:
         folder = self.create(vendor="gemini")
         with mock.patch.object(common, "below_reserve", side_effect=self.low):
@@ -716,6 +832,50 @@ class ReserveTest(ReviewRunCase):
             steps_review._reserve(run)
         self.assertEqual(run.vendor(), "gemini")
         self.assertIn("clean session", run.data["marks"][0])
+
+    def test_a_review_the_calling_run_placed_is_not_moved_again(self) -> None:
+        run = scheme.open_run(self.create("seated", vendor="gemini", main_vendor="claude"))
+        run.data["seated"] = True
+        with mock.patch.object(common, "below_reserve", side_effect=self.low):
+            steps_review._reserve(run)
+        self.assertEqual((run.vendor(), run.data["marks"]), ("gemini", []))
+
+    def test_a_run_with_a_chat_never_moves_to_a_vendor_that_cannot_hold_it(self) -> None:
+        low = lambda vendor, model: self.low(vendor, model) if vendor == "gemini" else None
+        for headless, nested, expected in ((True, False, "claude"), (True, True, "codex"), (False, False, "codex")):
+            with self.subTest(headless=headless, nested=nested), mock.patch.object(common, "below_reserve", side_effect=low):
+                run = scheme.open_run(self.create(f"chat-{headless}-{nested}", vendor="gemini", pair_role="secondary",
+                                                  main_vendor="claude", for_develop=nested))
+                run.data["mode"] = "headless" if headless else "interactive"
+                steps_review._reserve(run)
+                self.assertEqual(run.vendor(), expected)
+        self.assertIn("Codex cannot hold the chat of this run", scheme.open_run(self.temp / "runs/chat-True-False").data["marks"][0])
+
+    def test_a_headless_run_starts_on_a_vendor_that_can_hold_its_chat(self) -> None:
+        def made(name: str, **options: Any) -> dict[str, Any]:
+            folder = scheme.create("review-task", target=None, workspace=str(self.repo), size="small", vendor="codex",
+                                   ceiling=None, headless=True, run_dir=str(self.temp / name), project=None, options=options)
+            return scheme.open_run(folder).data
+
+        alone = made("alone")
+        self.assertEqual(alone["vendor"], "claude")
+        self.assertIn("ran on Claude: Codex cannot hold the chat of this run", alone["marks"][0])
+        low = lambda vendor, model: self.low(vendor, model) if vendor == "claude" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low) as asked, \
+                mock.patch.object(agent_vendors, "session_vendor", return_value="codex"):
+            moved = made("low")
+            self.assertEqual(moved["vendor"], "gemini")
+            self.assertRegex(moved["marks"][0], "Codex cannot hold the chat.*; Claude had .*under the reserve")
+            # The limit of the vendor of the chat itself is not asked.
+            with mock.patch.object(agent_vendors, "session_vendor", return_value="claude"):
+                asked.reset_mock()
+                self.assertEqual(made("own")["vendor"], "claude")
+                asked.assert_not_called()
+        with mock.patch.object(common, "below_reserve", side_effect=lambda vendor, model: {"vendor": vendor, "left": None, "reserve": 15}), \
+                mock.patch.object(agent_vendors, "session_vendor", return_value="codex"), \
+                self.assertRaisesRegex(scheme.SchemeError, "Claude could not be read; the usage limits of Antigravity could not"):
+            made("none")
+        self.assertEqual((made("nested", for_develop=True)["vendor"], made("nested-2", for_develop=True)["marks"]), ("codex", []))
 
     def test_the_mark_reaches_the_report(self) -> None:
         folder = self.create(vendor="gemini", pair_role="secondary")
@@ -737,7 +897,7 @@ class PairTest(ReviewRunCase):
 
         args = argparse.Namespace(target=None, workspace=str(self.repo), size="standard", vendor=None, tier_ceiling=None,
                                   run_dir=str(self.temp / "pair"), project=None, request_file=None, notes_file=None,
-                                  checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=False,
+                                  checks_file=None, decisions_file=None, scope_file=None, pair_role=None, cross=True, no_analysis=False,
                                   for_develop=False, base=None, pr=None)
         with mock.patch.object(steps_review.scheme, "drive", side_effect=finished), \
                 mock.patch.object(steps_review, "_compare", return_value="## Comparison\n\nThey agree.") as compare, \
@@ -748,16 +908,63 @@ class PairTest(ReviewRunCase):
                  for name, _role in steps_review.PAIR_DIRS]
         self.assertEqual([(data["vendor"], data["options"]["pair_role"]) for data in roles],
                          [("claude", "primary"), ("gemini", "secondary")])
+        self.assertEqual([data["options"]["main_vendor"] for data in roles], [None, "claude"])
         text = report.read_text()
         self.assertTrue(text.startswith("## Comparison"))
         self.assertIn("## Independent Review: Claude (completed)\n\nreport on claude", text)
         self.assertIn("report on gemini", text)
         compare.assert_called_once()
 
+    def pair_args(self, **changes: Any) -> argparse.Namespace:
+        return argparse.Namespace(**{
+            "target": None, "workspace": str(self.repo), "size": "standard", "vendor": None, "tier_ceiling": None,
+            "run_dir": str(self.temp / "pair"), "project": None, "request_file": None, "notes_file": None, "checks_file": None,
+            "decisions_file": None, "scope_file": None, "pair_role": None, "cross": True, "no_analysis": False,
+            "for_develop": False, "base": None, "pr": None, **changes})
+
+    def test_a_pair_with_one_finished_review_is_not_a_success(self) -> None:
+        def drive(run: scheme.Run) -> int:
+            ended = "completed" if run.vendor() == "claude" else "failed"
+            run.data.update(status=ended, report_path=str(run.dir / scheme.REPORT_FILE))
+            (run.dir / scheme.REPORT_FILE).write_text(f"report on {run.vendor()}\n", encoding="utf-8")
+            run.save()
+            return scheme.EXIT_DONE if ended == "completed" else scheme.EXIT_FAILED
+
+        with mock.patch.object(steps_review.scheme, "drive", side_effect=drive):
+            code, report = steps_review.run_pair(self.pair_args(vendor="claude"))
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertIn("report on claude", report.read_text())
+
+    def test_a_pair_starts_on_two_vendors_that_can_hold_a_chat(self) -> None:
+        _, folders = steps_review._pair(self.pair_args(vendor="codex"))
+        runs = [scheme.open_run(folder) for folder in folders]
+        self.assertEqual([run.vendor() for run in runs], ["claude", "gemini"])
+        self.assertEqual(runs[1].option("main_vendor"), "claude")
+        self.assertIn("Codex cannot hold the chat", runs[0].data["marks"][0])
+
+    def test_a_pair_of_a_trigger_runs_on_two_models_when_its_first_vendor_cannot_hold_a_chat(self) -> None:
+        run = {"command": "/review-task {ticket}", "model": "gpt-6.3-astra", "effort": "high", "second": "opus"}
+        state = {"next_id": 1, "events": [{"id": 1, "key": "k", "state": "waiting", "trigger": "t", "run": "r", "ticket": "UIB-1",
+                                          "project": "p"}]}
+        project_watch._pair_up(state, {"t": {"run": {"r": run}}})
+        first, second = state["events"]
+        self.assertEqual((first["first_vendor"], second["first_vendor"]), ("claude", "claude"))
+        self.assertNotEqual(first["who"], second["who"])
+        runs = []
+        for event, role, vendor in ((first, "primary", "codex"), (second, "secondary", "claude")):
+            runs.append(scheme.open_run(scheme.create(
+                "review-task", target=None, workspace=str(self.repo), size="small", vendor=vendor, ceiling=None, headless=True,
+                run_dir=str(self.temp / role), project=None, options={"pair_role": role, "main_vendor": event["first_vendor"]})))
+            steps_review._reserve(runs[-1])
+        self.assertEqual(runs[0].vendor(), "claude")
+        self.assertIn("ran on Claude", runs[0].data["marks"][0])
+        self.assertNotEqual((runs[0].vendor(), bool(runs[0].data.get("lower_models"))),
+                            (runs[1].vendor(), bool(runs[1].data.get("lower_models"))))
+
     def test_a_cross_review_gives_both_runs_the_pr(self) -> None:
         args = argparse.Namespace(target="UIB-6915", workspace=str(self.repo), size="standard", vendor=None,
                                   tier_ceiling=None, run_dir=str(self.temp / "pair"), project=None, request_file=None,
-                                  notes_file=None, checks_file=None, decisions_file=None, pair_role=None, cross=True,
+                                  notes_file=None, checks_file=None, decisions_file=None, scope_file=None, pair_role=None, cross=True,
                                   no_analysis=True, for_develop=False, base=None, pr=PR_URL)
         with mock.patch.object(steps_review.scheme, "drive", return_value=scheme.EXIT_FAILED), \
                 mock.patch.object(steps_review, "default_vendor", return_value="claude"):
@@ -798,7 +1005,7 @@ class PairTest(ReviewRunCase):
             f"os.environ['AGENT_RUNNER_ANTIGRAVITY_BIN'] = {str(fake_cli)!r}\n"
             f"args = argparse.Namespace(target=None, workspace={str(self.repo)!r}, size='small', vendor='claude', "
             f"tier_ceiling=None, run_dir={str(pair_dir)!r}, project=None, request_file=None, notes_file=None, "
-            f"checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=True, "
+            f"checks_file=None, decisions_file=None, scope_file=None, pair_role=None, cross=True, no_analysis=True, "
             f"for_develop=False, base=None, pr=None)\n"
             f"code, _ = steps_review.run_pair(args)\n"
             f"raise SystemExit(code)\n",
@@ -880,7 +1087,7 @@ class PairTest(ReviewRunCase):
             f"os.environ['AGENT_RUNNER_ANTIGRAVITY_BIN'] = {str(fake_cli)!r}\n"
             f"args = argparse.Namespace(target=None, workspace={str(self.repo)!r}, size='small', vendor='claude', "
             f"tier_ceiling=None, run_dir={str(pair_dir)!r}, project=None, request_file=None, notes_file=None, "
-            f"checks_file=None, decisions_file=None, pair_role=None, cross=True, no_analysis=True, "
+            f"checks_file=None, decisions_file=None, scope_file=None, pair_role=None, cross=True, no_analysis=True, "
             f"for_develop=False, base=None, pr=None)\n"
             f"code, _ = steps_review.run_pair(args)\n"
             f"raise SystemExit(code)\n",
@@ -999,10 +1206,26 @@ class TicketPrTest(ReviewRunCase):
         return {"available": True, "pr": {"number": 7798, "title": "Web search", "state": state, "body": "",
                                           "url": f"https://github.com/{repo}/pull/7798"}}
 
+    def test_a_failed_fetch_of_the_target_branch_stops_the_review(self) -> None:
+        head = git(self.repo, "rev-parse", "feature").strip()
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(self.repo, "remote", "add", "origin", str(self.temp / "gone.git"))
+        folder = self.create(target="UIB-6915", pr=PR_URL)
+        info = self.info()
+        info["pr"].update(headRefName="codex/uib-6915-web-search", baseRefName="main", headRefOid=head)
+        with mock.patch.object(wctx, "fetch_github_pr_context", return_value=info), \
+                mock.patch.object(wctx, "fetch_pr_head_ref", return_value=head):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertIn("cannot fetch the target branch main", scheme.open_run(folder).data["error"])
+        self.assertNotIn("review", self.prompts)
+
     def test_pr_option_reviews_that_pr_and_keeps_the_ticket_as_the_target(self) -> None:
         head = git(self.repo, "rev-parse", "feature").strip()
         git(self.repo, "checkout", "-fq", "main")
-        git(self.repo, "update-ref", "refs/remotes/origin/main", "main")
+        origin = self.temp / "origin.git"
+        git(self.temp, "clone", "-q", "--bare", str(self.repo), str(origin))
+        git(self.repo, "remote", "add", "origin", str(origin))
         folder = self.create(target="UIB-6915", pr=PR_URL)
         info = self.info()
         info["pr"].update(headRefName="codex/uib-6915-web-search", baseRefName="main", headRefOid=head,
@@ -1073,7 +1296,7 @@ class TicketPrTest(ReviewRunCase):
     def test_pr_option_needs_a_ticket_and_a_full_url(self) -> None:
         def args(target: str | None, pr: str | None) -> argparse.Namespace:
             return argparse.Namespace(target=target, pr=pr, cross=False, request_file=None, notes_file=None,
-                                      checks_file=None, decisions_file=None)
+                                      checks_file=None, decisions_file=None, scope_file=None)
         with self.assertRaisesRegex(scheme.SchemeError, "full URL"):
             steps_review.launch(args("UIB-6915", "7798"))
         with self.assertRaisesRegex(scheme.SchemeError, "goes with a ticket target"):

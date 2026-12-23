@@ -69,8 +69,8 @@ time.sleep(60)
 
     def test_a_vendor_the_runner_does_not_have_gives_no_limits(self) -> None:
         with self.assertRaises(usage_limits.LimitsError) as raised:
-            usage_limits.read("codex")
-        self.assertIn("Codex is not implemented", str(raised.exception))
+            usage_limits.read("mistral")
+        self.assertIn("unknown vendor: 'mistral'", str(raised.exception))
 
     def test_gemini_windows_are_those_of_its_own_models(self) -> None:
         text = json.dumps({"command": {"data": {"groups": [

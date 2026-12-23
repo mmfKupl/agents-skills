@@ -54,6 +54,11 @@ class ContractTest(unittest.TestCase):
         self.assertIsNone(self.parse().wait)
         self.assertIsNone(self.parse().setup)
 
+    def test_the_criteria_may_be_left_out_but_not_empty(self) -> None:
+        data = {key: value for key, value in valid().items() if key != "criteria"}
+        self.assertEqual(C.parse(data, self.repo, self.run_dir).criteria, ())
+        self.refused("non-empty list of strings", criteria=[])
+
     def test_commands_are_argv_lists_and_never_a_shell(self) -> None:
         self.refused("not a shell line", verify=[{"name": "t", "cwd": ".", "argv": "npm test && rm -rf /"}])
         self.refused("starts a shell", verify=[{"name": "t", "cwd": ".", "argv": ["bash", "-c", "npm test"]}])

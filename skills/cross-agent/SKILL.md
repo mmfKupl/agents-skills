@@ -11,14 +11,15 @@ without naming it every time.
 
 The other agent for a chat in Claude Code is the `gemini` vendor: Google's Antigravity,
 the `agy` command line, with the Gemini models (the vendor was called `antigravity` before). For a chat in Antigravity the other agent
-is Claude. Codex is not implemented: a job sent to it fails with that message. Models pair at the same effort:
+is Claude. Codex (`--vendor codex`) runs develop-task's second review, and other jobs when the developer names it; its chats are untested, and the
+tracker is not connected there. Models pair at the same effort, but on Codex the tier sets it:
 
-| Tier | Claude | Antigravity (`gemini`) | Typical role |
-|---|---|---|---|
-| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini Helium (`gemini-helium`) | Trigger sorting (`project-check`) |
-| `T2` | Sonnet 5.6 (`claude-sonnet-5-6`) | Gemini Helium (`gemini-helium`) | `small`/`standard` writer, `small` review |
-| `T3` | Opus 5.6 (`claude-opus-5-6`) | Gemini 4 Neon (`gemini-4-neon`) | plans and challenges (`reader`), `hard` writer, `standard`/`hard` review, `finding-verifier` |
-| `T4` | Fable 5.2 (`claude-fable-5-2`; matrix fallback Opus `xhigh`) | Gemini 4 Carbon (`gemini-4-carbon` at `high`) | `xhigh` jobs on `hard` (`plan`, `review`, `approaches`) under `--tier-ceiling T4` (Fable `xhigh` / Carbon `high`); `exceptional` `dispatch` jobs (`critical` upgrades to Fable `high` on Claude only) |
+| Tier | Claude | Antigravity (`gemini`) | Codex (`codex`) | Typical role |
+|---|---|---|---|---|
+| `T1` | Haiku 5.5 (`claude-haiku-5-5`) | Gemini Helium (`gemini-helium`) | Terra 6.1 (`gpt-6.1-terra` at `low`) | Trigger sorting (`project-check`) |
+| `T2` | Sonnet 5.6 (`claude-sonnet-5-6`) | Gemini Helium (`gemini-helium`) | Astra 6.3 (`gpt-6.3-astra` at `medium`) | `small`/`standard` writer |
+| `T3` | Opus 5.6 (`claude-opus-5-6`) | Gemini 4 Neon (`gemini-4-neon`) | Astra 6.3 (`gpt-6.3-astra` at `high`) | approaches and challenges (`reader`), `hard` writer, every review (`reviewer`), `finding-verifier` |
+| `T4` | Fable 5.2 (`claude-fable-5-2`; matrix fallback Opus `xhigh`) | Gemini 4 Carbon (`gemini-4-carbon` at `high`) | Astra 6.3 (`gpt-6.3-astra` at `xhigh`) | `xhigh` jobs on `hard` (`review`, `approaches`) under `--tier-ceiling T4` (Fable `xhigh` / Carbon `high`); `exceptional` `dispatch` jobs (`critical` upgrades to Fable `high` on Claude only) |
 
 *(In user-facing updates and reports, write each model as `<tier> <effort> (<exact model id>)` for the vendor that ran, for example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`.)*
 
@@ -39,7 +40,7 @@ The writer stays here.
 
 | Skill | What runs on the other agent |
 |---|---|
-| `develop-task`, and `brainstorm-task` through it | the `plan` reader and the nested `review` runs; they already go to the second vendor, which is the other agent |
+| `develop-task`, and `brainstorm-task` through it | the first nested `review` run and the readers of the Scope; they already go to the other agent, and the second review to the third vendor |
 | `brainstorm-task` alone | the `approaches` and `challenge` readers (second vendor) |
 | `review-task` | the whole run, reviewer and its `finding-verifier`: `agent-review start --vendor <other>` |
 | `trim-diff` | the simplicity `reader` review and its `finding-verifier` jobs |
@@ -65,7 +66,7 @@ A job with a role, read-only and one-shot, through `agent-runner`
 
 ```bash
 agent-run-manifest dispatch --role <role> --profile <profile> --prompt-file /absolute/packet.md \
-  --no-manifest --workspace /absolute/repository --vendor <gemini|claude> --respect-reserve
+  --no-manifest --workspace /absolute/repository --vendor <gemini|claude|codex> --respect-reserve
 ```
 
 - A scheme picks the vendor of its own jobs. For a job you start yourself inside a run,

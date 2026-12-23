@@ -2,20 +2,19 @@ skill: develop-task
 sizes: [small, standard, hard, draft]
 steps:
   - name: context
-  - name: plan
-    agent: reader
-    vendor: second
-    unless: fresh_scope
-    sizes:
-      standard: {tier: T3, effort: high}
-      hard: {tier: T3, effort: xhigh}
+  - name: scope
+    chat: true
+    unless: scope_exists
+    sizes: [small, standard, hard]
+    artifact: scope.md
   - name: contract
     chat: true
     artifact: contract.yaml
+  - name: prepare
   - name: implement
     agent: implementation-worker
     sizes:
-      small: {tier: T2, effort: medium}
+      small: {tier: T2, effort: high}
       standard: {tier: T2, effort: high}
       hard: {tier: T3, effort: high}
       draft: {tier: T2, effort: medium}
@@ -23,7 +22,6 @@ steps:
   - name: commit
   - name: review
     run: review-task
-    vendor: second
     sizes:
       small: {size: small}
       standard: {size: standard}

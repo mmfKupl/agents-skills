@@ -16,7 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 from PIL import Image
@@ -2601,8 +2601,39 @@ run:
         self.assertEqual(project_watch._pair_models("fable", "xhigh", vendors=["gemini", "claude"]),
                          [("gemini-4-carbon", "high", "Antigravity"), ("claude-fable-5-2", "xhigh", "Claude")])
         with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "codex"}):
-            with self.assertRaisesRegex(agent_projects.ProjectsError, "Codex is not implemented"):
-                project_watch._pair_models("opus", "high")
+            self.assertEqual(project_watch._pair_models("opus", "high"),
+                             [("claude-opus-5-6", "high", "Claude"), ("gpt-6.3-astra", "high", "Codex")])
+
+    def test_a_model_moves_to_another_vendor_on_its_tier(self) -> None:
+        for model, asked, route in (("fable", "high", ("gpt-6.3-astra", "xhigh")), ("opus", "high", ("gpt-6.3-astra", "high")),
+                                    ("sonnet", "high", ("gpt-6.3-astra", "medium")), ("haiku", "medium", ("gpt-6.1-terra", "low"))):
+            with self.subTest(model=model):
+                self.assertEqual(project_watch._pair_models(model, asked, vendors=["claude", "codex"])[1], (*route, "Codex"))
+                state = {"limited": {}, "problems": [], "reserve": 0}
+                self.assertEqual(project_watch._by_order(state, ["codex"], model, asked, False)[0], [("codex", *route)])
+
+    def test_a_vendor_whose_chat_cannot_run_the_step_is_passed_over(self) -> None:
+        state = {"limited": {}, "problems": [], "reserve": 0}
+        review, develop = ({"command": f"/{skill} {{ticket}}", "access": "full"} for skill in ("review-task", "develop-task"))
+        for free in (True, False):
+            routes, notes, _ = project_watch._by_order(state, ["codex", "gemini"], "opus", "high", free,
+                                                       project_watch._chat_access({}, review))
+            self.assertEqual([route[0] for route in routes], ["gemini"])
+            self.assertEqual(notes, ["codex cannot hold a chat to `no_writes`"])
+        self.assertEqual(project_watch._by_order(state, ["codex"], "opus", "high", False,
+                                                 project_watch._chat_access({}, develop))[0][0][0], "codex")
+
+    def test_a_scheme_run_gets_the_ceiling_of_its_tier(self) -> None:
+        self.project()
+        for model, effort, top in (("gpt-6.3-astra", "xhigh", True), ("gpt-6.3-astra", "high", False),
+                                   ("fable", "high", True), ("gemini-4-carbon", "high", True), ("opus", "xhigh", False)):
+            with self.subTest(model=model, effort=effort), patch.object(project_watch, "_sync_project_repo"), \
+                    patch.object(project_watch.subprocess, "Popen", return_value=Mock(pid=1)) as popen:
+                run = {"command": "/develop-task {ticket}", "model": model, "effort": effort}
+                project_watch._spawn_scheme("billing", str(self.root), run, {"id": 1, "ticket": "UIB-7"},
+                                            self.root / f"run-{model}-{effort}", None)
+                self.assertEqual("--tier-ceiling" in popen.call_args.args[0], top)
+                project_watch._children.pop(1, None)
 
     def test_every_run_calls_its_skill_with_a_slash(self) -> None:
         self.project()

@@ -19,6 +19,10 @@ KINDS = ("defect", "simpler", "test")
 CLAIM_FIELDS = (
     "kind", "title", "severity", "where", "what_happens", "why_it_matters", "how_to_check", "fix_direction",
 )
+# What the reviewer ran for a claim, with its output or why nothing was run, and how the base behaves. A defect
+# that leaves one out is kept and says so: a claim is never lost for its form.
+PROOF_FIELDS = ("check_run", "base_behaviour")
+UNSTATED = "the reviewer did not say"
 HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 # A test claim above P3 names a regression that no test catches; it keeps its priority only when the
 # verifier made that breaking change and the tests stayed green.
@@ -48,9 +52,9 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": list(CLAIM_FIELDS),
+                    "required": [*CLAIM_FIELDS, *PROOF_FIELDS],
                     "properties": {
-                        **{name: _TEXT for name in CLAIM_FIELDS},
+                        **{name: _TEXT for name in (*CLAIM_FIELDS, *PROOF_FIELDS)},
                         **({SAME_AS: _TEXT, MEDIA: _TEXT} if media else {}),
                         "kind": {"type": "string", "enum": list(kinds)},
                         "severity": {"type": "string", "enum": list(SEVERITIES)},
@@ -111,8 +115,16 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
             raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
         optional = {key: claim[key].strip() for key in (SAME_AS, MEDIA)
                     if isinstance(claim.get(key), str) and claim[key].strip()}
-        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS} | optional)
+        proof = {key: str(claim.get(key) or "").strip() or (UNSTATED if claim["kind"] == "defect" else "")
+                 for key in PROOF_FIELDS}
+        checked.append({name: claim[name].strip() for name in CLAIM_FIELDS} | proof | optional)
     return checked
+
+
+def unproven(claims: list[dict[str, str]]) -> list[str]:
+    """The titles of the defects that do not say what was run or how the base behaves."""
+    return [claim["title"] for claim in claims
+            if claim["kind"] == "defect" and UNSTATED in (claim.get(key) for key in PROOF_FIELDS)]
 
 
 def add_claims(findings: dict[str, Any], claims: list[dict[str, str]], source: str) -> list[dict[str, Any]]:
@@ -140,17 +152,25 @@ def verifier_packet(claim: dict[str, Any]) -> str:
         f"- What happens: {shown['what_happens']}",
         f"- What it would break: {shown['why_it_matters']}",
         f"- How to check: {shown['how_to_check']}",
+        *([f"- What the reviewer says it ran: {claim['check_run']}"] if claim.get("check_run") else []),
+        *([f"- What the reviewer says about the base revision: {claim['base_behaviour']}"]
+          if claim.get("base_behaviour") else []),
     ]) + "\n"
+
+
+def check_verdict(claim_id: str, value: Any) -> None:
+    """Refuses an answer of a verifier that is not a verdict with its evidence."""
+    if not isinstance(value, dict) or value.get("verdict") not in VERDICTS:
+        raise FindingsError(f"{claim_id}: verdict must be one of {', '.join(VERDICTS)}")
+    if not isinstance(value.get("evidence"), str) or not value["evidence"].strip():
+        raise FindingsError(f"{claim_id}: a verdict needs its evidence")
 
 
 def record_verdict(findings: dict[str, Any], claim_id: str, value: Any) -> None:
     claim = next((item for item in findings["claims"] if item["id"] == claim_id), None)
     if claim is None:
         raise FindingsError(f"no claim {claim_id}")
-    if not isinstance(value, dict) or value.get("verdict") not in VERDICTS:
-        raise FindingsError(f"{claim_id}: verdict must be one of {', '.join(VERDICTS)}")
-    if not isinstance(value.get("evidence"), str) or not value["evidence"].strip():
-        raise FindingsError(f"{claim_id}: a verdict needs its evidence")
+    check_verdict(claim_id, value)
     claim["result"] = {
         "verdict": value["verdict"], "evidence": value["evidence"].strip(),
         "on_base": bool(value.get("on_base")), "check": str(value.get("check") or "").strip(),

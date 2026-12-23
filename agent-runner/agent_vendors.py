@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import Mapping
 
 import vendor_claude
+import vendor_codex
 import vendor_gemini
 from agent_models import RunnerError
 
@@ -29,15 +30,13 @@ INTERFACE = {
     "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "CHAT_BUDGETS", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
 }
 
-VENDORS: dict[str, ModuleType] = {vendor.NAME: vendor for vendor in (vendor_claude, vendor_gemini)}
+VENDORS: dict[str, ModuleType] = {vendor.NAME: vendor for vendor in (vendor_claude, vendor_gemini, vendor_codex)}
 NAMES = tuple(VENDORS)
 DEFAULT = vendor_claude.NAME
 # The vendor that reviews Claude's work in cross review, unless the environment names another.
 CROSS = vendor_gemini.NAME
 CROSS_ENV = "AGENT_RUNNER_CROSS_VENDOR"
 ALIASES = {"antigravity": vendor_gemini.NAME}
-# Vendors people still name that have no module yet.
-NOT_IMPLEMENTED = {"codex": "Codex"}
 SESSION_VARS = tuple(name for vendor in VENDORS.values() for name in vendor.SESSION_VARS)
 
 
@@ -49,12 +48,7 @@ def stored_name(value: str) -> str:
 
 def vendor_name(value: str) -> str:
     """The runner's name for a vendor. A word that is not a vendor, such as `auto`, stays as it is."""
-    name = stored_name(value)
-    if name in NOT_IMPLEMENTED:
-        raise RunnerError(
-            f"{NOT_IMPLEMENTED[name]} is not implemented in the runner yet; use one of: {', '.join(NAMES)}"
-        )
-    return name
+    return stored_name(value)
 
 
 def get(name: str) -> ModuleType:
@@ -71,8 +65,8 @@ def label(name: str) -> str:
 def session_vendor(env: Mapping[str, str] | None = None) -> str | None:
     """The vendor whose chat started this process, or None outside any chat."""
     source = os.environ if env is None else env
-    # Antigravity is asked first: its chat may itself be started from a Claude Code terminal.
-    for name in (vendor_gemini.NAME, vendor_claude.NAME):
+    # Claude is asked last: a chat of the others may itself be started from a Claude Code terminal.
+    for name in (vendor_gemini.NAME, vendor_codex.NAME, vendor_claude.NAME):
         if VENDORS[name].in_session(source):
             return name
     return None

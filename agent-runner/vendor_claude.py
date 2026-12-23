@@ -340,6 +340,14 @@ For a check that needs environment variables, pipes, or several steps, write a s
 {scratch} with the Write tool and run `bash {scratch}/<name>.sh`. Put temporary files
 there too, never in the worktree. The directory is deleted when the job ends.
 """
+# A review job reads GitHub with commands that run outside the sandbox, each held to an allow rule.
+HOST_COMMANDS_NOTE = """\
+Bash has no network{hosts}, and the repository's .git folder is read-only: read another
+revision with `git show <revision>:<path>`. Only these commands reach GitHub, to read it:
+{commands}.
+Run each alone and directly, not from a script or after `&&`; `gh api` takes a path and no
+method or field.
+"""
 DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/docker.sock")
 # Claude Code system events for a refusal, with and without its own model fallback.
 REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
@@ -348,7 +356,10 @@ REFUSAL_EVENTS = {"model_refusal_fallback", "model_refusal_no_fallback"}
 # The base name of the tracker's MCP server a reader may read; Claude names the server by it.
 TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
 # Wildcards match inside MCP tool names; a denied tool leaves the tool list (checked on Claude Code 2.1.340).
-TRACKER_READS = ("get_*", "list_*", "search_*", "extract_images", "whoami")
+# Linear renamed its tools from get_issue to RetrieveEntities and the like; rules match the case, so both are named.
+TRACKER_READS = ("get_*", "list_*", "search_*", "extract_images", "whoami",
+                 "Get*", "List*", "Search*", "Retrieve*", "Query*", "Aggregate*", "Describe*", "ExtractImages",
+                 "ViewImage", "ReadFile", "ReadSkillGuide")
 MCP_TIMEOUTS = {"MCP_TIMEOUT": "30000", "MCP_TOOL_TIMEOUT": "120000"}
 
 
@@ -372,6 +383,17 @@ PERMISSIONS: dict[str, dict[str, Any]] = {
     },
     "workspace_write": {
         "tools": "Read,Grep,Glob,Bash,Edit,Write,NotebookEdit",
+        "permission_mode": "acceptEdits",
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "allowUnsandboxedCommands": False,
+            "autoAllowBashIfSandboxed": True,
+        },
+    },
+    # A disposable copy that a review job works in: it writes there and nowhere else.
+    "review_copy": {
+        "tools": "Read,Grep,Glob,Bash,Edit,Write",
         "permission_mode": "acceptEdits",
         "sandbox": {
             "enabled": True,
@@ -459,9 +481,32 @@ READER_ALLOW = [f"Bash({command}:*)" for command in READER_COMMANDS]
 READER_DENY = [rule for flag in GH_API_WRITE_FLAGS for rule in (f"Bash(gh api {flag}*)", f"Bash(gh api * {flag}*)")]
 
 
+def _common_git_dir(worktree: Path) -> str | None:
+    done = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                          capture_output=True, text=True, check=False)
+    return str(Path(done.stdout.strip()).resolve()) if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _review_copy_settings(task: dict[str, Any], sandbox: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
+    """The copy is the only place to write: the packet's folders and the .git folder that a linked worktree
+    shares with the developer's checkout are closed to writes. The commands that read GitHub run outside the
+    sandbox, so that nothing inside it, a script included, has the network."""
+    read_dirs = task["workspace"].get("read_dirs", [])
+    commands = task["permissions"].get("host_commands", [])
+    filesystem = _writer_sandbox_filesystem(task_path)
+    shared = _common_git_dir(worktree_root)
+    filesystem["denyWrite"] = sorted({*filesystem["denyWrite"], *read_dirs, *([shared] if shared else [])})
+    sandbox["filesystem"] = filesystem
+    sandbox["network"] = {"allowAllUnixSockets": True, "allowedDomains": task["permissions"].get("read_hosts", [])}
+    sandbox["excludedCommands"] = [f"{command} *" for command in commands]
+    allow = dict.fromkeys([*READER_ALLOW, *(f"Bash({command}:*)" for command in commands),
+                           *(f"Read(/{folder}/**)" for folder in read_dirs)])
+    return {"sandbox": sandbox, "permissions": {"allow": list(allow), "deny": list(READER_DENY)}}
+
+
 def _tracker_permissions(name: str) -> dict[str, list[str]]:
     return {"allow": ["ToolSearch", *(f"mcp__{name}__{tool}" for tool in TRACKER_READS)],
-            "deny": [f"mcp__{name}__*diff*", *(f"mcp__{name}__{verb}*" for verb in LINEAR_WRITES)]}
+            "deny": [f"mcp__{name}__*diff*", f"mcp__{name}__*Diff*", *(f"mcp__{name}__{verb}*" for verb in LINEAR_WRITES)]}
 
 
 def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
@@ -478,6 +523,8 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
     settings: dict[str, Any] = {"sandbox": sandbox} if sandbox else {}
     if sandbox_mode == "read_only":
         settings["permissions"] = {"allow": list(READER_ALLOW), "deny": list(READER_DENY)}
+    elif sandbox_mode == "review_copy":
+        settings = _review_copy_settings(task, sandbox, task_path, worktree_root)
     tools, tracker = permissions["tools"], None
     if task["permissions"].get("tracker_access") == "read_only" and _tracker_entry(tracker_server()):
         tracker = tracker_server()
@@ -491,7 +538,7 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         # The shell cannot write a file under the read-only sandbox, so a job keeps its
         # claims with the file-writing tool, allowed in that one directory only. The rule
         # must be an Edit rule with an absolute path written with a leading "//".
-        tools += ",Write"
+        tools += "" if "Write" in tools.split(",") else ",Write"
         allowed = settings.setdefault("permissions", {"allow": [], "deny": []})
         allowed["allow"] = [*allowed.get("allow", []), f"Edit(/{claims_dir}/**)"]
     return {
@@ -526,6 +573,11 @@ def job_launch(
     which keeps the session's prompt cache. The tracker's server file sits in `private`,
     a directory only the runner's user reads and no job is pointed at."""
     note = BASH_NOTE + (SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
+    if task["permissions"].get("host_commands"):
+        hosts = task["permissions"].get("read_hosts")
+        note += HOST_COMMANDS_NOTE.format(
+            hosts=f" but the proxy's way to {', '.join(hosts)}" if hosts else "",
+            commands=", ".join(f"`{item}`" for item in task["permissions"]["host_commands"]))
     command = [binary, "-p"]
     if resume_session:
         command += ["--resume", resume_session]
@@ -562,7 +614,8 @@ def job_launch(
         command += ["--add-dir", configuration["claims_dir"]]
     # Without this a read-only job cannot open files outside its worktree, such as
     # the screenshots a visual-review job inspects.
-    for directory in task["workspace"].get("read_dirs", []):
+    # A review job may edit files, also in an added directory, so a rule opens the packet's folders to it instead.
+    for directory in [] if task["permissions"]["sandbox_mode"] == "review_copy" else task["workspace"].get("read_dirs", []):
         command += ["--add-dir", directory]
     return command, worker_prompt
 
@@ -643,7 +696,10 @@ CHAT_ACCESS = ("full", "no_writes", "notes")
 MAKES_WORKTREE = True
 LINEAR_SERVERS = ("mcp__linear", "mcp__plugin_linear_linear")
 LINEAR_WRITES = ("save", "create", "delete", "update", "merge", "resolve", "submit", "share", "unshare", "mark",
-                 "restore", "retire", "prepare", "request")
+                 "restore", "retire", "prepare", "request",
+                 "Add", "Bulk", "Create", "Delete", "Edit", "Enable", "Generate", "Merge", "Pin", "Post", "Prepare",
+                 "Remove", "Rerun", "Resolve", "Restore", "Retire", "Retry", "Run", "Save", "Set", "Share", "Submit",
+                 "Update", "Upsert")
 SHELL_WRITES = (
     "git push", "git commit",
     "gh api", "gh auth", "gh issue", "gh release", "gh repo", "gh secret", "gh variable", "gh label",

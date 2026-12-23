@@ -268,6 +268,7 @@ class WatchVendorTests(unittest.TestCase):
         self.assertEqual(pid, 43210)
         self.assertIn("--pair-role", spawned["cmd"])
         self.assertIn("primary", spawned["cmd"])
+        self.assertNotIn("--main-vendor", spawned["cmd"])
         self.assertEqual(spawned["cmd"][spawned["cmd"].index("--size") + 1], "hard")
         self.assertIn("--notes-file", spawned["cmd"])
         self.assertEqual(spawned["env"][agent_projects.EVENT_VARIABLE], "12")
@@ -275,6 +276,10 @@ class WatchVendorTests(unittest.TestCase):
         notes_body = (run_dir / "notes.md").read_text(encoding="utf-8")
         self.assertIn("focus on ACL", notes_body)
         self.assertIn("check auth edge case", notes_body)
+        with patch("subprocess.Popen", side_effect=fake_popen):
+            project_watch._spawn_scheme("demo", str(self.repo), run_cfg, {**ev, "id": 13, "first_vendor": "codex"},
+                                        self.root / "second", pair_id=12)
+        self.assertEqual(spawned["cmd"][spawned["cmd"].index("--main-vendor") + 1], "codex")
 
 
 if __name__ == "__main__":

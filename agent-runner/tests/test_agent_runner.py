@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import fnmatch
 import json
+import shutil
 import os
 import signal
 import subprocess
@@ -596,8 +598,8 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(permissions["allow"][:3], ["ToolSearch", "mcp__linear__get_*", "mcp__linear__list_*"])
         self.assertIn("mcp__linear__whoami", permissions["allow"])
         # An allow rule from the user's or the project's settings never opens a write: deny wins.
-        self.assertEqual(permissions["deny"][:3], ["mcp__linear__*diff*", "mcp__linear__save*", "mcp__linear__create*"])
-        self.assertEqual(len(permissions["deny"]), 1 + len(vendor_claude.LINEAR_WRITES) + len(vendor_claude.READER_DENY))
+        self.assertEqual(permissions["deny"][:3], ["mcp__linear__*diff*", "mcp__linear__*Diff*", "mcp__linear__save*"])
+        self.assertEqual(len(permissions["deny"]), 2 + len(vendor_claude.LINEAR_WRITES) + len(vendor_claude.READER_DENY))
         self.assertIn("Bash(helm template:*)", permissions["allow"])
         self.assertEqual(result["effective_configuration"]["claude"]["tracker"], "linear")
 
@@ -621,6 +623,19 @@ class ClaudeEngineTests(RunnerTestCase):
             _, _, call = self.run_claude(claude_response(), reader)
         self.assertEqual(call["mcp_config"], {"mcpServers": {"issues": entry}})
         self.assertIn("mcp__issues__whoami", json.loads(self.option(call["argv"], "--settings"))["permissions"]["allow"])
+
+    def test_the_rules_know_both_namings_of_the_trackers_tools(self) -> None:
+        reads = ("get_issue", "RetrieveEntities", "SearchEntities", "QueryIssueActivity", "ListIssues")
+        writes = ("save_issue", "CreateIssue", "PostComment", "UpdateIssue", "BulkUpdateIssue", "MergePullRequest",
+                  "SetReminder", "RunAutomation", "GetPullRequestDiff")
+        rules = vendor_claude._tracker_permissions("linear")
+        matches = lambda tool, kind: any(fnmatch.fnmatchcase(f"mcp__linear__{tool}", rule) for rule in rules[kind])
+        with mock.patch.object(vendor_gemini, "_tracker_tools", return_value=[*reads, *writes]):
+            self.assertEqual(vendor_gemini._tracker_writes("linear"), [f"mcp(linear/{tool})" for tool in writes])
+        for tool in reads:
+            self.assertTrue(matches(tool, "allow") and not matches(tool, "deny"), tool)
+        for tool in writes:
+            self.assertTrue(matches(tool, "deny"), tool)
 
     def test_a_tracker_entry_with_its_own_credential_is_never_copied(self) -> None:
         reader = self.claude_task("read_only")
@@ -762,6 +777,15 @@ class ClaudeEngineTests(RunnerTestCase):
         self.assertEqual(self.option(call["argv"], "--resume"), "sess-99")
         self.assertNotIn("--no-session-persistence", call["argv"])
         self.assertTrue(result["effective_configuration"]["claude"]["session_persistence"])
+
+    def test_a_session_that_starts_fresh_gets_the_task_and_a_resumed_one_does_not(self) -> None:
+        for resumed, attempt, given in ((None, 1, True), ("sess-99", 1, False), ("sess-99", 2, True)):
+            with self.subTest(resumed=resumed, attempt=attempt):
+                task = {"job": {"id": "002", "prompt": "Fix lint.", "session_task": "The Scope.",
+                                **({"resume_session": resumed} if resumed else {})}}
+                prompt = runner._worker_prompt(task, attempt, None)
+                self.assertIn("Fix lint.", prompt)
+                self.assertEqual("The Scope." in prompt, given)
 
 
 # A Claude or Antigravity CLI that plays one scripted session per call: each step prints
@@ -1202,6 +1226,77 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertIn(f"in {folder}, named 1.json", prompt)
         self.assertNotIn("Context budget", prompt)
         self.assertNotIn("60", prompt.split("Assigned task")[0])
+
+    def test_a_review_job_writes_only_in_its_copy_and_reads_github_outside_the_sandbox(self) -> None:
+        packet, claims = self.root / "packet", self.root / "claims"
+        packet.mkdir(), claims.mkdir()
+        value = self.task_value(job={"id": "job-1", "prompt": "x", "claims_dir": str(claims)})
+        value["workspace"]["read_dirs"] = [str(packet)]  # type: ignore[index]
+        value["permissions"].update(sandbox_mode="review_copy", host_commands=["gh api", "gh pr view"],  # type: ignore[union-attr]
+                                    read_hosts=["pr-7.example.com"])
+        path = self.root / "review.yaml"
+        path.write_text(yaml.safe_dump(value), encoding="utf-8")
+        task = runner.parse_task(path.read_bytes(), path)
+        root = Path(task["workspace"]["cwd"])
+        launch = {"schema": {}, "resume_session": None, "wrapup": False, "instructions": "", "worker_prompt": "x", "scratch": str(self.root), "private": str(self.root)}
+
+        with mock.patch.object(vendor_claude, "_common_git_dir", return_value="/shared/.git"):
+            configuration = vendor_claude.job_configuration(task, path, root)
+        sandbox, rules = configuration["settings"]["sandbox"], configuration["settings"]["permissions"]
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
+        self.assertEqual(sandbox["excludedCommands"], ["gh api *", "gh pr view *"])
+        self.assertEqual(sandbox["network"]["allowedDomains"], ["pr-7.example.com"])
+        self.assertLessEqual({str(packet), "/shared/.git"}, set(sandbox["filesystem"]["denyWrite"]))
+        self.assertIn("Bash(gh pr view:*)", rules["allow"])
+        self.assertIn(f"Read(/{packet}/**)", rules["allow"])
+        self.assertEqual(rules["deny"], vendor_claude.READER_DENY)
+        command, _ = vendor_claude.job_launch("claude", task, configuration, **launch)
+        self.assertNotIn(str(packet), command)
+        self.assertIn(str(claims), command)
+
+        for jailed in (True, False):
+            with self.subTest(jailed=jailed), mock.patch.object(vendor_gemini, "_jailed", return_value=jailed):
+                configuration = vendor_gemini.job_configuration(task, path, root)
+                command, prompt = vendor_gemini.job_launch("agy", task, configuration, **launch)
+                rules = json.loads(command[command.index("--settings") + 1])["permissions"]
+                self.assertTrue(any("regex:gh api" in rule and "--method" in rule for rule in rules["deny"]))
+                self.assertIn("command(gh pr merge)", rules["deny"])
+                self.assertIn("`gh pr view`", prompt)
+                self.assertEqual(command[0], "bwrap" if jailed else "agy")
+                self.assertEqual("--sandbox" in command, not jailed)
+                self.assertEqual("--dangerously-skip-permissions" in command, jailed)
+                self.assertNotIn(["--add-dir", str(packet)], [command[n:n + 2] for n in range(len(command))])
+        self.assertIn("command(gh api)", rules["allow"])
+        self.assertNotIn(f"write_file({packet})", rules["allow"])
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "needs bubblewrap")
+    def test_the_jail_of_a_gemini_review_job_writes_only_in_its_copy(self) -> None:
+        folders = {name: self.root / name for name in ("copy", "packet", "claims", "run", "home", "scratch", "sibling")}
+        for folder in folders.values():
+            folder.mkdir(exist_ok=True)
+        (folders["home"] / ".ssh").mkdir()
+        (folders["home"] / ".ssh" / "id").write_text("key", encoding="utf-8")
+        task = {"workspace": {"cwd": str(folders["copy"]), "read_dirs": [str(folders["packet"])]},
+                "job": {"claims_dir": str(folders["claims"])}}
+        with mock.patch.object(vendor_gemini.Path, "home", return_value=folders["home"]):
+            jail = vendor_gemini._jail(task, str(folders["run"]), str(folders["scratch"]))
+        inside = lambda script: subprocess.run([*jail, "sh", "-c", script], capture_output=True, text=True, check=False)
+        for name, writes in (("copy", True), ("claims", True), ("packet", False), ("run", False)):
+            with self.subTest(folder=name):
+                self.assertEqual(inside(f"touch {folders[name]}/probe").returncode == 0, writes)
+                self.assertEqual((folders[name] / "probe").exists(), writes)
+        self.assertNotEqual(inside(f"cat {folders['home']}/.ssh/id").returncode, 0)
+        # The temporary folder is the job's own: what another run keeps in the machine's is out of its reach.
+        self.assertNotEqual(inside(f"touch {folders['sibling']}/probe").returncode, 0)
+        self.assertNotEqual(inside(f"ls {folders['sibling']}").returncode, 0)
+        self.assertEqual(inside("touch /tmp/probe").returncode, 0)
+        self.assertTrue((folders["scratch"] / "probe").exists())
+
+    def test_only_a_review_job_names_host_commands(self) -> None:
+        value = self.task_value()
+        value["permissions"].update(sandbox_mode="workspace_write", host_commands=["gh api"])  # type: ignore[union-attr]
+        with self.assertRaises(runner.TaskValidationError):
+            runner.parse_task(yaml.safe_dump(value).encode(), self.root / "task.yaml")
 
     def test_a_claims_folder_must_be_an_existing_absolute_directory(self) -> None:
         for value in ("relative/claims", str(self.root / "missing")):

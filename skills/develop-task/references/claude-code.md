@@ -36,7 +36,7 @@ lifecycle rules stay exactly as the skill describes them.
   `scripts/install-skills.sh` as well as `scripts/install-claude.sh`.
 - Start a runner call with Bash `run_in_background: true` and wait for its completion
   notification instead of polling, when it is a writer (`implementation-worker`), a
-  plan or review `reader`, a review chat, or any job you expect to
+  `reviewer`, an approach or challenge `reader`, a review chat, or any job you expect to
   take more than two minutes. The developer can talk to the chat meanwhile.
 - Start the short roles in the foreground, with `timeout: 600000` and no redirect of
   the output: a `finding-verifier` on one finding and `project-check`. They take a minute or two, and the report
@@ -46,10 +46,10 @@ lifecycle rules stay exactly as the skill describes them.
   the background by itself and is not lost. The runner needs network access
   and starts `claude` and `agy`; if the Bash sandbox blocks it, ask the user
   before rerunning it outside the sandbox.
-- Runner jobs have no web tools and no network, and only a `reader` has an MCP tool:
-  the tracker, read-only (writes are denied by name prefix for Claude, by the exact
+- Runner jobs have no web tools and no network, except that a `reviewer` reads GitHub with
+  `gh`; only a `reader` and a `reviewer` have an MCP tool: the tracker, read-only (writes are denied by name prefix for Claude, by the exact
   cached tool names for Antigravity, and a repository with its own agy MCP config
-  turns the tracker off for an Antigravity reader). Put ticket text, PR comments, and other external evidence
+  turns the tracker off for both on Antigravity; Codex has no tracker). Put ticket text, PR comments, and other external evidence
   in the job prompt all the same. Checks that need other MCP servers, or that write
   to the tracker, stay with the chat.
 - `agent-run-manifest usage` prints the usage table, with main's row read from this
@@ -61,17 +61,18 @@ The skills name Claude models. A job that runs on Antigravity, under
 `cross-agent` or a vendor the user named, takes the peer of its model there at the same
 effort (`low`, `medium`, `high`, `xhigh`); `dispatch` maps it by itself.
 
-| Tier | Name in the skill | Runner `agent.model` | Peer on Antigravity (`gemini`) |
-| --- | --- | --- | --- |
-| `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-helium` |
-| `T2` | `claude-sonnet-5-6`, Sonnet | `claude-sonnet-5-6` | `gemini-helium` |
-| `T3` | `claude-opus-5-6`, Opus | `claude-opus-5-6` | `gemini-4-neon` |
-| `T4` | `claude-fable-5-2`, Fable | `claude-fable-5-2` | `gemini-4-carbon` (`high`) |
+| Tier | Name in the skill | Runner `agent.model` | Peer on Antigravity (`gemini`) | Peer on Codex (`codex`) |
+| --- | --- | --- | --- | --- |
+| `T1` | `claude-haiku-5-5`, Haiku | `claude-haiku-5-5` | `gemini-helium` | `gpt-6.1-terra` (`low`) |
+| `T2` | `claude-sonnet-5-6`, Sonnet | `claude-sonnet-5-6` | `gemini-helium` | `gpt-6.3-astra` (`medium`) |
+| `T3` | `claude-opus-5-6`, Opus | `claude-opus-5-6` | `gemini-4-neon` | `gpt-6.3-astra` (`high`) |
+| `T4` | `claude-fable-5-2`, Fable | `claude-fable-5-2` | `gemini-4-carbon` (`high`) | `gpt-6.3-astra` (`xhigh`) |
 
 `T1`–`T4` and the Antigravity names Helium, Hydrogen, Neon,
 and Carbon work wherever a model is named in `--model` or `--ceiling`. In user-facing updates and
 reports, name every model as `<tier> <effort> (<exact model id>)` for the vendor that ran — for
-example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`. Codex is not implemented.
+example `T3 high (claude-opus-5-6)` or `T3 high (gemini-4-neon)`. On Codex the tier sets the effort,
+whatever effort the skill names; Codex runs jobs, its chats are untested, and the tracker is not connected there.
 A `Helium` ceiling (`M` in a Helium chat, or `E Helium`; `Hydrogen` still works the same way) permits up to `T2` (`Sonnet` / `Helium`), while `Carbon` is `T4` (same rank as `Fable`). The Antigravity command line takes the effort inside the model's name, such as
 `gemini-4-neon-high`; the runner builds it. Carbon has no `xhigh` and runs it at `high`.
 

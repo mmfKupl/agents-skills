@@ -25,10 +25,12 @@ import yaml
 
 import agent_vendors
 import findings as F
+import review_access
 import run_chat
 import run_dispatch
 import scheme
 import steps_common as common
+import task_context
 import vendor_routing
 import workflow_context as wctx
 
@@ -42,12 +44,6 @@ COMPARE_DIR = "compare"
 PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
-BLIND_TICKET_READING = (
-    "Read the ticket in the tracker for the problem, goal, requirements, and any linked Scope/spec only. "
-    "Ignore any `Solution` or implementation section, PR links, and earlier review findings; do not read "
-    "ticket comments unless the description has no requirements or explicitly points to a requirement decision "
-    "in comments."
-)
 BLOCKS_FILE = "findings-blocks.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md", "cost.md")
@@ -71,18 +67,17 @@ REVIEW_SCHEMA: dict[str, Any] = {
     **F.CLAIMS_SCHEMA, "required": [*F.CLAIMS_SCHEMA["required"], "visible_change"],
     "properties": {**F.CLAIMS_SCHEMA["properties"], "visible_change": {"type": "boolean"}},
 }
-APPROACH_SCHEMA: dict[str, Any] = {
-    "type": "object", "additionalProperties": False, "required": ["approach"],
-    "properties": {"approach": {"type": "string"}},
-}
-FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file")
+FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file", "scope_file")
 OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--request-file", {"help": "the requirement the change answers"}),
     ("--notes-file", {"help": "notes from whoever started the review"}),
     ("--checks-file", {"help": "YAML list of {name, cwd, argv}: the commands that test the change"}),
     ("--decisions-file", {"help": "decisions the task's owner already took or accepted as a risk, which the review does not "
                                     "reopen; the author's own explanations go in --notes-file"}),
+    ("--scope-file", {"help": "the Scope of the task; by default the newest local Scope of the ticket"}),
     ("--pair-role", {"choices": ("primary", "secondary")}),
+    ("--main-vendor", {"choices": agent_vendors.NAMES, "help": "with --pair-role: the vendor the first review runs on, "
+                                                               "which this one keeps away from"}),
     ("--cross", {"action": "store_true", "help": "two runs, one per vendor, and a comparing chat"}),
     ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),
     ("--for-develop", {"action": "store_true", "help": "a step of develop-task: findings only, no report chat"}),
@@ -157,10 +152,6 @@ def _git(cwd: str | Path, *args: str, check: bool = True) -> str:
     return done.stdout
 
 
-def _read(path: str | None) -> str:
-    return Path(path).read_text(encoding="utf-8").strip() if path and Path(path).is_file() else ""
-
-
 def _open_prs(repo: str, *args: str) -> list[dict[str, Any]]:
     argv = ["gh", "pr", "list", "--state", "open", "--json", "number,headRefName,title,url", *args]
     try:
@@ -223,7 +214,12 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
             raise common.StepFailed(f"cannot fetch the head of pull request #{pr} from origin of {repo}")
         base_ref = snap["base_ref"]
         if info.get("baseRefName"):
-            _git(repo, "fetch", "--quiet", "origin", info["baseRefName"], check=False)
+            try:
+                _git(repo, "fetch", "--quiet", "origin", info["baseRefName"])
+            except common.StepFailed as error:
+                # An older copy of the target would leave its later commits in the diff.
+                raise common.StepFailed(f"cannot fetch the target branch {info['baseRefName']} of pull request #{pr}: "
+                                        f"{error}") from error
             base_ref = f"origin/{info['baseRefName']}"
         base = _git(repo, "merge-base", base_ref, head).strip()
         return {"pr": pr, "pr_info": info, "head": head, "base": base, "local": False, "branch": None,
@@ -239,34 +235,20 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
             "diff": _git(repo, "diff", base)}
 
 
-def _ticket_text(run: scheme.Run, ticket: str | None, change: dict[str, Any], *, blind: bool = False) -> str:
-    """The request as the jobs read it. The blind copy, for the independent approach, keeps only what was
-    asked: the author's notes, the decisions and the pull request description would steer it to the change."""
-    parts = ["# The request"]
-    sources = (("Request", "request_file"),) if blind else (
-        ("Request", "request_file"), ("Notes", "notes_file"), ("Decisions already taken", "decisions_file"))
-    for title, name in sources:
-        text = _read(run.option(name))
-        if text:
-            parts.append(f"## {title}\n\n{text}")
+def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) -> None:
+    """The request as the jobs read it, and its blind copy for the independent approach."""
     info = change["pr_info"]
-    if info:
-        parts.append(f"## Pull request #{change['pr']}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
-                     f"into {info.get('baseRefName', '')}."
-                     + ("" if blind else "\n\n" + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description")))
-    elif change["branch"]:
-        parts.append(change["branch"])
-    if ticket:
-        # The request file already holds the ticket, so the job need not read it from the tracker.
-        reading = "" if run.option("request_file") else f"\n\n{BLIND_TICKET_READING if blind else wctx.TICKET_READING}"
-        parts.append(f"## Ticket {ticket}{reading}")
-        if not blind:
-            record = wctx.ticket_record_context(ticket)
-            if record.get("available") and record.get("content"):
-                parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
-    else:
-        parts.append(wctx.TICKET_FINDING)
-    return "\n\n".join(parts) + "\n"
+    named = (f"## Pull request #{change['pr']}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
+             f"into {info.get('baseRefName', '')}." if info else change["branch"] or "")
+    body = "\n\n" + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description") if info else ""
+    request, notes, decisions = (task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file"))
+    scope = task_context.scope_text(run.workspace, ticket, run.option("scope_file"))
+    (run.dir / "ticket.md").write_text(task_context.request_text(
+        ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True,
+        ticket_text=task_context.read(run.option("ticket_file"))),
+        encoding="utf-8")
+    (run.dir / BLIND_REQUEST_FILE).write_text(task_context.blind_request_text(
+        ticket=ticket, request=request, scope=scope, change=named), encoding="utf-8")
 
 
 def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
@@ -281,7 +263,6 @@ def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
         "# The launch", "",
         f"- Size: {run.size}; vendor: {agent_vendors.label(run.vendor())}",
         f"- Pair role: {run.option('pair_role') or 'none, a single review'}",
-        f"- For: {'develop-task' if run.option('for_develop') else 'the developer'}",
         f"- Repository: {run.workspace}",
         f"- Base {change['base']}, head {change['head']}" + (" with the uncommitted changes" if change["local"] else ""),
         f"- The diff: {run.dir / 'diff.patch'}; disposable checkout (deleted on finish, never link to it in report.md): {run.dir / CHECKOUT_DIR}",
@@ -295,25 +276,30 @@ def _review_step(run: scheme.Run) -> scheme.Step:
 
 
 def _reserve(run: scheme.Run) -> None:
-    job = run.job(_review_step(run))
-    low = common.below_reserve(job.vendor, job.model)
-    if not low:
+    """Moves a review whose vendor is short of its limit. develop-task seats its reviews itself, and
+    the first review of a pair stays where the developer started it. A single review keeps away from
+    the vendor of the chat that started it, the second of a pair from the vendor of the first."""
+    if run.data.get("seated") or run.option("pair_role") == "primary":
         return
-    fallback = run.option("main_vendor") or agent_vendors.home_vendor()
-    if run.option("pair_role") == "secondary":
-        run.data.update(vendor=common.other_vendor(job.vendor), lower_models=True)
-        run.mark(f"Second review of the pair on {agent_vendors.label(run.vendor())} with a lower model, "
-                 f"not on {agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
-    elif not run.option("pair_role") and job.vendor != fallback:
-        run.data["vendor"] = fallback
-        run.mark(f"Review on {agent_vendors.label(run.vendor())} in a clean session, not on "
-                 f"{agent_vendors.label(job.vendor)}: {common.reserve_words(low)}.")
+    vendor, second = run.vendor(), run.option("pair_role") == "secondary"
+    own = run.option("main_vendor") or (common.other_vendor(vendor) if second else agent_vendors.home_vendor())
+    if vendor == own and not second:
+        return
+    effort = _review_step(run).tier(run.size)["effort"]
+    seat = run.review_seats(1, own=own, effort=effort, lead=[vendor], used=[own] if second else [],
+                            gap=run.chat_gap if run.holds_chat else None)[0]
+    if seat.vendor is None:
+        raise common.StepFailed(f"no review can run: {seat.moved}")
+    if seat.moved:
+        run.data.update(vendor=seat.vendor, lower_models=seat.lower)
+        run.mark(f"{'Second review of the pair' if second else 'Review'} {vendor_routing.seat_note(seat, own)}")
     run.save()
 
 
-def _key(run: scheme.Run, change: dict[str, Any]) -> str:
-    texts = [_read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file")]
-    payload = json.dumps([change["diff"], texts, run.size, run.vendor(), bool(run.data.get("lower_models")),
+def _key(run: scheme.Run, change: dict[str, Any], ticket: str | None) -> str:
+    texts = [task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file", "ticket_file")]
+    texts.append(task_context.scope_text(run.workspace, ticket, run.option("scope_file")))
+    payload = json.dumps([ticket, change.get("base"), change["diff"], texts, run.size, run.vendor(), bool(run.data.get("lower_models")),
                           bool(run.option("for_develop")), run.option("pair_role") == "secondary"])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
@@ -342,11 +328,9 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     _reserve(run)
     (run.dir / "diff.patch").write_text(change["diff"], encoding="utf-8")
     ticket = target.get("ticket")
-    (run.dir / "ticket.md").write_text(_ticket_text(run, run.option("ticket") or ticket, change), encoding="utf-8")
-    (run.dir / BLIND_REQUEST_FILE).write_text(_ticket_text(run, run.option("ticket") or ticket, change, blind=True),
-                                              encoding="utf-8")
+    _write_request(run, run.option("ticket") or ticket, change)
     (run.dir / "launch.md").write_text(_launch_text(run, change), encoding="utf-8")
-    key = _key(run, change)
+    key = _key(run, change, run.option("ticket") or ticket)
     pr_info = {field: change["pr_info"][field] for field in ("headRefOid", "url", "baseRefName", "headRefName")
                if change["pr_info"].get(field)}
     run.data.update(ticket=ticket, chat_id=f"scheme-{run.dir.name}", review={
@@ -473,8 +457,8 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             parts.append(f"## First failure: {failed['name']}\n\n```\n"
                          f"{_first_failure(failed['stdout'], failed['stderr'])}\n```")
     else:
-        parts.append("No commands were given to the run; the report step runs the tests the change needs, "
-                     "except those that passed in CI on the reviewed head.")
+        parts.append("No commands were given to the run. A test of the change that did not pass in CI on the reviewed "
+                     "head still needs a run.")
     if review["pr"]:
         parts.append("## Checks of the pull request\n\n" + _pr_checks(review))
     names = _git(folder, "diff", "--name-only", review["base"], check=False).split()
@@ -484,12 +468,24 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     return {"test_files": len(changed)}
 
 
+# The base of a review is the target branch as it was merged in, and what a resolution lost is not there either.
+BEFORE_MERGE = """\
+## A second base: the change before its merge
+
+The target branch was merged into this change by hand. {before} is the change before that merge; read it with
+`git show {before}:<path>`. Compare with it as well as with the base. What worked at {before} and does not now was
+lost in the merge: that is a defect of this change, also when the base never had it, unless the target's own change
+replaces it. A problem is older than the change, `on_base`, only when {before} has it too."""
+
+
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
-            inputs: Path | None = None, reader: bool = True, request_file: str = "ticket.md") -> str:
-    request = (run.dir / request_file).read_text(encoding="utf-8").strip()
+            inputs: Path | None = None, reader: bool = True) -> str:
+    request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
     parts = [text.read_text(encoding="utf-8").strip(), request if reader else wctx.without_tracker(request)]
     if scheme.answers_text(run):
         parts.append(scheme.answers_text(run))
+    if diff and run.option("before_merge"):
+        parts.append(BEFORE_MERGE.format(before=run.option("before_merge")))
     if criteria:
         parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
     if diff:
@@ -499,14 +495,7 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
     return "\n\n".join([*parts, *extra]) + "\n"
 
 
-def _output(run: scheme.Run, summary: dict[str, Any]) -> Any:
-    run.warn(common.warnings_of([summary]))
-    problem = common.job_problem(summary)
-    if problem and common.stops_run(summary):
-        raise common.Stop(f"the {summary.get('job')} job stopped: {problem}")
-    if problem:
-        raise common.StepFailed(problem)
-    return summary["output"]
+_output = task_context.job_output
 
 
 def _claims_dir(run: scheme.Run, name: str) -> Path:
@@ -537,9 +526,9 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
     kept = (_kept_claims(folder)
-            if folder and problem and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+            if folder and (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
             else [])
-    if kept:
+    if problem and kept:
         # A reader that stopped at its limit, or whose last answer broke, still hands on
         # what it found up to then.
         run.warn(common.warnings_of([summary]))
@@ -554,28 +543,49 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
     if partial or kept:
         if partial:
             run.mark(f"Partial review: the {step} step stopped at its context limit"
-                     + (f" ({len(kept)} claims kept)" if kept else "") + "; not read: "
+                     + (f" ({len(kept)} claims kept)" if problem and kept else "") + "; not read: "
                      + ("; ".join(unread) or "the job did not list what it skipped") + ".")
         run.data["partial_review"] = True
         run.save()
-    # A session stopped for context hands its claims on in a checkpoint; the last session may not repeat them.
-    seen = {(claim["kind"], claim["where"], claim["title"]) for claim in claims}
+    # What a job stopped at its limit wrote down, or handed on in a checkpoint, its last answer may not repeat.
+    found = list(kept)
     for output in summary.get("checkpoint_outputs") or []:
         with contextlib.suppress(F.FindingsError):
-            for claim in F.validate_claims(output):
-                key = (claim["kind"], claim["where"], claim["title"])
-                if key not in seen:
-                    seen.add(key)
-                    claims.append(claim)
+            found += F.validate_claims(output)
+    # Only the same claim word for word is one: two failures of one place may share a title.
+    for claim in found:
+        if claim not in claims:
+            claims.append(claim)
+    unproven = F.unproven(claims)
+    if unproven:
+        run.warn([f"the {step} step does not say what it ran or how the base behaves for: {'; '.join(unproven)}"])
     (run.dir / file).write_text(yaml.safe_dump({"claims": claims}, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return len(claims)
 
 
+def _reachable(run: scheme.Run) -> tuple[list[str], list[str]]:
+    """What the reviewer can open by itself besides the tracker, and the hosts its sandbox opens for that."""
+    review_data = run.data["review"]
+    if not review_data["pr"]:
+        return [], []
+    parsed = wctx.parse_pr_url(str(review_data["pr_info"].get("url") or ""))
+    repo = parsed[1] if parsed else None
+    state, url = "missing", ""
+    if repo:
+        with contextlib.suppress(OSError, subprocess.SubprocessError, AttributeError, TypeError):
+            state, url = _deployment_state(review_data["repo"], repo, review_data["head"])
+    preview = url if state == "ready" else None
+    return ([review_access.pull_request_note(review_data["pr"], repo, preview)],
+            review_access.preview_hosts(preview))
+
+
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     folder = _claims_dir(run, "review")
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", _prompt(run, job.text, diff=True, criteria=True, reader=job.tracker),
-                              workspace=str(run.dir / CHECKOUT_DIR), output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
-                              claims_dir=folder)
+    note, hosts = _reachable(run)
+    prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
+    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", prompt, workspace=str(run.dir / CHECKOUT_DIR),
+                              ephemeral_copy=True, output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
+                              claims_dir=folder, read_hosts=hosts)
     claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folder)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
                     if isinstance(output, dict) and isinstance(output.get("visible_change"), bool)), None)
@@ -599,17 +609,16 @@ def _known_review_claims(run: scheme.Run, *, repeat: bool = False) -> list[str]:
 
 def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     review_data = run.data["review"]
-    blind = common.dispatch(run.dir / JOBS_DIR, job, "approach",
-                            _prompt(run, job.text, diff=False, criteria=False, reader=job.tracker, request_file=BLIND_REQUEST_FILE),
-                            workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"],
-                            output_schema=APPROACH_SCHEMA)
+    blind = task_context.dispatch_solution(
+        run, job, run.dir / JOBS_DIR, "approach", (run.dir / BLIND_REQUEST_FILE).read_text(encoding="utf-8"),
+        workspace=review_data["repo"], ephemeral_copy=True, ref=review_data["base"])
     scheme._check_stopping()
     try:
-        text = str(_output(run, blind)["approach"])
+        text = task_context.solution_text(run, blind)
     except common.StepFailed as error:
         run.warn([f"the independent approach gave nothing: {error}"])
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
-    (run.dir / "approach.md").write_text(text.strip() + "\n", encoding="utf-8")
+    (run.dir / "approach.md").write_text(text, encoding="utf-8")
     compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
     prompt = _prompt(run, compare_job.text, diff=True, criteria=True,
                      extra=[f"## The independent approach\n\n{text.strip()}", *_known_review_claims(run)],
@@ -904,7 +913,9 @@ def _absolute(args: argparse.Namespace) -> None:
 
 def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     parent = common.make_run_dir("review-task", args.target or Path(args.workspace).name, args.run_dir)
-    first = agent_vendors.vendor_name(args.vendor) if args.vendor else default_vendor()
+    first, moved = agent_vendors.vendor_name(args.vendor) if args.vendor else default_vendor(), None
+    if not args.for_develop:
+        first, moved = scheme.chat_vendor("review-task", first, args.tier_ceiling)
     options = {name: getattr(args, name) for name in FILE_OPTIONS}
     children = []
     for (name, role), vendor in zip(PAIR_DIRS, (first, common.other_vendor(first))):
@@ -912,7 +923,9 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
                                       vendor=vendor, ceiling=args.tier_ceiling, headless=True,
                                       run_dir=str(parent / name), project=None,
                                       options={**options, "pair_role": role, "for_develop": args.for_develop,
-                                               "base": args.base, "pr": args.pr}))
+                                               "base": args.base, "pr": args.pr,
+                                               "main_vendor": first if role == "secondary" else None},
+                                      extra={"marks": [moved]} if moved and role == "primary" else None))
     return parent, children
 
 
@@ -959,12 +972,15 @@ def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
                 raise
             return scheme.EXIT_FAILED, parent / scheme.REPORT_FILE
     parts = [analysis] if analysis else []
+    if not analysis and not args.no_analysis:
+        parts.append("> The two reviews were not compared: " + (
+            "the comparing run gave no result." if len(done) == len(runs) else "one of them did not finish."))
     for run in runs:
         body = Path(run.data["report_path"]).read_text(encoding="utf-8").strip() if run.data.get("report_path") else ""
         parts.append(f"## Independent Review: {agent_vendors.label(run.vendor())} ({run.data.get('status')})\n\n{body}")
     report = parent / scheme.REPORT_FILE
     report.write_text("\n\n---\n\n".join(parts) + "\n", encoding="utf-8")
-    code = scheme.EXIT_STOP if scheme.EXIT_STOP in codes else scheme.EXIT_DONE if done else scheme.EXIT_FAILED
+    code = scheme.EXIT_STOP if scheme.EXIT_STOP in codes else scheme.EXIT_DONE if len(done) == len(runs) else scheme.EXIT_FAILED
     wctx.save_yaml_atomic(parent / PAIR_FILE, {"runs": [str(folder) for folder in folders], "codes": codes,
                                                "report_path": str(report), "analysis": bool(analysis)})
     target = wctx.parse_target(args.target)

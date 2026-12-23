@@ -175,13 +175,15 @@ them as they are, so write them in the developer's language:
   project chat gets `no_writes` for `review-task` and `brainstorm-task`, and `full`
   otherwise.
 - `vendors: [gemini, claude]` at the top of a trigger is an optional order of vendors,
-  the one to prefer first; they are `claude` and `gemini` (Antigravity); `codex` is not implemented, and an order
-  that names it is refused. With it
+  the one to prefer first; they are `claude`, `gemini` (Antigravity) and `codex`, whose
+  chats are untested and refuse `no_writes`. With it
   a run's `model` and `effort`, and the check's, are written as Claude's (`opus`, `fable`,
-  `sonnet`, `haiku`), and each event goes to the first vendor of the order that has at
-  least the reserve of its usage limit left, on that vendor's peer of the model at the
+  `sonnet`, `haiku`), and each event goes to the first vendor of the order that can hold
+  its chat (Codex holds none to `no_writes`, so it gets no review or brainstorm) and has
+  at least the reserve of its usage limit left, on that vendor's peer of the model at the
   same effort: Fable is Carbon (at `high`, since Carbon has no `xhigh`), Opus is Neon,
-  and Haiku and Sonnet are Helium. A vendor whose limits cannot be
+  and Haiku and Sonnet are Helium; on Codex Haiku is Terra at `low`, and Sonnet, Opus and
+  Fable are Astra at `medium`, `high` and `xhigh`. A vendor whose limits cannot be
   read, or that has reached its limit, is skipped, never taken for full. With no vendor
   that qualifies the event is held, as under the reserve below. The check follows the
   same order, and is not held. A run the developer sent on (`watch add`, `watch start`)

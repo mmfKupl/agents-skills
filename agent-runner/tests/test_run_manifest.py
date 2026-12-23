@@ -402,7 +402,7 @@ class RunManifestTests(unittest.TestCase):
             for arguments, message in (
                 ({"mode": "adaptive", "maximum_model": "opus"}, "must be null in adaptive mode"),
                 ({"maximum_model": "gpt-6.2-sol"}, "maximum_model must be one of"),
-                ({"mode": "main_ceiling"}, "was not started from a Claude Code or Antigravity chat"),
+                ({"mode": "main_ceiling"}, "was not started from a Claude Code, Antigravity or Codex chat"),
                 (
                     {"mode": "main_ceiling", "maximum_model": "opus", "main_model": "sonnet"},
                     "claude-opus-5-6 is not the main chat's model, claude-sonnet-5-6",

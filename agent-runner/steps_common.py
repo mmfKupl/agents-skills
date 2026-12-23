@@ -24,6 +24,7 @@ import agent_vendors
 import project_stands
 import run_dispatch
 import usage_limits
+import vendor_routing
 import workflow_context as wctx
 
 TIERS = {"T2": 2, "T3": 3, "T4": 4}
@@ -70,7 +71,7 @@ class Job:
 
 
 def other_vendor(vendor: str) -> str:
-    return next(name for name in agent_vendors.NAMES if name != vendor)
+    return vendor_routing.other_vendors(vendor)[0]
 
 
 def model_for(vendor: str, tier: str, effort: str, ceiling: str | None) -> tuple[str, str]:
@@ -83,26 +84,35 @@ def model_for(vendor: str, tier: str, effort: str, ceiling: str | None) -> tuple
     if limit and rank > limit:
         rank = limit
     own = next(m for m in agent_models.vendor_models(vendor) if rank in m.serves)
-    return own.id, agent_models.effort_for(own.id, effort)
+    return own.id, agent_models.tier_effort(own.id, rank, effort)
 
 
 def lower_model(model: str) -> str | None:
     """A different model of the same vendor, of the highest tier under `model`'s: the second
-    run of a pair that has to stay on the first run's vendor."""
+    review of a change that has to stay on the first one's vendor. A model that serves T1 only never judges."""
     own = agent_models.get(model)
     below = [other for other in agent_models.vendor_models(own.vendor)
-             if other.serves and other.tier < own.tier and other.id != model]
+             if max(other.serves, default=0) > 1 and other.tier < own.tier and other.id != model]
     return max(below, key=lambda other: other.tier).id if below else None
 
 
 def below_reserve(vendor: str, model: str) -> dict[str, Any] | None:
+    """What keeps a job of `model` off `vendor`: less than the reserve is `left` of its limit, or, with `left`
+    None, the limit cannot be read, as when its CLI is signed out. None when nothing does."""
+    reserve, window, readable = usage_limits.configured_reserve(), None, False
+    if reserve <= 0:
+        return None
     with contextlib.suppress(Exception):
-        return usage_limits.below_reserve(vendor, model)
-    return None
+        window, readable = usage_limits.vendor_limiting_window(vendor, model)
+    if readable and (window is None or float(window["left"]) >= reserve):
+        return None
+    return {"vendor": vendor, "left": float(window["left"]) if window else None, "reserve": reserve}
 
 
 def reserve_words(low: dict[str, Any]) -> str:
     name = agent_vendors.label(low["vendor"])
+    if low["left"] is None:
+        return f"the usage limits of {name} could not be read"
     return f"{name} had {low['left']:.0f}% of its usage limit left, under the reserve of {low['reserve']}%"
 
 
@@ -193,7 +203,7 @@ def command_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
 def dispatch(
     jobs_dir: Path, job: Job, name: str, prompt: str, *, workspace: str, ephemeral_copy: bool = False,
     ref: str | None = None, output_schema: dict[str, Any] | None = None, read_dirs: list[str] | None = None,
-    claims_dir: Path | None = None,
+    claims_dir: Path | None = None, read_hosts: list[str] | None = None,
 ) -> dict[str, Any]:
     """One console job; returns the runner's summary with `code`. Never raises for a job
     that ran and failed: the caller reads `job_problem`."""
@@ -205,7 +215,7 @@ def dispatch(
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
             vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
             ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
-            tracker=job.tracker, claims_dir=str(claims_dir) if claims_dir else None,
+            tracker=job.tracker, claims_dir=str(claims_dir) if claims_dir else None, read_hosts=read_hosts,
         )
     except agent_models.RunnerError as error:
         summary = {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}
@@ -219,9 +229,10 @@ def dispatch(
 
 
 def dispatch_worker(jobs_dir: Path, job: Job, name: str, prompt: str, *, manifest: Path,
-                    resume_job: str | None, read_dirs: list[str]) -> dict[str, Any]:
+                    resume_job: str | None, read_dirs: list[str], session_task: str = "") -> dict[str, Any]:
     """The implementation worker in the run's manifest, so that its session persists and a
-    later call with `resume_job` continues it."""
+    later call with `resume_job` continues it. A session that starts fresh instead, at any point
+    of the job, reads `session_task` before the prompt."""
     jobs_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = jobs_dir / f"{name}.md"
     prompt_file.write_text(prompt, encoding="utf-8")
@@ -230,6 +241,7 @@ def dispatch_worker(jobs_dir: Path, job: Job, name: str, prompt: str, *, manifes
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), run_manifest=str(manifest),
             contract_revision=1, vendor=job.vendor, model=job.model, effort=job.effort,
             reason="the scheme's tier for this step", resume_job=resume_job, read_dirs=read_dirs,
+            session_task=session_task,
         )
     except agent_models.RunnerError as error:
         summary = {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}

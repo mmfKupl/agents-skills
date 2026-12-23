@@ -5,8 +5,12 @@ alone. `guesses.yaml` lists what it had to guess; each guess is a hole in the Sc
 When there is no `guesses.yaml`, the run had no challenge and only the decisions below
 remain.
 
-For each guess, close the hole in `scope.md`: add the missing requirement, limit, text
-or check, or say in the Scope why it is left to the builder. Then audit the Scope
+For each guess, first say what kind it is. A guess about what a user, a caller of the
+changed code, stored data or a deploy gets is a hole: close it in `scope.md` with the
+missing requirement, limit, text or check, or with a question to the developer. A guess
+about how to write the code, such as which file, function, structure or test, is the
+builder's choice: answer it `left to the builder` and add nothing to the Scope, because a
+line added to stop such a guess dictates the code. Then audit the Scope
 against every message of the developer and the ticket, not against summaries: the
 latest explicit correction wins, and exact decisions such as numbers, texts, file names,
 permissions and error behaviour stay exact.

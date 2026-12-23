@@ -166,8 +166,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(run_dispatch.target_vendor("implementation-worker", "cross"), "claude")
             self.assertEqual(run_dispatch.target_vendor("project-check", "cross"), "claude")
             self.assertEqual(run_dispatch.target_vendor("implementation-worker", "gemini"), "gemini")
-            with self.assertRaisesRegex(agent_models.RunnerError, "Codex is not implemented"):
-                run_dispatch.target_vendor("implementation-worker", "codex")
+            self.assertEqual(run_dispatch.target_vendor("implementation-worker", "codex"), "codex")
             # One variable names the vendor of cross review; it cannot be Claude's own.
             with patch.dict(os.environ, {"AGENT_RUNNER_CROSS_VENDOR": "antigravity"}):
                 self.assertEqual(run_dispatch.target_vendor("finding-verifier", "cross"), "gemini")
@@ -382,13 +381,14 @@ class DispatchTests(unittest.TestCase):
         # Revision bump falls back cleanly to fresh session
         code3, third = self.dispatch(
             role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
-            contract_revision=2, resume_job="001-implementation",
+            contract_revision=2, resume_job="001-implementation", session_task="The Scope.",
         )
         self.assertEqual(code3, 0)
         self.assertNotIn("resumed_from", third)
         self.assertIn("contract revision changed", third["resume_fallback_reason"])
         task3 = yaml.safe_load(Path(third["task"]).read_text())
         self.assertNotIn("resume_session", task3["job"])
+        self.assertEqual(task3["job"]["session_task"], "The Scope.")
 
         # Prior job at or past the soft limit of its budget falls back cleanly to fresh session
         with patch.dict(os.environ, {"FAKE_CONTEXT_PEAK": "160000", "FAKE_THREAD_ID": "sess-heavy"}):
@@ -457,6 +457,20 @@ class DispatchTests(unittest.TestCase):
             self.dispatch(role="finding-verifier", profile="standard", workspace=str(copy),
                           unrestricted=True)
         self.assertEqual(yaml.safe_load(self.run_path.read_text())["jobs"], [])
+
+    def test_a_reviewer_works_in_a_disposable_copy_and_reads_the_tracker_and_github(self) -> None:
+        copy = self.root / "pr-copy"
+        copy.mkdir()
+        code, summary = self.dispatch(role="reviewer", profile="standard", workspace=str(copy),
+                                      read_hosts=["pr-7.example.com"])
+        self.assertEqual((code, summary["job"]), (0, "reviewer"))
+        permissions = yaml.safe_load(Path(summary["task"]).read_text())["permissions"]
+        self.assertEqual((permissions["sandbox_mode"], permissions["tracker_access"], permissions["network_access"]),
+                         ("review_copy", "read_only", False))
+        self.assertIn("gh api", permissions["host_commands"])
+        self.assertEqual(permissions["read_hosts"], ["pr-7.example.com"])
+        with self.assertRaisesRegex(agent_models.RunnerError, "disposable copy"):
+            self.dispatch(role="reviewer", profile="standard")
 
     def test_project_check_is_read_only_cheap_and_reports_its_outcome(self) -> None:
         report = "outcome: review_feedback\nreason: the author asked for changes on the PR"

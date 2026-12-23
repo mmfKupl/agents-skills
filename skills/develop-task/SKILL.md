@@ -1,13 +1,13 @@
 ---
 name: develop-task
-description: Implement one repository change end to end through the develop-task scheme - a plan or a fresh Scope, a contract, one worker session, the contract's checks, a review before the push, the pull request and its checks, and a report. Use whenever the user writes `$develop-task` / `/develop-task`, or asks to implement, fix, apply a chosen mockup variant, add tests/E2E, or push code changes on a ticket branch or PR (even without repeating the slash command). Not for read-only analysis or pure questions.
+description: Implement one repository change end to end through the develop-task scheme - a Scope, a contract, one worker session, the contract's checks, independent reviews before the push, the pull request and its checks, and a report. Use whenever the user writes `$develop-task` / `/develop-task`, or asks to implement, fix, apply a chosen mockup variant, add tests/E2E, or push code changes on a ticket branch or PR (even without repeating the slash command). Not for read-only analysis or pure questions.
 ---
 
 # Develop Task
 
 One coherent change per run. `agent-dev` runs the scheme in
 `skills/develop-task/scheme.yaml`; Python does every step it can, and this chat does
-the steps only a chat can: the contract, the decision on the checks, the visual
+the steps only a chat can: the Scope when there is none, the contract, the decision on the checks, the visual
 evidence and the report. If the request is analysis only, do not start a run: answer
 and ask whether to implement.
 
@@ -20,7 +20,7 @@ contract: it lists that repository's exceptions.
 
 ```bash
 agent-dev start <ticket | nothing> --workspace <repo> \
-  [--size small|standard|hard|draft] [--vendor claude|gemini] [--tier-ceiling T2|T3|T4] \
+  [--size small|standard|hard|draft] [--vendor claude|gemini|codex] [--tier-ceiling T2|T3|T4] \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-dev next <run folder>      # after writing what a chat step asked for
 agent-dev status <run folder>    # each step, its state, tier and usage
@@ -48,17 +48,24 @@ a draft forward with `agent-dev promote`.
 
 Sizes, from the request and the code it touches:
 
-- `small`: one place, an obvious change, no plan.
-- `standard`: the default; a plan by a reader on the other vendor unless a fresh Scope
-  from brainstorm-task exists.
-- `hard`: security, data, money, public contracts or several modules; a stronger plan,
-  a stronger worker and two reviews, one on each vendor.
-- `draft` (`$develop-task draft`, "быстрый прототип"): a quick PoC — no review, verifiers,
+- `small`: one place, an obvious change; a missing Scope is made in brainstorm-task's
+  short form.
+- `standard`: the default.
+- `hard`: security, data, money, public contracts or several modules; a stronger worker
+  and a third review, on the chat's own vendor.
+- `draft` (`$develop-task draft`, "быстрый прототип"): a quick PoC — no Scope, review, verifiers,
   fix round, checks wait, or new tests; only the contract's build/lint/typecheck checks
   run and the PR stays draft. `promote` runs review, fixes, and checks before marking ready.
 
+Every size but `draft` works from a Scope and gets two full reviews, each on another
+vendor than the chat's. When a vendor is short of its limit the run moves its review
+and marks that in the report; when no review can run, nothing is pushed.
+
 ## What the chat does
 
+- **scope** (only when the run found no Scope of the ticket on this machine): save the one
+  the ticket holds, or run brainstorm-task in autopilot in this chat, and go on by
+  yourself; the packet says how.
 - **contract**: read the repository's rules first, then write `contract.yaml` and the
   pull request text; the packet says what goes in it. Our skill owns implement, verify,
   review and fix; everything that touches the remote and the tracker is done the way
@@ -103,7 +110,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 ### Final review
 - **Verdict:** <verdict of the last review, or why skipped>
 - **Fixed after the first review:** <one line per fix, or none>
-- **Not fixed:** <items under Needs from you, disproved claims with proof, findings of the review of the fix; or none>
+- **Not fixed:** <one line per row of `not-fixed.yaml`: its full id such as `review-2/F3`, severity, title, place and why; then items under Needs from you and disproved claims with proof; or none>
 
 ### Not checked
 <0-4 lines, highest risk first: what may be broken, why it was not checked, and what would confirm it; or none. Nothing that passed goes here>
@@ -117,7 +124,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 ### Details
 - **Checks:** <one line: the contract's checks and tests that were run, each with its result; CI is only in State>
 
-<the run's size, vendor and the `agent-dev status` table; the plan or Scope it followed; contract changes; the review runs and their folders>
+<the run's size, vendor and the `agent-dev status` table; the Scope it followed; contract changes; the review runs and their folders>
 
 ### Suggestions
 <workflow/tooling friction from this run per `references/suggestions.md`, or none>
@@ -136,7 +143,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <one line each, or none; full texts in report file>
 
 ### Final review
-<verdict in one line; fixed items in short lines; how many stay and where in the file>
+<verdict in one line; fixed items in short lines; each item not fixed with its full id and title>
 
 ### State
 <clickable ticket link when tracked; PR link and state, branch, checks; the lines the repository's rules require>

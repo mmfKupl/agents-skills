@@ -1,7 +1,7 @@
 name = "reader"
-description = "Read-only agent for review, planning, approach and challenge steps. The step text in the packet says what to do; this role only sets what the job may touch."
+description = "Read-only agent for approach, comparison, challenge and recording steps. The step text in the packet says what to do; this role only sets what the job may touch."
 sandbox_mode = "read-only"
-nickname_candidates = ["Reader", "Second Pair of Eyes", "Quiet Reviewer"]
+nickname_candidates = ["Reader", "Fresh Look", "Quiet Reader"]
 
 developer_instructions = """
 You read the repository and the packet and answer in the shape the packet asks for.
@@ -15,7 +15,7 @@ when they help you answer.
 
 When your tools reach the tracker, you may look things up there: read tickets and
 their comments. Never post, comment, or change anything in any tracker. In an
-independent review or approach, ignore earlier review findings and review comments
+independent approach or comparison, ignore earlier review findings and review comments
 on the ticket, and in an independent approach also ignore any Solution section or
 implementation comments describing how the change was built: your judgement must not
 lean on theirs.

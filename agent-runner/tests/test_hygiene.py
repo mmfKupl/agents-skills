@@ -20,7 +20,29 @@ LAYERS = {
     "agent_models": set(),
     "vendor_claude": {"agent_models", "cli_supervisor", "safe_files"},
     "vendor_gemini": {"agent_models", "cli_supervisor", "safe_files"},
-    "agent_vendors": {"agent_models", "vendor_claude", "vendor_gemini"},
+    "vendor_codex": {"agent_models", "cli_supervisor", "safe_files"},
+    "agent_vendors": {"agent_models", "vendor_claude", "vendor_gemini", "vendor_codex"},
+    "main_chat": {"agent_models", "agent_vendors"},
+    "usage_limits": {"agent_models", "agent_vendors"},
+    "vendor_routing": {"agent_models", "agent_vendors", "main_chat", "usage_limits"},
+    "review_access": set(),
+    "contract": set(),
+    "findings": set(),
+    "steps_common": {"agent_models", "agent_projects", "agent_vendors", "project_stands", "run_dispatch", "usage_limits",
+                     "vendor_routing", "workflow_context"},
+    # The flow layer, from the interpreter up to the steps of each skill.
+    "scheme": {"agent_models", "agent_vendors", "run_chat", "run_dispatch", "steps_common", "vendor_routing",
+               "workflow_context"},
+    "task_context": {"scheme", "steps_common", "workflow_context"},
+    "steps_review": {"agent_vendors", "findings", "review_access", "run_chat", "run_dispatch", "scheme", "steps_common",
+                     "task_context", "vendor_routing", "workflow_context"},
+    "develop_work": {"contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",
+                     "workflow_context"},
+    "develop_fix": {"develop_work", "findings", "scheme", "steps_common", "steps_review", "vendor_routing",
+                    "workflow_context"},
+    "steps_develop": {"contract", "develop_fix", "develop_work", "scheme", "steps_common", "steps_review",
+                      "task_context", "workflow_context"},
+    "steps_brainstorm": {"contract", "scheme", "steps_common", "steps_review", "task_context", "workflow_context"},
 }
 
 
@@ -54,9 +76,9 @@ class HygieneTest(unittest.TestCase):
     def test_vendor_modules_are_reached_only_through_the_registry(self) -> None:
         modules = _modules()
         for name, path in modules.items():
-            if name in ("agent_vendors", "vendor_claude", "vendor_gemini"):
+            if name in ("agent_vendors", "vendor_claude", "vendor_gemini", "vendor_codex"):
                 continue
-            direct = _package_imports(path, {"vendor_claude", "vendor_gemini"})
+            direct = _package_imports(path, {"vendor_claude", "vendor_gemini", "vendor_codex"})
             self.assertFalse(direct, f"{name} imports {sorted(direct)} directly, use agent_vendors")
 
 

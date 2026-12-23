@@ -17,7 +17,8 @@ from agent_models import RunnerError
 class VendorRoutingTests(unittest.TestCase):
     def test_session_vendor_covers_all_env_markers(self) -> None:
         self.assertIsNone(agent_vendors.session_vendor({}))
-        self.assertIsNone(agent_vendors.session_vendor({"CODEX_THREAD_ID": "t1"}))
+        self.assertEqual(agent_vendors.session_vendor({"CODEX_THREAD_ID": "t1"}), "codex")
+        self.assertEqual(agent_vendors.session_vendor({"CLAUDECODE": "1", "CODEX_THREAD_ID": "t1"}), "codex")
         self.assertEqual(agent_vendors.session_vendor({"ANTIGRAVITY_AGENT": "1"}), "gemini")
         self.assertEqual(agent_vendors.session_vendor({"ANTIGRAVITY_CONVERSATION_ID": "c1"}), "gemini")
         self.assertEqual(agent_vendors.session_vendor({"CLAUDECODE": "1"}), "claude")
@@ -30,10 +31,11 @@ class VendorRoutingTests(unittest.TestCase):
             missing = [one for group in agent_vendors.INTERFACE.values() for one in group if not hasattr(vendor, one)]
             self.assertEqual(missing, [], name)
 
-    def test_a_vendor_the_runner_does_not_have_is_refused_by_name(self) -> None:
-        with self.assertRaises(RunnerError) as raised:
-            vendor_routing.normalize_order("codex,claude")
-        self.assertIn("Codex is not implemented", str(raised.exception))
+    def test_vendors_come_in_one_order_and_an_unknown_one_is_refused(self) -> None:
+        self.assertEqual(agent_vendors.NAMES, ("claude", "gemini", "codex"))
+        with self.assertRaisesRegex(RunnerError, "unknown vendor: 'mistral'"):
+            agent_vendors.get("mistral")
+        self.assertEqual(vendor_routing.normalize_order("codex,claude"), ["codex", "claude"])
         self.assertEqual(vendor_routing.normalize_order("antigravity,claude"), ["gemini", "claude"])
 
     def test_the_default_order_puts_claude_first(self) -> None:
@@ -266,6 +268,66 @@ class VendorRoutingTests(unittest.TestCase):
                 self.assertEqual(parsed["fit"], "too_high")
                 self.assertEqual(parsed["current_model"], "gemini-4-neon-xhigh")
                 self.assertIn("gemini-helium-low", parsed["message"])
+
+    def test_every_skill_recommends_a_model_for_each_vendor(self) -> None:
+        for skill, policy in vendor_routing.SKILL_MAIN_MODEL_POLICIES.items():
+            self.assertLessEqual({*agent_vendors.NAMES, "codex"}, set(policy["recommended"]), skill)
+        tiers = [vendor_routing._classify_main_model(model, effort)["tier_label"] for model, effort in
+                 (("gpt-6.1-terra", "low"), ("gpt-6.3-astra", "medium"), ("gpt-6.3-astra", "high"), ("gpt-6.3-astra", "xhigh"))]
+        self.assertEqual(tiers, ["T1", "T2", "T3", "T4"])
+
+
+class ReviewSeatsTest(unittest.TestCase):
+    """The table of who reviews what, with the vendors the runner has today and with a third one."""
+
+    THREE = ("claude", "gemini", "codex")
+
+    def seats(self, own: str, count: int, *, names: tuple[str, ...] = THREE, low: tuple[str, ...] = (),
+              missing: tuple[str, ...] = (), spare: bool = True, **more: object) -> list[vendor_routing.Seat]:
+        asked: list[str] = []
+
+        def limit(vendor: str) -> str | None:
+            asked.append(vendor)
+            return f"{vendor} is low" if vendor in low else None
+
+        with patch.object(agent_vendors, "NAMES", names), \
+                patch.object(agent_vendors, "label", side_effect=str.title), \
+                patch.object(vendor_routing, "is_vendor_installed", side_effect=lambda vendor: vendor not in missing):
+            seats = vendor_routing.review_seats(own, count, limit, lambda vendor: spare, **more)
+        self.assertNotIn(own, asked)
+        self.assertEqual(len(asked), len(set(asked)))
+        return seats
+
+    def vendors(self, *args: object, **more: object) -> list[tuple[str | None, bool]]:
+        return [(seat.vendor, seat.lower) for seat in self.seats(*args, **more)]
+
+    def test_the_table_with_three_vendors(self) -> None:
+        for own, order in (("claude", ("gemini", "codex", "claude")), ("gemini", ("claude", "codex", "gemini")),
+                           ("codex", ("claude", "gemini", "codex"))):
+            seats = self.seats(own, 3)
+            self.assertEqual([(seat.vendor, seat.lower, seat.moved) for seat in seats], [(name, False, "") for name in order])
+
+    def test_with_two_vendors_the_second_review_stays_on_the_own_one(self) -> None:
+        seats = self.seats("claude", 3, names=("claude", "gemini"))
+        self.assertEqual([(seat.vendor, seat.lower) for seat in seats], [("gemini", False), ("claude", False), ("claude", True)])
+        self.assertEqual(vendor_routing.seat_note(seats[1], "claude"),
+                         "on Claude in a clean session: no other vendor is left for it.")
+
+    def test_a_low_or_missing_vendor_gives_its_review_to_the_next_unused_one(self) -> None:
+        self.assertEqual(self.vendors("claude", 2, low=("gemini",)), [("codex", False), ("claude", False)])
+        self.assertEqual(self.vendors("claude", 2, missing=("gemini",)), [("codex", False), ("claude", False)])
+        self.assertEqual(self.seats("claude", 1, low=("gemini",))[0].moved, "gemini is low")
+
+    def test_the_own_vendor_is_used_once_per_model_and_then_a_review_drops(self) -> None:
+        both = ("gemini", "codex")
+        self.assertEqual(self.vendors("claude", 3, low=both), [("claude", False), ("claude", True), (None, False)])
+        self.assertEqual(self.vendors("claude", 2, low=both, spare=False), [("claude", False), (None, False)])
+        self.assertEqual(self.vendors("claude", 2, missing=self.THREE), [(None, False), (None, False)])
+
+    def test_a_review_of_a_fix_starts_from_the_vendors_that_reviewed_the_change(self) -> None:
+        self.assertEqual(self.vendors("claude", 2, lead=("codex", "claude")), [("codex", False), ("claude", False)])
+        self.assertEqual(self.vendors("claude", 1, lead=("gemini",), used=("claude",), low=("gemini", "codex")),
+                         [("claude", True)])
 
 
 if __name__ == "__main__":

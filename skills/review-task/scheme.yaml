@@ -7,10 +7,10 @@ steps:
   - name: tests
     unless: reused
   - name: review
-    agent: reader
+    agent: reviewer
     unless: reused
     sizes:
-      small: {tier: T2, effort: high}
+      small: {tier: T3, effort: high}
       standard: {tier: T3, effort: high}
       hard: {tier: T3, effort: xhigh}
   - name: approach
@@ -36,7 +36,7 @@ steps:
     agent: finding-verifier
     unless: reused
     sizes:
-      small: {tier: T2, effort: high}
+      small: {tier: T3, effort: high}
       standard: {tier: T3, effort: high}
       hard: {tier: T3, effort: high}
   - name: report

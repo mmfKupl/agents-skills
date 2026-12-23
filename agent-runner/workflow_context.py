@@ -269,50 +269,29 @@ def _is_safe_module_path(token: str) -> bool:
     return ".." not in parts
 
 
-def check_fresh_scope(repo_root: str | Path, scope_text: str, base_ref: str) -> dict[str, Any]:
-    """Evaluate the Fresh Scope shortcut from develop-task SKILL.md without LLM tokens."""
-    header = parse_scope_header(scope_text)
-    if not header["fresh_plan_checked"]:
-        return {**header, "fresh": False, "changed_files": [], "reason": "Fresh-plan-checked is not yes"}
+def scope_changes(repo_root: str | Path, scope_text: str, ref: str) -> dict[str, Any]:
+    """The files of a Scope's `Owning-modules` that changed between its `Base-SHA` and `ref`, and a
+    `note` that names what could not be compared, so that a gap never reads as "nothing changed"."""
+    header, repo, notes = parse_scope_header(scope_text), Path(repo_root), []
     if not header["base_sha"] or not header["owning_modules"]:
-        return {**header, "fresh": False, "changed_files": [], "reason": "missing Base-SHA or Owning-modules"}
-    bad_mods = [tok for tok in header["owning_modules"] if not _is_safe_module_path(tok)]
-    if bad_mods:
-        return {
-            **header,
-            "fresh": False,
-            "changed_files": [],
-            "reason": f"unsafe Owning-modules pathspec(s): {', '.join(bad_mods)}",
-        }
-    repo = Path(repo_root)
-    verify = _git(repo, "rev-parse", "--verify", f"{header['base_sha']}^{{commit}}")
-    if verify.returncode != 0:
-        return {**header, "fresh": False, "changed_files": [], "reason": f"Base-SHA {header['base_sha']} not found in git"}
-    # Fail closed if a listed owning module does not exist in base_ref (e.g. typo or formatting artifact).
-    missing_mods = [
-        mod for mod in header["owning_modules"]
-        if _git(repo, "cat-file", "-e", f"{base_ref}:{mod.rstrip('/')}").returncode != 0
-        and not (repo / mod).exists()
-    ]
-    if missing_mods:
-        return {
-            **header,
-            "fresh": False,
-            "changed_files": [],
-            "reason": f"Owning-modules path(s) not found in {base_ref}: {', '.join(missing_mods)}",
-        }
-    diff = _git(repo, "diff", "--name-only", f"{header['base_sha']}..{base_ref}", "--", *header["owning_modules"])
+        return {"changed_files": [], "note": "the Scope names no Base-SHA or no Owning-modules"}
+    if _git(repo, "rev-parse", "--verify", "--quiet", f"{header['base_sha']}^{{commit}}").returncode != 0:
+        return {"changed_files": [], "note": f"its Base-SHA {header['base_sha']} is not in this repository"}
+    unsafe = [module for module in header["owning_modules"] if not _is_safe_module_path(module)]
+    if unsafe:
+        notes.append(f"not compared, not a path in the repository: {', '.join(unsafe)}")
+    modules = [module for module in header["owning_modules"] if module not in unsafe]
+    unknown = [module for module in modules if all(
+        _git(repo, "cat-file", "-e", f"{revision}:{module.rstrip('/')}").returncode != 0
+        for revision in (header["base_sha"], ref))]
+    if unknown:
+        notes.append(f"in neither revision: {', '.join(unknown)}")
+    if not modules:
+        return {"changed_files": [], "note": "; ".join(notes)}
+    diff = _git(repo, "diff", "--name-only", header["base_sha"], ref, "--", *modules)
     if diff.returncode != 0:
-        return {**header, "fresh": False, "changed_files": [], "reason": f"git diff failed: {diff.stderr.strip()}"}
-    changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
-    if changed:
-        return {
-            **header,
-            "fresh": False,
-            "changed_files": changed[:30],
-            "reason": f"{len(changed)} file(s) changed in owning modules since Base-SHA",
-        }
-    return {**header, "fresh": True, "changed_files": [], "reason": "owning modules unchanged since Base-SHA"}
+        notes.append(f"git diff failed: {diff.stderr.strip()}")
+    return {"changed_files": [line for line in diff.stdout.splitlines() if line.strip()], "note": "; ".join(notes)}
 
 
 def find_local_scope_file(workspace: str | Path, ticket: str | None) -> Path | None:

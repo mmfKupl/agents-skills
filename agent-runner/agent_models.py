@@ -33,6 +33,9 @@ class Model:
     # The highest tier it permits as a ceiling, when that is not its own tier.
     permits: int = 0
     efforts: tuple[str, ...] = EFFORTS
+    # The effort of each tier, for a vendor where the tier sets the reasoning and one model
+    # serves several tiers. Empty: the effort a job asks for holds.
+    tier_efforts: tuple[tuple[int, str], ...] = ()
 
 
 MODELS = (
@@ -54,6 +57,11 @@ MODELS = (
     # Carbon is Antigravity's T4 model (no xhigh); it burns quota several times faster,
     # so like Fable it runs only where T4 is asked for.
     Model("gemini-4-carbon", "gemini", "carbon", 4, serves=(4,), efforts=EFFORTS[:3]),
+    # On Codex the tier sets the reasoning. Astra serves T2 to T4 and counts as T3 where a
+    # job names it with no tier.
+    Model("gpt-6.1-terra", "codex", "terra", 1, serves=(1,), tier_efforts=((1, "low"),)),
+    Model("gpt-6.3-astra", "codex", "astra", 3, serves=(2, 3, 4),
+          tier_efforts=((2, "medium"), (3, "high"), (4, "xhigh"))),
 )
 BY_ID = {model.id: model for model in MODELS}
 TIER_MODELS = {"t1": "claude-haiku-5-5", "t2": "claude-sonnet-5-6", "t3": "claude-opus-5-6", "t4": "claude-fable-5-2"}
@@ -125,6 +133,33 @@ def effort_for(model: str, effort: str) -> str:
     return effort if effort in efforts else efforts[-1]
 
 
+def tier_effort(model: str, tier: int, effort: str) -> str:
+    """The effort of `model` for a job of `tier` that asks for `effort`: the tier's own where
+    the model has one for it, otherwise the effort asked for, as far as the model supports it."""
+    return dict(get(model).tier_efforts).get(tier) or effort_for(model, effort)
+
+
+def peer_route(model: str, effort: str, vendor: str) -> tuple[str, str]:
+    """The model and effort of `vendor` for a job routed to `model` and `effort`. A model the
+    vendor already has keeps the effort it was named with."""
+    own = peer(model, vendor)
+    if own == model or own not in BY_ID:
+        return own, effort
+    return own, tier_effort(own, BY_ID[model].tier, effort)
+
+
+def cap_effort(model: str, effort: str, policy: dict) -> str:
+    """The effort a job runs `model` at under the ceiling of `policy`: where one model serves
+    several tiers, the ceiling holds the effort down as it holds the model down elsewhere."""
+    allowed = effort_for(model, effort)
+    tiers = get(model).tier_efforts
+    if policy["mode"] == "adaptive" or not tiers:
+        return allowed
+    ceiling = get(policy["maximum_model"])
+    under = [own for tier, own in tiers if tier <= (ceiling.permits or ceiling.tier)]
+    return min(allowed, under[-1], key=EFFORTS.index) if under else allowed
+
+
 def slug(model: str, effort: str) -> str:
     """The name Antigravity takes on its command line: the model with the effort it supports."""
     return f"{model}-{effort_for(model, effort)}"
@@ -157,7 +192,8 @@ def cap(requested: str, policy: dict) -> tuple[str, str | None]:
         return requested, None
     ceiling = get(policy["maximum_model"])
     ceiling_tier = ceiling.permits or ceiling.tier
-    if model.tier <= ceiling_tier:
+    # A model whose tier is its effort stays under any ceiling it serves; `cap_effort` lowers the effort.
+    if model.tier <= ceiling_tier or any(tier <= ceiling_tier for tier, _ in model.tier_efforts):
         return requested, None
     allowed = [
         own for own in vendor_models(model.vendor)
@@ -170,7 +206,10 @@ def tier_label(model: str, effort: str = "", *, role: str | None = None) -> str 
     """The tier a person sees in tables and reports. Display only: ceilings use `Model.tier`."""
     if model in ("gemini-helium", "gemini-4-hydrogen"):
         return "T1" if role == "project-check" else "T2"
-    return f"T{BY_ID[model].tier}" if model in BY_ID else None
+    if model not in BY_ID:
+        return None
+    by_effort = {own: tier for tier, own in BY_ID[model].tier_efforts}
+    return f"T{by_effort.get(effort, BY_ID[model].tier)}"
 
 
 def format_tier(model: str, effort: str = "", *, role: str | None = None) -> str:

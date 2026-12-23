@@ -413,6 +413,7 @@ def start(
                     "reserve": low, "note": note, "error": None, "report": "",
                 }
                 return 0, yaml.safe_dump(summary, sort_keys=False, allow_unicode=True)
+    effort = agent_models.peer_route(agent_models.model_id(model), effort, chosen_vendor)[1]
     precreated = bool(worktree and (
         not agent_vendors.get(chosen_vendor).MAKES_WORKTREE or ephemeral_worktree or ref))
     record: dict[str, Any] = {

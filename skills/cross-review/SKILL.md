@@ -20,9 +20,9 @@ peers pair as in
 [`../develop-task/references/claude-code.md`](../develop-task/references/claude-code.md).
 Never pick a stronger model yourself: the developer asks for one when they want it.
 
-The other agent is Antigravity, Google's `agy` command line (`gemini`). Codex is not
-implemented: when the developer asks for it, such as «ревью от кодекса и от клода», say
-so and run the pair on Claude and Antigravity.
+The other agent is Antigravity, Google's `agy` command line (`gemini`). A pair with
+Codex is untested, and the tracker is not connected there: when the developer asks for it,
+such as «ревью от кодекса и от клода», say so and run the pair on Claude and Antigravity.
 
 The target is a ticket (or a git ref), never a pull request. A bare number the developer
 writes is a ticket number, never a pull request: add the repository's ticket prefix from
@@ -80,7 +80,8 @@ When the second vendor is below its 15% usage reserve, the second run goes on th
 vendor on a different model that is not higher than the first run's (first on Opus,
 second on Sonnet), and the run and the report say so; never silently. The command
 prints the run folder and the path of the joined report; read it and present it in the
-developer's language. `--no-analysis` skips the comparing run.
+developer's language. It exits 0 only when both reviews finished; with one, the report says
+which is missing, and it is no double review. `--no-analysis` skips the comparing run.
 
 ## Analysis
 

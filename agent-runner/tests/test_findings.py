@@ -319,5 +319,27 @@ class SamePlaceTest(unittest.TestCase):
                          [["F1"], ["F2", "F3"]])
 
 
+class ProofFieldsTest(unittest.TestCase):
+    CLAIM = {"kind": "defect", "title": "t", "severity": "P1", "where": "a.py:1", "what_happens": "w",
+             "why_it_matters": "y", "how_to_check": "h", "fix_direction": "f"}
+
+    def test_the_schema_asks_for_the_check_and_the_base(self) -> None:
+        for schema in (findings.CLAIMS_SCHEMA, findings.WATCH_SCHEMA):
+            self.assertLessEqual(set(findings.PROOF_FIELDS), set(schema["properties"]["claims"]["items"]["required"]))
+
+    def test_a_defect_that_leaves_them_out_is_kept_and_marked(self) -> None:
+        cut = {**self.CLAIM, "kind": "simpler", "title": "cut"}
+        claims = findings.validate_claims({"claims": [self.CLAIM, cut]})
+        self.assertEqual([item["check_run"] for item in claims], [findings.UNSTATED, ""])
+        self.assertEqual(findings.unproven(claims), ["t"])
+
+    def test_the_verifier_sees_them_as_the_reviewers_words(self) -> None:
+        full = {**self.CLAIM, "id": "F1", "check_run": "pytest: 1 failed", "base_behaviour": "passes"}
+        packet = findings.verifier_packet(full)
+        self.assertIn("What the reviewer says it ran: pytest: 1 failed", packet)
+        self.assertIn("What the reviewer says about the base revision: passes", packet)
+        self.assertNotIn("P1", packet)
+
+
 if __name__ == "__main__":
     unittest.main()

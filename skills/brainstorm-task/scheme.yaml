@@ -10,6 +10,7 @@ steps:
     artifact: research.md
   - name: approaches
     agent: reader
+    text: review-task/steps/approach.md
     vendor: second
     sizes:
       standard: {tier: T3, effort: high}

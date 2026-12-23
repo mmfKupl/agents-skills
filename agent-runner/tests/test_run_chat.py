@@ -131,8 +131,7 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(run_chat.chat_route("carbon", "auto"), ("gemini", "gemini-4-carbon"))
         self.assertEqual(run_chat.chat_route("gemini-4-neon", "auto"), ("gemini", "gemini-4-neon"))
         self.assertEqual(run_chat.chat_route("opus", "gemini"), ("gemini", "gemini-4-neon"))
-        with self.assertRaisesRegex(agent_models.RunnerError, "Codex is not implemented"):
-            run_chat.chat_route("opus", "codex")
+        self.assertEqual(run_chat.chat_route("opus", "codex"), ("codex", "gpt-6.3-astra"))
         with self.assertRaisesRegex(agent_models.RunnerError, "unsupported model"):
             run_chat.chat_route("Sol", "auto")
         with patch.dict(os.environ, {"CLAUDECODE": "1"}):

@@ -27,7 +27,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 ```bash
 agent-brainstorm start <ticket | topic> --workspace <repo> \
   [--size small|standard|hard] [--mode autopilot|interactive] \
-  [--vendor claude|gemini] [--tier-ceiling T2|T3|T4] \
+  [--vendor claude|gemini|codex] [--tier-ceiling T2|T3|T4] \
   [--request-file <the request word for word>] [--notes-file <notes>]
 agent-brainstorm next <run folder>     # after writing what a chat step asked for
 agent-brainstorm next <run folder> --answer "<text>" | --answer-file <file>   # after a question
@@ -48,7 +48,8 @@ developer: its question is under `Needs from you` in the run's `report.md`. Exit
 it failed; `status` shows where.
 
 Modes: `autopilot` is the default and asks nothing; the Scope it returns still waits for
-the developer's word before develop-task builds it. `interactive` (`$brainstorm-task
+the developer's word before develop-task builds it, except when develop-task itself
+started this run for a ticket without a Scope: it goes on by itself. `interactive` (`$brainstorm-task
 interactive`, "с вопросами", "спрашивай меня", "давай обсудим") asks the developer each
 decision.
 
@@ -56,7 +57,7 @@ Sizes, from the request and the code it touches:
 
 - `small`: a feasibility question or one obvious change; no blind approaches and no
   challenge.
-- `standard`: the default; a reader on the other vendor plans blind from the goal, and
+- `standard`: the default; a reader on another vendor plans blind from the goal, and
   another tries to build develop-task's contract from the Scope alone.
 - `hard`: a new subsystem, a material restructuring or several consequential interfaces;
   the blind planner works harder.

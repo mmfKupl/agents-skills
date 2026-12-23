@@ -24,7 +24,7 @@ def model_info() -> dict[str, Any]:
     """The model the chat answered with last: `vendor`, `model`, `raw_model`, `effort`."""
     session = agent_vendors.session_id()
     if session is None:
-        raise RunnerError("the runner was not started from a Claude Code or Antigravity chat")
+        raise RunnerError("the runner was not started from a Claude Code, Antigravity or Codex chat")
     vendor, chat = session
     info = agent_vendors.get(vendor).main_model(chat)
     if info is None:

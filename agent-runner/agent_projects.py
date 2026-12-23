@@ -882,7 +882,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     mcheck.add_argument("--depth", help="optional workflow depth, e.g. architectural")
     mcheck.add_argument("--policy-mode", help="optional develop-task model policy mode, e.g. main_ceiling")
     mcheck.add_argument("--model", help="override detected model id (mainly for testing)")
-    mcheck.add_argument("--vendor", help="override vendor hint (gemini|claude)")
+    mcheck.add_argument("--vendor", help="override vendor hint (claude|gemini|codex)")
 
     import project_stands
     import project_watch

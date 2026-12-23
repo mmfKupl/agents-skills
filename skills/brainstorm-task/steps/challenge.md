@@ -11,8 +11,11 @@ such as a behaviour, a limit, a text, an error case, a permission, a file to cha
 a test to run, is a guess.
 
 List every guess: `what` you had to decide, and `why` the Scope did not settle it
-(silent, ambiguous, or contradicted by the code). A guess that any builder would make
-the same way is not worth listing; one that two builders could make differently is.
+(silent, ambiguous, or contradicted by the code). A guess is worth listing when two
+builders could make it differently and the difference would change what a user, a
+caller of the changed code, stored data or a deploy gets. How to write the code, such as
+which file, function or structure, is the builder's choice and no hole in the Scope: do
+not list it.
 
 Return the contract as YAML text in `contract`, with `pr.body_file: pr-body.md`, the
 pull request text in `pr_body`, and the guesses in `guesses`.

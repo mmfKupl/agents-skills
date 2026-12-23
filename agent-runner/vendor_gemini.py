@@ -9,6 +9,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -321,7 +323,9 @@ RUNNER_KEY = "antigravity_bin"
 # `mcp(<server>/*)` and an exact `mcp(<server>/<tool>)` match; a prefix glob such as
 # `mcp(<server>/save_*)` silently matches nothing (checked on 1.5.31).
 TRACKER_ENV = "AGENT_RUNNER_TRACKER_MCP"
-TRACKER_READS = re.compile(r"^(get_|list_|search_)|^(extract_images|whoami)$")
+# Linear renamed its tools from get_issue to RetrieveEntities and the like, and the cache may hold both.
+TRACKER_READS = re.compile(r"^(get_|list_|search_)|^(extract_images|whoami)$|^(Get|List|Search|Retrieve|Query|Aggregate"
+                           r"|Describe)[A-Z]|^(ExtractImages|ViewImage|ReadFile|ReadSkillGuide)$")
 NO_MCP = ["mcp(*)"]
 # Antigravity also starts MCP servers that a workspace's customization folders define,
 # from the job's folder up to the repository root; the runner does not read them.
@@ -396,7 +400,7 @@ def _tracker_writes(server: str) -> list[str]:
     tools = _tracker_tools(server)
     if not tools:
         return [f"mcp({server}/*)"]
-    return [f"mcp({server}/{tool})" for tool in tools if not TRACKER_READS.search(tool) or "diff" in tool]
+    return [f"mcp({server}/{tool})" for tool in tools if not TRACKER_READS.search(tool) or "diff" in tool.lower()]
 
 
 def _mcp_deny(tracker_access: str, cwd: Path, worktree_root: Path) -> list[str]:
@@ -410,21 +414,103 @@ def _mcp_deny(tracker_access: str, cwd: Path, worktree_root: Path) -> list[str]:
     return [*(f"mcp({name}/*)" for name in sorted(_servers() - {server})), *_tracker_writes(server)]
 
 
+# A review job writes only in its disposable copy. On Linux the runner holds the whole CLI to that with
+# bubblewrap: Antigravity's own sandbox needs user namespaces that a stock Ubuntu refuses to it, and without its
+# sandbox the CLI refuses every command no rule names. Elsewhere, such as on macOS, the CLI's sandbox does it.
+JAIL = "bwrap"
+# Antigravity keeps its sign-in, its conversations and its logs here; its settings stay closed to a job.
+STATE_DIR = Path(".gemini")
+STATE_CLOSED = ("config", "antigravity-cli/settings.json")
+# A jailed job still has the network, so what could write elsewhere is out of its sight. `gh` keeps its sign-in:
+# the deny rules below hold it to reading.
+HIDDEN = (".ssh", ".aws", ".azure", ".gnupg", ".kube", ".git-credentials", ".netrc", ".codex/auth.json",
+          ".codex/.credentials.json", ".claude/.credentials.json")
+DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", ".docker/run/docker.sock")
+GH_API_WRITE_FLAGS = r"(-X|--method|-f|-F|--field|--raw-field|--input).*"
+GH_API_POSITIONS = 16
+SHELL_WRITES = (
+    "git push", "gh auth", "gh repo", "gh secret", "gh variable", "gh label", "gh release", "gh gist", "gh workflow",
+    "gh cache", "gh run rerun", "gh run cancel", "gh run delete",
+    *(f"gh issue {verb}" for verb in ("create", "edit", "comment", "close", "reopen", "delete", "lock", "transfer")),
+    *(f"gh pr {verb}" for verb in ("create", "edit", "comment", "review", "merge", "close", "reopen", "ready", "lock",
+                                   "unlock", "update-branch")),
+)
+HOST_COMMANDS_NOTE = """\
+You can write only in {cwd} and the temporary folder. The repository's .git folder is
+read-only: read another revision with `git show <revision>:<path>`. To read GitHub use only
+{commands}.
+Run each alone and directly, not from a script; `gh api` takes a path and no method or field.
+"""
+
+
+def _jailed() -> bool:
+    return sys.platform == "linux" and shutil.which(JAIL) is not None
+
+
+def _review_copy_settings(task: dict[str, Any], mcp_deny: list[str]) -> dict[str, Any]:
+    # A regex rule matches token by token from the start of the command, so each place of a flag has its rule.
+    deny = [*mcp_deny, *(f"command({command})" for command in SHELL_WRITES),
+            *(f"command(regex:gh api {'.* ' * place}{GH_API_WRITE_FLAGS})" for place in range(GH_API_POSITIONS))]
+    if _jailed():
+        return {"permissions": {"deny": deny}}
+    commands, hosts = (task["permissions"].get(key, []) for key in ("host_commands", "read_hosts"))
+    writable = [task["workspace"]["cwd"], *filter(None, [task["job"].get("claims_dir")])]
+    server = _tracker_server() if mcp_deny != NO_MCP else None
+    allow = [*(f"command({command})" for command in commands), "read_file(*)",
+             *(f"write_file({folder})" for folder in writable), *(f"read_url({host})" for host in hosts),
+             *([f"mcp({server}/*)"] if server else [])]
+    return {"agentMode": "accept-edits", "enableTerminalSandbox": True, "toolPermission": "proceed-in-sandbox",
+            "permissions": {"allow": allow, "deny": deny}}
+
+
+def _jail(task: dict[str, Any], task_dir: str, scratch: str) -> list[str]:
+    """The bubblewrap command a review job's CLI runs under: the disk is read-only but for the copy, the claims
+    folder and Antigravity's own state. The temporary folder is the job's `scratch`, so that it neither sees nor
+    writes what other runs keep in the machine's."""
+    home, cwd = Path.home(), Path(task["workspace"]["cwd"]).resolve()
+    command = [JAIL, "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    for path in dict.fromkeys((Path("/tmp"), Path(tempfile.gettempdir()).resolve())):
+        command += ["--bind", scratch, str(path)] if path.is_dir() else []
+    if (home / STATE_DIR).is_dir():
+        command += ["--bind", str(home / STATE_DIR), str(home / STATE_DIR)]
+    git = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True, check=False)
+    closed = [Path(folder) for folder in task["workspace"].get("read_dirs", [])] + [Path(task_dir)]
+    closed += [Path(git.stdout.strip())] if git.returncode == 0 and git.stdout.strip() else []
+    closed += [home / STATE_DIR / name for name in STATE_CLOSED]
+    # The machine's temporary folder may hold these and the copy, so they are bound after the job's own took its place.
+    for path in dict.fromkeys(path.resolve() for path in closed if path.exists()):
+        command += ["--ro-bind", str(path), str(path)]
+    for path in filter(None, [cwd, task["job"].get("claims_dir")]):
+        command += ["--bind", str(path), str(path)]
+    for path in dict.fromkeys((home / name).resolve() for name in (*HIDDEN, *DOCKER_SOCKETS) if (home / name).exists()):
+        command += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", "/dev/null", str(path)]
+    # `gh` may be git's credential helper; without one a push over https has no sign-in.
+    command += ["--setenv", "GIT_CONFIG_COUNT", "1", "--setenv", "GIT_CONFIG_KEY_0", "credential.helper",
+                "--setenv", "GIT_CONFIG_VALUE_0", "", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+    return [*command, "--chdir", str(cwd), "--"]
+
+
 def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path) -> dict[str, Any]:
     """How a job of this task runs: its model, whether it is sandboxed, and the MCP tools it is denied."""
+    review_copy = task["permissions"]["sandbox_mode"] == "review_copy"
+    mcp_deny = _mcp_deny(task["permissions"].get("tracker_access", "none"),
+                         Path(task["workspace"]["cwd"]).resolve(), worktree_root)
+    jailed = review_copy and _jailed()
     return {
         "model": agent_models.slug(task["agent"]["model"], task["agent"]["reasoning_effort"]),
         # Antigravity's sandbox still reads the worktree and runs git and grep there
         # (checked on 1.5.26). It does not stop writes in the worktree, so a read-only
         # job is held to reading by its role.
-        "sandbox": task["permissions"]["sandbox_mode"] == "read_only",
-        "permission_prompts": "skipped",
+        "jail": str(task_path.parent) if jailed else None,
+        "sandbox": (review_copy and not jailed) or task["permissions"]["sandbox_mode"] == "read_only",
+        "permission_prompts": "refused" if review_copy and not jailed else "skipped",
+        "settings": (_review_copy_settings(task, mcp_deny) if review_copy
+                     else {"permissions": {"deny": mcp_deny}}),
         # The CLI reads a second message only after the turn ends, so a job gets no
         # checkpoint request: it is stopped at the soft limit and asked for its output.
         "context_rotation": True,
         "checkpoint_steer": False,
-        "mcp_deny": _mcp_deny(task["permissions"].get("tracker_access", "none"),
-                              Path(task["workspace"]["cwd"]).resolve(), worktree_root),
     }
 
 
@@ -443,23 +529,25 @@ def job_launch(
 ) -> tuple[list[str], str]:
     """The command of one attempt of a job and the message that starts it. A wrap-up turn
     resumes the attempt's conversation with every tool denied and gets only its message."""
-    deny = NO_MCP if wrapup else configuration["mcp_deny"]
+    review_copy = task["permissions"]["sandbox_mode"] == "review_copy"
+    settings = {"permissions": {"deny": NO_MCP}} if wrapup else configuration["settings"]
     command = [
-        binary,
+        *(_jail(task, configuration["jail"], str(scratch)) if configuration["jail"] else []), binary,
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--json-schema", json.dumps(schema),
         "--model", configuration["model"],
     ]
-    if not wrapup:
+    if not wrapup and configuration["permission_prompts"] == "skipped":
         # Without it a headless run is denied its tools and still exits 0.
         command.append("--dangerously-skip-permissions")
-    command += ["--disable-slash-commands", "--settings", json.dumps({"permissions": {"deny": deny}})]
+    command += ["--disable-slash-commands", "--settings", json.dumps(settings)]
     if resume_session:
         command += ["--conversation", resume_session]
     if configuration["sandbox"]:
         command.append("--sandbox")
-    for directory in task["workspace"].get("read_dirs", []):
+    # An added directory is one the job may write in, so a review job reads the packet's folders by a rule instead.
+    for directory in [] if review_copy else task["workspace"].get("read_dirs", []):
         command += ["--add-dir", directory]
     # The sandbox lets a job write only in the directories it is given.
     if task["job"].get("claims_dir"):
@@ -473,6 +561,10 @@ def job_launch(
         f"{task['workspace']['cwd']}" + "".join(f" or {directory}" for directory in task["workspace"].get("read_dirs", []))
         + " with StartLine <= EndLine."
     )
+    if review_copy:
+        budget_note += "\n" + HOST_COMMANDS_NOTE.format(
+            cwd=task["workspace"]["cwd"],
+            commands=", ".join(f"`{item}`" for item in task["permissions"].get("host_commands", [])))
     if resume_session:
         prompt = f"{budget_note}\n\n{worker_prompt}"
     else:

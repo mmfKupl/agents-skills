@@ -72,7 +72,7 @@ class BrainstormRunCase(unittest.TestCase):
         self.events.append(f"dispatch:{name}:{job.vendor}")
         self.prompts[name] = prompt
         self.jobs[name] = job
-        output = {"approaches": "Keep the latest value where it is saved."} if name == "approaches" else self.challenge
+        output = {"approach": "Keep the latest value where it is saved."} if name == "approaches" else self.challenge
         return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
 
     def create(self, size: str = "standard", mode: str = "autopilot", target: str | None = "ABC-12") -> Path:
@@ -144,7 +144,8 @@ class BrainstormFlowTest(BrainstormRunCase):
         self.assertIsNotNone(filed)
         assert filed is not None
         self.assertEqual(scheme.open_run(folder).data["scope_path"], str(filed))
-        self.assertTrue(wctx.check_fresh_scope(self.repo, filed.read_text(encoding="utf-8"), "origin/main")["fresh"])
+        self.assertEqual(wctx.scope_changes(self.repo, filed.read_text(encoding="utf-8"), "origin/main"),
+                         {"changed_files": [], "note": ""})
         self.assertTrue(list((self.repo / ".agent-reports").glob("*-abc-12-brainstorm.md")))
 
     def test_small_skips_the_blind_approaches_and_the_challenge(self) -> None:
@@ -154,8 +155,8 @@ class BrainstormFlowTest(BrainstormRunCase):
         self.assertEqual(self.record(folder, "challenge")["status"], "skipped")
 
     def test_approaches_and_challenge_fall_back_to_main_vendor_below_reserve(self) -> None:
-        low = {"vendor": "gemini", "left": 5.0, "reserve": 15}
-        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: low if v == "gemini" else None):
+        with mock.patch.object(common, "below_reserve", side_effect=lambda v, m: {
+                "vendor": v, "left": 5.0, "reserve": 15} if v != "claude" else None):
             folder = self.to_approve()
         self.assertEqual(self.events, ["dispatch:approaches:claude", "dispatch:challenge:claude"])
         marks = scheme.open_run(folder).data["marks"]
@@ -166,6 +167,22 @@ class BrainstormFlowTest(BrainstormRunCase):
         self.to_scope()
         self.assertIn("an edit is never lost", self.prompts["approaches"])
         self.assertNotIn("the first value wins", self.prompts["approaches"])
+
+    def test_both_skills_solve_the_task_from_one_text(self) -> None:
+        steps = {skill: {step.name: step for step in scheme.load(skill).steps} for skill in ("brainstorm-task", "review-task")}
+        self.assertEqual(scheme.load("brainstorm-task").text(steps["brainstorm-task"]["approaches"]).resolve(),
+                         scheme.load("review-task").text(steps["review-task"]["approach"]).resolve())
+        self.to_scope()
+        self.assertIn("# Solve the task from scratch", self.prompts["approaches"])
+
+    def test_a_headless_run_from_a_codex_chat_starts_where_its_chat_can_run(self) -> None:
+        with mock.patch.object(scheme.agent_vendors, "home_vendor", return_value="codex"), \
+                mock.patch.object(scheme.vendor_routing, "is_vendor_installed", return_value=True):
+            data = [scheme.open_run(scheme.create(
+                "brainstorm-task", target="ABC-12", workspace=str(self.repo), size="small", vendor=None, ceiling=None,
+                headless=headless, run_dir=str(self.temp / f"home-{headless}"), project=None, options={})).data
+                for headless in (True, False)]
+        self.assertEqual([item["vendor"] for item in data], ["claude", "codex"])
 
     def test_a_visual_choice_opens_the_mockup_step(self) -> None:
         self.to_scope(visual="yes")
@@ -206,7 +223,9 @@ class BrainstormChallengeTest(BrainstormRunCase):
         self.assertFalse(self.jobs["challenge"].tracker)
         self.assertTrue(self.jobs["approaches"].tracker)
         self.assertNotIn("in the tracker with your own tools", self.prompts["challenge"])
-        self.assertNotIn("save its screenshots", self.prompts["challenge"])
+        for words in ("ticket-text.md", "Save its screenshots", "worker sees only these copies"):
+            self.assertIn(words, " ".join((SKILLS / "develop-task/steps/contract.md").read_text().split()))
+            self.assertNotIn(words, " ".join(self.prompts["challenge"].split()))
         self.assertNotIn("media/<file>", self.prompts["challenge"])
         self.assertIn("visible_change: true", self.prompts["challenge"])
 

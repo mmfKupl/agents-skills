@@ -80,15 +80,16 @@ job on Opus xhigh and prints the rerun, with the refused job under `refused`; Fa
 usage limit reruns it the same way, under `fable_limit`. `agent-run-manifest route` takes the role, profile, and routing
 flags (and `--ceiling`) and prints the route without running anything.
 
-- `--role`: one of the 4 roles — `implementation-worker` (the writer), `reader` (any
-  read-only job: plan, approaches, challenge, review, diagnosis; the step's packet says
+- `--role`: one of the 5 roles — `implementation-worker` (the writer), `reviewer` (a review
+  in a disposable copy, where it runs tests and reads the tracker and GitHub), `reader` (any
+  read-only job: approaches, challenge, simplicity review, diagnosis; the step's packet says
   what to read for), `finding-verifier`, and `project-check` (`project-master` triggers).
 - `--resume-job <job_id>` (`implementation-worker` with `run.yaml` only): reuses the prior
   worker's persisted session (`--resume` on Claude, `--conversation` on Antigravity) when it is inside the same `contract_revision`, on the same
   model, and its prior `context_peak_tokens < 200,000`. Otherwise `dispatch` cleanly falls
   back to a fresh session and reports `resume_fallback_reason` in stdout YAML.
-- A `finding-verifier` job is the only reviewer that may write: it adds temporary tests
-  and probes to check a review finding. Pass `--role finding-verifier --profile <p>
+- A `finding-verifier` or `reviewer` job may write only in a disposable copy: temporary
+  tests and probes. Pass `--role finding-verifier --profile <p>
   --no-manifest --workspace /absolute/repo --ephemeral-copy` (optionally with
   `--ref <sha|branch>` to check out a specific commit or `origin/dev` instead of overlaying
   uncommitted `HEAD` edits). It routes to the review tier and moves to the other vendor
@@ -97,7 +98,7 @@ flags (and `--ceiling`) and prints the route without running anything.
   writable directory with donor outputs linked inside, excluding `test-out`/`out-tsc` so
   Karma writes stay inside the copy), preserves any `probes/` scripts under `probes_dir`,
   and removes the copy automatically on exit (or pass a separate manual disposable copy as
-  `--workspace`). It has no network and takes the review tier of the profile.
+  `--workspace`). A `finding-verifier` has no network; both take the review tier of the profile.
 - `--include-diff <base | base..head>`: attaches `git diff --stat` and splits the filtered
   patch into `### Production Diff` and `### Test Diff` (working tree + untracked new files
   against `<base>`, or committed `<base>..<head>`, excluding lockfiles/snapshots). When a
@@ -119,10 +120,10 @@ flags (and `--ceiling`) and prints the route without running anything.
 - `--profile`: the routing profile of the job. For a diagnosis `reader`, it is the
   profile of the unresolved cause, not of the task.
 - `--slice visual|prose|critical-combined|exceptional`: the slice type for `implementation-worker`.
-- `--vendor auto|home|cross|claude|gemini`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI); `codex` is not implemented and fails with that message. `auto`
-  (default) keeps every job on the home vendor, `cross` sends `reader` and `finding-verifier` jobs to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
+- `--vendor auto|home|cross|claude|gemini|codex`: the run's vendor choice; pass it to every job. `gemini` is Google's Antigravity (the `agy` CLI); `codex` is OpenAI's Codex, where the tier sets the effort and the tracker is not connected. `auto`
+  (default) keeps every job on the home vendor, `cross` sends `reader`, `reviewer` and `finding-verifier` jobs to the other vendor (with automatic 15% usage-reserve fallback), and a vendor name sends every job there.
 - `--model` and `--effort` with `--reason`: a promotion or explicit override; the ceiling still applies.
-- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (the job ID of the plan `reader` when one ran, or omit it). Increment `--contract-revision` only on a true `replan` or major scope change.
+- `--contract-revision` is required with `run.yaml`; `--approved-by-preflight` is optional legacy metadata (omit it). Increment `--contract-revision` only on a true `replan` or major scope change.
 - `--runner <path>`: an exact runner path the user supplied.
 - `--unrestricted`: full access and network for a writer, only when the user explicitly
   allowed unrestricted execution. Never broaden a job because it needs network or an
@@ -136,7 +137,7 @@ when inside the same revision and `< 200k` context.
 
 Outside a run, use `dispatch --no-manifest --workspace /absolute/worktree
 [--ceiling <model>] [--no-tracker]` with the same role and routing flags; `--no-tracker`
-runs a `reader` without the tracker. It writes a private task, runs it,
+runs a `reader` or a `reviewer` without the tracker. It writes a private task, runs it,
 and prints the same summary, with no manifest.
 
 ## Claude And Antigravity Engines

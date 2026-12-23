@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import yaml
 
@@ -47,7 +47,7 @@ RUN_KIND = "scheme-run"
 REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "brainstorm-task": "steps_brainstorm"}
 TOP_KEYS = ("skill", "sizes", "steps")
 STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
-             "tracker")
+             "tracker", "text")
 SCHEME_TIERS = ("T2", "T3")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
 CHAT_TURNS = 3
@@ -107,7 +107,13 @@ class Scheme:
     root: Path
 
     def text(self, step: Step) -> Path:
-        return self.root / "steps" / f"{step.name}.md"
+        return step_text(self.root, step)
+
+
+def step_text(root: Path, step: Step) -> Path:
+    """The step's own text, or with `text` the one another skill has for the same step: `<skill>/steps/<name>.md`."""
+    shared = step.spec.get("text")
+    return root.parent / str(shared) if shared else root / "steps" / f"{step.name}.md"
 
 
 @dataclass
@@ -149,16 +155,37 @@ class Run:
         main = self.data["vendor"]
         return main if which == "main" else common.other_vendor(main)
 
+    @property
+    def holds_chat(self) -> bool:
+        """Whether the run starts a chat of its own: a headless one does, but for a review inside develop-task."""
+        return self.data.get("mode") == "headless" and not self.option("for_develop")
+
+    def chat_gap(self, vendor: str) -> str | None:
+        return chat_gap(self.data["skill"], vendor)
+
     def second_model(self, label: str, tier: str, effort: str) -> tuple[str, str, str]:
-        vendor = self.vendor("second")
-        model, resolved_effort = common.model_for(vendor, tier, effort, self.data.get("ceiling"))
-        low = common.below_reserve(vendor, model)
-        if low:
-            vendor = self.vendor("main")
-            model, resolved_effort = common.model_for(vendor, tier, effort, self.data.get("ceiling"))
-            self.mark(f"{label} ran on {agent_vendors.label(vendor)} in a clean session, not on "
-                      f"{agent_vendors.label(low['vendor'])}: {common.reserve_words(low)}.")
-        return vendor, model, resolved_effort
+        """The vendor, model and effort of one job that judges what the run's own vendor wrote."""
+        own = self.vendor()
+        seat = self.review_seats(1, tier=tier, effort=effort)[0]
+        if seat.moved:
+            self.mark(f"{label} ran {vendor_routing.seat_note(seat, own)}")
+        vendor = seat.vendor or own
+        return vendor, *common.model_for(vendor, tier, effort, self.data.get("ceiling"))
+
+    def review_seats(self, count: int, *, own: str | None = None, tier: str = "T3", effort: str = "high",
+                     lead: Sequence[str] = (), used: Sequence[str] = (),
+                     gap: Callable[[str], str | None] | None = None) -> list[vendor_routing.Seat]:
+        """Where `count` reviews of what `own` wrote run, under the reserve of each vendor's model."""
+        def model(vendor: str) -> str:
+            return common.model_for(vendor, tier, effort, self.data.get("ceiling"))[0]
+
+        def low(vendor: str) -> str | None:
+            found = common.below_reserve(vendor, model(vendor))
+            return common.reserve_words(found) if found else None
+
+        return vendor_routing.review_seats(own or self.vendor(), count, low,
+                                           lambda vendor: common.lower_model(model(vendor)) is not None,
+                                           lead=lead, used=used, gap=gap)
 
     def job(self, step: Step) -> common.Job:
         tier = step.tier(self.size)
@@ -185,6 +212,44 @@ def module_of(skill: str) -> ModuleType:
     if skill not in REGISTRY:
         raise SchemeError(f"no steps are registered for {skill}")
     return importlib.import_module(REGISTRY[skill])
+
+
+def chat_access(skill: str) -> str:
+    """What a chat of a run of `skill` may do."""
+    return getattr(module_of(skill), "CHAT_ACCESS", "no_writes")
+
+
+def chat_gap(skill: str, vendor: str) -> str | None:
+    """Why `vendor` cannot run the chat steps of a headless run of `skill`, or None when it can."""
+    access = chat_access(skill)
+    if access in agent_vendors.get(vendor).CHAT_ACCESS:
+        return None
+    return f"{agent_vendors.label(vendor)} cannot hold the chat of this run to `{access}`"
+
+
+def chat_vendor(skill: str, vendor: str, ceiling: str | None = None, *, settled: str | None = None) -> tuple[str, str | None]:
+    """Where a headless run of `skill` meant for `vendor` runs, and the mark when it is another vendor: `settled`
+    when the pair it belongs to chose one already, else the first that can hold its chat, is installed and has its
+    limit. The limit of the chat's own vendor is not asked."""
+    problem = chat_gap(skill, vendor)
+    if not problem:
+        return vendor, None
+    reasons, able = [problem], settled
+    for name in dict.fromkeys([*vendor_routing.normalize_order(), *agent_vendors.NAMES]) if not able else ():
+        reason = chat_gap(skill, name)
+        if not reason and not vendor_routing.is_vendor_installed(name):
+            reason = f"{agent_vendors.label(name)} is not installed"
+        if not reason and name != agent_vendors.session_vendor():
+            low = common.below_reserve(name, common.model_for(name, "T3", "high", ceiling)[0])
+            reason = common.reserve_words(low) if low else None
+        if not reason:
+            able = name
+            break
+        reasons.append(reason)
+    if able is None:
+        raise SchemeError(f"{skill} cannot run headless: {'; '.join(dict.fromkeys(reasons))}")
+    return able, (f"The run was meant for {agent_vendors.label(vendor)} and ran on {agent_vendors.label(able)}: "
+                  f"{'; '.join(dict.fromkeys(reasons))}.")
 
 
 def load(skill: str, root: Path | None = None) -> Scheme:
@@ -258,8 +323,8 @@ def _check_step(file: Path, step: Step, module: ModuleType, names: list[str], si
         raise SchemeError(f"{where}: a chat step needs its artifact")
     if step.kind == "run" and step.spec["run"] not in REGISTRY:
         raise SchemeError(f"{where}: no scheme {step.spec['run']}")
-    if step.kind in ("agent", "chat") and not (file.parent / "steps" / f"{step.name}.md").is_file():
-        raise SchemeError(f"{where}: no text steps/{step.name}.md")
+    if step.kind in ("agent", "chat") and not step_text(file.parent, step).is_file():
+        raise SchemeError(f"{where}: no text {step.spec.get('text') or f'steps/{step.name}.md'}")
 
 
 def validate(file: Path, module: ModuleType) -> Scheme:
@@ -366,7 +431,7 @@ def nested(run: Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str,
     if not (child_dir / RUN_FILE).is_file():
         create(skill, target=launch.get("target"), workspace=launch["workspace"], size=size, vendor=launch["vendor"],
                ceiling=run.data.get("ceiling"), headless=True, run_dir=str(child_dir),
-               project=run.data.get("project"), options=launch.get("options") or {})
+               project=run.data.get("project"), options=launch.get("options") or {}, extra=launch.get("data"))
     with common.collect_jobs(isolate=True):
         code = drive(open_run(child_dir))
     child = wctx.load_yaml_mapping(child_dir / RUN_FILE)
@@ -376,7 +441,8 @@ def nested(run: Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str,
 
 def _run_nested(run: Run, step: Step) -> dict[str, Any]:
     skill, size = step.spec["run"], step.tier(run.size)["size"]
-    results = common.dispatch_many([lambda launch=launch: nested(run, skill, size, launch) for launch in _launches(run, step)])
+    results = common.dispatch_many([lambda launch=launch: nested(run, skill, launch.get("size", size), launch)
+                                    for launch in _launches(run, step)])
     for result in results:
         if result["code"] == EXIT_STOP:
             raise common.Stop(result["question"] or f"the nested {skill} run stopped")
@@ -527,7 +593,7 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
                 model = common.lower_model(model) or model
             _code, output = run_chat.start(
                 workspace=run.workspace, model=model, effort=effort, prompt_file=str(prompt), vendor=vendor,
-                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access=getattr(run.module, "CHAT_ACCESS", "no_writes"),
+                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access=chat_access(run.data["skill"]),
                 timeout_minutes=CHAT_TIMEOUT_MINUTES, profile=common.SIZE_PROFILES.get(run.size, "standard"),
                 ignore_reserve=True, extra_env={**common.project_env(), **env})
     except agent_models.RunnerError as error:
@@ -871,7 +937,7 @@ def promote(run: Run, size: str) -> None:
 
 def create(skill: str, *, target: str | None, workspace: str, size: str, vendor: str | None,
            ceiling: str | None, headless: bool, run_dir: str | None, project: str | None,
-           options: dict[str, Any]) -> Path:
+           options: dict[str, Any], extra: dict[str, Any] | None = None) -> Path:
     scheme = load(skill)
     if size not in scheme.sizes:
         raise SchemeError(f"{skill} has no size {size}; sizes: {', '.join(scheme.sizes)}")
@@ -885,13 +951,19 @@ def create(skill: str, *, target: str | None, workspace: str, size: str, vendor:
     if (folder / RUN_FILE).is_file():
         raise SchemeError(f"{folder} already holds a run; continue it with next")
     caller = agent_vendors.session_id()
+    chosen = agent_vendors.vendor_name(vendor) if vendor else getattr(module, "default_vendor", agent_vendors.home_vendor)()
+    moved = None
+    # The second run of a pair finds its place against the first one's vendor by itself.
+    if headless and not options.get("for_develop") and options.get("pair_role") != "secondary":
+        chosen, moved = chat_vendor(skill, chosen, ceiling, settled=options.get("main_vendor"))
     data = {
         "kind": RUN_KIND, "skill": skill, "size": size, "target": target,
         "workspace": str(Path(workspace).expanduser().resolve()),
-        "vendor": agent_vendors.vendor_name(vendor) if vendor else getattr(module, "default_vendor", agent_vendors.home_vendor)(),
+        "vendor": chosen,
         "mode": "headless" if headless else "interactive", "ceiling": ceiling, "project": project,
-        "status": "created", "created": wctx.utc_now(), "options": options, "marks": [], "warnings": [],
-        **({"parent_chat": caller[1]} if caller else {}),
+        "status": "created", "created": wctx.utc_now(), "options": options, "marks": [moved] if moved else [],
+        "warnings": [],
+        **({"parent_chat": caller[1]} if caller else {}), **(extra or {}),
     }
     wctx.save_yaml_atomic(folder / RUN_FILE, data)
     return folder

@@ -20,8 +20,11 @@ impossible.
 ## Define delivery slices
 
 Separate user outcomes are separate tasks. Within one coherent task, define
-slices only when implementation spans separable responsibilities that must
-land in dependency order. Each states:
+slices, each its own pull request, only when every part can be merged by itself
+without complications: it works alone, with no temporary flag, no stub and no
+branch on top of another pull request. A task that does not split this way stays
+one pull request, whatever its size: a stack of dependent pull requests costs more
+than one large review. Each slice states:
 
 - `Outcome`: the independently understandable result it establishes;
 - `Consumes`: exact behavior or contracts required from earlier slices;

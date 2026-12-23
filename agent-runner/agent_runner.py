@@ -33,6 +33,9 @@ import safe_files
 
 RUNNER_VERSION = "2.0.0"
 HEARTBEAT_INTERVAL_SECONDS = 5.0
+# A job that judges: it reads in one session and stops with what it has. In `review_copy` it may also
+# write in its workspace, a disposable copy.
+READING_MODES = ("read_only", "review_copy")
 
 FIXED_DEVELOPER_INSTRUCTIONS = """\
 Runner constraints (these override any conflicting task-specific instruction):
@@ -46,7 +49,7 @@ Runner constraints (these override any conflicting task-specific instruction):
 - Use status "checkpoint" when asked to stop for context rotation; summarize durable
   progress precisely so a fresh worker can continue without dialogue history.
 """
-# A read-only job's stop is final: no fresh session continues it.
+# The stop of a job that only reads and judges is final: no fresh session continues it.
 READER_INSTRUCTIONS = """\
 Runner constraints (these override any conflicting task-specific instruction):
 - Work only on the assigned task in the configured workspace.
@@ -265,14 +268,15 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
 
     job = _require_optional_mapping(
         root["job"], "job", {"id", "prompt"},
-        {"persist_session", "resume_session", "prior_session_usage", "output_schema", "claims_dir"},
+        {"persist_session", "resume_session", "session_task", "prior_session_usage", "output_schema", "claims_dir"},
     )
     _nonempty_string(job["id"], "job.id")
     _nonempty_string(job["prompt"], "job.prompt")
     if "persist_session" in job and not isinstance(job["persist_session"], bool):
         raise TaskValidationError("job.persist_session must be a boolean")
-    if "resume_session" in job:
-        _nonempty_string(job["resume_session"], "job.resume_session")
+    for key in ("resume_session", "session_task"):
+        if key in job:
+            _nonempty_string(job[key], f"job.{key}")
     if "prior_session_usage" in job:
         prior_usage = job["prior_session_usage"]
         if not isinstance(prior_usage, dict) or any(
@@ -323,15 +327,16 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         root["permissions"],
         "permissions",
         {"sandbox_mode", "approval_policy", "network_access"},
-        {"tracker_access"},
+        {"tracker_access", "host_commands", "read_hosts"},
     )
     if permissions["sandbox_mode"] not in {
         "read_only",
+        "review_copy",
         "workspace_write",
         "danger_full_access",
     }:
         raise TaskValidationError(
-            "permissions.sandbox_mode must be read_only, workspace_write, or danger_full_access"
+            "permissions.sandbox_mode must be read_only, review_copy, workspace_write, or danger_full_access"
         )
     if permissions["approval_policy"] != "never":
         raise TaskValidationError("permissions.approval_policy must be 'never' in v2")
@@ -341,9 +346,17 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
     network_access = permissions["network_access"]
     if permissions.get("tracker_access", "none") not in {"none", "read_only"}:
         raise TaskValidationError("permissions.tracker_access must be none or read_only")
-    if permissions.get("tracker_access") == "read_only" and sandbox_mode != "read_only":
-        raise TaskValidationError("permissions.tracker_access=read_only needs sandbox_mode=read_only")
-    if sandbox_mode in {"read_only", "workspace_write"} and network_access:
+    if permissions.get("tracker_access") == "read_only" and sandbox_mode not in READING_MODES:
+        raise TaskValidationError("permissions.tracker_access=read_only needs sandbox_mode=read_only or review_copy")
+    for key in ("host_commands", "read_hosts"):
+        if key in permissions:
+            if sandbox_mode != "review_copy":
+                raise TaskValidationError(f"permissions.{key} needs sandbox_mode=review_copy")
+            if not isinstance(permissions[key], list):
+                raise TaskValidationError(f"permissions.{key} must be a list")
+            for index, item in enumerate(permissions[key]):
+                _nonempty_string(item, f"permissions.{key}[{index}]")
+    if sandbox_mode != "danger_full_access" and network_access:
         raise TaskValidationError(
             f"{sandbox_mode} with network_access=true is not supported"
         )
@@ -579,6 +592,9 @@ def _aggregate_usage(result: dict[str, Any]) -> None:
 
 def _worker_prompt(task: dict[str, Any], attempt_number: int, carry: dict[str, Any] | None) -> str:
     prompt = task["job"]["prompt"]
+    if task["job"].get("session_task") and (attempt_number > 1 or not task["job"].get("resume_session")):
+        # A session that starts here never saw the task the resumed one was given.
+        prompt = f"{task['job']['session_task']}\n\n{prompt}"
     sections = [
         f"Assigned task (job {task['job']['id']}), attempt {attempt_number}:\n{prompt}",
         "Return only the required structured output object when done or blocked.",
@@ -594,7 +610,7 @@ def _worker_prompt(task: dict[str, Any], attempt_number: int, carry: dict[str, A
 
 
 def _reader(task: dict[str, Any]) -> bool:
-    return task["permissions"]["sandbox_mode"] == "read_only"
+    return task["permissions"]["sandbox_mode"] in READING_MODES
 
 
 def _developer_instructions(task: dict[str, Any]) -> str:
@@ -948,7 +964,7 @@ def _execute(
 
     with contextlib.ExitStack() as stack:
         scratch = None
-        if task["permissions"]["sandbox_mode"] == "workspace_write":
+        if task["permissions"]["sandbox_mode"] in ("workspace_write", "review_copy"):
             scratch = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))).resolve())
         # Mode 0700, outside the worktree, the scratch and the run directory: the vendor's own files.
         private = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-private-"))

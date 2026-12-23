@@ -1,6 +1,6 @@
 # Watch the recording
 
-A user can see this change, and its scenarios were recorded on a stand. Look at the
+A user can see this change, and its scenarios were recorded on a running build. Look at the
 recordings and say where what they show differs from the request and from the states
 each scenario expected.
 

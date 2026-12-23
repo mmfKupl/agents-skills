@@ -1,5 +1,5 @@
-"""The steps of review-task: the change and its context, a disposable checkout, the tests,
-one reviewer and an independent approach, a verifier per claim, then the report chat.
+"""The steps of review-task: the change and its context, a disposable checkout, a place where the change runs, the
+tests, one reviewer beside an independent approach, verifiers of the claims, then the report chat.
 
 A pair is two full runs of this scheme, one per vendor, and a comparing chat; see `launch`.
 """
@@ -16,8 +16,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -28,15 +26,20 @@ import findings as F
 import review_access
 import run_chat
 import run_dispatch
+import replacing
 import scheme
+import stand_place
 import steps_common as common
 import task_context
 import vendor_routing
+import verification
 import workflow_context as wctx
+# The interpreter takes the `wait-preview` command from this module.
+from pr_preview import add_commands, handle_command
 
 PROG = "agent-review"
 REPORT_KIND = "review"
-CHECKOUT_DIR = "checkout"
+CHECKOUT_DIR = review_access.CHECKOUT_DIR
 VERIFIER_INPUTS_DIR = "verifier-inputs"
 JOBS_DIR = "jobs"
 PAIR_DIRS = (("first", "primary"), ("second", "secondary"))
@@ -45,6 +48,7 @@ PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
 BLOCKS_FILE = "findings-blocks.md"
+APPROACH_FILE = "approach.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md", "cost.md")
 CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"), ("watch", "claims-watch.yaml"))
@@ -78,6 +82,9 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--pair-role", {"choices": ("primary", "secondary")}),
     ("--main-vendor", {"choices": agent_vendors.NAMES, "help": "with --pair-role: the vendor the first review runs on, "
                                                                "which this one keeps away from"}),
+    ("--beside-vendor", {"choices": agent_vendors.NAMES, "help": "with --pair-role: the vendor of the other review, which this "
+                                                                 "one does not move to"}),
+    ("--beside-run", {"help": "with --beside-vendor: the run folder of the other review, which says where it runs by now"}),
     ("--cross", {"action": "store_true", "help": "two runs, one per vendor, and a comparing chat"}),
     ("--no-analysis", {"action": "store_true", "help": "with --cross: no comparing chat"}),
     ("--for-develop", {"action": "store_true", "help": "a step of develop-task: findings only, no report chat"}),
@@ -124,12 +131,24 @@ def _evidence_media(folder: Path) -> tuple[list[Path], list[Path]]:
     return videos, shots
 
 
+# A reviewer names so, in its warnings, what it wanted to see running and could not reach.
+SCENARIO = re.compile(r"\bScenario:\s*\S")
+
+
+def names_scenario(warnings: list[str]) -> bool:
+    return any(SCENARIO.search(line) for line in warnings)
+
+
 CONDITIONS = {
+    "needs_stand": lambda run: not run.data.get("reused") and not run.option("for_develop"),
     "reused": lambda run: bool(run.data.get("reused")),
+    # A run with `recording` judges only the recording another run made of the change.
+    "no_new_review": lambda run: bool(run.data.get("reused") or run.option("recording")),
     "for_develop": lambda run: bool(run.option("for_develop")),
-    "needs_evidence": lambda run: (bool(run.data.get("visible_change")) and not run.option("for_develop")
-                                   and run.option("pair_role") != "secondary"),
+    "needs_evidence": lambda run: ((bool(run.data.get("visible_change")) or names_scenario(run.data.get("warnings") or []))
+                                   and not run.option("for_develop") and run.option("pair_role") != "secondary"),
     "evidence_media": lambda run: any(_evidence_media(run.dir)),
+    "approach_made": lambda run: (run.dir / APPROACH_FILE).is_file(),
 }
 
 
@@ -229,7 +248,7 @@ def _change(run: scheme.Run, target: dict[str, Any], snap: dict[str, Any]) -> di
         base = _git(repo, "merge-base", snap["base_ref"], head).strip()
         return {"pr": None, "pr_info": {}, "head": head, "base": base, "local": False,
                 "branch": f"The ref under review: {target['ref']}.", "diff": _git(repo, "diff", base, head)}
-    base = _git(repo, "merge-base", snap["base_ref"], "HEAD").strip()
+    base = _git(repo, *(("rev-parse", snap["base_ref"]) if run.option("exact_base") else ("merge-base", snap["base_ref"], "HEAD"))).strip()
     branch = f"The branch under review: {snap['branch']}." if snap["branch"] not in ("", "HEAD") else None
     return {"pr": None, "pr_info": {}, "head": snap["head_sha"], "base": base, "local": True, "branch": branch,
             "diff": _git(repo, "diff", base)}
@@ -282,26 +301,33 @@ def _reserve(run: scheme.Run) -> None:
     the vendor of the chat that started it, the second of a pair from the vendor of the first."""
     if run.data.get("seated") or run.option("pair_role") == "primary":
         return
-    vendor, second = run.vendor(), run.option("pair_role") == "secondary"
-    own = run.option("main_vendor") or (common.other_vendor(vendor) if second else agent_vendors.home_vendor())
-    if vendor == own and not second:
-        return
-    effort = _review_step(run).tier(run.size)["effort"]
-    seat = run.review_seats(1, own=own, effort=effort, lead=[vendor], used=[own] if second else [],
-                            gap=run.chat_gap if run.holds_chat else None)[0]
-    if seat.vendor is None:
-        raise common.StepFailed(f"no review can run: {seat.moved}")
-    if seat.moved:
-        run.data.update(vendor=seat.vendor, lower_models=seat.lower)
-        run.mark(f"{'Second review of the pair' if second else 'Review'} {vendor_routing.seat_note(seat, own)}")
-    run.save()
+    with replacing.choosing(run):
+        vendor, second = run.vendor(), run.option("pair_role") == "secondary"
+        beside = _beside(run) if second else []
+        own = (beside or [run.option("main_vendor")])[0] or (common.other_vendor(vendor) if second else own_vendor(run))
+        if vendor == own and not second:
+            return
+        effort = _review_step(run).tier(run.size)["effort"]
+        # Two models of one vendor were asked for when the first was meant for this one too; else that one moved here.
+        met = vendor == own and own != (run.option("main_vendor") or own)
+        seat = run.review_seats(1, own=own, effort=effort, lead=[] if met else [vendor], used=[own] if second else [],
+                                gap=run.chat_gap if run.holds_chat else None)[0]
+        if seat.vendor is None:
+            raise common.StepFailed(f"no review can run: {seat.moved}")
+        if met:
+            why = f"the first review of the pair moved to {agent_vendors.label(own)}"
+            seat = dataclasses.replace(seat, moved="; ".join(filter(None, [why, seat.moved])))
+        if seat.moved:
+            run.data.update(vendor=seat.vendor, lower_models=seat.lower)
+            run.mark(f"{'Second review of the pair' if second else 'Review'} {vendor_routing.seat_note(seat, own)}")
+        run.save()
 
 
 def _key(run: scheme.Run, change: dict[str, Any], ticket: str | None) -> str:
     texts = [task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file", "ticket_file")]
     texts.append(task_context.scope_text(run.workspace, ticket, run.option("scope_file")))
     payload = json.dumps([ticket, change.get("base"), change["diff"], texts, run.size, run.vendor(), bool(run.data.get("lower_models")),
-                          bool(run.option("for_develop")), run.option("pair_role") == "secondary"])
+                          bool(run.option("for_develop")), run.option("pair_role") == "secondary", run.option("recording")])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
 
@@ -344,22 +370,29 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         _reuse_evidence(run, earlier)
         run.data["reused"] = str(earlier)
         run.mark(f"The same diff was reviewed already; this is that review: {earlier}")
+    if run.option("recording"):
+        _copy_evidence(Path(run.option("recording")), run.dir)
     run.save()
     common.ticket_take(ticket, "review", run.data.get("project"), snap["repo_root"], run.data["chat_id"])
     return {"base": change["base"], "head": change["head"], "key": key}
+
+
+def _copy_evidence(source: Path, folder: Path) -> list[tuple[Path, Path]]:
+    shutil.copyfile(source / EVIDENCE_FILE, folder / EVIDENCE_FILE)
+    copies = [(media, folder / media.relative_to(source)) for found in _evidence_media(source) for media in found]
+    for media, copy in copies:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(media, copy)
+    return copies
 
 
 def _reuse_evidence(run: scheme.Run, earlier: Path) -> None:
     """The earlier review's recordings come with its report; the report names them by the earlier folder."""
     if not (earlier / EVIDENCE_FILE).is_file():
         return
-    shutil.copyfile(earlier / EVIDENCE_FILE, run.dir / EVIDENCE_FILE)
     report = run.dir / scheme.REPORT_FILE
     text = report.read_text(encoding="utf-8")
-    for media in [path for found in _evidence_media(earlier) for path in found]:
-        copy = run.dir / media.relative_to(earlier)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(media, copy)
+    for media, copy in _copy_evidence(earlier, run.dir):
         text = text.replace(str(media), str(copy))
     report.write_text(text, encoding="utf-8")
 
@@ -442,10 +475,13 @@ def _pr_checks(review: dict[str, Any]) -> str:
 def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     folder, review = run.dir / CHECKOUT_DIR, run.data["review"]
     parts = ["# Tests of the change"]
-    if run.option("checks_file"):
+    checks = _checks(run.option("checks_file")) if run.option("checks_file") else []
+    # The tests that need what no job's sandbox has, such as Docker: the stand step names them, this step has it.
+    checks += stand_place.read(run.dir / stand_place.STAND_FILE).get("tests") or []
+    if checks:
         logs = run.dir / TESTS_OUTPUT_DIR
         logs.mkdir(exist_ok=True)
-        results = [_run_check(folder, check) for check in _checks(run.option("checks_file"))]
+        results = [_run_check(folder, check) for check in checks]
         lines = []
         for number, result in enumerate(results, 1):
             log = logs / f"{number}-{re.sub(r'[^A-Za-z0-9_.-]+', '-', result['name']).strip('-') or 'check'}.log"
@@ -458,7 +494,7 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             parts.append(f"## First failure: {failed['name']}\n\n```\n"
                          f"{_first_failure(failed['stdout'], failed['stderr'])}\n```")
     else:
-        parts.append("No commands were given to the run. A test of the change that did not pass in CI on the reviewed "
+        parts.append("No commands were given to the run, and the stand step named no test that needs Docker. A test of the change that did not pass in CI on the reviewed "
                      "head still needs a run.")
     if review["pr"]:
         parts.append("## Checks of the pull request\n\n" + _pr_checks(review))
@@ -499,12 +535,13 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
 _output = task_context.job_output
 
 
-def _claims_dir(run: scheme.Run, name: str) -> Path:
-    """Where a reader job keeps each claim as it finds it: a fresh folder per job."""
+def _claims_dir(run: scheme.Run, name: str, folders: list[Path]) -> Path:
+    """Where a reader job keeps each claim as it finds it: a fresh folder per job, noted in `folders`."""
     folder = run.dir / JOBS_DIR / f"{name}.claims"
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
+    folders.append(folder)
     return folder
 
 
@@ -519,15 +556,17 @@ def _kept_claims(folder: Path) -> list[dict[str, Any]]:
     return claims
 
 
-def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folder: Path | None = None) -> int:
+def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folders: list[Path]) -> int:
+    """Writes the claims of a step down. `folders` hold what its job, the last one, and those it replaced wrote on the way."""
     partial = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
     unread = list(summary.get("warnings") or []) if partial else []
     if partial:
         # What a job stopped at its limit lists is what it did not read, not a problem of the harness.
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
-    kept = (_kept_claims(folder)
-            if folder and (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+    replaced = [claim for folder in folders[:-1] for claim in _kept_claims(folder)]
+    kept = (F.add_saved(_kept_claims(folders[-1]), replaced)
+            if (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
             else [])
     if problem and kept:
         # A reader that stopped at its limit, or whose last answer broke, still hands on
@@ -546,10 +585,9 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
             run.mark(f"Partial review: the {step} step stopped at its context limit"
                      + (f" ({len(kept)} claims kept)" if problem and kept else "") + "; not read: "
                      + ("; ".join(unread) or "the job did not list what it skipped") + ".")
-        run.data["partial_review"] = True
-        run.save()
+        run.update(partial_review=True)
     # What a job stopped at its limit wrote down, or handed on in a checkpoint, its last answer may not repeat.
-    claims = F.add_saved(claims, kept)
+    claims = F.add_saved(F.add_saved(claims, kept), replaced)
     for output in summary.get("checkpoint_outputs") or []:
         with contextlib.suppress(F.FindingsError):
             claims = F.add_saved(claims, F.validate_claims(output))
@@ -562,34 +600,43 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
 
 def _reachable(run: scheme.Run) -> tuple[list[str], list[str]]:
     """What the reviewer can open by itself besides the tracker, and the hosts its sandbox opens for that."""
-    review_data = run.data["review"]
-    if not review_data["pr"]:
-        return [], []
+    review_data, place = run.data["review"], stand_place.running(run, run.data["review"]["head"])
     parsed = wctx.parse_pr_url(str(review_data["pr_info"].get("url") or ""))
-    repo = parsed[1] if parsed else None
-    state, url = "missing", ""
-    if repo:
-        with contextlib.suppress(OSError, subprocess.SubprocessError, AttributeError, TypeError):
-            state, url = _deployment_state(review_data["repo"], repo, review_data["head"])
-    preview = url if state == "ready" else None
-    return ([review_access.pull_request_note(review_data["pr"], repo, preview)],
-            review_access.preview_hosts(preview))
+    pr = [review_access.pull_request_note(review_data["pr"], parsed[1] if parsed else None)] if review_data["pr"] else []
+    return [*pr, *stand_place.note(place)], stand_place.hosts(place)
+
+
+def own_vendor(_run: scheme.Run) -> str:
+    """The vendor of the chat that started a review: the run's own is the reviewer's."""
+    return agent_vendors.home_vendor()
+
+
+def _beside(run: scheme.Run) -> list[str]:
+    """The vendors that review the same change now. Each run is asked for its own, since it may have moved; one that has
+    not started yet counts for the vendor it was given."""
+    given = {**(run.option("beside") or {}), run.option("beside_run") or "": run.option("beside_vendor")}
+    vendors = []
+    for folder, vendor in given.items():
+        file = Path(folder) / scheme.RUN_FILE
+        data = wctx.load_yaml_mapping(file) if folder and file.is_file() else {}
+        vendors.append((data.get(replacing.MOVED) or {}).get("review") or data.get("vendor") or vendor)
+    return [vendor for vendor in vendors if vendor]
 
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    folder = _claims_dir(run, "review")
+    folders: list[Path] = []
     note, hosts = _reachable(run)
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "review", prompt, workspace=str(run.dir / CHECKOUT_DIR),
-                              ephemeral_copy=True, output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
-                              claims_dir=folder, read_hosts=hosts)
-    claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folder)
+    summary = replacing.dispatch(run, job, "review", "The review", lambda job, name: common.dispatch(
+        run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
+        output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=hosts),
+        beside=lambda: _beside(run))
+    claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folders)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
                     if isinstance(output, dict) and isinstance(output.get("visible_change"), bool)), None)
     if visible is None:
         run.warn(["the review did not say whether a user can see the change, so nothing was recorded"])
-    run.data["visible_change"] = visible is True
-    run.save()
+    run.update(visible_change=visible is True)
     return {"jobs": [common.job_record(summary)], "claims": claims, "visible_change": run.data["visible_change"]}
 
 
@@ -613,19 +660,23 @@ def approach(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, A
     try:
         text = task_context.solution_text(run, blind)
     except common.StepFailed as error:
-        run.warn([f"the independent approach gave nothing: {error}"])
+        run.mark(f"No independent solution was made, so the change was not compared with one: {error}.")
         return {"jobs": [common.job_record(blind)], "skipped": str(error)}
-    (run.dir / "approach.md").write_text(text, encoding="utf-8")
-    compare_job = dataclasses.replace(job, text=run.scheme.root / "steps" / "approach-compare.md")
-    prompt = _prompt(run, compare_job.text, diff=True, criteria=True,
-                     extra=[f"## The independent approach\n\n{text.strip()}", *_known_review_claims(run)],
-                     reader=compare_job.tracker)
-    folder = _claims_dir(run, "approach-compare")
-    compared = common.dispatch(run.dir / JOBS_DIR, compare_job, "approach-compare", prompt,
-                               workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA, read_dirs=[str(run.dir)],
-                               claims_dir=folder)
-    return {"jobs": [common.job_record(blind), common.job_record(compared)],
-            "claims": _claims(run, "approach-compare", compared, CLAIM_FILES[1][1], folder)}
+    (run.dir / APPROACH_FILE).write_text(text, encoding="utf-8")
+    return {"jobs": [common.job_record(blind)]}
+
+
+def approach_compare(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    text = (run.dir / APPROACH_FILE).read_text(encoding="utf-8").strip()
+    prompt = _prompt(run, job.text, diff=True, criteria=True,
+                     extra=[f"## The independent approach\n\n{text}", *_known_review_claims(run)], reader=job.tracker)
+    folders: list[Path] = []
+    compared = replacing.dispatch(run, job, "approach-compare", "The comparison with the independent solution",
+                                  lambda job, name: common.dispatch(
+        run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.CLAIMS_SCHEMA,
+        read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders)))
+    return {"jobs": [common.job_record(compared)],
+            "claims": _claims(run, "approach-compare", compared, CLAIM_FILES[1][1], folders)}
 
 
 def _clock(seconds: float) -> str:
@@ -653,22 +704,22 @@ def watch(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]
     lines, frames = _cut_frames(run, videos)
     if not shots and not frames:
         run.warn(["the recordings could not be split into frames and there are no screenshots; nobody watched them"])
-        return {"skipped": "no frames and no screenshots"}
+        run.update(unwatched="no frames and no screenshots")
+        return {"skipped": run.data["unwatched"]}
     media = "\n".join(["## The recordings", "", *lines, *(f"- Screenshot: {path}" for path in shots), "",
                        f"What each scenario was expected to show, and its Playwright assertions: {run.dir / EVIDENCE_FILE}. "
                        f"The change is checked out at {run.dir / CHECKOUT_DIR}."])
-    folder = _claims_dir(run, "watch")
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "watch",
-                              _prompt(run, job.text, diff=True, criteria=False,
-                                      extra=[media, *_known_review_claims(run, repeat=True)],
-                                      reader=job.tracker),
-                              workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.WATCH_SCHEMA, read_dirs=[str(run.dir)],
-                              claims_dir=folder)
-    scheme._check_stopping()
+    folders: list[Path] = []
+    prompt = _prompt(run, job.text, diff=True, criteria=False, extra=[media, *_known_review_claims(run, repeat=True)],
+                     reader=job.tracker)
+    summary = replacing.dispatch(run, job, "watch", "The look at the recordings", lambda job, name: common.dispatch(
+        run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), output_schema=F.WATCH_SCHEMA,
+        read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders)))
     try:
-        claims = _claims(run, "watch", summary, CLAIM_FILES[2][1], folder)
+        claims = _claims(run, "watch", summary, CLAIM_FILES[2][1], folders)
     except common.StepFailed as error:
         run.warn([f"nobody watched the recordings: {error}"])
+        run.update(unwatched=str(error))
         return {"jobs": [common.job_record(summary)], "skipped": str(error)}
     return {"jobs": [common.job_record(summary)], "claims": claims}
 
@@ -710,15 +761,16 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     return findings
 
 
-def _verifier_inputs(run: scheme.Run, claim: dict[str, Any]) -> Path:
+def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -> Path:
     """The verifier reads only these copies: the run folder also holds the claims with their severity.
     Each verifier gets a folder of its own: parallel sandboxes that mount one folder race on it."""
-    inputs = run.dir / VERIFIER_INPUTS_DIR / claim["id"]
+    inputs = run.dir / VERIFIER_INPUTS_DIR / name
     inputs.mkdir(parents=True, exist_ok=True)
-    for name in ("diff.patch", "launch.md", "tests.md", *([EVIDENCE_FILE] if claim.get("source") == "watch" else [])):
-        if (run.dir / name).is_file():
-            shutil.copyfile(run.dir / name, inputs / name)
-    if claim.get("source") == "watch":
+    watched = [claim for claim in claims if claim.get("source") == "watch"]
+    for file in ("diff.patch", "launch.md", "tests.md", *([EVIDENCE_FILE] if watched else [])):
+        if (run.dir / file).is_file():
+            shutil.copyfile(run.dir / file, inputs / file)
+    for claim in watched:
         _watch_inputs(run, claim, inputs)
     return inputs
 
@@ -745,54 +797,49 @@ def _watch_inputs(run: scheme.Run, claim: dict[str, Any], inputs: Path) -> None:
             shutil.copyfile(item["path"], inputs / "frames" / f"{name}-{Path(item['path']).name}")
 
 
-def _verify_prompt(run: scheme.Run, job: common.Job, claim: dict[str, Any], inputs: Path) -> str:
+def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]], inputs: Path,
+                   place: dict[str, Any] | None) -> str:
     seen: list[str] = []
-    if claim.get("source") == "watch":
+    if any(claim.get("source") == "watch" for claim in claims):
         copies = sorted(str(path) for path in inputs.rglob("*") if path.is_file() and path.suffix != ".patch"
                         and path.name not in ("launch.md", "tests.md"))
-        seen = ["## The recording this claim was seen in\n\nThe run folder's evidence is copied here; a path the claim "
-                f"names under the run folder is the copy at the same path under {inputs}. What each scenario expected "
-                f"is in {inputs / EVIDENCE_FILE}; the frames near the claim's moment are named by their second.\n\n"
-                + "\n".join(f"- {path}" for path in copies)]
-    return _prompt(run, job.text, diff=True, criteria=False, extra=[F.verifier_packet(claim), *seen], inputs=inputs,
-                   reader=False)
+        seen = ["## The recording\n\nA claim seen in the recording names its moment. The run folder's evidence is copied "
+                f"here; a path such a claim names under the run folder is the copy at the same path under {inputs}. What "
+                f"each scenario expected is in {inputs / EVIDENCE_FILE}; the frames near each claim's moment are named by "
+                "their second.\n\n" + "\n".join(f"- {path}" for path in copies)]
+    return _prompt(run, job.text, diff=True, criteria=False,
+                   extra=[*(F.verifier_packet(claim) for claim in claims), *seen, *stand_place.note(place)],
+                   inputs=inputs, reader=False)
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     findings = _merged(run)
     pending = [claim for claim in findings["claims"] if claim["id"] in F.unverified(findings)]
-    inputs = {claim["id"]: _verifier_inputs(run, claim) for claim in pending}
-    summaries = common.dispatch_many([
-        lambda claim=claim: common.dispatch(
-            run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim, inputs[claim["id"]]),
-            workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
-            read_dirs=[str(inputs[claim["id"]])],
-            # The copy links its packages and built libraries here, and tests.md names the full output of each command.
-            open_dirs=[str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()])
-        for claim in pending])
-    scheme._check_stopping()
-    stopped: list[str] = []
-    run.warn(common.warnings_of(summaries))
-    for claim, summary in zip(pending, summaries):
-        problem = common.job_problem(summary)
-        if problem and common.stops_run(summary):
-            stopped.append(problem)
-            continue
-        try:
-            if problem:
-                raise F.FindingsError(problem)
-            F.record_verdict(findings, claim["id"], summary["output"])
-        except F.FindingsError as error:
-            F.record_verdict(findings, claim["id"], {"verdict": "could_not_check", "on_base": False, "check": "",
-                                                     "evidence": f"the verifier gave no usable verdict: {error}"})
+    place = stand_place.running(run, run.data["review"]["head"]) if pending else None
+
+    def call(name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
+        inputs = _verifier_inputs(run, name, claims)
+        return {"prompt": _verify_prompt(run, job, claims, inputs, place), "workspace": str(run.dir / CHECKOUT_DIR),
+                "read_dirs": [str(inputs)], "read_hosts": stand_place.hosts(place),
+                # The copy links its packages and built libraries here, and tests.md names the full output of each command.
+                "open_dirs": [str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()]}
+
+    asked = verification.ask(run, job, run.dir / JOBS_DIR, "verify", pending, call)
+    for claim_id, value in asked.verdicts.items():
+        F.record_verdict(findings, claim_id, value)
     F.save(run.dir / FINDINGS_FILE, findings)
-    if stopped:
-        raise common.Stop("the verifier stopped on " + "; ".join(stopped))
+    if asked.stopped:
+        raise common.Stop("not every finding was checked: " + "; ".join(asked.stopped))
     (run.dir / BLOCKS_FILE).write_text(
         F.render(findings, partial=bool(run.data.get("partial_review")) or bool(_evidence_skipped(run.dir))),
         encoding="utf-8",
     )
-    return {"jobs": [common.job_record(summary) for summary in summaries], "claims": len(findings["claims"])}
+    return {"jobs": asked.jobs, "claims": len(findings["claims"])}
+
+
+def _check_stand(run: scheme.Run) -> None:
+    stand_place.check(run.dir / stand_place.STAND_FILE, run.data["review"]["head"], checkout=run.dir / CHECKOUT_DIR,
+                      pull_request=bool(run.data["review"].get("pr")))
 
 
 def _check_report(run: scheme.Run) -> None:
@@ -805,72 +852,98 @@ def _check_report(run: scheme.Run) -> None:
         raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
     if _evidence_skipped(run.dir) and F._written_verdict(report) == "ready":
         raise ValueError(
-            "visual evidence was skipped on a visible change (blocker for Ready): "
+            "visual evidence was skipped (blocker for Ready): "
             "the Verdict cannot be `ready`; use `cannot tell`, `ready after fixes`, or `not ready`"
         )
 
 
-def _recorded(run: scheme.Run, value: Any, what: str) -> None:
-    path = _in_folder(run.dir, value)
+def _recorded(folder: Path, value: Any, what: str) -> None:
+    path = _in_folder(folder, value)
     if not path:
-        raise ValueError(f"{what} {value!r} is not a file at a path relative to the run folder")
-    if path.resolve().is_relative_to((run.dir / CHECKOUT_DIR).resolve()):
+        raise ValueError(f"{what} {value!r} is not a file at a path relative to the run folder" if (folder / scheme.RUN_FILE).is_file()
+                         else f"{what} {value!r} is not a file at a path relative to {folder}")
+    if path.resolve().is_relative_to((folder / CHECKOUT_DIR).resolve()):
         raise ValueError(f"{what} {value} must be saved in the run folder, outside {CHECKOUT_DIR}/, which is removed")
 
 
+def recording(folder: Path) -> dict[str, Any]:
+    return _evidence(folder)
+
+
+def scenarios(folder: Path) -> list[dict[str, Any]]:
+    return [item for item in _evidence(folder).get("scenarios") or [] if isinstance(item, dict)]
+
+
+def has_media(folder: Path) -> bool:
+    return any(_evidence_media(folder))
+
+
 def _check_evidence(run: scheme.Run) -> None:
+    check_recording(run.dir, may_be_needless=not run.data.get("visible_change"))
+    if skipped := _evidence_skipped(run.dir):
+        run.mark(f"Visual evidence skipped (blocker for Ready): {skipped}")
+
+
+def check_recording(folder: Path, *, may_be_needless: bool = False) -> None:
+    """Refuses an evidence.yaml that does not say what was walked, where, and with what result. `may_be_needless`: it may
+    say that there is nothing to walk."""
+    words = ("done", "skipped", *(("not_needed",) if may_be_needless else ()))
     try:
-        evidence = yaml.safe_load((run.dir / EVIDENCE_FILE).read_text(encoding="utf-8"))
+        evidence = yaml.safe_load((folder / EVIDENCE_FILE).read_text(encoding="utf-8"))
     except yaml.YAMLError as error:
         raise ValueError(f"{EVIDENCE_FILE} is not valid YAML, quote a value that holds ': ' or '#': "
                          f"{str(error).splitlines()[0]}") from error
-    if not isinstance(evidence, dict) or evidence.get("status") not in ("done", "skipped"):
-        raise ValueError(f"{EVIDENCE_FILE}: status must be done or skipped")
-    if evidence["status"] == "skipped":
+    if not isinstance(evidence, dict) or evidence.get("status") not in words:
+        raise ValueError(f"{EVIDENCE_FILE}: status must be {' or '.join(words)}")
+    if evidence["status"] != "done":
         if not str(evidence.get("reason") or "").strip():
-            raise ValueError(f"{EVIDENCE_FILE}: a skipped recording needs its reason")
-        run.mark(f"Visual evidence skipped (blocker for Ready): {str(evidence['reason']).strip()}")
-        common.release_stands([str(run.dir / CHECKOUT_DIR)])
+            raise ValueError(f"{EVIDENCE_FILE}: a {evidence['status']} recording needs its reason")
         return
-    scenarios = evidence.get("scenarios")
-    if not isinstance(scenarios, list) or not scenarios:
+    walked = evidence.get("scenarios")
+    if not isinstance(walked, list) or not walked:
         raise ValueError(f"{EVIDENCE_FILE}: done needs its scenarios")
-    for number, scenario in enumerate(scenarios, 1):
+    for number, scenario in enumerate(walked, 1):
         what = f"{EVIDENCE_FILE}: scenario {number}"
         if not isinstance(scenario, dict) or not str(scenario.get("name") or "").strip():
             raise ValueError(f"{what} needs a name")
         expected = scenario.get("expected")
         if not isinstance(expected, list) or not expected or not all(isinstance(item, str) and item.strip() for item in expected):
             raise ValueError(f"{what} needs the states it expected, a list of texts")
+        if scenario.get("ran_on") not in stand_place.KINDS:
+            raise ValueError(f"{what}: ran_on must be one of {', '.join(stand_place.KINDS)}")
+        if scenario["ran_on"] == "local" and not str(scenario.get("why") or "").strip():
+            raise ValueError(f"{what} ran on a local stand: `why` says what the preview could not do")
         if scenario.get("video"):
-            _recorded(run, scenario["video"], f"{what}: video")
+            _recorded(folder, scenario["video"], f"{what}: video")
         screenshots = scenario.get("screenshots") or []
         if not isinstance(screenshots, list):
             raise ValueError(f"{what}: screenshots must be a list")
         for shot in screenshots:
-            _recorded(run, shot, f"{what}: screenshot")
+            _recorded(folder, shot, f"{what}: screenshot")
         assertions = scenario.get("assertions")
         if not isinstance(assertions, list) or not assertions or not all(
                 isinstance(item, dict) and str(item.get("check") or "").strip() and item.get("result") in ("passed", "failed")
                 for item in assertions):
             raise ValueError(f"{what} needs its Playwright assertions, each {{check, result: passed|failed}}")
-    if not any(_evidence_media(run.dir)):
+    if not any(_evidence_media(folder)):
         raise ValueError(f"{EVIDENCE_FILE}: done needs a video or a screenshot; with none, the recording is skipped")
-    # The watch job and the verifiers need no stand; it would hold the machine's memory until the run ends.
-    common.release_stands([str(run.dir / CHECKOUT_DIR)])
 
 
 STEPS = {"context": context, "checkout": checkout, "tests": tests}
-AGENTS = {"review": review, "approach": approach, "watch": watch, "verify-findings": verify_findings}
-VALIDATORS = {"evidence": _check_evidence, "report": _check_report}
+AGENTS = {"review": review, "approach": approach, "approach-compare": approach_compare, "watch": watch,
+          "verify-findings": verify_findings}
+WITHOUT = {stand_place.STEP: stand_place.without}
+VALIDATORS = {stand_place.STEP: _check_stand, "evidence": _check_evidence, "report": _check_report}
 CHAT_FILES = {
+    stand_place.STEP: lambda run: [run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch"],
     "evidence": lambda run: [
+        run.dir / scheme.RUN_FILE, run.dir / stand_place.STAND_FILE, run.scheme.root / "steps" / f"{stand_place.STEP}.md",
         run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch", run.dir / "tests.md",
         run.scheme.root.parent / "visual-evidence" / "SKILL.md",
     ],
     "report": lambda run: [
-        run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch", run.dir / "tests.md", run.dir / "approach.md",
-        run.dir / EVIDENCE_FILE, run.dir / BLOCKS_FILE, *(run.scheme.root / "criteria" / name for name in CRITERIA),
+        run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch", run.dir / "tests.md", run.dir / APPROACH_FILE,
+        run.dir / stand_place.STAND_FILE, run.dir / EVIDENCE_FILE, run.dir / BLOCKS_FILE, *(run.scheme.root / "criteria" / name for name in CRITERIA),
         run.scheme.root / "SKILL.md",
     ],
 }
@@ -899,8 +972,12 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"review {status}", run.data.get("chat_id") or "")
     folder = run.dir / CHECKOUT_DIR
-    if status == "completed" and (folder / ".git").exists():
-        _git(run.data["review"]["repo"], "worktree", "remove", "--force", str(folder), check=False)
+    if status != "completed":
+        # The stand went with the run; a continued one needs it again until its claims are verified.
+        if scheme.forget(run, stand_place.STEP, unless_done="verify-findings"):
+            stand_place.forget(run.dir / stand_place.STAND_FILE)
+    elif (folder / ".git").exists():
+        common.remove_checkout(run.data["review"]["repo"], folder)
 
 
 def _absolute(args: argparse.Namespace) -> None:
@@ -917,11 +994,13 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
         first, moved = scheme.chat_vendor("review-task", first, args.tier_ceiling)
     options = {name: getattr(args, name) for name in FILE_OPTIONS}
     children = []
-    for (name, role), vendor in zip(PAIR_DIRS, (first, common.other_vendor(first))):
+    for (name, role), vendor, (beside, _role) in zip(PAIR_DIRS, (first, common.other_vendor(first)), reversed(PAIR_DIRS)):
         children.append(scheme.create("review-task", target=args.target, workspace=args.workspace, size=args.size,
                                       vendor=vendor, ceiling=args.tier_ceiling, headless=True,
                                       run_dir=str(parent / name), project=None,
-                                      options={**options, "pair_role": role, "for_develop": args.for_develop,
+                                      options={**options, "pair_role": role, "beside_run": str(parent / beside),
+                                               "beside_vendor": common.other_vendor(first) if role == "primary" else first,
+                                               "for_develop": args.for_develop,
                                                "base": args.base, "pr": args.pr,
                                                "main_vendor": first if role == "secondary" else None},
                                       extra={"marks": [moved]} if moved and role == "primary" else None))
@@ -999,172 +1078,6 @@ def _check_pr_option(args: argparse.Namespace) -> None:
     if not wctx.parse_pr_url(args.pr):
         raise scheme.SchemeError(f"--pr needs the full URL of the pull request, got {args.pr!r}")
     args.pr = args.pr.strip()
-
-
-PREVIEW_TIMEOUT, PREVIEW_POLL, PREVIEW_GRACE = 35.0, 30.0, 180.0
-_ACTIVE_STATES = frozenset({"queued", "in_progress", "waiting", "pending", "requested", "building", "deploying"})
-_FAILED_STATES = frozenset({"failed", "failure", "timed_out", "cancelled", "startup_failure", "error", "untrusted", "invalid", "mismatch"})
-_preview_sleep = time.sleep
-
-
-def _gh_run(cwd: str | Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["gh", *args], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, check=False, timeout=60)
-
-
-def _gh_json(cwd: str | Path, *args: str) -> Any:
-    done = _gh_run(cwd, *args)
-    with contextlib.suppress(ValueError):
-        return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
-    return None
-
-
-def _run_preview_cmd(cwd: str | Path, cmd: str, repo: str, pr: int, head: str, token: str) -> tuple[str, str, str]:
-    with tempfile.TemporaryDirectory() as tmp:
-        out_path = Path(tmp) / "out"
-        out_path.write_text("", encoding="utf-8")
-        env = {**os.environ, "GITHUB_REPOSITORY": repo, "PR_NUMBER": str(pr),
-               "TARGET_HEAD_SHA": head, "GITHUB_OUTPUT": str(out_path), **({"GH_TOKEN": token} if token else {})}
-        try:
-            done = subprocess.run(shlex.split(cmd), cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, check=False, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as err:
-            return "failed", "", str(err)
-        if done.returncode != 0:
-            return "failed", "", (done.stderr or done.stdout).strip()[:300] or f"check-cmd exit {done.returncode}"
-        kv = dict(line.split("=", 1) for line in out_path.read_text(encoding="utf-8").splitlines() if "=" in line)
-        if not kv and done.stdout.strip().startswith("{"):
-            with contextlib.suppress(ValueError):
-                kv = json.loads(done.stdout)
-        reported_head = str(kv.get("head_sha") or "").strip()
-        if reported_head and head and reported_head != head:
-            return "failed", "", f"PR #{pr} head moved from {head[:12]} to {reported_head[:12]}"
-        state = str(kv.get("preview_state") or kv.get("status") or kv.get("state") or "missing").strip().lower()
-        url = str(kv.get("preview_url") or kv.get("url") or "").strip()
-        if state == "ready" and url:
-            return "ready", url, ""
-        return ("pending" if state in _ACTIVE_STATES else "failed" if state in _FAILED_STATES else "missing"), "", done.stdout.strip()[:300]
-
-
-def _workflow_state(cwd: str | Path, repo: str, pr: int, title: str, head: str, workflow: str,
-                    known_ids: set[str] | None) -> tuple[str, str, set[str]]:
-    runs = (_gh_json(cwd, "api", f"repos/{repo}/actions/workflows/{workflow}/runs?per_page=30") or {}).get("workflow_runs")
-    if not isinstance(runs, list):
-        return "missing", "", set()
-    all_ids = {str(r["id"]) for r in runs if isinstance(r, dict) and r.get("id")}
-    for r in runs:
-        if not isinstance(r, dict) or (known_ids is not None and str(r.get("id")) in known_ids):
-            continue
-        status, concl = str(r.get("status") or "").lower(), str(r.get("conclusion") or "").lower()
-        if (status == "completed" and concl == "skipped") or (
-            r.get("head_sha") != head if r.get("event") == "pull_request"
-            else str(r.get("display_title") or "") != title and f"PR #{pr}" not in str(r.get("display_title") or "")
-        ):
-            continue
-        url = str(r.get("html_url") or "")
-        if status in _ACTIVE_STATES:
-            return "pending", url, all_ids
-        if concl == "success" or concl in _FAILED_STATES:
-            return ("success" if concl == "success" else "failed"), url, all_ids
-    return "missing", "", all_ids
-
-
-def _deployment_state(cwd: str | Path, repo: str, head: str) -> tuple[str, str]:
-    for dep in _gh_json(cwd, "api", f"repos/{repo}/deployments?sha={head}&per_page=10") or []:
-        if not isinstance(dep, dict) or not dep.get("id"):
-            continue
-        statuses = _gh_json(cwd, "api", f"repos/{repo}/deployments/{dep['id']}/statuses?per_page=5")
-        latest = statuses[0] if isinstance(statuses, list) and statuses and isinstance(statuses[0], dict) else {}
-        state, url = str(latest.get("state") or "").lower(), str(latest.get("environment_url") or latest.get("target_url") or "").strip()
-        if state == "success" and url:
-            return "ready", url
-        if state in _ACTIVE_STATES or state in _FAILED_STATES:
-            return ("pending" if state in _ACTIVE_STATES else "failed"), ""
-    return "missing", ""
-
-
-def wait_for_preview(
-    cwd: str | Path, pr: int, *, repo: str | None = None, head: str | None = None,
-    check_cmd: str | None = None, workflow: str | None = None, trigger_comment: str | None = None,
-    timeout_minutes: float = PREVIEW_TIMEOUT, poll_seconds: float = PREVIEW_POLL,
-) -> dict[str, Any]:
-    pr_doc = _gh_json(cwd, "pr", "view", str(pr), *(["--repo", repo] if repo else []), "--json", "state,title,headRefOid,url")
-    parsed = wctx.parse_pr_url(str(pr_doc.get("url") or "")) if isinstance(pr_doc, dict) else None
-    repo = repo or (parsed[1] if parsed else None)
-    if not isinstance(pr_doc, dict) or not repo:
-        return {"status": "failed", "pr": pr, "fallback": "stand", "reason": f"could not read PR #{pr} via gh pr view"}
-    pr_state, pr_head, title = str(pr_doc.get("state") or "").upper(), str(pr_doc.get("headRefOid") or ""), str(pr_doc.get("title") or "")
-    mismatch = (f"PR #{pr} is {pr_state.lower() or 'not open'}" if pr_state != "OPEN"
-                else f"PR #{pr} head moved from {head[:12]} to {pr_head[:12]}" if head and pr_head and head != pr_head else "")
-    if mismatch:
-        return {"pr": pr, **({"head": head or pr_head} if (head or pr_head) else {}), "repo": repo,
-                "reason": mismatch, "status": "failed", "triggered": False, "fallback": "stand"}
-    head = head or pr_head
-    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or _gh_run(cwd, "auth", "token").stdout.strip()) if check_cmd else ""
-    deadline, triggered, triggered_ts, known_ids = time.monotonic() + max(0.0, timeout_minutes) * 60.0, False, 0.0, None
-    while True:
-        url, run_url, reason, all_ids = "", "", "", set()
-        if check_cmd:
-            state, url, reason = _run_preview_cmd(cwd, check_cmd, repo, pr, head, token)
-            if state not in ("ready", "failed") and workflow:
-                wf_state, run_url, all_ids = _workflow_state(cwd, repo, pr, title, head, workflow, known_ids)
-                state = "pending" if wf_state == "pending" else ("failed" if state == "missing" and triggered and wf_state == "failed" else state)
-        else:
-            dep_state, url = _deployment_state(cwd, repo, head) if head else ("missing", "")
-            wf_state, run_url, all_ids = _workflow_state(cwd, repo, pr, title, head, workflow, known_ids) if (dep_state != "ready" and workflow) else ("missing", "", set())
-            state = "ready" if dep_state == "ready" else ("pending" if "pending" in (dep_state, wf_state) else "failed" if "failed" in (dep_state, wf_state) else "missing")
-        base = {k: v for k, v in (("pr", pr), ("head", head), ("repo", repo), ("url", url), ("run_url", run_url), ("reason", reason)) if v}
-        if state in ("ready", "failed"):
-            return {**base, "status": state, "triggered": triggered, **({"fallback": "stand"} if state == "failed" else {})}
-        if state == "missing":
-            if trigger_comment and not triggered:
-                known_ids = all_ids
-                posted = _gh_run(cwd, "pr", "comment", str(pr), *(["--repo", repo] if repo else []), "--body", trigger_comment)
-                if posted.returncode != 0:
-                    return {**base, "status": "failed", "triggered": False, "fallback": "stand",
-                            "reason": f"failed to post {trigger_comment!r}: {(posted.stderr or posted.stdout).strip()[:300]}"}
-                triggered, triggered_ts = True, time.time()
-            elif not (triggered and time.time() - triggered_ts < PREVIEW_GRACE):
-                return {**base, "status": "missing", "triggered": triggered, "fallback": "stand"}
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return {**base, "status": "timeout", "triggered": triggered, "fallback": "stand",
-                    "reason": f"preview did not become ready within {timeout_minutes:g} minutes"}
-        _preview_sleep(min(poll_seconds, remaining))
-
-
-def add_commands(commands: Any) -> None:
-    wait = commands.add_parser("wait-preview", help="wait for (or trigger) a pull request preview in Python")
-    wait.add_argument("run_dir", nargs="?")
-    for flag in ("--repo", "--cwd", "--head", "--check-cmd", "--workflow", "--trigger-comment"):
-        wait.add_argument(flag)
-    wait.add_argument("--pr", type=int)
-    wait.add_argument("--timeout", type=float, default=PREVIEW_TIMEOUT)
-    wait.add_argument("--poll-seconds", type=float, default=PREVIEW_POLL)
-
-
-def handle_command(args: argparse.Namespace) -> int | None:
-    if args.command != "wait-preview":
-        return None
-    pr, repo, head, cwd = args.pr, args.repo, args.head, args.cwd
-    if args.run_dir:
-        run = scheme.open_run(Path(args.run_dir).expanduser().resolve())
-        review_data = run.data.get("review") or {}
-        pr, head = pr or review_data.get("pr"), head or review_data.get("head")
-        checkout = run.dir / CHECKOUT_DIR
-        cwd = cwd or (str(checkout) if checkout.is_dir() else review_data.get("repo") or run.workspace)
-        if not repo:
-            parsed = wctx.parse_pr_url(str((review_data.get("pr_info") or {}).get("url") or ""))
-            repo = parsed[1] if parsed else None
-    if not pr:
-        result = {"status": "no_pr", "fallback": "stand", "reason": "no pull request for this review; use a local stand"}
-    else:
-        result = wait_for_preview(
-            cwd or ".", int(pr), repo=repo, head=head, check_cmd=args.check_cmd, workflow=args.workflow,
-            trigger_comment=args.trigger_comment, timeout_minutes=args.timeout, poll_seconds=args.poll_seconds,
-        )
-    print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True).rstrip())
-    return scheme.EXIT_DONE if result.get("status") == "ready" else scheme.EXIT_FAILED
 
 
 def launch(args: argparse.Namespace) -> int | None:

@@ -836,7 +836,7 @@ def _state() -> Iterator[dict[str, Any]]:
 
 
 def _public(event: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in event.items() if key not in ("key", "pid", "check_pid", "hold", "known")}
+    return {key: value for key, value in event.items() if key not in ("key", "pid", "check_pid", "hold", "known", "planned_dir")}
 
 
 def poll(now: datetime | None = None) -> dict[str, Any]:
@@ -1171,12 +1171,13 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
                  else [model.split("-")[1].capitalize() if model.startswith("claude-") else model for model in models])
         names[1] += " (second)" if names[0] == names[1] else ""
         state["next_id"] = state.get("next_id", 0) + 1
-        event.update(pair=event["id"], who=names[0])
+        event.update(pair=event["id"], who=names[0], beside_vendor=vendors[1])
         state["events"].append({
             **{key: value for key, value in event.items() if key in (
                 "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
             "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
             "model": other["model"], "who": names[1], "pair": event["id"], "first_vendor": vendors[0],
+            "beside_vendor": vendors[0],
             **({"effort": other["effort"], "routed": other["vendor"]} if "vendor" in other else {}),
             # Its start is the start of the pair, which the first run tells.
             "known": True})
@@ -1503,6 +1504,7 @@ def _spawn_scheme(
     event: dict[str, Any],
     run_dir: Path,
     pair_id: int | None,
+    beside_run: str | None = None,
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1525,6 +1527,10 @@ def _spawn_scheme(
         cli_args += ["--pair-role", "primary" if event["id"] == pair_id else "secondary"]
         if event.get("first_vendor"):
             cli_args += ["--main-vendor", event["first_vendor"]]
+        if event.get("beside_vendor"):
+            cli_args += ["--beside-vendor", event["beside_vendor"]]
+        if beside_run:
+            cli_args += ["--beside-run", beside_run]
     if options.get("mode"):
         cli_args += ["--mode", options["mode"]]
     if notes_path is not None:
@@ -1555,17 +1561,29 @@ def _spawn_scheme(
     return process.pid
 
 
-def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]]) -> None:
+def _run_dir(event: dict[str, Any], root: Path) -> Path:
+    stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
+    return _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
+
+
+def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]]) -> None:
+    """`partners` are the runs of the event's pair, itself included."""
     try:
         _, project = projects._load_project(root, event["project"])
         run = _run(event, triggers)
         if not isinstance(run, dict):
             raise ProjectsError(f"the trigger {event['trigger']!r} no longer has the run {event['run']!r}")
         pair_id = event.get("pair") if event.get("pair") and not event.get("analysis") else None
-        stem = re.sub(r"[^a-z0-9-]+", "-", f"{event['ticket']}-{event['run']}-{event['id']}".lower())
-        run_dir = _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
+        run_dir = Path(event.pop("planned_dir", None) or _run_dir(event, root))
         if _scheme_skill(run):
-            pid = _spawn_scheme(event["project"], project["repository"], run, event, run_dir, pair_id)
+            beside = None
+            for other in partners if pair_id else []:
+                if other is not event and not other.get("analysis"):
+                    # The first of a pair starts before the second has a folder, so it is planned here.
+                    if other["state"] == "waiting":
+                        other.setdefault("planned_dir", str(_run_dir(other, root)))
+                    beside = other.get("planned_dir") or other.get("run_dir")
+            pid = _spawn_scheme(event["project"], project["repository"], run, event, run_dir, pair_id, beside)
         else:
             text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
             if "command" in run:
@@ -3075,7 +3093,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                                                           f"{event['id']}` starts it."))
                         fresh_news.append((event["project"], {"kind": "text", "text": text["text"], "notify": text["notify"]}))
                 elif before == "waiting" and running < limit and not paused():
-                    _start(event, root, triggers)
+                    _start(event, root, triggers, _partners(state, event))
                     running += event["state"] == "started"
                     # A run that started by itself is news to the project chat, which shows
                     # it to the developer. One that a chat asked for, or that the chat was
@@ -3781,10 +3799,16 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
             line = say("asked", line=_line(ticket, title, url, where),
                        model=chosen_single[0], effort=chosen_single[1])
             return {**single_answer, "say": f"{line}\n{alone_note}"}
+        first_vendor = run_chat.chat_route(runs[0][0], "auto")[0]
+        if skill.group(1) in SCHEME_CLI_NAMES:
+            # Where the first one really runs, for the second when it starts before the first wrote that down.
+            with contextlib.suppress(scheme.SchemeError):
+                first_vendor = scheme.chat_vendor(skill.group(1), first_vendor)[0]
         events, answer = _queue_asked(project, ticket, [{
             "trigger": None, "run": skill.group(1), "title": title, "url": url, "what": "asked for by the developer",
             "state": "waiting", "asked": {"command": text, "model": each, "effort": level}, "who": who,
             **({"first_vendor": run_chat.chat_route(runs[0][0], "auto")[0]} if number else {}),
+            "beside_vendor": first_vendor if number else run_chat.chat_route(runs[1][0], "auto")[0],
             **({"about": " ".join(about.split())[:80]} if about and about.strip() else {}),
             "known": True,
         } for number, (each, level, who) in enumerate(runs)])

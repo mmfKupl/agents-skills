@@ -17,10 +17,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import develop_final
 import develop_fix
 import develop_work
 import project_watch
+import replacing
 import scheme
+import stand_place
 import steps_common as common
 import steps_develop
 import steps_review
@@ -39,7 +42,7 @@ def git(cwd: Path, *args: str) -> str:
 @contextlib.contextmanager
 def patch_work(name: str, **how: Any) -> Any:
     """Patches a function of `develop_work` in every module that calls it."""
-    modules = [module for module in (develop_work, develop_fix, steps_develop) if hasattr(module, name)]
+    modules = [module for module in (develop_work, develop_fix, develop_final, steps_develop) if hasattr(module, name)]
     with contextlib.ExitStack() as stack:
         double = mock.Mock(**how)
         for module in modules:
@@ -73,6 +76,8 @@ class DevelopRunCase(unittest.TestCase):
         self.fix_file = "app.py"
         self.review_claims: dict[str, list[dict[str, Any]]] = {}
         self.recheck_verdicts: dict[str, str] = {}
+        self.groups: list[tuple[str, list[str]]] = []
+        self.checked_with: dict[str, dict[str, Any]] = {}
         self.pr: dict[str, Any] | None = None
         self.checks_answers: list[list[dict[str, str]]] = []
         self.launches: dict[str, dict[str, Any]] = {}
@@ -91,16 +96,29 @@ class DevelopRunCase(unittest.TestCase):
             mock.patch.object(steps_develop, "gh", side_effect=self.gh),
             mock.patch.object(vendor_routing, "is_vendor_installed", return_value=True),
             mock.patch.object(steps_develop, "sleep"),
+            mock.patch.object(develop_final, "_place", side_effect=self.no_place),
             mock.patch.object(scheme, "nested", side_effect=self.nested),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def no_place(self, _run: scheme.Run, _current: dict[str, Any], folder: Path) -> list[dict[str, Any]]:
+        self.events.append(f"place:{folder.name}")
+        (folder / stand_place.STAND_FILE).write_text("status: not_needed\nreason: a test\n", encoding="utf-8")
+        return []
+
     def dispatch(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-        self.events.append(f"dispatch:{name}")
-        self.prompts[name] = prompt
-        verdict = self.recheck_verdicts.get(name, "did_not_hold_up")
-        output = {"verdict": verdict, "evidence": "rerun", "on_base": False, "check": "python check.py"}
+        """The check of a fix; what it got and answers is kept by claim, as `<prefix>-<review>-<claim>`."""
+        prefix, ids = name.split("-check-")[0], list(kwargs["output_schema"]["required"])
+        self.groups.append((name, ids))
+        self.checked_with[name] = kwargs
+        output = {}
+        for number, claim_id in enumerate(ids, 1):
+            key = f"{prefix}-{claim_id.replace('.', '-')}"
+            self.events.append(f"dispatch:{key}")
+            self.prompts[key] = prompt
+            output[claim_id] = {"verdict": self.recheck_verdicts.get(key, "did_not_hold_up"), "on_base": False,
+                                "evidence": "rerun" if number == 1 else f"rerun {claim_id}", "check": "python check.py"}
         return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
 
     def worker(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
@@ -113,8 +131,6 @@ class DevelopRunCase(unittest.TestCase):
             (work / self.fix_file).write_text("VALUE = 'latest'\n", encoding="utf-8")
         if re.fullmatch(r".*fix-\d", name) and "verify" not in name:
             (work / self.fix_file).write_text(f"VALUE = '{name}'\n", encoding="utf-8")
-        if name == "checks-fix":
-            (work / "app.py").write_text("VALUE = 'green'\n", encoding="utf-8")
         return {"code": 0, "job": f"job-{name}", "role": job.role, "execution_status": "completed"}
 
     def nested(self, run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
@@ -220,7 +236,9 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(self.events[0], "worker:implement")
         self.assertLess(self.events.index("nested:review-2:standard:codex"), self.events.index("gh:pr create"))
         self.assertIn("gh:ready-pr", self.events)
-        self.assertEqual(self.record(folder, "evidence")["status"], "skipped")
+        self.assertEqual((self.record(folder, "final-check")["rounds"], self.record(folder, "final-check")["pushes"]), (1, 1))
+        # Nothing was fixed and nothing is visible: the final check is the pull request's checks alone.
+        self.assertFalse([event for event in self.events if event.startswith(("place:", "dispatch:", "nested:fix-", "nested:final"))])
         self.assertEqual(git(self.temp / "origin.git", "log", "-1", "--format=%s", "fix/latest").strip(),
                          "fix: keep the latest value")
         (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
@@ -548,7 +566,7 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertNotIn("nested:review:small:gemini", self.events)
         self.assertIn("gh:draft", self.events)
         self.assertNotIn("worker:fix", self.events)
-        for name in ("review", "fix", "recheck", "checks", "evidence"):
+        for name in ("review", "fix", "final-check"):
             self.assertEqual(self.record(folder, name)["status"], "skipped", name)
         (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
         self.drive(folder)
@@ -732,7 +750,7 @@ class DevelopRecheckTest(DevelopRunCase):
     def test_nothing_confirmed_skips_the_fix_round(self) -> None:
         folder = self.to_closeout("small")
         self.assertNotIn("worker:fix", self.events)
-        self.assertEqual(self.record(folder, "recheck")["skipped"], "the reviews confirmed nothing to fix")
+        self.assertEqual(self.record(folder, "final-check")["pushes"], 1)
 
     def test_duplicate_confirmed_defects_share_one_fix_card_and_one_recheck(self) -> None:
         first = {**confirmed("F1", "The old value wins"), "source": "review"}
@@ -769,26 +787,45 @@ class DevelopRecheckTest(DevelopRunCase):
 class DevelopChecksTest(DevelopRunCase):
     def test_polling_waits_until_the_checks_finish(self) -> None:
         self.checks_answers = [[{"name": "ci", "bucket": "pending"}], [{"name": "ci", "bucket": "pass"}]]
-        folder = self.to_closeout("small")
-        self.assertEqual(self.record(folder, "checks")["polls"], 2)
+        self.to_closeout("small")
         self.assertEqual(steps_develop.sleep.call_count, 1)
 
-    def test_red_checks_get_one_fix_round_then_stop(self) -> None:
+    def test_red_checks_get_two_fixes_then_stop(self) -> None:
         red = [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
         self.checks_answers = [red, [{"name": "ci", "bucket": "pass"}]]
         self.to_closeout("small")
-        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+        self.assertEqual(self.events.count("worker:fix-2"), 1)
 
         self.events.clear()
-        self.checks_answers = [red, red]
-        with mock.patch.object(steps_develop, "RED_BUCKETS", ("fail",)):
-            self.temp = self.temp / "again"
-            folder = self.create("small")
-            self.drive(folder)
-            self.contract(folder, branch="fix/again")
-            code, _ = self.drive(folder)
+        self.checks_answers = [red, red, red]
+        self.temp = self.temp / "again"
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, branch="fix/again")
+        code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertIn("red again after one fix round", scheme.open_run(folder).data["question"])
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("Open after 3 pushes of code", question)
+        self.assertIn("checks are red:\n- ci: FAILURE", question)
+        self.assertEqual([event for event in self.events if event.startswith("worker:fix")], ["worker:fix-2", "worker:fix-3"])
+
+    def test_the_developers_answer_settles_a_red_check_the_change_did_not_cause(self) -> None:
+        self.checks_answers = [[{"name": "flaky", "bucket": "fail", "state": "FAILURE"}]] * 12
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheme.main("develop-task", ["next", str(folder), "--answer", "flaky is broken on main too, hand it over"])
+        self.assertIn("Decide on the pull request's checks", out.getvalue())
+        self.assertIn("flaky is broken on main too", out.getvalue())
+        self.assertIn("flaky: FAILURE", (folder / "checks" / "wait-1.txt").read_text())
+        (folder / "checks" / "decision-1.yaml").write_text("{decision: done, reason: broken on main too}\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("## Step closeout", printed)
+        self.assertNotIn("worker:fix-4", self.events)
 
     def test_no_checks_at_all_is_marked(self) -> None:
         self.checks_answers = [[], [], []]
@@ -819,14 +856,14 @@ class DevelopChecksTest(DevelopRunCase):
 
         (folder / "checks" / "decision-1.yaml").write_text("decision: fix\nreason: lint fails\n", encoding="utf-8")
         code, printed = self.drive(folder)
-        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+        self.assertEqual(self.events.count("worker:fix-2"), 1)
         self.assertIn(str(folder / "checks" / "wait-2.txt"), printed)
 
         (folder / "checks" / "decision-2.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
-        self.assertEqual(self.record(folder, "checks")["wait_exits"], 2)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["wait_exits"], 2)
 
     def test_resuming_checks_fix_after_unowned_stop_does_not_rerun_worker(self) -> None:
         folder = self.create("small")
@@ -842,7 +879,7 @@ class DevelopChecksTest(DevelopRunCase):
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE, printed)
         self.assertIn("wait-2.txt", printed)
-        self.assertEqual(self.events.count("worker:checks-fix"), 1)
+        self.assertEqual(self.events.count("worker:fix-2"), 1)
 
     def test_wait_limit_counts_only_real_waits_and_resets_on_answer(self) -> None:
         wait = [sys.executable, "-c",
@@ -878,7 +915,7 @@ class DevelopChecksTest(DevelopRunCase):
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
-        self.assertEqual(self.record(folder, "checks")["wait_exits"], 9)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["wait_exits"], 9)
 
     def sync_run(self) -> Path:
         folder = self.create("small")
@@ -1027,9 +1064,9 @@ class DevelopChecksTest(DevelopRunCase):
         pushed = git(self.temp / "origin.git", "rev-parse", "fix/latest")
         head = git(work, "rev-parse", "HEAD")
         with self.assertRaises(common.Stop) as stopped:
-            steps_develop._red_round(scheme.open_run(folder), "- lint: FAILURE")
+            steps_develop._finish_merge_left_open(scheme.open_run(folder))
         self.assertIn("conflict markers are left", stopped.exception.question)
-        self.assertNotIn("worker:checks-fix", self.events)
+        self.assertNotIn("worker:fix-2", self.events)
         self.assertTrue(self.merge_head(work))
         self.assertEqual(git(work, "rev-parse", "HEAD"), head)
         self.assertEqual(git(self.temp / "origin.git", "rev-parse", "fix/latest"), pushed)
@@ -1651,7 +1688,7 @@ class DevelopFixTest(DevelopRunCase):
         self.contract(folder, **changes)
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP, printed)
-        self.assertNotIn("gh:pr create", self.events)
+        self.assertNotIn("## Step closeout", printed)
         return folder, scheme.open_run(folder).data["question"]
 
     def answer(self, folder: Path, text: str) -> int:
@@ -1756,20 +1793,20 @@ class DevelopFixTest(DevelopRunCase):
         self.assertIn("dispatch:fix-round-2-review-F1", self.events)
         self.assertIn("fix-round-1-review-2/F2", (folder / develop_fix.NOT_FIXED_FILE).read_text(encoding="utf-8"))
 
-    def test_what_is_open_after_the_second_round_stops_the_run(self) -> None:
+    def test_what_is_open_after_the_third_push_stops_the_run(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins"),
                                          {**confirmed("F2", "A label is off"), "severity": "P3"}]}
-        self.recheck_verdicts = {f"fix-round-{number}-review-F1": "confirmed" for number in (1, 2)}
+        self.recheck_verdicts = {f"fix-round-{number}-review-F1": "confirmed" for number in (1, 2, 3)}
         folder, question = self.to_stop()
-        self.assertIn("open after 2 rounds", question)
+        self.assertIn("Open after 3 pushes of code", question)
         self.assertIn("review/F1 [P1] The old value wins: confirmed", question)
         self.assertIn("- `review/F2` P3 A label is off (app.py:1)", (folder / scheme.REPORT_FILE).read_text(encoding="utf-8"))
-        self.assertNotIn("worker:fix-3", self.events)
+        self.assertNotIn("worker:fix-4", self.events)
         # The answer is heard first by the check, which may close the finding with it.
         self.recheck_verdicts = {}
         self.assertEqual(self.answer(folder, "F1 is fine as it is"), scheme.EXIT_DONE)
-        self.assertIn("F1 is fine as it is", self.prompts["fix-round-2-review-F1"])
-        self.assertNotIn("worker:fix-3", self.events)
+        self.assertIn("F1 is fine as it is", self.prompts["fix-round-3-review-F1"])
+        self.assertNotIn("worker:fix-4", self.events)
 
     def test_an_answer_that_does_not_close_the_finding_gets_one_more_fix(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
@@ -1800,36 +1837,31 @@ class DevelopFixTest(DevelopRunCase):
         self.assertEqual(self.events.count("nested:fix-round-1-review-1:small:gemini"), 1)
         self.assertEqual(self.events.count("nested:fix-round-2-review-1:small:gemini"), 1)
 
-    def test_a_fix_of_red_checks_is_reviewed_before_it_is_pushed(self) -> None:
+    def test_a_fix_of_red_checks_is_pushed_and_then_reviewed(self) -> None:
         self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
-        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        self.review_claims = {"fix-round-2-review-1": [confirmed("F1", "The green value is wrong")]}
         original, pushed = self.nested, []
 
         def nested(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
-            pushed.append(git(self.temp / "origin.git", "show", "fix/latest:app.py") if launch["folder"].startswith("checks") else "")
+            if launch["folder"].startswith("fix-round"):
+                pushed.append(git(self.temp / "origin.git", "show", "fix/latest:app.py"))
             return original(run, skill, size, launch)
 
         with mock.patch.object(scheme, "nested", side_effect=nested):
             folder = self.to_closeout("small")
-        self.assertEqual([text for text in pushed if text], ["VALUE = 'old'\n"] * 4)
-        self.assertIn("worker:checks-fix-2", self.events)
-        self.assertIn("ci: FAILURE", (folder / "checks-fix-round-1-request.md").read_text(encoding="utf-8"))
-        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'checks-fix-2'\n")
+        self.assertEqual(pushed, ["VALUE = 'fix-2'\n"] * 2 + ["VALUE = 'fix-3'\n"] * 2)
+        self.assertIn("ci: FAILURE", (folder / "fix-round-2-request.md").read_text(encoding="utf-8"))
+        self.assertIn("The green value is wrong", self.prompts["fix-3"])
 
-    def test_an_interrupted_fix_of_red_checks_is_finished_before_the_checks_are_read_again(self) -> None:
+    def test_the_answer_about_an_undecided_check_closes_it_without_another_push(self) -> None:
         self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
-        verdict = "could_not_check"
-        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
-        self.recheck_verdicts = {"checks-fix-round-2-checks-fix-round-1-review-1-F1": verdict}
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
-        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'old'\n")
+        self.review_claims = {"fix-round-2-review-1": [confirmed("F1", "The green value is wrong")]}
+        self.recheck_verdicts = {"fix-round-3-fix-round-2-review-1-F1": "could_not_check"}
+        folder, _ = self.to_stop()
         self.recheck_verdicts = {}
         self.assertEqual(self.answer(folder, "it is fine"), scheme.EXIT_DONE)
-        self.assertEqual(self.events.count("worker:checks-fix"), 1)
-        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'checks-fix-2'\n")
+        self.assertEqual((self.events.count("worker:fix-2"), self.events.count("worker:fix-3")), (1, 1))
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'fix-3'\n")
 
     def test_a_resolved_conflict_in_production_code_is_reviewed_against_the_target_before_the_push(self) -> None:
         original = self.worker
@@ -1867,19 +1899,19 @@ class DevelopFixTest(DevelopRunCase):
 
     def test_a_finding_of_the_first_round_of_a_red_fix_is_checked_when_the_second_leaves_nothing_to_review(self) -> None:
         self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
-        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
+        self.review_claims = {"fix-round-2-review-1": [confirmed("F1", "The green value is wrong")]}
         original = self.worker
 
         def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
             result = original(jobs_dir, job, name, prompt, **kwargs)
-            if name == "checks-fix-2":
+            if name == "fix-3":
                 # The second fix takes the first one back, so the fix as a whole changes nothing.
                 (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "app.py").write_text("VALUE = 'old'\n")
             return result
 
         with mock.patch.object(common, "dispatch_worker", side_effect=worker):
             self.to_closeout("small")
-        self.assertIn("dispatch:checks-fix-round-2-checks-fix-round-1-review-1-F1", self.events)
+        self.assertIn("dispatch:fix-round-3-fix-round-2-review-1-F1", self.events)
 
     def test_a_cut_found_in_the_review_of_a_fix_starts_no_round_and_is_listed(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")], "fix-round-1-review-1": [
@@ -1897,7 +1929,24 @@ class DevelopFixTest(DevelopRunCase):
                 answer = {"code": 0, "job": "check", "role": "finding-verifier", "execution_status": "completed", "output": output}
                 with mock.patch.object(common, "dispatch", return_value=answer):
                     _, question = self.to_stop(branch=f"fix/{len(str(output))}")
-                self.assertIn("review/F1 [P1] The old value wins: could_not_check", question)
+                self.assertIn("the check of the fix did not finish: no vendor is left to check review/F1", question)
+                self.assertNotIn("worker:fix-2", self.events)
+
+    def test_a_check_of_a_fix_whose_vendor_hits_its_limit_is_made_by_another(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original, vendors = self.dispatch, []
+
+        def dispatch(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            vendors.append(job.vendor)
+            if job.vendor == "gemini":
+                return {"code": 3, "job": name, "execution_status": "failed", "error": {"message": "You've hit your usage limit."}}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch", side_effect=dispatch):
+            folder = self.to_closeout("small")
+        self.assertEqual(vendors, ["gemini", "codex"])
+        self.assertTrue(any("The check of the findings ran on Codex, because Antigravity did not finish it" in mark
+                            for mark in scheme.open_run(folder).data["marks"]))
 
     def test_only_a_path_that_is_certainly_a_test_is_one(self) -> None:
         for path in ("src/test-connection.service.ts", "src/openapi-spec.ts", "src/spec/openapi.ts", "app/test.service.ts",
@@ -2070,19 +2119,13 @@ class DevelopFixTest(DevelopRunCase):
         self.assertTrue((folder / develop_work.SETUP_FILE).is_file())
         self.assertIn("target.txt", git(self.temp / "origin.git", "ls-tree", "--name-only", "fix/latest").split())
 
-    def test_the_checks_of_the_old_head_are_not_read_right_after_a_resumed_fix_is_pushed(self) -> None:
+    def test_the_checks_of_the_old_head_are_not_read_right_after_a_fix_is_pushed(self) -> None:
         red = [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
-        self.checks_answers = [red]
-        self.review_claims = {"checks-fix-round-1-review-1": [confirmed("F1", "The green value is wrong")]}
-        self.recheck_verdicts = {"checks-fix-round-2-checks-fix-round-1-review-1-F1": "could_not_check"}
-        folder = self.create("small")
-        self.drive(folder)
-        self.contract(folder)
-        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
-        self.recheck_verdicts, self.checks_answers = {}, [red]
+        self.checks_answers = [red, red, red]
         # GitHub shows the checks of the pushed head only after the usual wait.
         with mock.patch.object(steps_develop, "sleep", side_effect=lambda _seconds: self.checks_answers.clear()):
-            self.assertEqual(self.answer(folder, "it is fine"), scheme.EXIT_DONE, scheme.open_run(folder).data["question"])
+            self.to_closeout("small")
+        self.assertNotIn("worker:fix-3", self.events)
 
     def test_a_merge_left_open_is_reviewed_before_a_fix_of_red_checks_is_pushed(self) -> None:
         folder = self.to_closeout("small")
@@ -2094,9 +2137,337 @@ class DevelopFixTest(DevelopRunCase):
                 self.assertRaises(common.Stop):
             steps_develop._sync(run, "the base moved")
         (work / "app.py").write_text("VALUE = 'both'\n", encoding="utf-8")
-        steps_develop._red_round(scheme.open_run(folder), "- lint: FAILURE")
+        steps_develop._finish_merge_left_open(scheme.open_run(folder))
         self.assertIn("nested:sync-fix-1-round-1-review-1:small:gemini", self.events)
-        self.assertLess(self.events.index("nested:sync-fix-1-round-1-review-1:small:gemini"), self.events.index("worker:checks-fix"))
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'old'\n")
+
+
+class DevelopFinalCheckTest(DevelopRunCase):
+    """What is asked of the pushed head while the pull request's checks run: the place, the walk, one fix for all of it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.places: list[str] = []
+        self.warnings: dict[str, list[str]] = {}
+        self.unwatched: dict[str, str] = {}
+        for patcher in (mock.patch.object(develop_final, "_place", self.real_place),
+                        mock.patch.object(stand_place, "silent", return_value=None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    real_place = staticmethod(develop_final._place)
+
+    def nested(self, run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+        result = super().nested(run, skill, size, launch)
+        (run.dir / launch["folder"] / scheme.RUN_FILE).write_text(
+            yaml.safe_dump({"warnings": self.warnings.get(launch["folder"], []),
+                            **({"unwatched": self.unwatched[launch["folder"]]} if launch["folder"] in self.unwatched else {})}),
+            encoding="utf-8")
+        return result
+
+    def start(self, size: str = "small", **changes: Any) -> tuple[Path, str]:
+        folder = self.create(size)
+        self.drive(folder)
+        self.contract(folder, **changes)
+        return folder, self.go(folder)
+
+    def go(self, folder: Path, code: int = scheme.EXIT_DONE) -> str:
+        got, printed = self.drive(folder)
+        self.assertEqual(got, code, printed)
+        return printed
+
+    def place(self, folder: Path, name: str, **changes: Any) -> None:
+        pushed = develop_work.state_of(scheme.open_run(folder))["pushed"]
+        (folder / name / stand_place.STAND_FILE).write_text(yaml.safe_dump({
+            "status": "ready", "kind": "preview", "url": "https://pr-7.example.com/app", "head": pushed, **changes}), encoding="utf-8")
+
+    def walk(self, folder: Path, place: str, result: str = "passed", **changes: Any) -> None:
+        media = folder / place / "evidence" / "saved.png"
+        media.parent.mkdir(parents=True, exist_ok=True)
+        media.write_bytes(b"png")
+        (folder / place / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump({"status": "done", "scenarios": [{
+            "name": "Save twice", "ran_on": "preview", "expected": ["the latest value"], "screenshots": ["evidence/saved.png"],
+            "assertions": [{"check": "the page shows the latest value", "result": result}], **changes}]}), encoding="utf-8")
+
+    def test_the_address_of_the_pushed_head_reaches_the_checks_and_the_reviews_of_the_fix(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder, printed = self.start()
+        self.assertIn("Find where the pushed change runs", printed)
+        # The fix is pushed by now, and nothing has checked it or read the pull request's checks.
+        self.assertEqual(git(self.temp / "origin.git", "show", "fix/latest:app.py"), "VALUE = 'latest'\n")
+        self.assertFalse([event for event in self.events if event.startswith(("dispatch:", "nested:fix-round", "gh:pr checks"))])
+        self.place(folder, "final-1", head="0" * 40)
+        self.assertIn("the place serves", self.go(folder))
+        self.place(folder, "final-1")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertIn("https://pr-7.example.com/app serves this change", self.prompts["fix-round-1-review-F1"])
+        self.assertEqual([item["read_hosts"] for item in self.checked_with.values()], [["pr-7.example.com"]])
+        for number in (1, 2):
+            self.assertEqual(self.launches[f"fix-round-1-review-{number}"]["options"]["stand_file"],
+                             str(folder / "final-1" / stand_place.STAND_FILE))
+        self.assertLess(max(index for index, event in enumerate(self.events) if event.startswith("nested:fix-round")),
+                        self.events.index("gh:pr checks"))
+
+    def test_a_stand_that_went_with_a_stopped_round_is_brought_up_again_and_a_live_preview_is_kept(self) -> None:
+        for local in (True, False):
+            with self.subTest(local=local):
+                self.temp, self.pr = self.temp / f"place-{local}", None
+                self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+                folder = self.create("small")
+                self.drive(folder)
+                self.contract(folder, branch=f"fix/place-{local}")
+                self.go(folder)
+                place = {"kind": "local", "url": "http://127.0.0.1:4200", "why": "the mail server has to refuse"} if local else {}
+                self.place(folder, "final-1", **place)
+                with mock.patch.object(develop_final, "check_again", side_effect=common.Stop("the verifier was blocked")):
+                    self.go(folder, scheme.EXIT_STOP)
+                # Something answers at the old address, maybe the stand of another chat.
+                printed = self.go(folder)
+                self.assertEqual("Find where the pushed change runs" in printed, local)
+                if local:
+                    self.place(folder, "final-1", **place)
+                    printed = self.go(folder)
+                self.assertIn("## Step closeout", printed)
+
+    def test_a_place_that_fell_silent_between_the_parts_of_a_round_is_asked_for_again(self) -> None:
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.assertIn("Walk the scenarios", self.go(folder))
+        with mock.patch.object(stand_place, "silent", return_value="it does not answer"):
+            self.assertIn("Find where the pushed change runs", self.go(folder))
+
+    def test_what_the_walk_wrote_is_heard_though_its_place_died(self) -> None:
+        silent = mock.patch.object(stand_place, "silent", return_value="http://127.0.0.1:4200 does not answer")
+        for status in ("question", "skipped", "not_needed", "done"):
+            with self.subTest(status=status):
+                self.temp, self.pr = self.temp / status, None
+                folder = self.create("small")
+                self.drive(folder)
+                self.contract(folder, branch=f"fix/{status}", visible_change=True)
+                self.go(folder)
+                self.place(folder, "final-1", kind="local", url="http://127.0.0.1:4200", why="the mail server has to refuse")
+                self.assertIn("Walk the scenarios", self.go(folder))
+                if status == "question":
+                    (folder / scheme.QUESTION_FILE).write_text("The stand died, may I skip the walk?\n", encoding="utf-8")
+                elif status == "done":
+                    self.walk(folder, "final-1")
+                else:
+                    (folder / "final-1" / steps_review.EVIDENCE_FILE).write_text(
+                        f"status: {status}\nreason: the stand died\n", encoding="utf-8")
+                with silent:
+                    printed = self.go(folder, scheme.EXIT_STOP if status in ("question", "skipped") else scheme.EXIT_DONE)
+                self.assertNotIn("Find where the pushed change runs", printed)
+                if status == "question":
+                    self.assertEqual(scheme.open_run(folder).data["question"], "The stand died, may I skip the walk?")
+
+    def test_an_answered_round_gives_its_stand_back_and_looks_for_it_again_after_a_stop(self) -> None:
+        local = {"kind": "local", "url": "http://127.0.0.1:4200", "why": "the mail server has to refuse"}
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.go(folder)
+        (folder / "final-1" / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: no place\n", encoding="utf-8")
+        self.go(folder, scheme.EXIT_STOP)
+        with contextlib.redirect_stdout(io.StringIO()):
+            scheme.main("develop-task", ["next", str(folder), "--answer", "walk on a local stand"])
+        again = develop_work.state_of(scheme.open_run(folder))["final"]["rounds"][0]["folder"]
+        self.place(folder, again, **local)
+        self.assertIn("Walk the scenarios", self.go(folder))
+        scheme.stop_run(folder)
+        self.assertIn("Find where the pushed change runs", self.go(folder))
+        self.place(folder, again, **local)
+        self.go(folder)
+        self.walk(folder, again)
+        released: list[int] = []
+        with mock.patch.object(common, "release_stands", side_effect=lambda _folders: released.append(1)):
+            self.assertIn("## Step closeout", self.go(folder))
+        self.assertTrue(released)
+        self.assertEqual(stand_place.read(folder / again / stand_place.STAND_FILE)["status"], "none")
+
+    def test_reviews_that_move_at_once_do_not_meet(self) -> None:
+        folder, _ = self.start()
+        work = str(folder / steps_develop.WORK_DIR)
+        runs = [scheme.open_run(scheme.create(
+            "review-task", target=None, workspace=work, size="small", vendor=self.launches[name]["vendor"], ceiling=None, headless=True,
+            run_dir=str(folder / name), project=None, options=self.launches[name]["options"]))
+            for name in ("review", "review-2") if not (folder / name / scheme.RUN_FILE).unlink()]
+        limit = {"execution_status": "failed", "error": {"type": "worker_turn", "message": "You've hit your usage limit."}}
+        landed = []
+        for run in runs:
+            sent: list[common.Job] = []
+
+            def send(job: common.Job, _name: str) -> dict[str, Any]:
+                sent.append(job)
+                return limit if len(sent) == 1 else {"execution_status": "completed", "output": {}}
+
+            replacing.dispatch(run, run.job(steps_review._review_step(run)), "review", "The review", send,
+                               beside=lambda: steps_review._beside(run))
+            landed.append((sent[-1].vendor, sent[-1].model))
+        self.assertEqual([vendor for vendor, _model in landed], ["claude", "claude"])
+        self.assertNotEqual(*landed)
+
+    def test_a_recording_nobody_judged_is_named_in_the_report(self) -> None:
+        self.unwatched = {"final-1-recording": "no frames and no screenshots"}
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.go(folder)
+        self.walk(folder, "final-1")
+        printed = self.go(folder)
+        self.assertIn("> Nobody judged the recording in final-1: no frames and no screenshots.", printed)
+
+    def test_a_question_at_the_place_leaves_the_round_without_one(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder, _ = self.start()
+        (folder / scheme.QUESTION_FILE).write_text("Which stand?\n", encoding="utf-8")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertEqual(stand_place.read(folder / "final-1" / stand_place.STAND_FILE)["status"], "none")
+        self.assertNotIn("Where the change runs", self.prompts["fix-round-1-review-F1"])
+
+    def test_a_place_the_chat_gave_up_leaves_no_stand_behind(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        folder, _ = self.start()
+        (folder / scheme.QUESTION_FILE).write_text("Which stand?\n", encoding="utf-8")
+        released: list[bool] = []
+        with mock.patch.object(common, "release_stands",
+                               side_effect=lambda _folders: released.append("fix-round-1-review-F1" in self.prompts)):
+            self.go(folder)
+        self.assertFalse(released[0])
+
+    def test_a_failed_scenario_and_a_red_check_go_into_one_fix_and_the_walk_is_made_again(self) -> None:
+        self.checks_answers = [[{"name": "ci", "bucket": "fail", "state": "FAILURE"}]]
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.assertIn("Walk the scenarios on the pushed change", self.go(folder))
+        self.walk(folder, "final-1", "failed")
+        printed = self.go(folder)
+        self.assertIn("The scenario fails: Save twice", self.prompts["fix-2"])
+        self.assertIn("ci: FAILURE", self.prompts["fix-2"])
+        self.assertEqual(self.events.count("worker:fix-2"), 1)
+        self.assertIn(str(folder / "final-2" / stand_place.STAND_FILE), printed)
+        self.place(folder, "final-2")
+        self.go(folder)
+        self.walk(folder, "final-2", name="Another scenario")
+        self.assertIn("the last walk also had Save twice", self.go(folder))
+        self.walk(folder, "final-2")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertEqual(self.record(folder, "final-check")["pushes"], 2)
+
+    def test_the_recording_is_judged_and_what_it_shows_is_judged_anew_by_the_next_walk(self) -> None:
+        self.review_claims = {"final-1-recording": [confirmed("F1", "The label is cut off")]}
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.go(folder)
+        self.walk(folder, "final-1")
+        self.go(folder)
+        options = self.launches["final-1-recording"]["options"]
+        self.assertEqual(options["recording"], str(folder / "final-1"))
+        self.assertIn("The label is cut off", self.prompts["fix-2"])
+        self.place(folder, "final-2")
+        self.go(folder)
+        self.walk(folder, "final-2")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertNotIn("dispatch:fix-round-2-final-1-recording-F1", self.events)
+
+    def test_fixes_that_change_nothing_do_not_go_on_for_ever(self) -> None:
+        red = [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
+        self.checks_answers = [red] * 9
+        answer = {"code": 0, "job": "job-fix", "role": "implementation-worker", "execution_status": "completed",
+                  "report": "not reproduced"}
+        original = self.worker
+
+        def denies(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            self.places.append(name)
+            return original(jobs_dir, job, name, prompt, **kwargs) if name == "implement" else answer
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=denies), \
+                mock.patch.object(develop_final, "_place", self.no_place):
+            self.go(folder, scheme.EXIT_STOP)
+        self.assertEqual(self.places, ["implement", "fix-2", "fix-3"])
+        self.assertIn("Open after 1 push of code and 2 fixes after the first push", scheme.open_run(folder).data["question"])
+
+    def test_a_failure_the_change_did_not_cause_starts_no_fix(self) -> None:
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1")
+        self.go(folder)
+        self.walk(folder, "final-1", "failed", not_this_change="fails on main in the same step")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertNotIn("worker:fix-2", self.events)
+
+    def test_a_walk_nobody_could_make_is_a_question_and_nothing_is_handed_over(self) -> None:
+        folder, _ = self.start(visible_change=True)
+        self.place(folder, "final-1", status="none", reason="no server is free")
+        self.go(folder)
+        (folder / "final-1" / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: no place came up\n", encoding="utf-8")
+        printed = self.go(folder, scheme.EXIT_STOP)
+        self.assertNotIn("## Step closeout", printed)
+        self.assertIn("The scenarios were not walked: no place came up", scheme.open_run(folder).data["question"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheme.main("develop-task", ["next", str(folder), "--answer", "the preview works again"])
+        again = develop_work.state_of(scheme.open_run(folder))["final"]["rounds"][0]["folder"]
+        self.place(folder, again)
+        self.go(folder)
+        self.walk(folder, again)
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertNotIn("worker:fix-2", self.events)
+
+    def test_a_scenario_a_review_could_not_reach_is_walked_though_nothing_is_visible(self) -> None:
+        self.warnings = {"review-2": ["Scenario: save while the mail server refuses; an error must be shown"]}
+        folder, _ = self.start()
+        self.place(folder, "final-1", kind="local", url="http://127.0.0.1:4200")
+        self.assertIn("needs `why`", self.go(folder))
+        self.place(folder, "final-1", kind="local", url="http://127.0.0.1:4200", why="the mail server has to refuse")
+        self.assertIn(develop_final.WARNINGS_FILE, self.go(folder))
+        self.assertIn("review-2: Scenario: save while the mail server refuses", (folder / develop_final.WARNINGS_FILE).read_text())
+        self.walk(folder, "final-1", ran_on="local")
+        self.assertIn("`why` says what the preview could not do", self.go(folder))
+        self.walk(folder, "final-1", ran_on="local", why="the mail server has to refuse")
+        released: list[int] = []
+        with mock.patch.object(common, "release_stands", side_effect=lambda _folders: released.append(self.events.count("gh:pr checks"))):
+            self.assertIn("## Step closeout", self.go(folder))
+        # The stand is given back before the wait.
+        self.assertEqual(released[0], 0)
+        self.assertEqual(stand_place.read(folder / "final-1" / stand_place.STAND_FILE)["status"], "none")
+
+    def test_the_review_of_a_fix_holds_no_commit_of_the_target_that_came_after_the_reviews(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "fix":
+                self.push_elsewhere("target.txt", branch="main")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            folder, _ = self.start()
+        self.place(folder, "final-1")
+        self.go(folder)
+        options, work = self.launches["fix-round-1-review-1"]["options"], folder / steps_develop.WORK_DIR
+        self.assertTrue(options["exact_base"])
+        self.assertTrue((work / "target.txt").is_file())
+        self.assertEqual(git(work, "diff", "--name-only", options["base"], "HEAD").split(), ["app.py"])
+
+    def test_a_merge_the_author_took_part_in_starts_the_final_check_again(self) -> None:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "sync-conflicts":
+                (Path(kwargs["read_dirs"][0]) / steps_develop.WORK_DIR / "value.txt").write_text("good\n", encoding="utf-8")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder, _ = self.start(visible_change=True, wait=[sys.executable, "-c", "print('conflict')"])
+        self.place(folder, "final-1")
+        self.go(folder)
+        self.walk(folder, "final-1")
+        self.go(folder)
+        self.push_elsewhere("value.txt", branch="main")
+        (folder / "checks" / "decision-1.yaml").write_text("{decision: sync, reason: conflict}\n", encoding="utf-8")
+        with mock.patch.object(common, "dispatch_worker", side_effect=worker):
+            printed = self.go(folder)
+        self.assertIn(str(folder / "final-2" / stand_place.STAND_FILE), printed)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], 2)
 
 
 class DevelopLaunchTest(unittest.TestCase):

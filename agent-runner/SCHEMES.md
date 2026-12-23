@@ -31,7 +31,8 @@ commands, flags, state files or run folders.
   notes are material to test too: a defect they prescribe is a defect. Contract criteria never
   reach a review.
 - In a review nobody but the verifier may drop a finding. Every claim of a reviewer,
-  P3 included, goes to `finding-verifier`, which tries to disprove it by running a check.
+  P3 included, goes to `finding-verifier`, which tries to disprove it by running a check. One
+  verifier may take several claims, and gives each its own verdict and evidence.
   Python enforces this, not prose.
 - Everything that judges a change runs on T3 at every size, and nothing that judges runs on T1.
 - A double review is two full independent review-task runs on two vendors, each with its
@@ -78,7 +79,11 @@ steps:
 - `sizes` on a python or chat step is a plain list of sizes it runs on; omitted = all.
 - `text: <skill>/steps/<name>.md` on an agent or chat step takes the text of another skill
   instead of the step's own: `approaches` of brainstorm-task runs review-task's `approach.md`.
-- `parallel_with: <step name>` runs two neighbouring steps at once (review ‖ approach).
+- `parallel_with: <step name>` runs two neighbouring steps at once (review ‖ approach). Both
+  change one `Run`, under its lock.
+- `optional: true` on a chat step: the run can do without its result. A question, a failure or the end of its
+  120 minutes does not stop the run; the module's `WITHOUT[step]` writes the artifact that says why. It is never
+  delivered together with another chat step.
 - `tracker: false` on a `reader` step runs it without the tracker, as `dispatch --no-tracker` does;
   any other reader may read the tracker. Brainstorm's `challenge` has it: it judges the Scope alone.
 - `when:` / `unless:` name a registered predicate (`scope_exists`, `visible_change`,
@@ -101,10 +106,15 @@ One module (`scheme.py`) for all three skills. The steps are Python modules:
 | `steps_develop` | the steps of develop-task |
 | `develop_work` | the worktree of a run, the worker's session, the contract's checks, commits and merges |
 | `develop_fix` | the nested reviews, what of their findings is fixed, and the check of a fix |
-| `steps_review`, `findings` | the steps of review-task; the claims and their verdicts |
+| `replacing` | a judging job that its vendor did not carry out, given to another vendor |
+| `develop_final` | the rounds after the push: the place, the check of the fix, the walk, the pull request's checks, the next fix |
+| `steps_review`, `findings` | the steps of review-task; the claims, their groups and their verdicts |
+| `verification` | the verifier jobs of one set of claims, for a review and for the check of a fix |
+| `stand_place` | the place where the change runs: `stand.yaml`, what a job is told of it, what its sandbox opens |
+| `pr_preview` | `agent-review wait-preview`: waits for a pull request's preview at zero tokens and asks for a build |
 | `steps_brainstorm` | the steps of brainstorm-task |
 | `task_context` | what every scheme shows its jobs of the task (ticket, Scope, decisions), and the "another solution" step |
-| `review_access` | what a reviewer may read by itself |
+| `review_access` | what a reviewer may read by itself, and the address a job may reach |
 | `vendor_routing` | where reviews run under the reserve |
 | `vendor_codex` | Codex, beside `vendor_claude` and `vendor_gemini` |
 
@@ -115,6 +125,8 @@ Commands: `agent-dev`, `agent-review`,
   mode, ceiling), then behaves like `next`.
 - `next` runs every consecutive python, agent and nested step and returns only at a chat
   step, at a stop, or at the end. Consecutive chat steps are delivered together.
+- The first packet of an interactive run carries the advice about the chat's model (`vendor_routing.SKILL_MAIN_MODEL_POLICIES`)
+  with the order to show it to the developer. By then develop-task knows whether its chat has a Scope to write.
 - Two modes of the same loop:
   - interactive: a chat called the command. At a chat step the command prints the packet
     (step text + paths of the files to read + the artifact to write) and exits 0. The
@@ -136,9 +148,12 @@ Commands: `agent-dev`, `agent-review`,
   every run, including stops and failures. Exit codes: 0 done or waiting for the chat,
   3 needs user input, 1 failed.
 - `status` prints the scheme with each step's state, size, tier and usage.
-- Stands are taken and released by the step that needs them
-  (`agent-projects stand take/done`), and the interpreter guarantees `stand done` at run
-  end and on failure.
+- A stand is taken by the step that needs it (`agent-projects stand take`), and the interpreter
+  guarantees `stand done` at run end, at a stop and on failure. The stand of a headless run belongs to the
+  run's process, not to its chat, which ends between the steps. A step whose stand went with a stopped run
+  is done again by `next` (`scheme.forget`): its `stand.yaml` is set aside, unless it names a preview that was ready, which is
+  asked whether it still answers, or says that nothing needs one. A chat that gives up a place gives its stand back at once.
+- An address answers when the answer is its own and below 500; one of this machine is asked past any proxy.
 
 ## Tiers, vendors, limits
 
@@ -163,7 +178,8 @@ Commands: `agent-dev`, `agent-review`,
 
 - 15% reserve. A review whose vendor is not installed, is below the reserve or has limits that
   cannot be read goes to the next other vendor with no review of this change yet, and when there is none, to the chat's own
-  vendor in a clean session. The own vendor's limit is not asked.
+  vendor in a clean session. The own vendor's limit is not asked; it is the vendor of the chat, also when the
+  developer starts a review from it on another one.
 - A vendor gets a run only when it can do every step of it. A headless run has a chat, and Codex
   holds a chat only at `full` access, so a headless review-task or brainstorm-task and both runs
   of a pair go to the next vendor that is installed and has its limit (that of the chat's own vendor is
@@ -175,7 +191,11 @@ Commands: `agent-dev`, `agent-review`,
 - Every move and every review that did not run is a mark in the report. When no review can run,
   the run fails and pushes nothing.
 - In a pair the first run stays where the developer started it. The second is told the first
-  one's vendor (`--main-vendor`) and follows the same rules against it. A pair succeeds only when
+  one's vendor (`--main-vendor`) and follows the same rules against it.
+- Reviews that run beside each other, of a pair or inside develop-task, know each other's run folder and the vendor it
+  was started on (`--beside-run`, `--beside-vendor`; `beside` for nested runs). The second of a pair at its start, and
+  any review that moves in the middle, reads in those folders where the others run by now. They choose one after the
+  other, also when they are processes of their own (`replacing.choosing`). A pair succeeds only when
   both reviews finished.
 - A vendor without the tracker, which is Codex, says in its warnings what it could not read. A
   nested review gets the ticket's text the chat saved (`ticket-text.md`) as well.
@@ -204,8 +224,8 @@ step text beside the scheme.
 | Role | Writes | Reads by itself |
 |---|---|---|
 | `implementation-worker` | the task worktree, as the only writer | the packet; no tracker |
-| `reviewer` | a disposable copy of the change, where it runs tests and probes | the tracker, GitHub (the pull request, its threads and checks, linked ones), the preview the packet names |
-| `finding-verifier` | a disposable copy per claim; never sees severity | the packet; no tracker, no network |
+| `reviewer` | a disposable copy of the change, where it runs tests and probes | the tracker, GitHub (the pull request, its threads and checks, linked ones), and the place where the change runs, when the packet names one |
+| `finding-verifier` | a disposable copy per group of claims; never sees severity | the packet and the place where the change runs; no tracker, no other network |
 | `reader` | nothing: approaches, comparison, challenge, the recording, diagnosis | the tracker, unless the step says `tracker: false` |
 | `project-check` | nothing: project-master's classifier | the packet |
 
@@ -216,8 +236,8 @@ per-hunk accounting.
 
 ## develop-task
 
-`context → scope → contract → prepare → implement → verify → commit → review → fix → recheck →
-push → checks → evidence → closeout`
+`context → scope → contract → prepare → implement → verify → commit → review → fix → push →
+final-check → closeout`
 
 | Step | Kind | small | standard | hard | draft |
 |---|---|---|---|---|---|
@@ -230,10 +250,8 @@ push → checks → evidence → closeout`
 | commit | python | on | on | on | on |
 | review | nested review-task runs | two, small | two, standard | three, hard | off |
 | fix | python (worker session) | on | on | on | off |
-| recheck | python | on | on | on | off |
 | push | python | on | on | on | draft PR |
-| checks | python | on | on | on | off |
-| evidence | chat, `when: visible_change` | on | on | on | off |
+| final-check | python, asks the chat for the place, the walk and the wait | on | on | on | off |
 | closeout | chat | on | on | on | on |
 
 - `context`: git snapshot, the request, and the newest local Scope of the ticket, however old.
@@ -273,24 +291,43 @@ push → checks → evidence → closeout`
   P0-P2 and `simpler` cuts, in the reviewer's words. A suggested fix is advice, and the worker may
   answer `not reproduced` with what it ran. P3 defects, `test` claims and older problems go to
   `not-fixed.yaml`, and the report must name each by its id, such as `review-2/F3`.
-- `recheck`: a round is the contract's checks, each finding's own check again on T3, and, when
-  the fix changed production code (every file that is not certainly a test), a review of the fix by the vendors of reviews 1 and 2:
-  the diff of the fix and everyone who uses what it changed, against the behaviour before the fix
-  and before the pull request. A finding still there, or a new confirmed P0-P2 defect, gets a
-  second fix and a round of its own; a new cut goes to `not-fixed.yaml`. What is open after that stops the run, and nothing is pushed.
 - `push`: python; push and PR with the contract's settings.
-- `checks`: python waits at zero tokens with a deadline and a cap on wake-ups. With no
-  `wait` command it polls `gh pr checks` and decides itself. With a repository `wait`
-  command each exit's raw output is handed to the chat, which answers
-  `wait | fix | sync | done | stop`. Red checks → one fix → stop. `sync` merges
-  `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A fix
-  of red checks goes through the rounds of `recheck` before it is pushed. So does a merge of the target
+- `final-check` is the only step after the push. The preview builds and the pull request's checks run meanwhile,
+  so nothing in it waits for them to end first. It is one Python step (`develop_final`) and not several steps of
+  the scheme, because a fix leads back to its beginning; the chat gets its parts one at a time through
+  `scheme.ask_chat`, so the walk and the wait never ask for it together. One round, in `final-<n>/`:
+  1. The place (chat, `stand.yaml`), before the check of a fix and before the walk; a place that is there is asked whether
+     it answers. A walk or a question of the walk that the chat already wrote is taken first, whatever became of the
+     place. The preview of the pushed head is the
+     default; a local stand when the preview did not come up or cannot give what a scenario needs. Without a place
+     the round goes on.
+  2. At once: each finding given to a fix gets its own check again on T3, grouped as in a review; and, when the fixes
+     changed production code (every file that is not certainly a test), the fixes are reviewed by the vendors of
+     reviews 1 and 2: the diff from the head the reviews of the change saw, without what the target branch brought,
+     and everyone who uses what it changed, against the behaviour before the fix and before the pull request. The jobs
+     and the nested reviews get the place's address.
+  3. The walk (chat, `evidence.yaml`), when the change is visible or a review wrote a warning with `Scenario:`, which
+     are collected in `review-warnings.md`. Each scenario says `ran_on` and, on a local stand, `why`. The recording is
+     judged by a nested review-task run with the option `recording`, which runs only `watch` and `verify-findings`.
+     A recording nobody could judge (no frames, or no vendor finished the job) is a mark in the report.
+     A later walk holds every scenario of the earlier one, and replaces what that one showed.
+  4. The stand is given back, and the checks are waited for at zero tokens, with a deadline and a cap on wake-ups.
+     With no `wait` command Python polls `gh pr checks` until none goes on; once the developer
+     answered about a red check, the chat judges what is red with that answer. With one, each exit's raw output is handed to the
+     chat, which answers `wait | fix | sync | done | stop`.
+- What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
+  check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes to
+  `not-fixed.yaml`. A run pushes code three times at most, and a fix that changed nothing counts too; what is open then, a walk that was skipped, or a check
+  nobody could decide stops the run with a question. An answer is heard by the checks that were open and allows one more
+  push. Nothing is handed over while anything is open.
+- `sync` merges `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A merge of the target
   in which the worker changed production code, in a file that conflicted or in any other, also when the
-  target's version won. Its reviewers and verifiers compare with the head before the merge too, so what
+  target's version won, is reviewed before its push (`develop_fix.settle`: the reviews, the checks of what they found, two fixes at
+  most). Its reviewers and verifiers compare with the head before the merge too, so what
   a resolution lost is not taken for an older problem. The state holds this duty from before the merge
-  commit until the review is done, and nothing is pushed while it does. When nothing of the change is left, the run stops.
-- `evidence`: chat step with the visual-evidence skill, when something is visible to the
-  eye. After `checks`, before handoff.
+  commit until the review is done, and nothing is pushed while it does. When nothing of the change is left, the run
+  stops. Such a push counts as one of the three and starts the final check again; a merge without the worker's
+  code does neither.
 - `closeout`: the report goes to a file and to the chat always; plus whatever the
   repository's rules require.
 - `promote`: turns a finished draft run into `standard` (or the named size); it re-enters
@@ -300,33 +337,48 @@ push → checks → evidence → closeout`
 
 ## review-task
 
-`context → checkout → tests → review → approach → evidence → watch → verify-findings → report`
+`context → checkout → stand → tests → review ‖ approach → approach-compare → evidence → watch → verify-findings → report`
 
 | Step | Kind | small | standard | hard |
 |---|---|---|---|---|
 | context | python | on | on | on |
 | checkout | python (disposable copy at the head) | on | on | on |
-| tests | python: runs the change's tests, attaches the output | on | on | on |
+| stand | chat, `optional`, `when: needs_stand` | on | on | on |
+| tests | python: runs the given checks and the tests `stand.yaml` names, attaches the output | on | on | on |
 | review | agent reviewer in its own copy, the run's vendor | T3 high | T3 high | T3 xhigh |
-| approach | agent reader, blind to the diff, at the base | off | T3 high | T3 high |
+| approach | agent reader, blind to the diff, at the base, beside `review` | off | T3 high | T3 high |
+| approach-compare | agent reader, `when: approach_made` | off | T3 high | T3 high |
 | evidence | chat (visual-evidence skill), `when: needs_evidence`, `unless: reused` | on | on | on |
 | watch | agent reader on the recording's frames, `when: evidence_media`, `unless: reused` | T2 medium | T2 high | T2 high |
 | verify-findings | python → finding-verifier jobs | T3 high | T3 high | T3 high |
 | report | chat | on | on | on |
 
-- One run = one reviewer on the run's own vendor + its own verifier. A run inside develop-task is
-  the same run: only the recording and the report are left out, which develop-task makes itself.
+- One run = one reviewer on the run's own vendor + its own verifiers. A run inside develop-task is
+  the same run without its chat steps: the recording and the report, which develop-task makes itself, and `stand`.
+- `stand` (chat) makes one place where the change runs, before any job. The default is the repository's
+  preview of the pull request, waited for and brought up again when it is not active or serves another change; a
+  local stand of `checkout/` when the preview cannot do what the check needs: it did not come up, or the change shows only
+  under a condition a local stand can give (with a pull request Python refuses a local one with no `why`); else `none` with the reason, and the run goes on. How to bring one up is the
+  repository's rule. `stand.yaml` holds `status`, `kind`, `url`, `also`, `head`, `sign_in`, `notes`, `why`, `reason`;
+  Python checks that it serves the head under review and answers. The reviewer and the verifiers get the
+  address and may use it as a user's browser does; `approach` does not, since it would show the change.
+- What a sandbox opens for the place: Claude's, that host and port with every method, through its proxy; Antigravity's on Linux
+  has the whole network anyway; Codex's lets only reads through (GET, HEAD, OPTIONS).
+- `stand.yaml` also names, in `tests`, the tests of the change that need what no job has, such as Docker. The
+  `tests` step runs them on the machine, and the reviewer reads the output. A reviewer names in its `warnings` a
+  test it wanted run and could not run.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself, and
   gets the Scope whole and the owner's decisions; a request file never replaces the ticket.
 - `review` returns numbered claims by JSON schema: `title`, `severity`, `where`, `what
   happens`, `why it matters`, `how to check`, `check run` (the check with its output, or why none was run), `base
   behaviour` (what the base revision does), `fix direction`, and `visible_change`: whether a user
   can see the change.
-- `evidence` (chat) runs only when `visible_change` is true, and not for develop-task, the
-  secondary run of a pair, or a reused review. It takes a stand from the run's
-  `checkout/`, records each scenario with Playwright assertions, a video and screenshots,
-  writes `evidence.yaml` (`status: done | skipped` + `reason`, and per scenario `name`,
-  `expected`, `video`, `screenshots`, `assertions`), and releases the stand. No stand is
+- `evidence` (chat) runs when `visible_change` is true or the review named a scenario in its warnings (`Scenario:`), and
+  not for develop-task, the secondary run of a pair, or a reused review. On a change no user can see it may answer
+  `not_needed` with a reason, which does not block `ready`. It uses the place of `stand`, or for a scenario that
+  one cannot show a local stand, records each scenario with Playwright assertions, a video and screenshots,
+  writes `evidence.yaml` (`status: done | skipped` + `reason`, and per scenario `name`, `ran_on`,
+  `why`, `expected`, `video`, `screenshots`, `assertions`), and leaves the place to the verifiers. No place is
   `skipped`, never a question.
 - `watch` runs when `evidence.yaml` has media. Python cuts each video into frames
   (`steps_common.video_frames`, ffmpeg: scene changes, at least every 2 s, at most 24);
@@ -334,22 +386,29 @@ push → checks → evidence → closeout`
   never timing or animation, and returns `defect` claims with `media: <video> @ mm:ss`,
   `where` as file:line or empty, and `same_as` for a review claim. The verifier of such a
   claim gets the frames around that moment, the screenshots and `evidence.yaml` in its
-  inputs, and no stand.
+  inputs.
 - `approach` is the "another solution" step it shares with brainstorm-task
   (`task_context.dispatch_solution`, one text). It gets the requirement, the Scope without its
   solution, mockup and history sections and without the places in the code its technical approach names (the five
   points of that approach stay), and the base, not the diff, and says how it would solve the task; a material
-  difference from the diff becomes a claim.
+  difference from the diff becomes a claim, in `approach-compare`, which waits for the review and skips what it already claimed.
 - `findings.py` owns the findings: assigns ids, strips severity, builds one verifier
-  packet per claim, validates one verdict per id (`confirmed | did_not_hold_up |
+  packet per claim, puts the claims in groups by the area of the code (about four in each, at most four
+  groups), validates one verdict per id (`confirmed | did_not_hold_up |
   needs_a_decision | could_not_check`), renders the Findings block the board parses, and
   refuses to file a report while an id has no result.
+- A judging job whose vendor did not carry it out, such as one that hit its usage limit in the middle, goes to another
+  vendor (`replacing.py`): the next other one that is not under its reserve, then the author's own, with a mark in the
+  report. This holds for the review, the independent solution, the comparison, `watch`, the verifiers, the check of a fix, and
+  brainstorm-task's readers. A review that moves keeps the claims its first job wrote down, and shares no model with the
+  review beside it. A verifier that failed or gave no usable answer is no verdict: when no vendor is left, the run stops with the
+  reason and goes on later with the claims that wait. `could_not_check` is only what a verifier itself answers.
 - Claims of review, approach and watch at one place, or a watch claim named by `same_as`, share one
   card that says who found it.
 - `report` (chat): runtime, stand and visual checks that jobs cannot run, and the human
   parts of the report, with each video and its scenario and each watch finding with its
   moment under Visual evidence. A defect reproduced by a failed Playwright assertion in
-  this step needs no verifier; a live re-check of a watch claim on the chat's own stand
+  this step needs no verifier; a live re-check of a watch claim on the run's place
   is noted on its line and does not move it out of its verdict's section.
 - A reused review carries `evidence.yaml` and its media.
 - A review is keyed by the ticket, the base, the diff hash, the inputs, the size, the vendor and whether it is the
@@ -391,8 +450,8 @@ the posting skills stay plain skills.
 |---|---|
 | Reduction Pass and the `code-simplicity-review` role | the simplicity file for worker and reviewer; a simplification claim is verified like any other (apply the cut in a copy, run the tests) |
 | pre-code cost check, the `plan` step | the Scope, which every size but `draft` has |
-| second full Final Review after the fix | `recheck`: reviews of the fix alone |
-| Final Review after the push | `review` before `push` |
+| second full Final Review after the fix | `final-check`: reviews of the fix alone |
+| Final Review after the push | `review` before `push`; after it only the fix is reviewed |
 | `test-review` role | a tests criteria file and "which tests are needed" in the Scope/contract |
 | UI Bakery hardcode in `verify_diff.py` and `workflow_context.py` (`detect_uibakery`, `fetch_linear_context`) | commands in the contract; the chat reads the tracker with its own tools and writes `ticket.md` |
 | the chat running commit, push, PR and the CI wait | python steps |

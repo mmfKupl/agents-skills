@@ -1,10 +1,11 @@
 """The steps of develop-task: the request and its Scope, the chat's contract, the fresh target
 branch, one worker session that writes and fixes the code, the contract's commands, the reviews
-before the push, and the pull request's checks waited for at zero tokens.
+and one fix before the push, and the final check of the pushed head while the pull request's checks
+run, which are waited for at zero tokens.
 
-The chat has the Scope made when there is none and writes the contract, the visual evidence and the
-report; everything else is Python. `develop_work` holds the work in the worktree, `develop_fix` the
-reviews and the check of a fix.
+The chat has the Scope made when there is none, writes the contract and the report, and walks the
+scenarios on the running change; everything else is Python. `develop_work` holds the work in the
+worktree, `develop_fix` the reviews and the check of a fix, `develop_final` the rounds after the push.
 """
 
 from __future__ import annotations
@@ -19,19 +20,21 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
 import contract as C
+import develop_final
 import develop_fix
 import scheme
+import stand_place
 import steps_common as common
 import steps_review
 import task_context
 import workflow_context as wctx
 # The interpreter takes `nested_launches` and `work_dir` from this module.
-from develop_fix import NOT_FIXED_FILE, REQUEST_FILE, fix, is_production, nested_launches, recheck, review_dirs
+from develop_fix import NOT_FIXED_FILE, REQUEST_FILE, fix, is_production, nested_launches, review_dirs
 from develop_work import (
     CONTRACT_FILE, OUTPUT_TAIL, SCOPE_FILE, SETUP_FILE, TICKET_TEXT_FILE, WORK_DIR, WORKER_REQUEST_FILE, base_branch, catch_up,
     commit_owned, contract_of, criteria_files, finish_open_merge, gh, git, has_scope, head_of, held_before_merge, is_ancestor,
@@ -218,7 +221,8 @@ def commit(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     return commit_owned(run, "commit")
 
 
-def _push(run: scheme.Run) -> None:
+def _push(run: scheme.Run, *, code: bool = True) -> None:
+    """`code`: whether the commits hold work of the run, and not only the target branch merged in."""
     work, agreed, state = worktree(run), contract_of(run), state_of(run)
     if merge_owed(run, work):
         raise common.StepFailed(f"a merge of {target_ref(run)} was resolved and is not checked yet, so nothing was pushed")
@@ -229,7 +233,10 @@ def _push(run: scheme.Run) -> None:
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise common.Stop(f"git push failed:\n\n{tail(done.stdout, done.stderr)}")
-    state["pushed"] = git(work, "rev-parse", "HEAD").strip()
+    head = head_of(work)
+    if code and head != state.get("pushed"):
+        state["pushes"] = state.get("pushes", 0) + 1
+    state.update(pushed=head, pushed_at=time.time())
     run.save()
 
 
@@ -265,31 +272,6 @@ def push(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     return {"pr": info["number"], "url": info["url"], "draft": draft, **({"jobs": sync_jobs} if sync_jobs else {})}
 
 
-def _red_round(run: scheme.Run, what: str) -> list[dict[str, Any]]:
-    """The fix red checks get: worker, the contract's commands, commit, the check of the fix, push."""
-    state, work = state_of(run), worktree(run)
-    if state.get("checks_fixed"):
-        raise common.Stop(f"the pull request's checks are red again after one fix round:\n\n{what}")
-    # A merge a stopped sync left open is finished and judged as a sync, so that the fix starts from a reviewed head.
-    jobs = _sync(run, "a merge was left open", push_after=False) if merge_owed(run, work) else []
-    red = state.setdefault("red_fix", {"since": head_of(work), "what": what})
-    if not red.get("applied"):
-        run.save()
-        jobs += [worker_turn(run, "checks-fix", "The pull request's checks are red. Find the cause in their logs "
-                                           f"(`gh run view --log-failed` reads them) and fix it.\n\n{red['what']}\n")]
-        red["applied"] = True
-        run.save()
-    jobs += verify_until_green(run, "checks-verify")
-    jobs += commit_owned(run, "checks-fix")["jobs"]
-    jobs += develop_fix.settle(run, "checks-fix", red["since"], "The pull request's checks were red, and the author was "
-                               f"asked to fix the cause:\n\n{red['what']}", ["checks-fix"])["jobs"]
-    _push(run)
-    state.pop("red_fix", None)
-    state["checks_fixed"] = True
-    run.save()
-    return jobs
-
-
 def _finish_sync(run: scheme.Run, jobs: list[dict[str, Any]], push_after: bool) -> list[dict[str, Any]]:
     state, work = state_of(run), worktree(run)
     pending = state["sync_verify_pending"]
@@ -315,11 +297,15 @@ def _finish_sync(run: scheme.Run, jobs: list[dict[str, Any]], push_after: bool) 
         jobs += develop_fix.settle(run, pending["label"], since,
                                    f"{about} What the merged code then failed in the contract's checks was fixed.",
                                    ["sync-conflicts"], before_merge=state.get("resolved_from") if resolved else None)["jobs"]
+    code = bool(state.get("resolved_from")) or head_of(work) != pending["merged"]
+    if push_after and code and not develop_final.may_push(run):
+        raise common.Stop(f"{target_ref(run)} was merged in with work of the author after {state['pushes']} pushes of code. "
+                          "It is checked and committed, and not pushed. Push it?")
     for key in ("sync_verify_pending", "resolved", "resolved_from"):
         state.pop(key, None)
     run.save()
     if push_after:
-        _push(run)
+        _push(run, code=code)
     return jobs
 
 
@@ -344,29 +330,26 @@ def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict
 
 
 def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
-    # A fix a stop interrupted is not pushed yet, so what the checks say now is about the head before it.
-    jobs: list[dict[str, Any]] = []
-    if state_of(run).get("red_fix"):
-        jobs = _red_round(run, "")
+    """Waits until no check goes on; what is red then is one text."""
+    state = state_of(run)
+    if state.get("pushes", 0) > 1 and time.time() - state.get("pushed_at", 0) < POLL_SECONDS:
         # Right after a push the checks are still those of the old head.
         sleep(POLL_SECONDS)
     deadline, empty = time.monotonic() + DEADLINE_MINUTES * 60, 0
-    for polls in range(1, MAX_POLLS + 1):
+    for _ in range(MAX_POLLS):
         done = gh(work, "pr", "checks", str(pr), "--json", "name,state,bucket,link")
         try:
             items = json.loads(done.stdout or "[]")
         except ValueError:
             items = []
-        red = [item for item in items if item.get("bucket") in RED_BUCKETS]
-        if red:
-            jobs += _red_round(run, "\n".join(f"- {item['name']}: {item.get('state')} {item.get('link', '')}" for item in red))
-        elif items and all(item.get("bucket") not in ("pending", None) for item in items):
-            return {"polls": polls, "checks": len(items), "jobs": jobs}
-        elif not items:
+        if items and all(item.get("bucket") not in ("pending", None) for item in items):
+            red = [item for item in items if item["bucket"] in RED_BUCKETS]
+            return {"red": "\n".join(f"- {item['name']}: {item.get('state')} {item.get('link', '')}" for item in red)}
+        if not items:
             empty += 1
             if empty >= EMPTY_POLLS:
                 run.mark("The pull request reported no checks.")
-                return {"polls": polls, "checks": 0, "jobs": jobs}
+                return {"red": ""}
         if time.monotonic() >= deadline:
             break
         sleep(POLL_SECONDS)
@@ -409,7 +392,20 @@ def _wait_command(run: scheme.Run, work: Path, argv: tuple[str, ...], index: int
     return output
 
 
-def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> dict[str, Any]:
+def _red_output(run: scheme.Run, work: Path, index: int) -> Path | None:
+    """The red checks as a file for the chat, or None when nothing is red."""
+    output = run.dir / CHECKS_DIR / f"wait-{index}.txt"
+    if not output.is_file():
+        red = _poll(run, work, state_of(run)["pr"])["red"]
+        if not red:
+            return None
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(f"The pull request's checks have ended. These are red:\n\n{red}\n", encoding="utf-8")
+    return output
+
+
+def _wait_with_chat(run: scheme.Run, work: Path, look: Callable[[int], Path | None]) -> dict[str, Any]:
+    """Waits with `look`, whose output the chat judges each time; with none there is nothing to judge."""
     state, jobs, turns = state_of(run), [], []
     while True:
         answers = len(run.data.get("answers") or [])
@@ -419,9 +415,11 @@ def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> di
         if state.get("real_waits", 0) >= MAX_WAIT_EXITS:
             state["wait_answers"] = answers
             run.save()
-            raise common.Stop(f"the repository's wait command waited {MAX_WAIT_EXITS} times without settling")
+            raise common.Stop(f"the run waited {MAX_WAIT_EXITS} times for the pull request's checks without settling")
         index = state.get("wait_exits", 0) + 1
-        output = _wait_command(run, work, argv, index)
+        output = look(index)
+        if output is None:
+            return {"red": "", "jobs": jobs, "turns": turns}
         decision_file = run.dir / CHECKS_DIR / f"decision-{index}.yaml"
         turns += scheme.ask_chat(run, run.scheme.root / "steps" / "checks.md", decision_file,
                                  [output, run.dir / CONTRACT_FILE, run.dir / "ticket.md"], _check_decision)
@@ -429,26 +427,45 @@ def _wait_with_command(run: scheme.Run, work: Path, argv: tuple[str, ...]) -> di
         if decision["decision"] == "done":
             state["wait_exits"] = index
             run.save()
-            return {"wait_exits": index, "jobs": jobs, "turns": turns}
+            return {"red": "", "jobs": jobs, "turns": turns}
+        if decision["decision"] == "fix":
+            state["wait_exits"] = index
+            run.save()
+            return {"red": f"{decision['reason']}\n\nThe output: {output}", "jobs": jobs, "turns": turns}
         if decision["decision"] == "stop":
             state["wait_exits"] = index
             run.save()
             raise common.Stop(str(decision["reason"]))
-        if decision["decision"] == "fix":
-            jobs += _red_round(run, f"{decision['reason']}\n\nThe wait command's output: {output}")
-        elif decision["decision"] == "sync":
+        pushes = state.get("pushes", 0)
+        if decision["decision"] == "sync":
             jobs += _sync(run, str(decision["reason"]))
         elif decision["decision"] == "wait":
             state["real_waits"] = state.get("real_waits", 0) + 1
         state["wait_exits"] = index
         run.save()
+        if state.get("pushes", 0) > pushes:
+            # The final check starts again on that head before anyone waits for its checks.
+            return {"red": "", "jobs": jobs, "turns": turns}
 
 
-def checks(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+def _wait(run: scheme.Run) -> dict[str, Any]:
     agreed, state, work = contract_of(run), state_of(run), worktree(run)
     if agreed.wait:
-        return _wait_with_command(run, work, agreed.wait)
+        return _wait_with_chat(run, work, lambda index: _wait_command(run, work, agreed.wait, index))
+    if state["final"].get("red_answered"):
+        # The developer said something about a red check, and only the chat can tell what it settles.
+        return _wait_with_chat(run, work, lambda index: _red_output(run, work, index))
     return _poll(run, work, state["pr"])
+
+
+def _finish_merge_left_open(run: scheme.Run) -> list[dict[str, Any]]:
+    """A merge a stopped sync left open is judged as a sync, so that a fix starts from a reviewed head."""
+    return _sync(run, "a merge was left open", push_after=False) if merge_owed(run, worktree(run)) else []
+
+
+def final_check(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
+    """The rounds on the pushed head; `develop_final` has them."""
+    return develop_final.final_check(run, visible=_visible_change, wait=_wait, push=_push, finish_merge=_finish_merge_left_open)
 
 
 def _check_report(run: scheme.Run) -> None:
@@ -489,18 +506,23 @@ def _review_files(run: scheme.Run) -> list[Path]:
             for name in (scheme.REPORT_FILE, steps_review.FINDINGS_FILE)]
 
 
-CONDITIONS = {"scope_exists": lambda run: bool(state_of(run).get("scope_exists")), "visible_change": _visible_change}
-STEPS = {"context": context, "prepare": prepare, "verify": verify, "commit": commit, "fix": fix, "recheck": recheck, "push": push,
-         "checks": checks}
+def chat_writes_scope(run: scheme.Run) -> bool:
+    return run.size != "draft" and not state_of(run).get("scope_exists")
+
+
+CONDITIONS = {"scope_exists": lambda run: bool(state_of(run).get("scope_exists"))}
+STEPS = {"context": context, "prepare": prepare, "verify": verify, "commit": commit, "fix": fix, "push": push,
+         "final-check": final_check}
 AGENTS = {"implement": implement}
 VALIDATORS = {"scope": _check_scope, "contract": _check_contract, "closeout": _check_report}
 CHAT_FILES = {
     "scope": lambda run: [run.dir / "ticket.md", run.dir / scheme.RUN_FILE],
     "contract": lambda run: [run.dir / "ticket.md", run.dir / SCOPE_FILE, *criteria_files()],
-    "evidence": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / scheme.RUN_FILE],
     "closeout": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / SCOPE_FILE,
                              *sorted({*run.dir.glob("*verify.md"), *run.dir.glob("fix*.md"), *run.dir.glob("*-fix-*.md")}),
-                             run.dir / "evidence.md", run.dir / SETUP_FILE, run.dir / NOT_FIXED_FILE,
+                             *(path for path in sorted(run.dir.glob(f"final-*/{steps_review.EVIDENCE_FILE}"))
+                               if not path.parent.name.endswith(develop_final.RECORDING)),
+                             *sorted(run.dir.glob(f"final-*/{stand_place.STAND_FILE}")), run.dir / develop_final.WARNINGS_FILE, run.dir / SETUP_FILE, run.dir / NOT_FIXED_FILE,
                              *_review_files(run), run.dir / CHECKS_DIR, run.dir / scheme.RUN_FILE,
                              run.scheme.root / "SKILL.md"],
 }
@@ -551,6 +573,8 @@ def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"develop {status}", run.data.get("chat_id") or "")
     if status == "completed":
         _copy_report(run)
+    else:
+        develop_final.stopped(run)
     state = state_of(run)
     work = Path(state.get("work") or "")
     if status == "completed" and work == run.dir / WORK_DIR and work.is_dir():
@@ -567,7 +591,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["pr"]["draft"] = False
     state = state_of(run)
-    for key in ("checks_fixed", "red_fix", "wait_exits", "real_waits", "wait_answers", "reviewed_head", "reviews",
+    for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "reviewed_head", "reviews",
                 "seats", "settled", "turns", "report_copy",
                 # The draft's worker never saw the Scope, its push says nothing about the target branch by now, and
                 # its worktree, with what `setup` installed there, is gone.

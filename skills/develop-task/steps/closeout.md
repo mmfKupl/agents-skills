@@ -1,6 +1,6 @@
 # Write the report
 
-The run is done. Re-read the repository's closeout/tracker reference (if any) and run
+The final check of the pushed head found nothing open. Re-read the repository's closeout/tracker reference (if any) and run
 every required closeout check before writing `report.md` and finishing tracker updates
 (moving the ticket, posting the closeout comment, attaching evidence).
 
@@ -22,12 +22,15 @@ A good report:
   refuses a report that leaves one out;
 - puts the checks that ran on one `Checks` line in `Details`, and under `Not checked`
   only what may be broken and was not checked, with the reason and what would confirm it;
+- says under `How to see it` which scenario ran where, from each `evidence.yaml` and
+  `stand.yaml` of the last `final-<n>/` folder, and for one on a local stand why the preview
+  was not enough;
 - says `partial review: not read <what>` in `Details` when a review stopped at its
   context limit;
 - gives the pull request, the branch and the ticket under `State`.
 
 Write `report.md` in the run folder; the run copies it to the repository's report
 folder. Never link into `worktree/` or the `checkout/` of a review (`review/`, `review-2/`,
-`review-3/` and the `*-round-*-review-*/` folders of the reviews of a fix), which are
+`review-3/` and the `*-round-*-review-*/` and `final-*-recording/` folders of the later reviews), which are
 deleted when the run finishes: link PR files on GitHub at the pushed commit SHA, or in the main repository
 checkout for local-only diffs. Then give the short chat report from the skill.

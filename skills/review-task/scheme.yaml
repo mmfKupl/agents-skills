@@ -4,17 +4,30 @@ steps:
   - name: context
   - name: checkout
     unless: reused
+  - name: stand
+    chat: true
+    optional: true
+    when: needs_stand
+    artifact: stand.yaml
   - name: tests
-    unless: reused
+    unless: no_new_review
   - name: review
     agent: reviewer
-    unless: reused
+    unless: no_new_review
     sizes:
       small: {tier: T3, effort: high}
       standard: {tier: T3, effort: high}
       hard: {tier: T3, effort: xhigh}
   - name: approach
     agent: reader
+    unless: no_new_review
+    parallel_with: review
+    sizes:
+      standard: {tier: T3, effort: high}
+      hard: {tier: T3, effort: high}
+  - name: approach-compare
+    agent: reader
+    when: approach_made
     unless: reused
     sizes:
       standard: {tier: T3, effort: high}

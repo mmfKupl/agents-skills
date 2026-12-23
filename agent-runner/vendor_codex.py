@@ -302,14 +302,35 @@ write no message before it.
 """
 # These read with GraphQL, a POST, whatever the subcommand.
 GRAPHQL_COMMANDS = ("gh pr ", "gh issue ", "gh search ")
-REVIEW_NOTE = """\
-You can write only in {cwd} and the folders named here; the rest of /tmp is closed,
-so a Java test that attaches an agent to its own JVM, as inline Mockito does, cannot run.
+GITHUB_NOTE = """\
 Commands that read GitHub and work here: {works}. These need GraphQL and
 are refused, whatever the task says: {refused} and `gh-read review-threads`. Read the
 same with `gh api repos/<owner>/<repo>/pulls/<number>`, its `/files`, `/comments` and
 `/reviews`, `issues/<number>/comments` and `commits/<sha>/check-runs`. Whether a review
 thread is resolved cannot be read here: say so in `warnings` when it matters.
+"""
+WRITES_NOTE = "You can write only in {cwd}, the temporary folder and the folders named here.\n"
+COPY_NOTE = """\
+Put temporary files in {temporary}; it is deleted when the job ends. In the working folder put
+them only when your role calls it a disposable copy: there you may also change the code and
+its tests to run a check.
+"""
+OWN_TEMPORARY_NOTE = """\
+{temporary} is this job's alone, and the repository's own tests run here: they may listen on the
+loopback, a JVM may attach an agent to itself, as inline Mockito does, and `CHROME_BIN`, when
+it is set, is the browser for a headless run. The package caches in the home folder are
+read-only, so a build uses what they already hold. There is no Docker: when a test needs it,
+run the part that does not, and name the test and its error.
+"""
+SHARED_TEMPORARY_NOTE = """\
+The rest of the machine's temporary folder may be closed, and then a Java test that attaches an
+agent to its own JVM, as inline Mockito does, cannot run.
+"""
+# The user's instructions for every project load in a job too; they ask for English in what only agents read.
+LANGUAGE_NOTE = """\
+Other agents and a program read all you return, not the user: your claims, evidence, verdicts,
+warnings and summary are text for agents, so write them in English, as the user's rules ask
+for such text. Quote a ticket, a comment or a message in its own words.
 """
 CLAIMS_NOTE = """\
 The claim files in {claims_dir} are part of your answer, not an edit: a rule against writing
@@ -342,6 +363,13 @@ def _escape_sockets() -> list[str]:
     if os.environ.get("SSH_AUTH_SOCK"):
         candidates.append(Path(os.environ["SSH_AUTH_SOCK"]))
     return sorted({str(path.resolve()) for path in candidates if path.exists()})
+
+
+def _repository(cwd: str) -> list[Path]:
+    """The top of the worktree and the folder with its history, which may lie outside it."""
+    found = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+                           capture_output=True, text=True, check=False)
+    return [Path(line).resolve() for line in found.stdout.splitlines()] if found.returncode == 0 else []
 
 
 def _run_root(task_path: Path) -> str:
@@ -416,6 +444,23 @@ def _without_absent(value: Any) -> Any:
     return [_without_absent(item) for item in value] if isinstance(value, list) else value
 
 
+def _with_own_temporary(filesystem: dict[str, str], task: dict[str, Any], repository: list[Path],
+                        also: list[Path]) -> dict[str, str]:
+    """The job's file rules once the machine's temporary folder is replaced by its own: that one is open, the rules
+    for what is no longer there go, and what was put back keeps its rule, or is read-only."""
+    roots = closed_folders.temporary_roots()
+    writable = {str(path) for path in (Path(task["workspace"]["cwd"]).resolve(), *repository[:1])}
+    kept = closed_folders.kept_in_temporary(task, also)
+
+    def there(path: Path) -> bool:
+        return not any(root in path.parents for root in roots) or any(str(folder) in kept for folder in (path, *path.parents))
+
+    rules = {path: access for path, access in filesystem.items() if there(Path(path))}
+    for path in kept:
+        rules.setdefault(path, "write" if path in writable else "read")
+    return {**rules, **{str(root): "write" for root in roots}}
+
+
 def job_launch(
     binary: str,
     task: dict[str, Any],
@@ -440,16 +485,21 @@ def job_launch(
     if permissions:
         notes += HOSTS_NOTE.format(hosts=", ".join(hosts)) if hosts else OFFLINE_NOTE
     commands = task["permissions"].get("host_commands", [])
+    # What Codex itself and the repository need of the machine's temporary folder, where the job gets one of its own.
+    own_temporary = permissions is not None and scratch is not None and closed_folders.available()
+    repository = _repository(task["workspace"]["cwd"]) if own_temporary else []
+    also = [*repository, Path(private).resolve(), _home().resolve(), Path(binary)] if own_temporary else []
     if commands:
         refused = [command for command in commands if f"{command} ".startswith(GRAPHQL_COMMANDS)]
-        notes += REVIEW_NOTE.format(
-            cwd=task["workspace"]["cwd"], refused=", ".join(f"`{command}`" for command in refused),
+        notes += WRITES_NOTE.format(cwd=task["workspace"]["cwd"]) + GITHUB_NOTE.format(
+            refused=", ".join(f"`{command}`" for command in refused),
             works=", ".join(f"`{command}`" for command in commands if command not in refused))
     if task["job"].get("claims_dir"):
         notes += CLAIMS_NOTE.format(claims_dir=task["job"]["claims_dir"])
-    if scratch:
-        place = " or in your copy" if commands else ", never in the worktree"
-        notes += f"Put temporary files in {scratch}{place}; it is deleted when the job ends.\n"
+    temporary = str(closed_folders.temporary_roots()[0]) if own_temporary else scratch
+    if temporary:
+        notes += (COPY_NOTE + (OWN_TEMPORARY_NOTE if own_temporary else SHARED_TEMPORARY_NOTE)).format(temporary=temporary)
+    notes += LANGUAGE_NOTE
     settings: dict[str, Any] = {
         "model_reasoning_effort": configuration["effort"],
         "model_auto_compact_token_limit": configuration["auto_compact_tokens"],
@@ -461,8 +511,9 @@ def job_launch(
     }
     if permissions:
         filesystem = dict(permissions["filesystem"])
+        if own_temporary:
+            filesystem = _with_own_temporary(filesystem, task, repository, also)
         # A shell needs a temporary folder even to read; a read-only job gets one of its own.
-        temporary = scratch
         if temporary is None:
             temporary = str(Path(private).resolve() / "tmp")
             Path(temporary).mkdir(exist_ok=True)
@@ -474,7 +525,8 @@ def job_launch(
             "shell_environment_policy.set": {"TMPDIR": temporary},
         })
     # On Linux Codex does not give back a folder to read inside one that its profile denies (checked on 0.179.0).
-    command = [*closed_folders.curtain(task), binary, "exec", *(["resume"] if resume_session else []), "--json", "--ignore-user-config",
+    jail = closed_folders.curtain(task, scratch=scratch if own_temporary else None, also=also)
+    command = [*jail, binary, "exec", *(["resume"] if resume_session else []), "--json", "--ignore-user-config",
                "--ignore-rules", "--skip-git-repo-check", "--model", configuration["model"],
                "--output-schema", str(schema_file)]
     for feature in (*FEATURES_OFF, *(("shell_tool",) if wrapup else ())):

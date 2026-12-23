@@ -69,6 +69,8 @@ class Job:
     profile: str
     text: Path
     tracker: bool = True
+    # The tier and effort of the step, from which another vendor's model is found.
+    tier: tuple[str, str] = ("T3", "high")
 
 
 def other_vendor(vendor: str) -> str:
@@ -168,6 +170,14 @@ def release_stands(folders: list[str]) -> None:
         if Path(folder).is_dir():
             with contextlib.suppress(Exception):
                 project_stands.stand_done(False, folder)
+
+
+def remove_checkout(repo: str, folder: Path) -> None:
+    """Removes a disposable worktree; one whose stand another run still uses goes with that stand."""
+    with contextlib.suppress(Exception):
+        if project_stands.defer_ephemeral_worktree_removal(repo, str(folder), ""):
+            return
+    subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(folder)], capture_output=True, check=False)
 
 
 _JOB_COLLECTOR = threading.local()

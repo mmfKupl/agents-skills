@@ -472,6 +472,15 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(agent_models.RunnerError, "disposable copy"):
             self.dispatch(role="reviewer", profile="standard")
 
+    def test_a_verifier_gets_the_address_of_the_running_change_and_nothing_else(self) -> None:
+        copy = self.root / "verify-copy"
+        copy.mkdir()
+        for hosts in (["127.0.0.1:4200"], []):
+            _, summary = self.dispatch(role="finding-verifier", profile="standard", workspace=str(copy), read_hosts=hosts)
+            permissions = yaml.safe_load(Path(summary["task"]).read_text())["permissions"]
+            self.assertEqual(permissions.get("read_hosts", []), hosts)
+            self.assertNotIn("host_commands", permissions)
+
     def test_project_check_is_read_only_cheap_and_reports_its_outcome(self) -> None:
         report = "outcome: review_feedback\nreason: the author asked for changes on the PR"
         with patch.dict(os.environ, {"FAKE_REPORT": report}):
@@ -712,6 +721,9 @@ class DispatchTests(unittest.TestCase):
                                  run_dispatch.budget_for(profile, model, "reader")[:2], (model, profile))
         for profile in run_dispatch.PROFILES:
             self.assertGreaterEqual(run_dispatch.budget_for(profile, "claude-opus-5-6", "reviewer")[2], 120, profile)
+        # A verifier answers for a group of claims, so its context is a reader's.
+        self.assertEqual(run_dispatch.budget_for("standard", "claude-opus-5-6", "finding-verifier"),
+                         run_dispatch.budget_for("standard", "claude-opus-5-6", "reader"))
         self.assertEqual(run_dispatch.budget_for("deep", "gpt-6.3-astra", "reviewer"),
                          run_dispatch.budget_for("deep", "gpt-6.3-astra"))
 

@@ -684,8 +684,10 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(lines, ["UIB-1: review run started", "UIB-1: review run started"])
         # Each run knows its place in the pair: the second leaves the first's report alone.
         self.wait_for_runs()
-        roles = [project_watch._load_run_record(Path(event["run_dir"]))["options"]["pair_role"] for event in events.values()]
-        self.assertEqual(roles, ["primary", "secondary"])
+        options = [project_watch._load_run_record(Path(event["run_dir"]))["options"] for event in events.values()]
+        folders = [event["run_dir"] for event in events.values()]
+        self.assertEqual([(given["pair_role"], given["beside_vendor"], given["beside_run"]) for given in options],
+                         [("primary", "gemini", folders[1]), ("secondary", "claude", folders[0])])
         with project_watch._state() as state:
             first, second = state["events"]
             self.assertEqual([project_watch._run(each, triggers)["model"] for each in (first, second)], ["opus", "neon"])
@@ -2407,7 +2409,7 @@ run:
 
         launched: list[tuple[str, dict, str]] = []
 
-        def fake_spawn(project_name, repository, run, event, run_dir, pair_id):
+        def fake_spawn(project_name, repository, run, event, run_dir, pair_id, beside_run):
             launched.append(project_watch._parse_scheme_command(run, event))
             return 2
 

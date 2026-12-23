@@ -258,7 +258,9 @@ class ReviewJobsTest(base.ReviewRunCase):
         def dispatch(**kwargs: Any) -> tuple[int, str]:
             name = Path(kwargs["prompt_file"]).stem
             calls[name] = kwargs
-            summary = {key: value for key, value in self.answers[name].items() if key != "code"}
+            answer = (self.verdicts(name, "", {"output_schema": kwargs["output_schema"]}) if kwargs["role"] == "finding-verifier"
+                      else self.answers[name])
+            summary = {key: value for key, value in answer.items() if key != "code"}
             return 0, yaml.safe_dump(summary)
 
         with mock.patch.object(common, "dispatch", DISPATCH), mock.patch.object(run_dispatch, "dispatch", side_effect=dispatch):
@@ -270,8 +272,9 @@ class ReviewJobsTest(base.ReviewRunCase):
         (develop / "review-2").mkdir(parents=True)
         (develop / "run.yaml").write_text("skill: develop-task\n", encoding="utf-8")
         folder = self.create("develop/review")
+        self.answers["verify-F2"] = self.answers["verify-F1"]
         calls = self.drive_real_dispatch(folder)
-        self.assertEqual(sorted(calls), ["approach", "approach-compare", "review", "verify-F1", "verify-F2"])
+        self.assertEqual(sorted(calls), ["approach", "approach-compare", "review", "verify-1"])
         for name, call in calls.items():
             with self.subTest(job=name):
                 self.assertEqual(call["closed"]["closed_dirs"], [str(develop.resolve())])

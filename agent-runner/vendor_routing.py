@@ -376,6 +376,7 @@ def select_cross_vendor(
 # Main-chat model suitability recommendations per skill
 # ---------------------------------------------------------------------------
 
+# `writes_scope`: with no Scope yet, the chat of this skill does the chat steps of the named one first, whose tiers then fit too.
 SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
     "develop-task": {
         "min_tier": 2,
@@ -387,6 +388,7 @@ SKILL_MAIN_MODEL_POLICIES: dict[str, dict[str, Any]] = {
         },
         "reason_high": "код и ревью всё равно запускаются через agent-dev / agent-runner на нужных моделях; основному чату хватает T2",
         "reason_weak": "основной чат формулирует Implementation Contract, правит тесты и разбирает падения CI — на T1 выше риск ошибок",
+        "writes_scope": "brainstorm-task",
     },
     "review-task": {
         "min_tier": 1,
@@ -531,9 +533,11 @@ def check_main_model_for_skill(
     vendor: str | None = None,
     depth: str | None = None,
     policy_mode: str | None = None,
+    has_scope: bool | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Check whether the calling interactive chat's model fits `skill` and recommend an alternative if not."""
+    """Check whether the calling interactive chat's model fits `skill` and recommend an alternative if not.
+    `has_scope`: whether the task has a Scope; None before a run looked for one, and then a chat that fits either case fits."""
     skill_name = skill.strip().lstrip("/$").lower()
     source_env = os.environ if env is None else env
 
@@ -583,6 +587,12 @@ def check_main_model_for_skill(
                 "message": None,
             }
 
+    scoping = SKILL_MAIN_MODEL_POLICIES[policy["writes_scope"]] if "writes_scope" in policy else None
+    if scoping and has_scope is None:
+        policy = {**policy, "max_tier": scoping["max_tier"]}
+    elif scoping and not has_scope:
+        policy = {**policy, **{key: scoping[key] for key in ("max_tier", "recommended", "reason_high")}}
+
     classified = _classify_main_model(raw_model, effort=detected_effort, vendor_hint=detected_vendor)
     v_key = classified["vendor"] if classified["vendor"] in agent_vendors.NAMES else agent_vendors.DEFAULT
     min_tier = int(policy["min_tier"])
@@ -619,6 +629,9 @@ def check_main_model_for_skill(
             f"Совет по модели: этот чат на `{classified['display']}`, но для `/{skill_name}` "
             f"достаточно `{recommended}` — {policy['reason_high']}."
         )
+        if scoping and has_scope is None:
+            result["message"] += (f" Если у тикета ещё нет Scope, его сначала пишет этот же чат, и тогда подходит "
+                                  f"`{scoping['recommended'][v_key]}`.")
         return result
 
     return result

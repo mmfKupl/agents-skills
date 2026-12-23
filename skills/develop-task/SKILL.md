@@ -7,8 +7,8 @@ description: Implement one repository change end to end through the develop-task
 
 One coherent change per run. `agent-dev` runs the scheme in
 `skills/develop-task/scheme.yaml`; Python does every step it can, and this chat does
-the steps only a chat can: the Scope when there is none, the contract, the decision on the checks, the visual
-evidence and the report. If the request is analysis only, do not start a run: answer
+the steps only a chat can: the Scope when there is none, the contract, the walk of the scenarios on the pushed
+change, the decision on the checks and the report. If the request is analysis only, do not start a run: answer
 and ask whether to implement.
 
 In Claude Code read [`references/claude-code.md`](references/claude-code.md) first; in
@@ -17,6 +17,8 @@ skill's `references/` holds a file named after the repository, read it before th
 contract: it lists that repository's exceptions.
 
 ## How to run
+
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check develop-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work. Without a Scope this chat writes it first, so before `start` a T3 chat fits; the first packet of the run knows whether there is one and may bring a line of its own. Show a line only once.
 
 ```bash
 agent-dev start <ticket | nothing> --workspace <repo> \
@@ -39,7 +41,6 @@ its question is under `Needs from you` in the run's `report.md`; after the devel
 answers, run `agent-dev next <run folder> --answer "<their answer>"` (or
 `--answer-file <file>`), and every later step and agent reads it. Exit 1 means it failed;
 `status` shows where.
-If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
 in chat: continue a stopped run with `agent-dev next --answer` (edit `contract.yaml` only
@@ -70,11 +71,19 @@ and marks that in the report; when no review can run, nothing is pushed.
   pull request text; the packet says what goes in it. Our skill owns implement, verify,
   review and fix; everything that touches the remote and the tracker is done the way
   the repository's own rules say.
-- **checks** (only when the contract has a `wait` command): read the command's output
-  and answer `wait`, `fix`, `sync`, `done` or `stop`.
-- **evidence** (when user-visible — from the contract, nested review, or UI diff): follow
-  [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md) on the preview or a local
-  stand and write `evidence.md`.
+- **final-check**, after the push and while the pull request's checks run. The run asks for
+  one thing at a time, in this order:
+  - the place where the pushed head runs, `stand.yaml`: the pull request's preview by default,
+    a local stand when the preview cannot do what a scenario needs or did not come up;
+  - the walk of the scenarios on it, `evidence.yaml`, when the change is visible to a user or a
+    review named a `Scenario:` it could not reach; follow
+    [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md);
+  - with a `wait` command in the contract, what its output means: `wait`, `fix`, `sync`,
+    `done` or `stop`.
+
+  What the walk, the checks of the fix and the pull request's checks find goes into one fix,
+  a push and the same final check again. After three pushes of code whatever is still open is a
+  question to the developer. The ticket is handed over only after a clean final check.
 - **closeout**: write `report.md` in the format below and do what the repository's rules
   require after the pull request is ready. The run copies the report to
   `.agent-reports/<date>-<ticket or two-word name>-develop.md`. Then give the short chat

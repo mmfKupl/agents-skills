@@ -18,7 +18,7 @@ A material difference is one of these:
 A different but equally good shape is not a claim. Neither is the approach's own
 mistake: when the approach is wrong and the change is right, say nothing.
 
-The review ran first, and its claims are listed for you. Skip any difference the review
+The review is finished, and its claims are listed for you. Skip any difference the review
 already claimed; return only material differences the review missed.
 
 Return claims in the same shape as a review: `kind`, `title`, `severity`, `where`,

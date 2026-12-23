@@ -1193,6 +1193,22 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(result["outcome"]["summary"], "from the reply")
         self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
 
+    def test_a_claude_job_runs_no_command_in_the_background_and_counts_every_turn(self) -> None:
+        job, chat = vendor_claude.run_environment(180000, job_model="claude-opus-5-6"), vendor_claude.run_environment(180000)
+        self.assertEqual((job["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], job["BASH_MAX_TIMEOUT_MS"]), ("1", "1800000"))
+        self.assertNotIn("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", chat)
+        # What Claude Code printed when a command in the background gave a run a second turn: usage by turn, cost in all.
+        stdout = "\n".join(json.dumps({
+            "type": "result", "subtype": "success", "session_id": "s", "structured_output": {"n": number}, "total_cost_usd": cost,
+            "usage": {"input_tokens": 2, "cache_read_input_tokens": cached, "cache_creation_input_tokens": 10, "output_tokens": 5},
+        }) for number, (cached, cost) in enumerate(((1000, 1.4), (200, 1.5))))
+        run = cli_supervisor.CliRun(stdout=stdout, stderr="", returncode=0, stopped=None, session="s", context_peak=0, text="",
+                                    steered=False, usage=None)
+        report = vendor_claude.job_result(run, "claude-opus-5-6")
+        self.assertEqual((report["usage"]["total_tokens"], report["usage"]["cached_input_tokens"]), (1234, 1200))
+        self.assertEqual(report["structured_output"], {"n": 1})
+        self.assertEqual((vendor_claude.parse_chat(stdout)["usage"]["output_tokens"], vendor_claude.parse_chat(stdout)["cost_usd"]), (10, 1.5))
+
     def test_gemini_resume_subtracts_prior_session_usage_on_first_attempt_only(self) -> None:
         prior = {"input_tokens": 300, "cached_input_tokens": 50, "cache_write_input_tokens": 0, "output_tokens": 10, "reasoning_output_tokens": 2, "total_tokens": 310}
         inv, res, _ = self.run_script("gemini-4-carbon", [[agy_step(65), "wait"], [agy_result(worker_output("checkpoint", summary="h"))], [agy_result(worker_output())]],
@@ -1253,6 +1269,7 @@ class CliSupervisionTests(RunnerTestCase):
         command, _ = vendor_claude.job_launch("claude", task, configuration, **launch)
         self.assertNotIn(str(packet), command)
         self.assertIn(str(claims), command)
+        self.assertIn("pr-7.example.com can be reached with any method", " ".join(command))
 
         for jailed in (True, False):
             with self.subTest(jailed=jailed), mock.patch.object(vendor_gemini, "_jailed", return_value=jailed):
@@ -1291,6 +1308,17 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertNotEqual(inside(f"ls {folders['sibling']}").returncode, 0)
         self.assertEqual(inside("touch /tmp/probe").returncode, 0)
         self.assertTrue((folders["scratch"] / "probe").exists())
+
+    def test_a_verifier_reaches_the_address_of_the_running_change_and_a_read_only_job_does_not(self) -> None:
+        value = self.task_value()
+        value["permissions"].update(sandbox_mode="workspace_write", read_hosts=["127.0.0.1:4200"])  # type: ignore[union-attr]
+        path = self.root / "verify.yaml"
+        task = runner.parse_task(yaml.safe_dump(value).encode(), path)
+        configuration = vendor_claude.job_configuration(task, path, Path(task["workspace"]["cwd"]))
+        self.assertEqual(configuration["settings"]["sandbox"]["network"]["allowedDomains"], ["127.0.0.1:4200"])
+        value["permissions"].update(sandbox_mode="read_only")  # type: ignore[union-attr]
+        with self.assertRaises(runner.TaskValidationError):
+            runner.parse_task(yaml.safe_dump(value).encode(), path)
 
     def test_only_a_review_job_names_host_commands(self) -> None:
         value = self.task_value()

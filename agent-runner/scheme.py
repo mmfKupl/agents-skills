@@ -47,13 +47,17 @@ RUN_KIND = "scheme-run"
 REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "brainstorm-task": "steps_brainstorm"}
 TOP_KEYS = ("skill", "sizes", "steps")
 STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
-             "tracker", "text")
+             "tracker", "text", "optional")
 SCHEME_TIERS = ("T2", "T3")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
 CHAT_TURNS = 3
 CHAT_TIMEOUT_MINUTES = 90.0
+# A step the run can do without holds the steps after it no longer than this.
+OPTIONAL_TIMEOUT_MINUTES = 120.0
 SKILLS_ENV = "AGENT_SCHEME_SKILLS"
 RUN_ENV = "AGENT_SCHEME_RUN"
+# In run.yaml until the first packet for an interactive chat, which carries the advice about that chat's model.
+HINT_DUE = "chat_model_hint_due"
 
 
 class SchemeError(ValueError):
@@ -122,9 +126,12 @@ class Run:
     data: dict[str, Any]
     scheme: Scheme
     module: ModuleType = field(repr=False)
+    # Steps that run at once share this object: what changes `data` in one of them holds the lock.
+    lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def save(self) -> None:
-        wctx.save_yaml_atomic(self.dir / RUN_FILE, self.data)
+        with self.lock:
+            wctx.save_yaml_atomic(self.dir / RUN_FILE, self.data)
 
     def path(self, name: str) -> Path:
         return self.dir / name
@@ -133,15 +140,22 @@ class Run:
         return (self.data.get("options") or {}).get(name, default)
 
     def mark(self, text: str) -> None:
-        marks = self.data.setdefault("marks", [])
-        if text not in marks:
-            marks.append(text)
-        self.save()
+        with self.lock:
+            marks = self.data.setdefault("marks", [])
+            if text not in marks:
+                marks.append(text)
+            self.save()
 
     def warn(self, lines: list[str]) -> None:
-        known = self.data.setdefault("warnings", [])
-        known.extend(line for line in lines if line not in known)
-        self.save()
+        with self.lock:
+            known = self.data.setdefault("warnings", [])
+            known.extend(line for line in lines if line not in known)
+            self.save()
+
+    def update(self, **values: Any) -> None:
+        with self.lock:
+            self.data.update(values)
+            self.save()
 
     @property
     def size(self) -> str:
@@ -199,7 +213,7 @@ class Run:
             effort = agent_models.effort_for(model, tier["effort"])
         profile = common.SIZE_PROFILES.get(self.size, "standard")
         return common.Job(step.spec["agent"], vendor, model, effort, profile, self.scheme.text(step),
-                          step.spec.get("tracker", True))
+                          step.spec.get("tracker", True), (tier["tier"], tier["effort"]))
 
 
 def skills_root() -> list[Path]:
@@ -321,6 +335,9 @@ def _check_step(file: Path, step: Step, module: ModuleType, names: list[str], si
         raise SchemeError(f"{where}: tracker: false goes only on a reader step")
     if step.kind == "chat" and not isinstance(step.spec.get("artifact"), str):
         raise SchemeError(f"{where}: a chat step needs its artifact")
+    if "optional" in step.spec and (step.spec["optional"] is not True or step.kind != "chat"
+                                    or step.name not in getattr(module, "WITHOUT", {})):
+        raise SchemeError(f"{where}: optional: true goes only on a chat step whose module says how the run goes on without it")
     if step.kind == "run" and step.spec["run"] not in REGISTRY:
         raise SchemeError(f"{where}: no scheme {step.spec['run']}")
     if step.kind in ("agent", "chat") and not step_text(file.parent, step).is_file():
@@ -365,6 +382,15 @@ def _record_path(run: Run, index: int, step: Step) -> Path:
 def record_of(run: Run, index: int, step: Step) -> dict[str, Any]:
     path = _record_path(run, index, step)
     return wctx.load_yaml_mapping(path) if path.is_file() else {}
+
+
+def forget(run: Run, name: str, *, unless_done: str) -> bool:
+    """Makes `next` do the step `name` again, because what it made is gone, unless the run is past `unless_done`."""
+    steps = {step.name: (index, step) for index, step in enumerate(run.scheme.steps)}
+    if record_of(run, *steps[unless_done]).get("status") != "done" and record_of(run, *steps[name]).get("status") == "done":
+        _record_path(run, *steps[name]).unlink()
+        return True
+    return False
 
 
 def _write_record(run: Run, index: int, step: Step, record: dict[str, Any]) -> None:
@@ -474,9 +500,36 @@ def _continue_command(run: Run) -> str:
     return f"{called if called.name == prog else prog} next {run.dir}"
 
 
+def _optional(steps: list[Step]) -> bool:
+    return bool(steps[0].spec.get("optional"))
+
+
+def chat_model_hint(run: Run) -> str | None:
+    """One line for the developer when the interactive chat that started the run is on an unsuitable model."""
+    skill, writes_scope = run.scheme.skill, getattr(run.module, "chat_writes_scope", None)
+    with contextlib.suppress(Exception):
+        check = vendor_routing.check_main_model_for_skill(
+            skill, depth="architectural" if skill == "brainstorm-task" and run.size == "hard" else None,
+            has_scope=not writes_scope(run) if writes_scope else None)
+        if check.get("fit") not in ("ok", "unknown") and check.get("message"):
+            return str(check["message"])
+    return None
+
+
+def _first_packet_hint(run: Run) -> list[str]:
+    """The model advice, once in a run: a chat that runs `start` in the background reads its packet, not the lines before it."""
+    if not run.data.pop(HINT_DUE, None):
+        return []
+    run.save()
+    hint = chat_model_hint(run)
+    return [f"Show the developer this line in your next reply, unless you already did, and go on without waiting for an "
+            f"answer:\n> {hint}"] if hint else []
+
+
 def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) -> str:
     files: dict[str, Callable[[Run], list[Path]]] = getattr(run.module, "CHAT_FILES", {})
     parts = [f"# {run.scheme.skill}: {', '.join(step.name for step in steps)}",
+             *([] if headless else _first_packet_hint(run)),
              f"Run folder: {run.dir}. Write the artifacts there."]
     if answers_text(run):
         parts.append(answers_text(run))
@@ -496,7 +549,7 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
             parts.append(f"The last attempt was refused: {errors[step.name]}")
     ending = "End your turn when the artifacts are written." if headless else (
         f"When the artifacts are written, run `{_continue_command(run)}`.")
-    parts.append(f"If the run cannot go on without the developer, write the question to "
+    parts.append(ending if _optional(steps) else f"If the run cannot go on without the developer, write the question to "
                  f"{run.dir / QUESTION_FILE} instead and stop. {ending}")
     return "\n\n".join(parts) + "\n"
 
@@ -528,7 +581,8 @@ def _question(run: Run) -> str | None:
     return text or None
 
 
-def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Callable[[Path], None]) -> list[dict[str, Any]]:
+def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Callable[[Path], None],
+             timeout: float = CHAT_TIMEOUT_MINUTES) -> list[dict[str, Any]]:
     """A decision a python step hands to the chat. Returns the chat's turns once `artifact`
     passes `check`; in the interactive mode prints the packet and raises `Waiting`."""
     headless = run.data.get("mode") == "headless"
@@ -555,7 +609,7 @@ def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Cal
             raise common.Waiting()
         if len(turns) >= CHAT_TURNS:
             raise common.StepFailed(f"{artifact.name}: {problem}")
-        turns.append(_chat_turn(run, "\n\n".join(parts) + "\n"))
+        turns.append(_chat_turn(run, "\n\n".join(parts) + "\n", timeout))
         problem = _artifact_problem(artifact, check)
     return turns
 
@@ -572,7 +626,7 @@ def _artifact_problem(artifact: Path, check: Callable[[Path], None]) -> str | No
     return None
 
 
-def _chat_turn(run: Run, text: str) -> dict[str, Any]:
+def _chat_turn(run: Run, text: str, timeout: float = CHAT_TIMEOUT_MINUTES) -> dict[str, Any]:
     prompt = Path(tempfile.mkstemp(prefix="scheme-chat-", suffix=".md", dir=run.dir)[1])
     prompt.write_text(text, encoding="utf-8")
     chat_dir = run.dir / CHAT_DIR
@@ -581,7 +635,7 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
         chat_file = chat_dir / "chat.yaml"
         if chat_file.is_file() and wctx.load_yaml_mapping(chat_file).get("session"):
             _code, output = run_chat.resume(run_dir=str(chat_dir), prompt_file=str(prompt),
-                                            timeout_minutes=CHAT_TIMEOUT_MINUTES, extra_env=env)
+                                            timeout_minutes=timeout, extra_env=env)
         else:
             if chat_file.is_file():
                 _check_stopping()
@@ -594,7 +648,7 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
             _code, output = run_chat.start(
                 workspace=run.workspace, model=model, effort=effort, prompt_file=str(prompt), vendor=vendor,
                 run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access=chat_access(run.data["skill"]),
-                timeout_minutes=CHAT_TIMEOUT_MINUTES, profile=common.SIZE_PROFILES.get(run.size, "standard"),
+                timeout_minutes=timeout, profile=common.SIZE_PROFILES.get(run.size, "standard"),
                 ignore_reserve=True, extra_env={**common.project_env(), **env})
     except agent_models.RunnerError as error:
         _check_stopping()
@@ -615,6 +669,7 @@ def _chat_turn(run: Run, text: str) -> dict[str, Any]:
 def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] | None:
     """Returns the turns when the artifacts are valid; None when the interactive chat has work."""
     turns: list[dict[str, Any]] = []
+    timeout = OPTIONAL_TIMEOUT_MINUTES if _optional(steps) else CHAT_TIMEOUT_MINUTES
     errors = _chat_errors(run, steps)
     while errors:
         _check_stopping()
@@ -626,16 +681,29 @@ def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] |
             return None
         if len(turns) >= CHAT_TURNS:
             raise common.StepFailed("; ".join(f"{name}: {text}" for name, text in errors.items()))
-        turns.append(_chat_turn(run, packet(run, steps, errors, headless=True)))
+        turns.append(_chat_turn(run, packet(run, steps, errors, headless=True), timeout))
         errors = _chat_errors(run, steps)
     return {"turns": turns}
+
+
+def _without(run: Run, step: Step, headless: bool) -> dict[str, Any] | None:
+    """An optional chat step: when the chat asks, fails or runs out of turns or time, the run goes on without it."""
+    try:
+        outcome = _chat_group(run, [step], headless)
+    except (common.Stop, common.StepFailed) as error:
+        run.module.WITHOUT[step.name](run, str(error))
+        outcome = {"turns": [], "without": str(error)}
+    if outcome is not None and _question(run):
+        (run.dir / QUESTION_FILE).rename(common.unique_path(run.dir, f"question-{step.name}"))
+    return outcome
 
 
 def _group(run: Run, start: int) -> list[int]:
     step = run.scheme.steps[start]
     if step.kind == "chat":
         end = start
-        while end + 1 < len(run.scheme.steps) and run.scheme.steps[end + 1].kind == "chat":
+        while (not _optional([step]) and end + 1 < len(run.scheme.steps) and run.scheme.steps[end + 1].kind == "chat"
+               and not _optional([run.scheme.steps[end + 1]])):
             end += 1
         return list(range(start, end + 1))
     partner = step.spec.get("parallel_with")
@@ -650,7 +718,7 @@ def _execute(run: Run, indexes: list[int], headless: bool) -> list[tuple[Any, li
     steps = [run.scheme.steps[index] for index in indexes]
     if steps[0].kind == "chat":
         try:
-            result = _chat_group(run, steps, headless)
+            result = _without(run, steps[0], headless) if _optional(steps) else _chat_group(run, steps, headless)
         except Exception as error:
             return [(error, [])] * len(steps)
         return None if result is None else [(result, [])] * len(steps)
@@ -1069,16 +1137,6 @@ def _parser(skill: str, module: ModuleType) -> argparse.ArgumentParser:
     return parser
 
 
-def chat_model_hint(skill: str, size: str) -> str | None:
-    """One line for the developer when the interactive chat that started the run is on an unsuitable model."""
-    depth = "architectural" if skill == "brainstorm-task" and size == "hard" else None
-    with contextlib.suppress(Exception):
-        check = vendor_routing.check_main_model_for_skill(skill, depth=depth)
-        if check.get("fit") not in ("ok", "unknown") and check.get("message"):
-            return str(check["message"])
-    return None
-
-
 def main(skill: str, argv: list[str] | None = None) -> int:
     module = module_of(skill)
     args = _parser(skill, module).parse_args(argv)
@@ -1118,11 +1176,10 @@ def main(skill: str, argv: list[str] | None = None) -> int:
                         ceiling=args.tier_ceiling, headless=args.headless, run_dir=args.run_dir,
                         project=args.project, options={name: getattr(args, name) for name in names})
         print(f"run: {folder}")
+        run = open_run(folder)
         if not args.headless and not args.project:
-            hint = chat_model_hint(skill, args.size)
-            if hint:
-                print(f"chat model: {hint}")
-        return drive(open_run(folder))
+            run.update(**{HINT_DUE: True})
+        return drive(run)
     except (SchemeError, agent_models.RunnerError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

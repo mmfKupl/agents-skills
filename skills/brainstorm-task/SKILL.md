@@ -24,6 +24,8 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 
 ## How to run
 
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check brainstorm-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work. The first packet of the run repeats the line; do not show it twice.
+
 ```bash
 agent-brainstorm start <ticket | topic> --workspace <repo> \
   [--size small|standard|hard] [--mode autopilot|interactive] \
@@ -39,8 +41,6 @@ number the developer writes is a ticket number, never a pull request: add the re
 ticket prefix from the repository's own skill or this skill's reference for it (or the
 repository reference in `../develop-task/references/`), and ask only when no prefix is
 known.
-
-If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-brainstorm next`. Exit 3 means the run needs the

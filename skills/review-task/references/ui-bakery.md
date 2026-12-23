@@ -16,9 +16,10 @@ git-ignored. Use `/perf-preview` only when its scenarios cover the changed path.
 Validation, test, and Dev Stand hints live in
 [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md).
 
-## Visual evidence and PR previews
+## The place where the change runs: PR previews
 
-Wait for or trigger the Hetzner preview in Python before taking a local stand:
+The Hetzner preview is the default place. This waits for it, and asks for it when it is
+not active or its build failed:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review wait-preview <run folder> \
@@ -27,9 +28,16 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review wait-preview <ru
   --trigger-comment /hetzner-preview
 ```
 
-- **Single allowed GitHub write:** posting `/hetzner-preview` once when no preview is live
-  or building (runs `.github/workflows/preview-hetzner.yml`).
-- If `wait-preview` exits 0 (`status: ready`), capture evidence against that URL per
+- **Single allowed GitHub write:** posting `/hetzner-preview` when no preview is live or
+  building, once for each run of the command (runs `.github/workflows/preview-hetzner.yml`).
+- A preview's address is made of its server's IP, which goes to another pull request once
+  the server is deleted, while the first one's text still calls it ready. When the scripts
+  at that address do not hold this change, run the same command with `--serves-another`.
+- Capture evidence against the preview per
   [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md).
-- Otherwise (preview failed, non-PR review, or scenario needs local env flags), queue a
-  minimal stand: `agent-projects stand take <services> --why "<ticket>: review evidence" --ticket <ticket> --minutes 30 --wait 30 --cwd <run folder>/checkout`.
+- When there is no pull request, its preview did not come up after a second build, or a
+  scenario needs what the preview cannot give, such as env flags it leaves empty, on-prem
+  mode, or a mocked server dependency, queue a minimal stand: `agent-projects stand take <services> --why "<ticket>: review" --ticket <ticket> --minutes 120 --wait 30 --cwd <run folder>/checkout`.
+- Signing in: a job registers an account of its own with `POST <address>/api/auth/register`;
+  the body is at the end of
+  [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md).

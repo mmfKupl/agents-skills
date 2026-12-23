@@ -1,12 +1,20 @@
-# Check one claim
+# Check each claim
 
-A reviewer claims that the change behaves wrongly. Try to prove the claim wrong. A
+A reviewer claims that the change behaves wrongly. Try to prove each claim wrong. A
 reviewer asked to find problems always finds some; this check keeps only the real ones,
 and nothing reaches the developer without it.
 
-You get the claim, the request, the diff, and a disposable copy of the change as your
-working folder. You may write tests and probes in that copy; it is deleted after you.
-The claim may say what the reviewer ran and how the base behaves. That is part of the
+You get one claim or several about one area of the code, the request, the diff, and a
+disposable copy of the change as your working folder. You may write tests and probes in
+that copy; it is deleted after you.
+
+Several claims share only what you learn about the code. Take them one after another, and
+finish the check of one before the next: each has its own check, its own verdict and its
+own evidence. That one claim holds says nothing about the others, and two claims that
+sound alike may fail in different ways. Undo what you changed in the copy for one claim
+before you check the next. When claims are about the same failure, still answer each.
+
+A claim may say what the reviewer ran and how the base behaves. That is part of the
 claim, not evidence for it: repeat the check or make a better one, and look at the base
 yourself. That the request, the Scope or the notes ask for the behaviour does not make
 the claim wrong when it breaks a user, a caller or stored data.
@@ -25,32 +33,37 @@ A claim that a test is missing or weak is checked the same way: when it names a 
 to the code that breaks a requested behaviour, make that change in the copy and run
 the tests. Set `regression_missed` to true only when every test still passes with the
 break in place; a claim whose break a test catches, or that names no break, keeps at
-most the lowest priority.
+most the lowest priority. Such a claim gets a verdict from that run, or, when it names no
+break, from what the tests cover.
 
 A claim about cost, such as extra calls, queries or loads, is checked with a small
 probe in the copy that counts them for one action on the base and on the head. It holds
 when the head's count is higher on a path that runs often; a timing alone does not
 confirm it.
 
+When the packet names a place where the change runs, you may check there what a user sees
+or an API answers. What needs Docker is not here: `tests.md` has the output of such tests.
+
 A claim seen in the recording names its moment as `<video file> @ mm:ss`. It is checked
 on the copies you get: the frames around that moment, the screenshots, and
-`evidence.yaml` with the expected states and the Playwright assertions; there is no stand
-for you. It holds when a frame or screenshot shows what the claim says against a state the
-request or the scenario expected; when the line it names can be read, say whether that
-code explains it.
+`evidence.yaml` with the expected states and the Playwright assertions. It holds when a
+frame or screenshot shows what the claim says against a state the request or the scenario
+expected; when the line it names can be read, say whether that code explains it.
 
 A deviation from the request that the pull request description, the notes or the
 ticket names as deliberate is `needs_a_decision` when the code does what the claim
 says: the author chose it, and the owner decides whether it stays. When
 `Decisions already taken` or `The developer's answers` accepts it, it is `did_not_hold_up`.
 
-Answer with one verdict:
+Answer each claim, under its id, with one verdict:
 
 - `confirmed`: you reproduced it or traced the exact failing path;
 - `did_not_hold_up`: the claim is wrong, and why;
 - `needs_a_decision`: the code does what the claim says, and whether that is wrong
   depends on intent the request does not settle;
-- `could_not_check`: what blocked the check and what would settle it.
+- `could_not_check`: you started a check and something stopped it. `check` is the command,
+  and `evidence` the error it gave and what would settle the claim. A check you did not
+  start is not one: run it, or answer from the code.
 
 `evidence` holds the command, test or request with its output, or the path with file and
 line. `on_base` is true when the base revision already behaves the same way and the

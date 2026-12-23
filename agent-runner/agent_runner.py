@@ -349,8 +349,9 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("permissions.tracker_access=read_only needs sandbox_mode=read_only or review_copy")
     for key in ("host_commands", "read_hosts"):
         if key in permissions:
-            if sandbox_mode != "review_copy":
-                raise TaskValidationError(f"permissions.{key} needs sandbox_mode=review_copy")
+            allowed = ("review_copy",) if key == "host_commands" else ("review_copy", "workspace_write")
+            if sandbox_mode not in allowed:
+                raise TaskValidationError(f"permissions.{key} needs sandbox_mode={' or '.join(allowed)}")
             if not isinstance(permissions[key], list):
                 raise TaskValidationError(f"permissions.{key} must be a list")
             for index, item in enumerate(permissions[key]):

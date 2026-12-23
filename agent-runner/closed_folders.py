@@ -1,12 +1,14 @@
 """The folders a review job may not read: a review is worth having only while it leans on no other review of the
-same change and on nothing its author wrote about it, and those lie next to it in the run it is a part of."""
+same change and on nothing its author wrote about it, and those lie next to it in the run it is a part of.
+A job that writes may also get a temporary folder of its own in the place of the machine's, by the same means."""
 
 from __future__ import annotations
 
 import shutil
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 BWRAP = "bwrap"
 RUN_FILE = "run.yaml"
@@ -29,13 +31,12 @@ def closed(workspace: dict[str, Any]) -> list[str]:
     return [str(Path(folder).resolve()) for folder in workspace.get("closed_dirs", [])]
 
 
-def reopened(task: dict[str, Any]) -> list[str]:
-    """What the job still reads inside its closed folders: its working folder, the folders its packet names, its
+def _kept(task: dict[str, Any], inside: list[Path]) -> list[str]:
+    """What the job needs that lies inside these folders: its working folder, the folders its packet names, its
     claims, and the packages its copy links to, which may lie in another copy of the repository."""
-    workspace = task["workspace"]
-    inside = [Path(folder) for folder in closed(workspace)]
     if not inside:
         return []
+    workspace = task["workspace"]
     cwd = Path(workspace["cwd"]).resolve()
     kept = [cwd, *map(Path, (*workspace.get("read_dirs", []), *workspace.get("open_dirs", []))),
             *filter(None, [task["job"].get("claims_dir")])]
@@ -45,16 +46,45 @@ def reopened(task: dict[str, Any]) -> list[str]:
                               if folder.is_dir() and any(root in folder.parents for root in inside)))
 
 
+def reopened(task: dict[str, Any]) -> list[str]:
+    """What the job still reads inside its closed folders."""
+    return _kept(task, [Path(folder) for folder in closed(task["workspace"])])
+
+
 def mounts(task: dict[str, Any], bind: str) -> list[str]:
     """For bubblewrap: an empty folder in the place of each closed one, with what the job keeps put back into it."""
     return [*(part for folder in closed(task["workspace"]) for part in ("--tmpfs", folder)),
             *(part for folder in reopened(task) for part in (bind, folder, folder))]
 
 
-def curtain(task: dict[str, Any]) -> list[str]:
-    """What a vendor's CLI runs under when its own sandbox cannot close a folder: the machine as it is, without the
-    closed folders. Only Linux has it; elsewhere, or without bubblewrap, nothing but the role keeps such a job out."""
-    if not closed(task["workspace"]) or sys.platform != "linux" or not shutil.which(BWRAP):
+def available() -> bool:
+    return sys.platform == "linux" and shutil.which(BWRAP) is not None
+
+
+def temporary_roots() -> list[Path]:
+    """The machine's temporary folders, where every run on it keeps its files."""
+    found = dict.fromkeys(Path(folder).resolve() for folder in ("/tmp", tempfile.gettempdir()) if Path(folder).is_dir())
+    return [root for root in found if not any(other in root.parents for other in found)]
+
+
+def kept_in_temporary(task: dict[str, Any], also: Iterable[Path] = ()) -> list[str]:
+    """What stays in reach when the job gets a temporary folder of its own in the place of the machine's."""
+    roots = temporary_roots()
+    return list(dict.fromkeys((*_kept(task, roots), *(str(path) for path in also if any(root in path.parents for root in roots)))))
+
+
+def curtain(task: dict[str, Any], *, scratch: str | None = None, also: Iterable[Path] = ()) -> list[str]:
+    """What a vendor's CLI runs under when its own sandbox cannot do this: the machine as it is, without the closed
+    folders, and with `scratch`, when given, in the place of the machine's temporary folders; `also` names what the
+    CLI needs there besides what the job does. Only Linux has it; elsewhere, or without bubblewrap, nothing but the
+    role keeps a job out of its closed folders."""
+    command = [part for root in temporary_roots() for part in ("--bind", scratch, str(root))] if scratch else []
+    command += mounts(task, "--bind")
+    if scratch:
+        command += [part for path in kept_in_temporary(task, also) for part in ("--bind", path, path)]
+        # A TMPDIR of the caller may lie in the folder that is no longer there.
+        command += ["--setenv", "TMPDIR", str(temporary_roots()[0])]
+    if not command or not available():
         return []
-    return [BWRAP, "--die-with-parent", "--dev-bind", "/", "/", *mounts(task, "--bind"),
+    return [BWRAP, "--die-with-parent", "--dev-bind", "/", "/", *command,
             "--chdir", str(Path(task["workspace"]["cwd"]).resolve()), "--"]

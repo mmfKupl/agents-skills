@@ -21,13 +21,16 @@ At entry follow [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with the type
 When this skill's `references/` holds a file named after the repository, read it before
 `start`: it lists that repository's exceptions.
 
+- **Main-chat model check (interactive chat only — skip if `AGENT_WORKFLOW_INNER=1` or `AGENT_RUNNER_HEADLESS_CHAT=1`):** run `${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-projects model-check review-task` once at entry, before `start`; if `fit != ok`, show its one-line `message` once in your first reply without stopping work. The first packet of the run repeats the line; do not show it twice.
+
 ## How a review runs
 
 The review is a scheme, [`scheme.yaml`](scheme.yaml), that the runner walks step by
 step. Python does what needs no model (context, a checkout of the change, its tests),
+this chat first makes a place where the change runs, for every job after it (the stand step),
 a reviewer works in a disposable copy of the change, where it runs tests and probes and
 reads the ticket and the pull request itself, and this chat writes the report at the last step.
-When the reviewer says a user can see the change, this chat first records it on a stand
+When the reviewer says a user can see the change, this chat records it there
 (the evidence step), a job watches the recording, and its claims are verified with the
 rest. Start it from this chat:
 
@@ -42,9 +45,9 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   `start`, take the size the rules below give without raising it unasked, and leave
   `--vendor` out unless the user names a vendor; the run picks it and moves to
   another one itself when a limit needs it.
-- Size: `standard` by default, with an independent approach: after the review, one job
+- Size: `standard` by default, with an independent approach: beside the review, one job
   solves the request from the ticket alone, without the diff, the pull request
-  description, or the notes, and a second job turns each material difference the review
+  description, or the notes, and then a second job turns each material difference the review
   missed into a claim; `small` for a short
   low-risk change (no independent approach); `hard` when the user asks for a very detailed review or the
   change is risky. `--tier-ceiling T4` only when the user asks for the strongest model.
@@ -83,7 +86,6 @@ repeat while it prints a packet. `agent-review status <run folder>` shows the st
 When the run cannot go on without the developer, it stops with a question; ask it in
 the visible text, and after the answer continue with
 `agent-review next <run folder> --answer "<their answer>"` (or `--answer-file <file>`).
-If `start` prints a `chat model:` line, show it to the developer once in your reply and go on.
 
 When a usage limit leaves the chosen vendor below its 15% reserve, the run moves to
 another vendor with enough left, else to the chat's own vendor in a clean session, or, for
@@ -113,20 +115,29 @@ chat the verified blocks (`findings-blocks.md`) and the run's files. This chat:
   that no ticket exists without that search.
 
 Stay read-only: no product code fixes, no commits, pushes, PR edits, or tracker
-updates (except one preview-start comment allowed by the repository reference at the
-evidence step). Ask before anything expensive, destructive, or externally mutating,
+updates (except the preview-start comments allowed by the repository reference at the
+stand and evidence steps). Ask before anything expensive, destructive, or externally mutating,
 except a run of the change's own tests.
+
+## What this chat does at the stand step
+
+Follow `steps/stand.md`. The pull request's preview is the default: wait while it is being
+built, and bring it up again when it is not active or serves another change. Take a local
+stand of `checkout/` when the preview did not come up, or cannot give the condition the
+change needs, such as a server setting or a failing dependency. This is never a question to the developer: without a place write `none` with the
+reason. Name there the tests of the change that need Docker, so that the run runs them.
+The run gives a stand back at its end.
 
 ## What this chat does at the evidence step
 
-When the reviewer marks the change as one a user can see, the run stops at `evidence`
-before the verifiers. Follow `steps/evidence.md`,
+When the reviewer marks the change as one a user can see, or names a scenario to run in its
+warnings (`Scenario:`), the run stops at `evidence` before the verifiers. Follow `steps/evidence.md`,
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md), and the repository
 reference: use or wait for/trigger the PR preview in Python via `agent-review wait-preview`,
-and fall back to a queued local stand from `checkout/` only if the preview fails or cannot
-reach the scenario. Walk scenarios with Playwright assertions (also when the author
+and use a local stand from `checkout/`, the one of the stand step when there is one, for a
+scenario the preview cannot show; `evidence.yaml` and the report say which ran where and why. Walk scenarios with Playwright assertions (also when the author
 attached media), reaching each new control on a fresh load and after in-app navigation,
-save media under `evidence/`, write `evidence.yaml`, and release any stand. Skipping is
+save media under `evidence/`, write `evidence.yaml`, and leave the place running for the verifiers. Skipping is
 allowed only when unreachable and blocks `ready`. Media stay local: no uploads, ticket
 edits, or other comments. Left out for develop-task, the second run of a pair, and reused
 reviews.
@@ -134,7 +145,7 @@ reviews.
 Then a cheap job looks at the recording's frames and screenshots against the request and
 the expected states, not at timing or animation, and returns what differs as claims
 with the moment they show at; the verifiers check them on those frames. At the report
-step, this chat may re-check such a claim live on a stand of its own; a failing
+step, this chat may re-check such a claim live on the run's place; a failing
 Playwright assertion is noted on the claim's line, and no re-check moves a claim out of
 the section its verdict gives it.
 

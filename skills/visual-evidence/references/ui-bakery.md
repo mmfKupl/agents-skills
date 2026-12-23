@@ -9,7 +9,9 @@ read-only `$review-task`, stay strictly read-only: capture and inspect locally, 
 media in `files/<ticket>/` (project run) or `.agent-reports/` / chat artifact, and
 **never** upload to Linear or mutate tickets/PRs.
 
-Capture once the PR Hetzner preview is Ready, or on a local stand before one exists.
+Capture on the PR Hetzner preview: wait while it is being built, and ask for it again when it
+is not active. Use a local stand for a change with no pull request, when the preview did not
+come up, and for a scenario that needs what the preview cannot give.
 Start a local stand only as the Dev Stands section of
 [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)
 says, and run `agent-projects stand done` as soon as the capture is over.

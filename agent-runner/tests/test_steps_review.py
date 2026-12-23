@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_vendors
 import findings
+import pr_preview
+import replacing
 import project_watch
 import scheme
+import stand_place
 import steps_common as common
 import steps_review
 import task_context
@@ -80,6 +84,7 @@ class ReviewRunCase(unittest.TestCase):
         self.claims_dirs: dict[str, Any] = {}
         self.jobs: dict[str, common.Job] = {}
         self.sent: dict[str, dict[str, Any]] = {}
+        self.asked: list[list[str]] = []
         self.answers: dict[str, dict[str, Any]] = {
             "review": done("review", {"claims": [claim("Second save is lost"),
                                                  claim("The fallback value is never used", "simpler", "P3")],
@@ -88,7 +93,8 @@ class ReviewRunCase(unittest.TestCase):
             "approach-compare": done("approach-compare", {"claims": []}),
             "verify-F1": done("verify-F1", {"verdict": "confirmed", "evidence": "a test failed on the head",
                                             "on_base": False, "check": "pytest app_test.py"}),
-            "verify-F2": done("verify-F2", {"verdict": "maybe"}),
+            "verify-F2": done("verify-F2", {"verdict": "could_not_check", "evidence": "`npm test`: command not found",
+                                            "on_base": False, "check": "npm test"}),
         }
         for patcher in (
             mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}),
@@ -97,6 +103,7 @@ class ReviewRunCase(unittest.TestCase):
             mock.patch.object(vendor_routing, "is_vendor_installed", return_value=True),
             mock.patch.object(common, "below_reserve", return_value=None),
             mock.patch.object(common, "release_stands"),
+            mock.patch.object(stand_place, "silent", return_value=None),
             mock.patch.object(steps_review.run_dispatch, "populate_worktree_dependencies"),
             mock.patch.object(steps_review.agent_vendors, "home_vendor", return_value="claude"),
         ):
@@ -108,10 +115,30 @@ class ReviewRunCase(unittest.TestCase):
         self.read_dirs[name] = kwargs.get("read_dirs")
         self.claims_dirs[name] = kwargs.get("claims_dir")
         self.jobs[name], self.sent[name] = job, kwargs
+        if job.role == "finding-verifier":
+            return self.verdicts(name, prompt, kwargs)
         for number, value in enumerate(self.kept.get(name, []), 1):
             text = value if isinstance(value, str) else json.dumps(value)
             (kwargs["claims_dir"] / f"{number}.json").write_text(text, encoding="utf-8")
-        return self.answers[name]
+        # A vendor that takes a job over answers as the first one did, unless the test says otherwise.
+        return self.answers.get(name) or self.answers[re.sub(r"-(claude|codex|gemini)$", "", name)]
+
+    def verdicts(self, name: str, prompt: str, sent: dict[str, Any]) -> dict[str, Any]:
+        """One verifier's answer, put together of the answers by claim; what it got is kept by claim too."""
+        ids = list(sent["output_schema"]["required"])
+        self.asked.append(ids)
+        self.prompts.pop(name, None)
+        for claim_id in ids:
+            self.prompts[f"verify-{claim_id}"], self.sent[f"verify-{claim_id}"] = prompt, sent
+            self.read_dirs[f"verify-{claim_id}"] = sent.get("read_dirs")
+        answers = [self.answers[f"verify-{claim_id}"] for claim_id in ids]
+        broken = next((answer for answer in answers if answer["execution_status"] != "completed"), None)
+        if broken:
+            return {**broken, "job": name}
+        # The words of a verdict are its own: the same evidence for two claims is refused.
+        return done(name, {claim_id: {**answer["output"], "evidence": answer["output"].get("evidence", "") and
+                                      f"{answer['output']['evidence']}{'' if claim_id == ids[0] else f' ({claim_id})'}"}
+                           for claim_id, answer in zip(ids, answers)})
 
     def create(self, name: str = "a", *, vendor: str = "claude", size: str = "standard", target: str | None = None,
                **options: Any) -> Path:
@@ -121,7 +148,11 @@ class ReviewRunCase(unittest.TestCase):
                                       "decisions_file": None, "pair_role": None, "for_develop": False, **options})
 
     def drive(self, folder: Path) -> tuple[int, str]:
+        """Goes on with the run; its chat found no place for the change unless the test wrote one."""
         out = io.StringIO()
+        place = folder / stand_place.STAND_FILE
+        if not place.exists():
+            place.write_text("status: not_needed\nreason: nothing to run\n", encoding="utf-8")
         with contextlib.redirect_stdout(out):
             code = scheme.drive(scheme.open_run(folder))
         return code, out.getvalue()
@@ -319,7 +350,7 @@ class ReviewFlowTest(ReviewRunCase):
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         self.assertFalse((folder / steps_review.CLAIM_FILES[0][1]).exists())
-        self.assertNotIn("approach", self.prompts)
+        self.assertNotIn("approach-compare", self.prompts)
 
     def test_a_request_file_does_not_replace_the_ticket_and_the_launch_counts_lines(self) -> None:
         request = self.temp / "request.md"
@@ -389,13 +420,20 @@ class ReviewFlowTest(ReviewRunCase):
     def test_the_reviewer_is_told_what_it_can_open_and_only_a_ready_preview_is_named(self) -> None:
         run = scheme.open_run(self.create())
         run.data["review"] = {"repo": str(self.repo), "head": "abc", "pr": 7, "pr_info": {"url": "https://github.com/acme/app/pull/7"}}
-        for state, hosts in ((("ready", "https://pr-7.example.com/app"), ["pr-7.example.com"]), (("pending", ""), []),
-                             (("ready", "https://127.0.0.1/app"), [])):
-            with self.subTest(state=state), mock.patch.object(steps_review, "_deployment_state", return_value=state):
+        ready = {"status": "ready", "kind": "preview", "url": "https://pr-7.example.com/app",
+                 "also": ["https://api-7.example.com"], "head": "abc", "sign_in": "register an account of your own"}
+        for place, hosts in ((ready, ["pr-7.example.com", "api-7.example.com"]), ({**ready, "head": "def"}, []),
+                             ({"status": "none", "reason": "no memory for a stand"}, [])):
+            with self.subTest(place=place):
+                (run.dir / stand_place.STAND_FILE).write_text(yaml.safe_dump(place), encoding="utf-8")
                 notes, found = steps_review._reachable(run)
-            self.assertEqual(found, hosts)
-            self.assertIn("review-threads 7 --repo acme/app", notes[0])
-            self.assertEqual("https://pr-7.example.com/app" in notes[0], bool(hosts))
+                self.assertEqual(found, hosts)
+                self.assertIn("review-threads 7 --repo acme/app", notes[0])
+                told = "\n".join(notes)
+                self.assertEqual("https://pr-7.example.com/app" in told, bool(hosts))
+                self.assertEqual("register an account of your own" in told, bool(hosts))
+        self.assertTrue(any("it serves def, not abc" in line for line in run.data["warnings"]))
+        self.assertTrue(any("no memory for a stand" in line for line in run.data["warnings"]))
 
     def test_a_defect_without_its_check_is_kept_and_the_run_says_so(self) -> None:
         bare = {**claim("Second save is lost"), "check_run": " "}
@@ -407,31 +445,31 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertTrue(any("does not say what it ran" in line for line in scheme.open_run(folder).data["warnings"]))
 
     def test_every_claim_gets_a_verifier_packet_without_severity_or_fix(self) -> None:
+        self.answers["verify-F2"] = self.answers["verify-F1"]
         self.drive(self.create())
         for name in ("verify-F1", "verify-F2"):
-            packet = self.prompts[name].split("## Claim", 1)[1]
+            packet = self.prompts[name].split("## Claim F1", 1)[1]
             self.assertNotIn("P1", packet)
             self.assertNotIn("P3", packet)
             self.assertNotIn(FIX, packet)
-        self.assertIn("apply the cut in your copy", self.prompts["verify-F2"])
-        self.assertNotIn("apply the cut", self.prompts["verify-F1"])
+        first, second = packet.split("## Claim F2")
+        self.assertIn("apply the cut in your copy", second)
+        self.assertNotIn("apply the cut", first)
 
     def test_the_verifier_reads_only_the_inputs_without_severity(self) -> None:
         folder = self.create()
         self.drive(folder)
         inputs = folder / steps_review.VERIFIER_INPUTS_DIR
-        self.assertEqual(self.read_dirs["verify-F1"], [str(inputs / "F1")])
-        self.assertEqual(self.read_dirs["verify-F2"], [str(inputs / "F2")])
-        self.assertEqual(sorted(path.name for path in inputs.iterdir()), ["F1", "F2"])
-        self.assertEqual(sorted(path.name for path in (inputs / "F1").iterdir()), ["diff.patch", "launch.md", "tests.md"])
-        self.assertIn(str(inputs / "F1" / "diff.patch"), self.prompts["verify-F1"])
+        self.assertEqual(self.read_dirs["verify-F1"], [str(inputs / "verify-1")])
+        self.assertEqual(sorted(path.name for path in (inputs / "verify-1").iterdir()), ["diff.patch", "launch.md", "tests.md"])
+        self.assertIn(str(inputs / "verify-1" / "diff.patch"), self.prompts["verify-F1"])
 
     def test_the_approach_job_does_not_see_the_diff(self) -> None:
         self.drive(self.create())
         self.assertNotIn("diff.patch", self.prompts["approach"])
         self.assertIn("Return the value unchanged.", self.prompts["approach-compare"])
 
-    def test_the_approach_sees_only_the_request_and_runs_after_the_review(self) -> None:
+    def test_the_approach_sees_only_the_request_and_runs_beside_the_review(self) -> None:
         notes, decisions, request = (self.temp / name for name in ("notes.md", "decisions.md", "request.md"))
         notes.write_text("Author note: I chose a fallback.", encoding="utf-8")
         decisions.write_text("Owner accepted the fallback.", encoding="utf-8")
@@ -440,7 +478,7 @@ class ReviewFlowTest(ReviewRunCase):
         dispatch = self.dispatch
         with mock.patch.object(common, "dispatch", side_effect=lambda *args, **kwargs: order.append(args[2]) or dispatch(*args, **kwargs)):
             self.drive(self.create(notes_file=str(notes), decisions_file=str(decisions), request_file=str(request)))
-        self.assertEqual(order[:3], ["review", "approach", "approach-compare"])
+        self.assertEqual((sorted(order[:2]), order[2]), (["approach", "review"], "approach-compare"))
         self.assertIn("Save the latest value.", self.prompts["approach"])
         self.assertNotIn("Author note", self.prompts["approach"])
         self.assertNotIn("Owner accepted", self.prompts["approach"])
@@ -554,13 +592,64 @@ class ReviewFlowTest(ReviewRunCase):
             steps_review._check_report(scheme.open_run(folder))
         self.assertIn("no verdict yet for F2", str(caught.exception))
 
+    def test_a_review_whose_vendor_hits_its_limit_goes_on_with_another_and_keeps_its_claims(self) -> None:
+        self.answers["review-gemini"] = self.answers["review"]
+        self.answers["review"] = {**done("review", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        self.kept["review"] = [claim("Found before the limit")]
+        folder = self.create()
+        self.drive(folder)
+        self.assertEqual((self.jobs["review"].vendor, self.jobs["review-gemini"].vendor), ("claude", "gemini"))
+        titles = [item["title"] for item in yaml.safe_load((folder / steps_review.CLAIM_FILES[0][1]).read_text())["claims"]]
+        self.assertEqual(sorted(titles), ["Found before the limit", "Second save is lost", "The fallback value is never used"])
+        run = scheme.open_run(folder)
+        self.assertFalse(run.data.get("partial_review"))
+        self.assertTrue(any("The review ran on Antigravity, because Claude did not finish it" in mark for mark in run.data["marks"]))
+
+    def test_the_solution_and_the_comparison_move_to_another_vendor_too(self) -> None:
+        limit = {"error": {"message": "You've hit your usage limit."}}
+        for name in ("approach", "approach-compare"):
+            self.answers[f"{name}-gemini"] = self.answers[name]
+            self.answers[name] = {**done(name, None, "failed"), **limit}
+        folder = self.create()
+        self.drive(folder)
+        self.assertEqual([self.jobs[name].vendor for name in ("approach-gemini", "approach-compare-gemini")], ["gemini", "gemini"])
+        self.assertIn("Return the value unchanged", (folder / steps_review.APPROACH_FILE).read_text())
+
+    def test_a_replaced_review_does_not_share_a_model_with_the_one_beside_it(self) -> None:
+        self.answers["review"] = {**done("review", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        for number, (beside, vendor, lower) in enumerate(((["gemini"], "claude", False), (["gemini", "claude"], "claude", True))):
+            self.answers["review-claude"] = done("review", {"claims": [], "visible_change": False})
+            folder = self.create(f"beside-{number}", vendor="codex", size=("small", "standard")[number], for_develop=True, main_vendor="claude",
+                                 beside={f"/not/started/{vendor}": vendor for vendor in beside})
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+            own = common.model_for("claude", "T3", "high", None)[0]
+            self.assertEqual(self.jobs["review-claude"].model, common.lower_model(own) if lower else own)
+            self.assertEqual(self.jobs["review-claude"].vendor, vendor)
+
+    def test_the_own_vendor_of_a_standalone_review_is_the_chats(self) -> None:
+        run = scheme.open_run(self.create(vendor="gemini"))
+        with mock.patch.object(common, "below_reserve", side_effect=lambda vendor, _model: {"vendor": vendor, "left": 9.0, "reserve": 15}):
+            job = replacing.next_job(run, run.job(steps_review._review_step(run)), ["gemini"], "usage limit", "The review")
+        self.assertIsNotNone(job)
+        self.assertEqual((job.vendor, job.model), ("claude", common.model_for("claude", "T3", "high", None)[0]))
+
+    def test_findings_no_vendor_could_check_stop_the_run_and_get_no_verdict(self) -> None:
+        self.answers["verify-F1"] = {**done("verify-F1", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        folder = self.create()
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        self.assertIn("usage limit", scheme.open_run(folder).data["question"])
+        self.assertFalse([item for item in yaml.safe_load((folder / steps_review.FINDINGS_FILE).read_text())["claims"] if item.get("result")])
+        self.answers["verify-F1"] = done("verify-F1", {"verdict": "confirmed", "evidence": "ran it", "on_base": False, "check": "x"})
+        self.assertIn("## Step report", self.drive(folder)[1])
+
     def test_a_stopped_verifier_ends_the_run_with_a_question(self) -> None:
         self.answers["verify-F1"] = done("verify-F1", None, "blocked")
         folder = self.create()
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_STOP)
         report = (folder / scheme.REPORT_FILE).read_text()
-        self.assertIn("### Needs from you\n\nthe verifier stopped on verify-F1: blocked", report)
+        self.assertIn("### Needs from you\n\nnot every finding was checked: verify-1: blocked", report)
         self.assertIn("cannot tell", report)
         self.assertTrue(report.rstrip().split("\n### ")[-1].startswith("Verdict\n\ncannot tell"))
         self.assertTrue((folder / steps_review.CHECKOUT_DIR).is_dir())
@@ -629,7 +718,7 @@ class EvidenceTest(ReviewRunCase):
         for name in ("save.webm", "after.png"):
             (folder / "evidence" / name).write_bytes(b"media")
         (folder / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump({"status": "done", "scenarios": [{
-            "name": "Save twice", "expected": ["the second value shows"], "video": video,
+            "name": "Save twice", "ran_on": "preview", "expected": ["the second value shows"], "video": video,
             "screenshots": ["evidence/after.png"], "assertions": [{"check": "the value is the second", "result": "failed"}],
         }]}), encoding="utf-8")
 
@@ -649,7 +738,7 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual(self.status(hidden, "evidence"), "skipped")
         self.assertIn("# Write the review report", printed)
 
-    def test_a_skipped_recording_does_not_stop_the_run_and_frees_the_stand(self) -> None:
+    def test_a_skipped_recording_does_not_stop_the_run_and_keeps_the_stand_for_the_verifiers(self) -> None:
         folder = self.create()
         self.drive(folder)
         (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: stand failed: port in use\n",
@@ -662,7 +751,7 @@ class EvidenceTest(ReviewRunCase):
         common.release_stands.reset_mock()
         (folder / steps_review.EVIDENCE_FILE).write_text("status: skipped\nreason: no stand is free\n", encoding="utf-8")
         _code, printed = self.drive(folder)
-        common.release_stands.assert_any_call([str(folder / steps_review.CHECKOUT_DIR)])
+        common.release_stands.assert_not_called()
         self.assertIn("# Write the review report", printed)
         self.assertEqual(self.status(folder, "watch"), "skipped")
         self.assertNotIn("watch", self.prompts)
@@ -670,6 +759,9 @@ class EvidenceTest(ReviewRunCase):
         self.assertTrue(any("blocker for Ready" in m for m in scheme.open_run(folder).data["marks"]))
         (folder / scheme.REPORT_FILE).write_text(placed((folder / steps_review.BLOCKS_FILE).read_text(), "ready: ok"))
         self.assertIn("blocker for Ready", self.drive(folder)[1])
+        (folder / scheme.REPORT_FILE).write_text(placed((folder / steps_review.BLOCKS_FILE).read_text()))
+        self.drive(folder)
+        common.release_stands.assert_any_call([str(folder / steps_review.CHECKOUT_DIR)])
 
     def test_the_recording_is_watched_its_claims_checked_on_its_frames_and_a_reused_review_carries_it(self) -> None:
         folder = self.create()
@@ -687,14 +779,13 @@ class EvidenceTest(ReviewRunCase):
         self.assertIn(str(folder / steps_review.EVIDENCE_FILE), self.prompts["watch"])
         self.assertIn("claims-review.yaml", self.prompts["watch"])
         self.assertEqual(self.read_dirs["watch"], [str(folder)])
-        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "F3"
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1"
         self.assertEqual(sorted(path.name for path in (inputs / "frames").iterdir()),
                          ["evidence-save-frame-001.0s.png", "evidence-save-frame-004.5s.png"])
         self.assertTrue((inputs / "evidence" / "after.png").is_file())
         self.assertTrue((inputs / steps_review.EVIDENCE_FILE).is_file())
         self.assertIn("Seen in the recording: evidence/save.webm @ 00:04", self.prompts["verify-F3"])
         self.assertIn(f"- {inputs / 'frames' / 'evidence-save-frame-004.5s.png'}", self.prompts["verify-F3"])
-        self.assertFalse((folder / steps_review.VERIFIER_INPUTS_DIR / "F1" / "frames").exists())
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
         self.assertIn("seen in the recording at evidence/save.webm @ 00:04", blocks)
         video = folder / "evidence" / "save.webm"
@@ -710,12 +801,79 @@ class EvidenceTest(ReviewRunCase):
         self.assertTrue((second / steps_review.EVIDENCE_FILE).is_file())
         self.assertIn(str(second / "evidence" / "save.webm"), (second / scheme.REPORT_FILE).read_text())
 
+    def test_a_run_with_a_recording_judges_it_alone(self) -> None:
+        source = self.temp / "final-1"
+        source.mkdir()
+        self.record(source)
+        folder = self.create("nested", for_develop=True, recording=str(source))
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertEqual({name: self.status(folder, name) for name in ("tests", "review", "approach", "watch", "verify-findings")},
+                         {"tests": "skipped", "review": "skipped", "approach": "skipped", "watch": "done", "verify-findings": "done"})
+        self.assertNotIn("review", self.prompts)
+        self.assertEqual([item["title"] for item in yaml.safe_load((folder / steps_review.FINDINGS_FILE).read_text())["claims"]],
+                         ["The second value is not shown"])
+
+    def test_a_recording_nobody_watched_is_not_taken_for_judged(self) -> None:
+        source = self.temp / "final-1"
+        source.mkdir()
+        self.record(source)
+        self.answers["watch"] = done("watch", None, status="failed")
+        folder = self.create("nested", for_develop=True, recording=str(source))
+        self.drive(folder)
+        self.assertIn("failed", scheme.open_run(folder).data["unwatched"])
+        source = source.rename(self.temp / "final-2")
+        (source / "evidence" / "after.png").unlink()
+        evidence = yaml.safe_load((source / steps_review.EVIDENCE_FILE).read_text())
+        evidence["scenarios"][0]["screenshots"] = []
+        (source / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump(evidence), encoding="utf-8")
+        folder = self.create("uncut", for_develop=True, recording=str(source))
+        with mock.patch.object(common, "video_frames", return_value=([], "ffmpeg is missing")):
+            self.drive(folder)
+        self.assertIn("no frames", scheme.open_run(folder).data["unwatched"])
+
+    def test_the_chat_that_records_reads_the_scenarios_the_review_named(self) -> None:
+        self.answers["review"]["warnings"] = ["Scenario: save while the mail server refuses"]
+        folder = self.create()
+        _code, printed = self.drive(folder)
+        self.assertIn("## Step evidence", printed)
+        self.assertIn(f"- {folder / scheme.RUN_FILE}", printed)
+        self.assertIn("Scenario: save while the mail server refuses", (folder / scheme.RUN_FILE).read_text())
+
+    def test_a_scenario_the_review_named_is_walked_though_nothing_is_visible(self) -> None:
+        self.answers["review"]["output"]["visible_change"] = False
+        self.answers["review"]["warnings"] = ["Scenario: save while the mail server refuses"]
+        folder = self.create()
+        self.assertIn("## Step evidence", self.drive(folder)[1])
+        (folder / steps_review.EVIDENCE_FILE).write_text("status: not_needed\nreason: a test of the change shows it\n", encoding="utf-8")
+        self.assertIn("# Write the review report", self.drive(folder)[1])
+        self.assertFalse(any("blocker for Ready" in mark for mark in scheme.open_run(folder).data["marks"]))
+        for name, options in (("develop", {"for_develop": True}), ("secondary", {"pair_role": "secondary"})):
+            other = self.create(name, **options)
+            self.drive(other)
+            self.assertEqual(self.status(other, "evidence"), "skipped")
+        self.answers["review"]["output"]["visible_change"] = True
+        visible = self.create("visible", size="small")
+        self.drive(visible)
+        (visible / steps_review.EVIDENCE_FILE).write_text("status: not_needed\nreason: no\n", encoding="utf-8")
+        self.assertIn("status must be done or skipped", self.drive(visible)[1])
+
+    def test_a_scenario_on_a_local_stand_says_why(self) -> None:
+        folder = self.create()
+        self.drive(folder)
+        for given, refused in ({"ran_on": "here"}, "ran_on must be one of"), ({"ran_on": "local"}, "`why` says what"):
+            self.record(folder)
+            evidence = yaml.safe_load((folder / steps_review.EVIDENCE_FILE).read_text())
+            evidence["scenarios"][0].update(given)
+            (folder / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump(evidence), encoding="utf-8")
+            self.assertIn(refused, self.drive(folder)[1])
+
     def test_a_failed_watch_job_leaves_the_review_going(self) -> None:
         self.answers["watch"] = done("watch", None, status="failed")
         folder = self.create()
         self.drive(folder)
         (folder / steps_review.EVIDENCE_FILE).write_text(yaml.safe_dump({"status": "done", "scenarios": [{
-            "name": "Save", "expected": ["saved"], "screenshots": [],
+            "name": "Save", "ran_on": "preview", "expected": ["saved"], "screenshots": [],
             "assertions": [{"check": "saved", "result": "passed"}]}]}), encoding="utf-8")
         _code, printed = self.drive(folder)
         self.assertIn("done needs a video or a screenshot", printed)
@@ -953,6 +1111,55 @@ class PairTest(ReviewRunCase):
             code, report = steps_review.run_pair(self.pair_args(vendor="claude"))
         self.assertEqual(code, scheme.EXIT_FAILED)
         self.assertIn("report on claude", report.read_text())
+
+    def test_a_review_of_a_pair_that_moves_never_shares_the_model_of_the_other(self) -> None:
+        _, folders = steps_review._pair(self.pair_args(vendor="claude"))
+        runs = [scheme.open_run(folder) for folder in folders]
+        limit = {**done("review", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        used: list[list[tuple[str, str]]] = [[], []]
+
+        def dispatch(number: int, fails: int) -> None:
+            def send(jobs_dir: Path, job: common.Job, name: str, prompt: str, **_: Any) -> dict[str, Any]:
+                used[number].append((job.vendor, job.model))
+                return limit if len(used[number]) <= fails else done(name, {"claims": [], "visible_change": False})
+
+            run = runs[number]
+            run.data["review"] = {"head": "a" * 40, "base": "b" * 40, "pr": None, "pr_info": {}, "repo": str(self.repo)}
+            with mock.patch.object(common, "dispatch", side_effect=send), mock.patch.object(steps_review, "_prompt", return_value=""):
+                steps_review.review(run, steps_review._review_step(run), run.job(steps_review._review_step(run)))
+
+        # Claude does not finish the first: Antigravity has the second, so Codex takes it. Then the second loses Antigravity.
+        dispatch(0, fails=1)
+        self.assertEqual([vendor for vendor, _model in used[0]], ["claude", "codex"])
+        dispatch(1, fails=1)
+        self.assertEqual([vendor for vendor, _model in used[1]], ["gemini", "claude"])
+        self.assertNotEqual(used[0][-1], used[1][-1])
+
+    def test_the_second_run_starts_beside_where_the_first_one_really_is(self) -> None:
+        # As project-master starts them: the first was meant for Codex, which holds no chat, and moved to Claude.
+        folders = [self.temp / name for name in ("a1", "a2")]
+        runs = [scheme.open_run(scheme.create(
+            "review-task", target=None, workspace=str(self.repo), size="small", vendor=vendor, ceiling=None, headless=True,
+            run_dir=str(folder), project=None, options={"pair_role": role, "main_vendor": main, "beside_run": str(other), "beside_vendor": beside}))
+            for folder, other, vendor, role, main, beside in (
+                (folders[0], folders[1], "codex", "primary", None, "claude"),
+                (folders[1], folders[0], "claude", "secondary", "codex", "codex"))]
+        for run in runs:
+            steps_review._reserve(run)
+        self.assertEqual([run.vendor() for run in runs], ["claude", "gemini"])
+        # The first is asked where the second went, not where it was meant to go.
+        self.assertEqual(steps_review._beside(runs[0]), ["gemini"])
+
+    def test_the_second_of_a_pair_takes_a_lower_model_when_only_the_first_ones_vendor_is_left(self) -> None:
+        _, folders = steps_review._pair(self.pair_args(vendor="claude"))
+        run = scheme.open_run(folders[1])
+        low = lambda vendor, model: {"vendor": vendor, "left": 9.0, "reserve": 15} if vendor == "codex" else None
+        with mock.patch.object(common, "below_reserve", side_effect=low):
+            job = replacing.next_job(run, run.job(steps_review._review_step(run)), ["gemini"], "usage limit", "The review",
+                                     steps_review._beside(run))
+        first = scheme.open_run(folders[0])
+        self.assertEqual((job.vendor, job.model),
+                         ("claude", common.lower_model(first.job(steps_review._review_step(first)).model)))
 
     def test_a_pair_starts_on_two_vendors_that_can_hold_a_chat(self) -> None:
         _, folders = steps_review._pair(self.pair_args(vendor="codex"))
@@ -1354,17 +1561,17 @@ class PreviewWaitTest(unittest.TestCase):
                 if polls[0] >= 2: runs.insert(0, {"id": 2, "event": "issue_comment", "display_title": "feat: x", "status": "in_progress"})
                 return self._ok({"workflow_runs": runs})
             cmd = f"{sys.executable} chk.py"
-            with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), mock.patch.object(steps_review, "_gh_run", side_effect=fake_gh), mock.patch.object(steps_review, "_preview_sleep"):
+            with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), mock.patch.object(pr_preview, "_gh_run", side_effect=fake_gh), mock.patch.object(pr_preview, "_preview_sleep"):
                 states.write_text(json.dumps([["deleted", ""], ["deleted", ""], ["ready", "https://new"], ["ready", "https://live"], ["failed", ""]]))
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     code = scheme.main("review-task", ["wait-preview", str(rd), "--check-cmd", cmd, "--workflow", "p.yml", "--trigger-comment", "/prev", "--poll-seconds", "1"])
                 res = yaml.safe_load(out.getvalue())
                 self.assertEqual((code, res["status"], res["url"], res["triggered"], comments), (scheme.EXIT_DONE, "ready", "https://new", True, ["/prev"]))
-                self.assertEqual(steps_review.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")["status"], "ready")
-                failed = steps_review.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, trigger_comment="/prev")
+                self.assertEqual(pr_preview.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")["status"], "ready")
+                failed = pr_preview.wait_for_preview(rd / steps_review.CHECKOUT_DIR, 77, check_cmd=cmd, trigger_comment="/prev")
                 self.assertEqual((failed["status"], failed["fallback"], comments), ("failed", "stand", ["/prev"]))
-                self.assertEqual((steps_review.wait_for_preview(".", 77, workflow="p.yml")["url"],), ("https://live",))
+                self.assertEqual((pr_preview.wait_for_preview(".", 77, workflow="p.yml")["url"],), ("https://live",))
 
     def test_wait_preview_fails_fast_without_comment_when_pr_closed_or_head_moved(self) -> None:
         h1, h2, comments = "a" * 40, "b" * 40, []
@@ -1380,12 +1587,12 @@ class PreviewWaitTest(unittest.TestCase):
             chk = Path(tmp) / "chk.py"
             chk.write_text(f"import os,pathlib\npathlib.Path(os.environ['GITHUB_OUTPUT']).write_text('preview_state=stale\\nhead_sha={h2}\\n')\n")
             cmd = f"{sys.executable} chk.py"
-            with mock.patch.object(steps_review, "_gh_run", side_effect=fake_gh), mock.patch.object(steps_review, "_preview_sleep") as slept:
-                closed = steps_review.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
+            with mock.patch.object(pr_preview, "_gh_run", side_effect=fake_gh), mock.patch.object(pr_preview, "_preview_sleep") as slept:
+                closed = pr_preview.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
                 pr_doc.update(state="OPEN", headRefOid=h2)
-                moved_before = steps_review.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
+                moved_before = pr_preview.wait_for_preview(tmp, 77, head=h1, workflow="p.yml", trigger_comment="/prev")
                 pr_doc["headRefOid"] = h1
-                moved_during = steps_review.wait_for_preview(tmp, 77, head=h1, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")
+                moved_during = pr_preview.wait_for_preview(tmp, 77, head=h1, check_cmd=cmd, workflow="p.yml", trigger_comment="/prev")
         for res in (closed, moved_before, moved_during):
             self.assertEqual((res["status"], res["fallback"], res["triggered"]), ("failed", "stand", False))
         self.assertIn("merged", closed["reason"])
@@ -1393,6 +1600,95 @@ class PreviewWaitTest(unittest.TestCase):
         self.assertIn(h2[:12], moved_during["reason"])
         self.assertEqual(comments, [])
         slept.assert_not_called()
+
+    def test_wait_preview_asks_for_a_new_build_when_the_ready_address_serves_another_change(self) -> None:
+        head, comments = "a" * 40, []
+        states = [("completed", "success"), ("in_progress", ""), ("completed", "success")]
+
+        def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("pr", "view"):
+                return self._ok({"state": "OPEN", "title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
+            if args[:2] == ("pr", "comment"):
+                comments.append(args[-1])
+                return self._ok("")
+            if "deployments?sha=" in args[-1]:
+                return self._ok([{"id": 11}])
+            if "deployments/11/statuses" in args[-1]:
+                return self._ok([{"state": "success", "environment_url": "https://live"}])
+            number = 1 if not comments else 2
+            status, conclusion = states[0] if not comments else states[min(len(slept.mock_calls), 2)]
+            return self._ok({"workflow_runs": [{"id": number, "event": "issue_comment", "display_title": "feat: x",
+                                                "status": status, "conclusion": conclusion}]})
+
+        with mock.patch.object(pr_preview, "_gh_run", side_effect=fake_gh), mock.patch.object(pr_preview, "_preview_sleep") as slept:
+            found = pr_preview.wait_for_preview(".", 77, workflow="p.yml", trigger_comment="/prev", serves_another=True)
+        self.assertEqual((found["status"], found["url"], found["triggered"], comments), ("ready", "https://live", True, ["/prev"]))
+        self.assertTrue(slept.mock_calls)
+
+    def test_wait_preview_asks_once_more_for_a_build_that_failed_before_and_fails_when_that_one_fails(self) -> None:
+        head = "a" * 40
+        for last in ("success", "failure"):
+            comments: list[str] = []
+
+            def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ("pr", "view"):
+                    return self._ok({"state": "OPEN", "title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
+                if args[:2] == ("pr", "comment"):
+                    comments.append(args[-1])
+                    return self._ok("")
+                rebuilt = bool(comments) and len(slept.mock_calls) >= 2
+                if "deployments?sha=" in args[-1]:
+                    return self._ok([{"id": 11}])
+                if "deployments/11/statuses" in args[-1]:
+                    good = rebuilt and last == "success"
+                    return self._ok([{"state": "success" if good else "failure", "environment_url": "https://new"}])
+                runs = [{"id": 1, "event": "issue_comment", "display_title": "feat: x", "status": "completed", "conclusion": "failure"}]
+                if comments:
+                    runs.insert(0, {"id": 2, "event": "issue_comment", "display_title": "feat: x",
+                                    "status": "completed" if rebuilt else "in_progress", "conclusion": last if rebuilt else ""})
+                return self._ok({"workflow_runs": runs})
+
+            with self.subTest(last=last), mock.patch.object(pr_preview, "_gh_run", side_effect=fake_gh), \
+                    mock.patch.object(pr_preview, "_preview_sleep") as slept:
+                found = pr_preview.wait_for_preview(".", 77, workflow="p.yml", trigger_comment="/prev")
+                self.assertEqual((found["status"], found.get("url"), found["triggered"], comments),
+                                 ("ready", "https://new", True, ["/prev"]) if last == "success"
+                                 else ("failed", None, True, ["/prev"]))
+
+    def test_wait_preview_waits_for_the_state_of_the_build_that_just_ended(self) -> None:
+        """The workflow run ends before the preview's own state says so, or between the two readings of one poll."""
+        head, build = "a" * 40, 6
+        for before, until, serves, expected in (
+                (("failure", ""), build + 2, False, ("ready", "https://new")),
+                (("success", "https://old"), build, True, ("ready", "https://new")),
+                (("failure", ""), 10 ** 6, False, ("failed", None))):
+            asked, comments = [0], []
+
+            def fake_gh(cwd: Any, *args: str) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ("pr", "view"):
+                    return self._ok({"state": "OPEN", "title": "feat: x", "headRefOid": head, "url": "https://github.com/acme/app/pull/77"})
+                if args[:2] == ("pr", "comment"):
+                    comments.append(args[-1])
+                    asked[0] = 0
+                    return self._ok("")
+                # Every reading is a moment later than the one before it.
+                asked[0] += 1
+                if "deployments?sha=" in args[-1]:
+                    return self._ok([{"id": 11}])
+                if "deployments/11/statuses" in args[-1]:
+                    state, url = ("success", "https://new") if comments and asked[0] > until else before
+                    return self._ok([{"state": state, "environment_url": url}])
+                ended = asked[0] >= build
+                runs = [{"id": 1, "event": "issue_comment", "display_title": "feat: x", "status": "completed", "conclusion": "failure"}]
+                if comments:
+                    runs.insert(0, {"id": 2, "event": "issue_comment", "display_title": "feat: x",
+                                    "status": "completed" if ended else "in_progress", "conclusion": "success" if ended else ""})
+                return self._ok({"workflow_runs": runs})
+
+            with self.subTest(before=before, until=until), mock.patch.object(pr_preview, "_gh_run", side_effect=fake_gh), \
+                    mock.patch.object(pr_preview, "_preview_sleep"):
+                found = pr_preview.wait_for_preview(".", 77, workflow="p.yml", trigger_comment="/prev", serves_another=serves)
+                self.assertEqual(((found["status"], found.get("url")), comments), (expected, ["/prev"]))
 
 
 if __name__ == "__main__":

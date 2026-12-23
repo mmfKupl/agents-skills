@@ -53,6 +53,9 @@ A good contract:
   with `cwd` inside the repository. A command that needs a shell is wrapped in a script
   the repository already has, or left out and named in the report as not run. A draft
   run lists only existing build, lint, and typecheck checks; no new tests;
+- has in `verify` each test of the change that needs Docker, such as one that starts a
+  database in a container: these commands run on this machine, which has it, and the
+  reviewers, who have not, read their output;
 - lists in `verify` only commands that already pass on the base, apart from the new
   tests. The worktree is still untouched at this step: when you are not sure an
   existing command is green, run it now. One that is red on the base stays out of

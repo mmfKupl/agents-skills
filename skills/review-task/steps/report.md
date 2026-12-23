@@ -13,16 +13,18 @@ What this step adds:
 - the change's own tests, when `tests.md` shows no passed run of them on the reviewed
   head. A suite that passed in CI on that head is not run again: it goes on the Checks
   line in Details with its job and result;
-- checks the jobs could not run: a run on a local stand or a preview, a look at the
-  rendered UI with screenshots when no recording was made, a test that needs credentials
-  or a network the jobs did not have. A defect that a failed Playwright assertion reproduces here is a finding
+- checks the jobs could not run: a test the reviewer names in its warnings as one it
+  wanted run and could not, which you run now on this machine; a look at the rendered UI
+  with screenshots when no recording was made, on the place `stand.yaml` names; a test
+  that needs credentials or a network the jobs did not have. A defect that a failed Playwright assertion reproduces here is a finding
   without a verifier; any other new claim of wrong behaviour goes to Needs from you as
   unverified, never to Findings;
+- the place where the change ran, on the Checks line in Details, or, when `stand.yaml`
+  says `none`, its reason under `### Not checked` with what it left unchecked;
 - the recording: under `### Visual evidence`, each video with the scenario it shows and
   each screenshot from `evidence.yaml`, each finding seen in the recording with its
   `<video> @ mm:ss`, and, when the recording was skipped, its reason. A claim seen in the
-  recording keeps the section its verdict gives it. When you re-check one live on a stand
-  of your own, a failing Playwright assertion is added to its line as what you saw, and
+  recording keeps the section its verdict gives it. When you re-check one live, a failing Playwright assertion is added to its line as what you saw, and
   a confirmed card stays a card whatever a look shows;
 - the three sections a reader uses to remember the task;
 - Simpler code and tests, from the verified simplification and test claims;
@@ -41,7 +43,7 @@ or soften a verified claim, and the verdict is never milder than the one the blo
 give. The run refuses a report that does. When the packet shows a `Partial review`
 line above the report, the Verdict cannot be `ready` (use `cannot tell`, `ready after fixes`,
 or `not ready`) and says `partial review: not read <what>`. When `evidence.yaml` has
-`status: skipped` on a visible change, the Verdict cannot be `ready` (explain the blocker
+`status: skipped`, the Verdict cannot be `ready` (explain the blocker
 under `### Visual evidence` and `### Not checked`).
 
 Write the report to `report.md` in the run folder. Never link into `checkout/`, which is

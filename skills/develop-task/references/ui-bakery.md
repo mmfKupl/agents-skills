@@ -23,7 +23,7 @@ Read its `SKILL.md` and `references/linear.md`, and `references/e2e-preview.md`,
 `references/validation.md` and `references/e2e-auto.md` when their conditions apply.
 
 The contract's `wait` is its `pr-facts.cjs` with `--pr "{pr}"` (the runner substitutes the
-opened PR number at `checks`, so it also works on a detached `HEAD` when the branch is
+opened PR number when it starts the command, so it also works on a detached `HEAD` when the branch is
 checked out in another worktree; `pr-facts.cjs` takes `--pr <number>`, not `--branch`):
 `[node, .agents/skills/develop-please/scripts/pr-facts.cjs, --pr, "{pr}", --wait, "<minutes>"]`.
 On a branch without that folder, save the script from where you read the skill into the run
@@ -63,8 +63,9 @@ The exceptions to `$develop-please` when it runs under develop-task:
   and end it with `stand done` (`## Dev Stands`), never directly as `$develop-please` says.
 - **Previews:** `*.pr.uibakery.dev` and `test.uibakery.io` need the VPN or an allowlisted
   VM IP; `next.uibakery.io` is public. Run remote e2e with `/suggest-e2e run` or
-  `/e2e-preview projects/e2e/tests/<dir-or-spec>`. For visual evidence use the preview when
-  this host reaches it, otherwise a local stand (`## Dev Stands`).
+  `/e2e-preview projects/e2e/tests/<dir-or-spec>`. How to wait for a PR's preview
+  and sign in to it: [`../../review-task/references/ui-bakery.md`](../../review-task/references/ui-bakery.md).
+  A scenario the preview cannot show runs on a local stand (`## Dev Stands`).
 
 Every Linear text is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
 
@@ -140,7 +141,8 @@ Choose the narrowest check that proves the changed behavior:
   compile check when Testcontainers or Docker blocks integration tests. For Maven suites
   that spin up Testcontainers or embedded Tomcat/Spring contexts, reserve a `2.5 GB`
   memory slot first with `agent-projects stand take jvm-tests --ticket UIB-123 --why "UIB-123: Maven Testcontainers" --minutes 15`
-  and release it right after with `agent-projects stand done` so concurrent stands/JVMs do
+  and release it right after with `agent-projects stand done` (`agent-projects stand drop
+  jvm-tests` when the same folder holds a dev stand, which `stand done` would remove) so concurrent stands/JVMs do
   not trigger `earlyoom` (`exit 143`). The `bakery`
   module sets `<failIfNoTests>true</failIfNoTests>`, which `-D` flags do not override,
   so a `-Dtest` that names only a `bakery-cloud` test fails in `bakery` with "No tests

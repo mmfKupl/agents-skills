@@ -330,10 +330,13 @@ RUNNER_KEY = "claude_bin"
 # Claude's sandbox auto-allows plain commands but asks for approval, which a
 # headless job cannot give, for shell expansions such as `$?` and for
 # `VAR=value` prefixes. A script in the job's scratch directory needs neither.
+# The longest a job may let one command run, for a suite that needs it.
+JOB_COMMAND_MS = 30 * 60 * 1000
 BASH_NOTE = """\
 Bash runs in a sandbox with no approval prompts. Run each check as a plain command,
 without `$?`, `$VAR`, `$(...)`, `;` chaining, or `VAR=value` prefixes: the exit status
-is reported to you.
+is reported to you. A command runs in the foreground and is stopped after two minutes, so
+give a longer one, such as a test suite, its own `timeout`, up to 30 minutes.
 If a command is denied, rerun it once in its plainest form before reporting it as not run.
 """
 SCRATCH_NOTE = """\
@@ -348,6 +351,15 @@ revision with `git show <revision>:<path>`. Only these commands reach GitHub, to
 {commands}.
 Run each alone and directly, not from a script or after `&&`; `gh api` takes a path and no
 method or field.
+"""
+# The sandbox has a loopback of its own and tells programs to go to loopback directly, so a local address outside
+# is reached only by a program that is given the proxy (checked with curl and Chromium on sandbox-runtime 0.0.84).
+RUNNING_NOTE = """\
+From Bash, {hosts} can be reached with any method, only through the sandbox's proxy; every other
+address is refused. For an address on this machine a program has to be given the proxy, from a
+script: `curl --noproxy '' -x "$HTTP_PROXY" <url>`; in Playwright, with `const p = new
+URL(process.env.HTTP_PROXY)`, launch with `proxy: {{ server: p.origin, username:
+decodeURIComponent(p.username), password: decodeURIComponent(p.password), bypass: '<-loopback>' }}`.
 """
 DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "~/.docker/run/docker.sock")
 # Claude Code system events for a refusal, with and without its own model fallback.
@@ -519,7 +531,8 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
     if sandbox_mode == "read_only":
         sandbox["filesystem"] = {"denyWrite": [str(worktree_root)]}
     elif sandbox_mode == "workspace_write":
-        sandbox["network"] = {"allowAllUnixSockets": True}
+        hosts = task["permissions"].get("read_hosts")
+        sandbox["network"] = {"allowAllUnixSockets": True, **({"allowedDomains": hosts} if hosts else {})}
         sandbox["filesystem"] = _writer_sandbox_filesystem(task_path)
     settings: dict[str, Any] = {"sandbox": sandbox} if sandbox else {}
     if sandbox_mode == "read_only":
@@ -579,11 +592,13 @@ def job_launch(
     which keeps the session's prompt cache. The tracker's server file sits in `private`,
     a directory only the runner's user reads and no job is pointed at."""
     note = BASH_NOTE + (SCRATCH_NOTE.format(scratch=scratch) if scratch else "")
+    hosts = task["permissions"].get("read_hosts")
     if task["permissions"].get("host_commands"):
-        hosts = task["permissions"].get("read_hosts")
         note += HOST_COMMANDS_NOTE.format(
             hosts=f" but the proxy's way to {', '.join(hosts)}" if hosts else "",
             commands=", ".join(f"`{item}`" for item in task["permissions"]["host_commands"]))
+    if hosts:
+        note += RUNNING_NOTE.format(hosts=", ".join(hosts))
     command = [binary, "-p"]
     if resume_session:
         command += ["--resume", resume_session]
@@ -626,14 +641,26 @@ def job_launch(
     return command, worker_prompt
 
 
-def result(stdout: str) -> dict[str, Any] | None:
-    """Return the result event of a stream-json run; system events may follow it."""
-    for line in reversed(stdout.splitlines()):
+def _results(stdout: str) -> list[dict[str, Any]]:
+    """The result events of a stream-json run, one for each of its turns."""
+    found = []
+    for line in stdout.splitlines():
         with contextlib.suppress(ValueError):
             event = json.loads(line)
             if isinstance(event, dict) and event.get("type", "result") == "result":
-                return event
-    return None
+                found.append(event)
+    return found
+
+
+def result(stdout: str) -> dict[str, Any] | None:
+    """The last result event of a stream-json run; system events may follow it."""
+    return next(reversed(_results(stdout)), None)
+
+
+def _run_usage(stdout: str) -> dict[str, int]:
+    """The tokens of all turns: each result counts its own turn only, while its cost is that of the run so far."""
+    turns = [usage(event.get("usage")) for event in _results(stdout)]
+    return {key: sum(turn[key] for turn in turns) for key in usage(None)}
 
 
 def _refused(stdout: str) -> bool:
@@ -662,6 +689,10 @@ def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[st
         # Dispatch reruns a refused Fable job on its Opus route; Claude Code's own
         # fallback would quietly finish it on a model and effort no route chose.
         environment["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
+    if job_model:
+        # Claude Code moves a command that runs long to the background, waits for it after the answer is ready, and
+        # then takes one more turn: a verifier whose answer took five minutes ended after 23.
+        environment.update(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", BASH_MAX_TIMEOUT_MS=str(JOB_COMMAND_MS))
     return environment
 
 
@@ -677,7 +708,7 @@ def job_result(run: Any, model: str) -> dict[str, Any]:
         window = entry.get("contextWindow") if isinstance(entry, dict) else None
         report.update(
             session=response.get("session_id"),
-            usage=usage(response.get("usage")),
+            usage=_run_usage(run.stdout),
             context_window=window if isinstance(window, int) and window > 0 else None,
             structured_output=response.get("structured_output"),
         )
@@ -823,7 +854,7 @@ def parse_chat(text: str) -> dict[str, Any]:
         subtype = last.get("subtype")
         words = str(last.get("result") or "")[:500]
         error = words if subtype in (None, "success") and words else f"{subtype or 'error'}: {words}"
-    tokens = usage(last.get("usage"))
+    tokens = _run_usage(text)
     return {
         "session": last.get("session_id"),
         "result": last.get("result") or "",

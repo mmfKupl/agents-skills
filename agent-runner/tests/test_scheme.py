@@ -682,28 +682,45 @@ class LoopTest(SchemeCase):
 
 class ChatModelHintTest(SchemeCase):
     def start_from_cli(self, *extra: str) -> str:
-        self.write_scheme([{"name": "prepare"}])
+        self.write_scheme([{"name": "prepare"}, {"name": "write", "chat": True, "artifact": "out.md"}, {"name": "between"},
+                           {"name": "polish", "chat": True, "artifact": "polish.md"}])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             scheme.main(SKILL, ["start", "--workspace", str(self.temp), "--run-dir", str(self.temp / "run"), *extra])
         return out.getvalue()
 
-    def test_an_interactive_start_prints_the_model_hint(self) -> None:
+    def test_the_first_packet_of_an_interactive_run_carries_the_model_hint_once(self) -> None:
         verdict = {"fit": "too_high", "message": "T4 is overkill here, T2 is enough"}
         with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill", return_value=verdict) as check:
             printed = self.start_from_cli()
-        check.assert_called_once_with(SKILL, depth=None)
-        self.assertIn("chat model: T4 is overkill here, T2 is enough", printed)
+            (self.temp / "run" / "out.md").write_text("one\n", encoding="utf-8")
+            _, later = self.drive(self.temp / "run")
+        check.assert_called_once_with(SKILL, depth=None, has_scope=None)
+        packet = printed[printed.index(f"# {SKILL}: write"):]
+        self.assertIn("Show the developer this line in your next reply", packet)
+        self.assertIn("> T4 is overkill here, T2 is enough", packet)
+        self.assertIn("## Step polish", later)
+        self.assertNotIn("T4 is overkill", later)
+
+    def test_the_hint_knows_whether_the_chat_writes_the_scope(self) -> None:
+        for writes, known in ((True, False), (False, True)):
+            self.module.chat_writes_scope = lambda run, writes=writes: writes
+            with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill", return_value={"fit": "ok"}) as check:
+                self.start_from_cli("--run-dir", str(self.temp / f"run-{writes}"))
+            check.assert_called_once_with(SKILL, depth=None, has_scope=known)
 
     def test_a_headless_start_and_a_fitting_model_print_nothing(self) -> None:
         with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill",
-                               return_value={"fit": "too_high", "message": "x"}) as check:
+                               return_value={"fit": "too_high", "message": "x"}) as check, \
+                mock.patch.object(scheme.run_chat, "start", return_value=(1, "status: failed\nerror: no model here\n")):
             printed = self.start_from_cli("--headless")
         check.assert_not_called()
-        self.assertNotIn("chat model:", printed)
+        self.assertNotIn("Show the developer this line", printed)
         with mock.patch.object(scheme.vendor_routing, "check_main_model_for_skill",
                                return_value={"fit": "ok", "message": None}):
-            self.assertIsNone(scheme.chat_model_hint(SKILL, "standard"))
+            printed = self.start_from_cli("--run-dir", str(self.temp / "fitting"))
+        self.assertIn("## Step write", printed)
+        self.assertNotIn("Show the developer this line", printed)
 
 
 class HeadlessTest(SchemeCase):

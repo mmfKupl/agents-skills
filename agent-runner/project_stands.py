@@ -91,6 +91,10 @@ STOPPED_KEPT = timedelta(days=1)
 CHAT_PROGRAM = re.compile(r"(?:^|/)(?:claude|codex|agy)$|/claude/versions/[^/]+$")
 
 
+# Names the run folder to the chat of a scheme run (`scheme.RUN_ENV`).
+SCHEME_RUN_VARIABLE = "AGENT_SCHEME_RUN"
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -199,10 +203,25 @@ def _is_chat(command: bytes) -> bool:
     return bool(CHAT_PROGRAM.search(program))
 
 
+def _run_process() -> dict[str, Any] | None:
+    """The process of the scheme run whose chat runs this command. The chat's own ends with each turn, while the
+    stand serves the run's jobs after it; the run releases it at its end."""
+    folder = os.environ.get(SCHEME_RUN_VARIABLE)
+    try:
+        run = projects._load_mapping(Path(folder) / "run.yaml") if folder else {}
+        pid = run.get("pid")
+        return {"pid": pid, "pid_start": Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]} if pid else None
+    except (OSError, ProjectsError):
+        return None
+
+
 def _owner() -> dict[str, Any]:
-    """The chat that runs this command: the nearest Claude or Codex process above it, so
+    """The run whose chat runs this command, or that chat: the nearest Claude or Codex process above it, so
     that the stand can be told apart from one whose chat has ended."""
     chat = projects._chat()
+    process = _run_process()
+    if process:
+        return {**chat, **process}
     pid = os.getppid()
     for _ in range(12):
         try:

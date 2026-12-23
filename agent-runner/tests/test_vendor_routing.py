@@ -190,9 +190,20 @@ class VendorRoutingTests(unittest.TestCase):
         self.assertIn("gemini-helium-medium", weak_dev["message"])
         self.assertIn("/develop-task", weak_dev["message"])
 
-        high_dev = vendor_routing.check_main_model_for_skill("develop-task", model="claude-opus-5-6")
-        self.assertEqual(high_dev["fit"], "too_high")
-        self.assertIn("claude-sonnet-5-6", high_dev["message"])
+        # Without a Scope this chat writes it first, so the tiers of brainstorm-task fit; the same while nobody knows yet.
+        def dev(model: str, has_scope: bool | None) -> dict[str, object]:
+            return vendor_routing.check_main_model_for_skill("develop-task", model=model, has_scope=has_scope)
+
+        self.assertEqual(dev("claude-opus-5-6", False)["fit"], "ok")
+        self.assertEqual(dev("claude-opus-5-6", True)["fit"], "too_high")
+        self.assertNotIn("Scope", dev("claude-opus-5-6", True)["message"])
+        self.assertIn("claude-sonnet-5-6", dev("claude-opus-5-6", True)["message"])
+        self.assertEqual((dev("claude-opus-5-6", None)["fit"], dev("claude-opus-5-6", None)["message"]), ("ok", None))
+        self.assertIn("Если у тикета ещё нет Scope", dev("claude-fable-5-2", None)["message"])
+        self.assertIn("T2–T3 (claude-sonnet-5-6 / claude-opus-5-6)", dev("claude-fable-5-2", None)["message"])
+        self.assertEqual(dev("claude-fable-5-2", False)["fit"], "too_high")
+        self.assertIn("claude-opus-5-6", dev("claude-fable-5-2", False)["message"])
+        self.assertEqual(dev("claude-haiku-5-5", False)["fit"], "too_weak")
 
         carbon = vendor_routing.check_main_model_for_skill("review-task", model="gemini-4-carbon-high")
         self.assertEqual(carbon["fit"], "too_high")

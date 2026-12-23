@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import unittest
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_models
 import agent_runner as runner
+import closed_folders
 import findings
 import review_access
 import run_chat
@@ -31,6 +33,21 @@ import vendor_codex
 import vendor_routing
 
 CODEX = shutil.which("codex")
+JAILED = sys.platform == "linux" and CODEX and shutil.which("bwrap")
+JAVA = shutil.which("java") and shutil.which("javac")
+# A JVM that attaches to itself, as inline Mockito does; HotSpot takes the attach only through /tmp, whatever TMPDIR says.
+ATTACH = """\
+import com.sun.tools.attach.VirtualMachine;
+public class Attach {
+    public static void main(String[] a) throws Exception {
+        if (a.length > 0) { VirtualMachine.attach(a[0]).detach(); return; }
+        String java = System.getProperty("java.home") + "/bin/java";
+        Process p = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "Attach",
+                String.valueOf(ProcessHandle.current().pid())).inheritIO().start();
+        System.exit(p.waitFor());
+    }
+}
+"""
 ASTRA, TERRA = "gpt-6.3-astra", "gpt-6.1-terra"
 
 # Records the call with the schema it was given, then prints the given answer.
@@ -126,11 +143,16 @@ class CodexJobTests(base.RunnerTestCase):
         self.codex_bin.write_text(FAKE_CODEX.format(python=sys.executable), encoding="utf-8")
         self.codex_bin.chmod(0o755)
         self.log = self.root / "codex-calls.jsonl"
+        (self.root / "codex-home").mkdir()
         env_patch = mock.patch.dict(os.environ, {
             "FAKE_CODEX_LOG": str(self.log), "AGENT_RUNNER_CODEX_BIN": str(self.codex_bin),
             "CODEX_HOME": str(self.root / "codex-home")})
         env_patch.start()
         self.addCleanup(env_patch.stop)
+        # The stand-in for Codex keeps its log in the machine's temporary folder, which a jailed job does not see.
+        jail_patch = mock.patch.object(closed_folders, "available", return_value=False)
+        jail_patch.start()
+        self.addCleanup(jail_patch.stop)
 
     def run_codex(self, response: str | None = None, sandbox_mode: str = "read_only", tracker_access: str = "none",
                   reach: dict[str, object] | None = None, **job: object):
@@ -226,26 +248,71 @@ class CodexJobTests(base.RunnerTestCase):
             self.assertNotIn(command, works)
         self.assertIn("tracker is not connected", given["developer_instructions"])
 
-    @unittest.skipUnless(sys.platform == "linux" and CODEX, "needs the Codex CLI")
-    def test_codex_holds_a_review_job_to_its_copy(self) -> None:
-        folders = {name: self.root / name for name in ("copy", "claims", "scratch", "private", "run", "codex-home")}
-        for folder in folders.values():
-            folder.mkdir()
-        task = {"job": {"claims_dir": str(folders["claims"])}, "workspace": {"cwd": str(folders["copy"])},
-                "agent": {"model": ASTRA, "reasoning_effort": "medium"},
-                "permissions": {"sandbox_mode": "review_copy", **review_access.permissions([])},
+    def job(self, mode: str, jailed: bool, private: Path, **workspace: object) -> tuple[list[str], Path, Path]:
+        """The command of a job in a copy of its own, with its copy and its scratch folder."""
+        copy, scratch = (Path(tempfile.mkdtemp(prefix=name, dir=self.root)) for name in ("copy-", "scratch-"))
+        task = {"job": {}, "workspace": {"cwd": str(copy), **workspace}, "agent": {"model": ASTRA, "reasoning_effort": "medium"},
+                "permissions": {"sandbox_mode": mode, **(review_access.permissions([]) if mode == "review_copy" else {})},
                 "supervision": {"context": {"soft_limit_tokens": 60}}}
-        configuration = vendor_codex.job_configuration(task, folders["run"] / "task.yaml", folders["copy"])
-        argv, _ = vendor_codex.job_launch(
-            "codex", task, configuration, schema={}, instructions="", worker_prompt="", scratch=str(folders["scratch"]),
-            private=str(folders["private"]), resume_session=None)
+        (self.root / "run").mkdir(exist_ok=True)
+        with mock.patch.object(closed_folders, "available", return_value=jailed):
+            argv, _ = vendor_codex.job_launch(
+                "codex", task, vendor_codex.job_configuration(task, self.root / "run/task.yaml", copy), schema={},
+                instructions="", worker_prompt="", scratch=None if mode == "read_only" else str(scratch),
+                private=str(private), resume_session=None)
+        return argv, copy, scratch
+
+    @staticmethod
+    def inside(argv: list[str], cwd: Path, script: str) -> str:
+        """What a command of the job prints, run in the job's jail and Codex's own sandbox, with no model."""
         held = [part for flag, option in zip(argv, argv[1:])
                 if flag == "-c" and option.startswith(("permissions.", "features.network")) for part in (flag, option)]
-        script = "; ".join(f"touch {folders[name]}/probe" for name in ("copy", "claims", "scratch", "run"))
-        subprocess.run([CODEX, "sandbox", "-P", vendor_codex.PROFILE, *held, "sh", "-c", f"{script}; touch {self.root}/probe"],
-                       cwd=folders["copy"], stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=60)
-        self.assertEqual([name for name in folders if (folders[name] / "probe").exists()], ["copy", "claims", "scratch"])
-        self.assertFalse((self.root / "probe").exists())
+        environment = {**os.environ, **settings(argv)["shell_environment_policy.set"]}
+        return subprocess.run([*argv[:argv.index("codex")], str(CODEX), "sandbox", "-P", vendor_codex.PROFILE, *held, "sh", "-c", script],
+                              cwd=cwd, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+                              timeout=60).stdout
+
+    @unittest.skipUnless(sys.platform == "linux" and CODEX, "needs the Codex CLI")
+    def test_codex_holds_a_job_to_its_copy(self) -> None:
+        private, packet, other = (self.root / name for name in ("private", "packet", "other"))
+        for folder in (private, packet, other):
+            folder.mkdir()
+            (folder / "file").write_text("SEEN", encoding="utf-8")
+        for mode, jailed in (("review_copy", False), *((mode, True) for mode in ("review_copy", "workspace_write") if JAILED)):
+            with self.subTest(mode=mode, jailed=jailed):
+                argv, copy, scratch = self.job(mode, jailed, private, read_dirs=[str(packet)])
+                seen = self.inside(argv, copy, f"touch probe {packet}/probe {other}/probe {Path.home()}/.codex-job-probe; "
+                                               f"touch $TMPDIR/probe; cat {packet}/file; cat {other}/file")
+                self.assertTrue((copy / "probe").exists())
+                self.assertTrue((scratch / "probe").exists())
+                for path in (packet / "probe", other / "probe", Path.home() / ".codex-job-probe"):
+                    self.assertFalse(path.exists(), path)
+                # With a temporary folder of its own a job does not see what other runs keep in the machine's.
+                self.assertEqual(seen, "SEEN" if jailed else "SEENSEEN")
+
+    @unittest.skipUnless(JAILED and JAVA, "needs the Codex CLI, bubblewrap and a JDK")
+    def test_a_jvm_attaches_to_itself_and_a_test_listens_on_the_loopback(self) -> None:
+        listen = "import socket; s = socket.create_server((\"127.0.0.1\", 0)); socket.create_connection(s.getsockname(), 5); print(\"listens\")"
+        for mode in ("review_copy", "workspace_write"):
+            with self.subTest(mode=mode):
+                argv, copy, _ = self.job(mode, True, self.root)
+                (copy / "Attach.java").write_text(ATTACH, encoding="utf-8")
+                self.assertEqual(self.inside(argv, copy, f"javac Attach.java && java -cp . Attach && echo attached; "
+                                                         f"python3 -c '{listen}'").split(), ["attached", "listens"])
+
+    def test_a_job_that_writes_is_told_what_its_temporary_folder_allows(self) -> None:
+        for mode, jailed, attaches in (("review_copy", True, True), ("workspace_write", True, True), ("review_copy", False, False),
+                                       ("read_only", True, None)):
+            with self.subTest(mode=mode, jailed=jailed):
+                argv, _, scratch = self.job(mode, jailed, self.root)
+                given = settings(argv)
+                temporary, notes = given["shell_environment_policy.set"]["TMPDIR"], given["developer_instructions"]
+                if attaches is not None:
+                    self.assertEqual(temporary, str(closed_folders.temporary_roots()[0]) if jailed else str(scratch))
+                    self.assertIn(f"Put temporary files in {temporary};", notes)
+                self.assertEqual("may attach an agent to itself" in notes, attaches is True)
+                self.assertEqual("own JVM, as inline Mockito does, cannot run" in notes, attaches is False)
+                self.assertIn("text for agents, so write them in English", notes)
 
     def test_full_access_has_no_sandbox(self) -> None:
         _, _, call = self.run_codex(sandbox_mode="danger_full_access")

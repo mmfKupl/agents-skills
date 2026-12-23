@@ -32,12 +32,17 @@ A good review:
 - runs the tests the change adds or edits, alone, by file or name, when `tests.md` shows
   no passed run of them on this head. A green job that skipped the test, or a sentence
   that it passed, is not a run. For a failure, tell the code or the test from the
-  environment first;
+  environment first. A test that needs Docker cannot run here: its output is in `tests.md`.
+  When a scenario has to be seen running and you have no place that can show it, such as one
+  that needs a server setting, a failing dependency or prepared data, write in the warnings a
+  line `Scenario: <what to do, under which condition, and what must be seen>`.
+  When you want one run that `tests.md` does not hold, name it in the warnings with its
+  file and the reason, and do not take a stand-in of your own for its result;
 - tries what can be tried. A claim about timing, order of events, the state after an
   action or what the user sees needs a run: a focused test, a probe, a request, or the
-  preview when the packet names one and your tools open it. There, reach a changed
+  place where the change runs, when the packet names one. There, reach a changed
   control both on a fresh load and by moving from other screens, which leave state
-  behind, and change no real data;
+  behind;
 - compares the behaviour with the base, and leaves out what was already wrong there and
   is not made reachable or worse, unless it keeps a requirement from holding;
 - leaves out a style preference with no failure behind it, a failure that needs an input

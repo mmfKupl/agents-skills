@@ -1,8 +1,8 @@
 """The reviews of a develop-task run, what of their findings goes to the worker, and the check of a fix.
 
-`nested_launches` starts the reviews of the change, `fix` gives the worker the findings worth a fix, and
-`settle` closes a fix: each finding's own check again, a review of the fix, and one more round when
-something is open. A fix of red checks and a resolved merge conflict go through `settle` too.
+`nested_launches` starts the reviews of the change and `fix` gives the worker the findings worth a fix. The checks of
+that fix, `check_again` and `review_fix`, run after its push, in the rounds of `develop_final`. `settle` holds a merge
+of the target branch that the worker took part in, which is checked before its push.
 """
 
 from __future__ import annotations
@@ -15,9 +15,11 @@ import yaml
 
 import findings as F
 import scheme
+import stand_place
 import steps_common as common
 import steps_review
 import vendor_routing
+import verification
 import workflow_context as wctx
 from develop_work import (
     CONTRACT_FILE, JOBS_DIR, NOT_REPRODUCED, REMARKS_RULE, SCOPE_FILE, TICKET_TEXT_FILE, answer_path, commit_owned, contract_of, git, has_scope,
@@ -47,7 +49,8 @@ def review_dirs(run: scheme.Run) -> list[str]:
 
 def _seats(run: scheme.Run, label: str, count: int, size: str, lead: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     """The vendors of one set of reviews of `size`; chosen once, so that a continued run goes on with the same."""
-    known = state_of(run).setdefault("seats", {})
+    with run.lock:
+        known = state_of(run).setdefault("seats", {})
     if label not in known:
         reviewer = next(step for step in scheme.load("review-task").steps if step.name == "review").tier(size)
         chosen = run.review_seats(count, tier=reviewer["tier"], effort=reviewer["effort"], lead=lead)
@@ -60,8 +63,9 @@ def _seats(run: scheme.Run, label: str, count: int, size: str, lead: tuple[str, 
         if not seats:
             raise common.StepFailed("no review of the change can run, so nothing was pushed: "
                                     + "; ".join(seat.moved for seat in chosen))
-        known[label] = seats
-        run.save()
+        with run.lock:
+            known[label] = seats
+            run.save()
     return known[label]
 
 
@@ -91,7 +95,7 @@ def _notes_file(run: scheme.Run) -> str | None:
 
 
 def _launch(run: scheme.Run, work: Path, folder: str, seat: dict[str, Any], size: str, base: str,
-            request: Path, before_merge: str | None = None) -> dict[str, Any]:
+            request: Path, before_merge: str | None = None, **more: Any) -> dict[str, Any]:
     checks, decisions, answers = run.dir / CHECKS_FILE, run.dir / DECISIONS_FILE, scheme.answers_text(run)
     ticket_text = run.dir / TICKET_TEXT_FILE
     checks.write_text(yaml.safe_dump([command.as_check() for command in contract_of(run).verify], sort_keys=False),
@@ -105,21 +109,27 @@ def _launch(run: scheme.Run, work: Path, folder: str, seat: dict[str, Any], size
                     "decisions_file": str(decisions) if answers else None, "pair_role": None, "for_develop": True,
                     "ticket": run.data.get("ticket"), "main_vendor": run.vendor(),
                     "scope_file": str(run.dir / SCOPE_FILE) if has_scope(run) else None,
-                    "ticket_file": str(ticket_text) if ticket_text.is_file() else None, "before_merge": before_merge},
+                    "ticket_file": str(ticket_text) if ticket_text.is_file() else None, "before_merge": before_merge, **more},
     }
 
 
+def _beside(run: scheme.Run, folders: dict[int, str], seats: list[dict[str, Any]], seat: dict[str, Any]) -> dict[str, str]:
+    """The run folder of each review next to this one, with the vendor it starts on."""
+    return {str(run.dir / folders[other["number"]]): other["vendor"] for other in seats if other["number"] != seat["number"]}
+
+
 def _started(run: scheme.Run, launches: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    reviews = state_of(run).setdefault("reviews", [])
-    reviews.extend(launch["folder"] for launch in launches if launch["folder"] not in reviews)
-    run.save()
+    with run.lock:
+        reviews = state_of(run).setdefault("reviews", [])
+        reviews.extend(launch["folder"] for launch in launches if launch["folder"] not in reviews)
+        run.save()
     return launches
 
 
-def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
-    """The reviews of the change. Their base holds the target branch as it was merged in, so that the
-    diff is this change alone: a run on an open pull request is reviewed from where it began."""
-    state, work = state_of(run), worktree(run)
+def change_base(run: scheme.Run, work: Path) -> tuple[str, Path]:
+    """Where the change of this run begins, and its request. The base holds the target branch as it was merged in, so that
+    the diff is this change alone: a run on an open pull request is reviewed from where it began."""
+    state = state_of(run)
     base = git(work, "merge-base", target_ref(run), "HEAD").strip()
     start, request = state.get("start_head"), run.dir / REQUEST_FILE
     if start and start != head_of(work) and is_ancestor(work, start, "HEAD") and is_ancestor(work, base, start):
@@ -133,10 +143,26 @@ def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
     if state.get("merge_note"):
         request = run.dir / "review-request.md"
         request.write_text(f"{read(run.dir / REQUEST_FILE)}\n\n{state['merge_note']}\n", encoding="utf-8")
+    return base, request
+
+
+def start_review(run: scheme.Run, work: Path, folder: str, label: str, base: str, request: Path, **more: Any) -> dict[str, Any]:
+    """One nested run on the vendor of the first review."""
+    first = (state_of(run).get("seats") or {}).get("review") or []
+    seat = _seats(run, label, 1, run.size, tuple(seat["vendor"] for seat in first[:1]))[0]
+    launch = _started(run, [_launch(run, work, folder, seat, run.size, base, request, **more)])[0]
+    return scheme.nested(run, "review-task", launch["size"], launch)
+
+
+def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
+    """The reviews of the change."""
+    state, work = state_of(run), worktree(run)
+    base, request = change_base(run, work)
     size = _review_size(step.tier(run.size)["size"], work, base)
     seats = _seats(run, "review", 3 if run.size == "hard" else 2, size)
-    return _started(run, [_launch(run, work, REVIEW_DIRS[seat["number"] - 1], seat, size, base, request,
-                                       state.get("merge_before"))
+    folders = {seat["number"]: REVIEW_DIRS[seat["number"] - 1] for seat in seats}
+    return _started(run, [_launch(run, work, folders[seat["number"]], seat, size, base, request,
+                                  state.get("merge_before"), beside=_beside(run, folders, seats, seat))
                           for seat in seats])
 
 
@@ -144,7 +170,9 @@ def nested_launches(run: scheme.Run, step: scheme.Step) -> list[dict[str, Any]]:
 
 def _why_not_fixed(claim: dict[str, Any]) -> str | None:
     """Why a confirmed finding stays for the developer, or None when the worker fixes it."""
-    of_the_change = claim["id"].split("/")[0] in REVIEW_DIRS
+    source = claim["id"].split("/")[0]
+    # The recording shows the whole change, as its reviews do.
+    of_the_change = source in REVIEW_DIRS or source.startswith("final-")
     if (claim.get("result") or {}).get("on_base"):
         return ("older than this change: the code before it has the same problem" if of_the_change
                 else "found in the review of a fix, and the code before that fix has the same problem")
@@ -157,7 +185,7 @@ def _why_not_fixed(claim: dict[str, Any]) -> str | None:
     return None
 
 
-def _confirmed(run: scheme.Run, folders: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def confirmed(run: scheme.Run, folders: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The confirmed findings of the reviews in `folders`: those to fix, claims about one thing under
     one lead, and those left for the developer."""
     to_fix: list[dict[str, Any]] = []
@@ -183,7 +211,7 @@ def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
     """The confirmed findings no worker was asked to fix, for the report; kept in `not-fixed.yaml`."""
     rows = [{"id": claim["id"], "kind": claim["kind"], "severity": claim["severity"], "title": claim["title"],
              "where": claim.get("where", ""), "why": _why_not_fixed(claim)}
-            for claim in _confirmed(run, review_dirs(run))[1]]
+            for claim in confirmed(run, [name for name in review_dirs(run) if name not in (state_of(run).get("superseded") or [])])[1]]
     (run.dir / NOT_FIXED_FILE).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return rows
 
@@ -203,7 +231,7 @@ def _card(claim: dict[str, Any], verdict: dict[str, Any] | None = None) -> str:
                       *(f"- {name}: {text}" for name, text in rows if text)])
 
 
-def _fix_text(claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]], *, again: bool) -> str:
+def fix_text(claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]], *, again: bool) -> str:
     lead = ("The findings below are still open after the last fix, or came with it. Look again at the cause: the last "
             "fix may have been the wrong one." if again else
             "The reviews of this change confirmed the findings below.")
@@ -213,7 +241,7 @@ def _fix_text(claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]],
                         *(_card(claim, verdicts.get(claim["id"])) for claim in claims)]) + "\n"
 
 
-def _fix_turn(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
+def fix_turn(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
     """One turn of the worker, the contract's checks and the commit; a continued run does not ask the worker twice."""
     turns, jobs = state_of(run).setdefault("turns", []), []
     (run.dir / f"{name}.md").write_text(text, encoding="utf-8")
@@ -228,12 +256,12 @@ def _fix_turn(run: scheme.Run, name: str, text: str) -> dict[str, Any]:
 
 def fix(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     state = state_of(run)
-    claims, left = _confirmed(run, review_dirs(run))[0], not_fixed(run)
+    claims, left = confirmed(run, review_dirs(run))[0], not_fixed(run)
     state.setdefault("reviewed_head", head_of(worktree(run)))
     run.save()
     if not claims:
         return {"claims": 0, "not_fixed": len(left)}
-    return {"claims": len(claims), "not_fixed": len(left), **_fix_turn(run, "fix", _fix_text(claims, {}, again=False))}
+    return {"claims": len(claims), "not_fixed": len(left), **fix_turn(run, "fix", fix_text(claims, {}, again=False))}
 
 
 # The check of a fix.
@@ -250,7 +278,7 @@ def is_production(path: str) -> bool:
     return not TEST_FILE.search(path)
 
 
-def _needs_review(work: Path, since: str, test_line_threshold: int = TEST_RECHECK_LINES) -> bool:
+def needs_review(work: Path, since: str, test_line_threshold: int = TEST_RECHECK_LINES) -> bool:
     test_added = 0
     for line in git(work, "diff", "--numstat", "--no-renames", since, "HEAD").splitlines():
         parts = line.split("\t", 2)
@@ -269,8 +297,8 @@ def _answers(run: scheme.Run, turns: list[str]) -> str:
     return wctx.fence_untrusted("\n\n".join(said), "the author's answers") if said else ""
 
 
-def _check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]],
-                 turns: list[str]) -> list[dict[str, Any]]:
+def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]],
+                turns: list[str], place_file: Path | None = None) -> list[dict[str, Any]]:
     """Each claim's own check on the change as it is now, into `verdicts`; one that passed is not asked again."""
     pending = [claim for claim in claims if (verdicts.get(claim["id"]) or {}).get("verdict") != "did_not_hold_up"]
     if not pending:
@@ -278,39 +306,37 @@ def _check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], ver
     vendor, model, effort = run.second_model("the check of a fix", "T3", "high")
     text = scheme.load("review-task").root / "steps" / "verify-findings.md"
     job = common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
-    answers, said = scheme.answers_text(run), _answers(run, turns)
-    note = ("The change now holds a fix for this claim, or its author answered that it does not reproduce. Run the check "
+    answers, said, work = scheme.answers_text(run), _answers(run, turns), worktree(run)
+    note = ("The change now holds a fix for each claim, or its author answered that it does not reproduce. Run each check "
             "again on the change as it is now and judge by what you see, not by the author's answer. Answer `confirmed` "
             "only when the problem is still there. Wrap multi-step or env-setting checks in a scratch script rather than "
             "raw `&&`/`env`.")
     if answers:
-        note += (" If the developer's answer resolves or dismisses this claim, return `did_not_hold_up` citing that "
+        note += (" If the developer's answer resolves or dismisses a claim, return `did_not_hold_up` for it citing that "
                  "answer.")
-    calls, work = [], str(worktree(run))
-    for claim in pending:
-        name = common.unique_path(run.dir / JOBS_DIR, f"{prefix}-{claim['id'].replace('/', '-')}", ".yaml").stem
-        prompt = "\n\n".join(filter(None, [read(text), F.verifier_packet(claim), answers, said, note,
-                                           f"The earlier check: {(claim.get('result') or {}).get('check', '')}"])) + "\n"
-        calls.append(lambda name=name, prompt=prompt: common.dispatch(
-            run.dir / JOBS_DIR, job, name, prompt, workspace=work, ephemeral_copy=True, ref="HEAD",
-            output_schema=F.VERDICT_SCHEMA))
-    summaries = common.dispatch_many(calls)
-    run.warn(common.warnings_of(summaries))
-    for claim, summary in zip(pending, summaries):
-        problem = common.job_problem(summary)
-        if not problem:
-            try:
-                F.check_verdict(claim["id"], summary["output"])
-            except F.FindingsError as error:
-                problem = str(error)
-        verdicts[claim["id"]] = ({"verdict": "could_not_check", "evidence": problem} if problem else
-                                 {key: summary["output"][key] for key in ("verdict", "evidence")})
-    run.save()
-    return [common.job_record(summary) for summary in summaries]
+
+    place = stand_place.running(run, head_of(work), place_file) if place_file else None
+
+    def call(_name: str, group: list[dict[str, Any]]) -> dict[str, Any]:
+        packets = [f"{F.verifier_packet(claim)}- The earlier check: {(claim.get('result') or {}).get('check', '')}"
+                   for claim in group]
+        parts = [read(text), *packets, *stand_place.note(place), answers, said, note]
+        return {"prompt": "\n\n".join(filter(None, parts)) + "\n", "workspace": str(work), "ref": "HEAD",
+                "read_hosts": stand_place.hosts(place)}
+
+    asked = verification.ask(run, job, run.dir / JOBS_DIR, f"{prefix}-check", pending, call)
+    with run.lock:
+        for claim in pending:
+            if value := asked.verdicts.get(claim["id"]):
+                verdicts[claim["id"]] = {key: value[key] for key in ("verdict", "evidence")}
+        run.save()
+    if asked.stopped:
+        raise common.Stop("the check of the fix did not finish: " + "; ".join(asked.stopped))
+    return asked.jobs
 
 
-def _review_fix(run: scheme.Run, prefix: str, since: str, about: str, turns: list[str],
-                before_merge: str | None) -> list[str]:
+def review_fix(run: scheme.Run, prefix: str, since: str, about: str, turns: list[str],
+               before_merge: str | None, place_file: Path | None = None) -> list[str]:
     """The fix reviewed by the vendors of the first two reviews; returns the folders."""
     work = worktree(run)
     before = git(work, "merge-base", target_ref(run), "HEAD").strip()
@@ -329,12 +355,16 @@ def _review_fix(run: scheme.Run, prefix: str, since: str, about: str, turns: lis
         "closed, or an answer that does not hold, is a claim.",
         *asked, _answers(run, turns), "## The request the change was made for", read(run.dir / REQUEST_FILE),
     ])) + "\n", encoding="utf-8")
-    first = state_of(run).setdefault("seats", {}).get("review") or []
+    first = (state_of(run).get("seats") or {}).get("review") or []
     lead = tuple(seat["vendor"] for seat in first if seat["number"] <= 2)
     size = _review_size("small", work, since)
+    seats = _seats(run, f"the fix ({prefix})", 2, size, lead)
+    folders = {seat["number"]: f"{prefix}-review-{seat['number']}" for seat in seats}
     launches = _started(run, [
-        _launch(run, work, f"{prefix}-review-{seat['number']}", seat, size, since, request, before_merge)
-        for seat in _seats(run, f"the fix ({prefix})", 2, size, lead)])
+        _launch(run, work, folders[seat["number"]], seat, size, since, request, before_merge, exact_base=True,
+                beside=_beside(run, folders, seats, seat),
+                **({"stand_file": str(place_file)} if place_file else {}))
+        for seat in seats])
     results = common.dispatch_many([lambda launch=launch: scheme.nested(run, "review-task", launch["size"], launch)
                                     for launch in launches])
     for result in results:
@@ -343,19 +373,18 @@ def _review_fix(run: scheme.Run, prefix: str, since: str, about: str, turns: lis
     return [launch["folder"] for launch in launches]
 
 
-def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str],
-           claims: list[dict[str, Any]] | None = None, *, before_merge: str | None = None) -> dict[str, Any]:
-    """Closes a fix that is committed: `since` is the head before it, `claims` what it had to close,
-    `turns` the worker's turns that made it, and `label` names it in the run folder.
+def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str], *,
+           before_merge: str | None = None) -> dict[str, Any]:
+    """Closes the worker's part in a merge that is committed: `since` is the head before it, `turns` the worker's turns
+    that made it, and `label` names it in the run folder.
 
-    A round is the contract's checks, each claim's own check, and a review of the fix when it changed
-    production code. With `before_merge`, the head before a merge the author resolved by hand, there is always a
+    A round is the contract's checks, then at once each claim's own check and, when the fix changed production code,
+    a review of the fix. With `before_merge`, the head before a merge the author resolved by hand, there is always a
     review, and it compares with that head too. A review of the fix starts from the head that was reviewed, so a
     finding left unfixed looks older to it and drops out: the claims are therefore followed by their own checks.
     Every round asks everything anew. What is open after the last round stops the run, and nothing is pushed.
     """
     state, work, jobs = state_of(run), worktree(run), []
-    given = list(claims or [])
     record = state.setdefault("settled", {}).setdefault(label, {"fixes": 1, "limit": FIX_ROUNDS, "turns": list(turns),
                                                                "rounds": []})
     if not record.get("asking") and git(work, "status", "--porcelain", "--untracked-files=no").strip():
@@ -363,13 +392,13 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
     while True:
         if record.get("asking"):
             name = record["asking"]
-            jobs += _fix_turn(run, name, read(run.dir / f"{name}.md") + "\n")["jobs"]
+            jobs += fix_turn(run, name, read(run.dir / f"{name}.md") + "\n")["jobs"]
             record["turns"].append(name)
             record.update(fixes=record["fixes"] + 1, asking=None)
             run.save()
         head, rounds, told = head_of(work), record["rounds"], len(run.data.get("answers") or [])
-        review = head != since and (bool(before_merge) or _needs_review(work, since))
-        if not (given or review or _confirmed(run, [folder for past in rounds for folder in past["reviews"]])[0]):
+        review = head != since and (bool(before_merge) or needs_review(work, since))
+        if not (review or confirmed(run, [folder for past in rounds for folder in past["reviews"]])[0]):
             return {"jobs": jobs, "rounds": len(rounds)}
         if not rounds or (rounds[-1]["head"], rounds[-1]["fixes"]) != (head, record["fixes"]):
             rounds.append({"head": head, "fixes": record["fixes"], "verdicts": {}, "reviews": [], "told": told})
@@ -388,15 +417,22 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
                                   f"see {run.dir / f'{prefix}-verify.md'}")
             current["verified"] = True
             run.save()
-        earlier = _confirmed(run, [folder for past in rounds[:-1] for folder in past["reviews"]])[0]
-        verdicts, asked = current["verdicts"], [*given, *earlier]
-        jobs += _check_again(run, prefix, asked, verdicts, record["turns"])
-        if not current["reviews"] and review:
-            current["reviews"] = _review_fix(run, prefix, since, about, record["turns"], before_merge)
-            run.save()
-        fresh = _confirmed(run, current["reviews"])[0]
+        earlier = confirmed(run, [folder for past in rounds[:-1] for folder in past["reviews"]])[0]
+        verdicts, asked = current["verdicts"], earlier
+
+        def again() -> None:
+            jobs.extend(check_again(run, prefix, asked, verdicts, record["turns"]))
+
+        def reviewed() -> None:
+            folders = review_fix(run, prefix, since, about, record["turns"], before_merge)
+            with run.lock:
+                current["reviews"] = folders
+                run.save()
+
+        common.dispatch_many([again, *([reviewed] if review and not current["reviews"] else [])])
+        fresh = confirmed(run, current["reviews"])[0]
         if current.get("asked_again"):
-            jobs += _check_again(run, prefix, fresh, verdicts, record["turns"])
+            jobs += check_again(run, prefix, fresh, verdicts, record["turns"])
         for claim in fresh:
             verdicts.setdefault(claim["id"], {"verdict": "confirmed", "evidence": "new in the review of the fix"})
         not_fixed(run)
@@ -411,14 +447,5 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
                                   f"- {claim['id']} [{claim['severity']}] {claim['title']}: "
                                   f"{verdicts[claim['id']]['verdict']}" for claim in left))
         record["asking"] = f"{label}-{record['fixes'] + 1}"
-        (run.dir / f"{record['asking']}.md").write_text(_fix_text(left, verdicts, again=True), encoding="utf-8")
+        (run.dir / f"{record['asking']}.md").write_text(fix_text(left, verdicts, again=True), encoding="utf-8")
         run.save()
-
-
-def recheck(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
-    state = state_of(run)
-    claims = _confirmed(run, [name for name in review_dirs(run) if name in REVIEW_DIRS])[0]
-    if not claims:
-        return {"skipped": "the reviews confirmed nothing to fix"}
-    return settle(run, "fix", state["reviewed_head"],
-                  "The reviews of the change confirmed findings, and its author was asked to fix them.", ["fix"], claims)

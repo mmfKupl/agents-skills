@@ -1,13 +1,18 @@
 # Decide on the pull request's checks
 
-The repository's own command for waiting on the pull request's checks has ended. Its
-raw output is in the file below. Decide what the run does next, from what the output
+The scenarios are walked and the fix is checked; what is left is the wait.
+
+The wait for the pull request's checks has ended: the repository's own command for it, or
+the run's poll, which found red checks after the developer answered about them. The output
+is in the file below. Decide what the run does next, from what the output
 says and from the repository's rules for this wait.
 
 - `wait`: the checks are still going, or the command ended before they finished; the
-  run starts the command again.
-- `fix`: a check failed because of this change; the run gives the worker one round to
-  fix it, then waits again. Say in the reason which check and what it reports.
+  run waits again.
+- `fix`: a check failed because of this change. It goes to the worker in one round with what
+  the other checks of the pushed head found, and after the push the run waits again. Wait
+  until the other checks have ended too, so that one round holds all that is red. Say in the
+  reason each failed check and what it reports.
 - `done`: every check the repository requires is green, or the rest is not this
   change's to fix (say which and why).
 - `sync`: GitHub reports a merge conflict (or branch protection blocks on behind-base);
@@ -16,8 +21,8 @@ says and from the repository's rules for this wait.
 - `stop`: the developer has to decide or act; the reason is the question to them.
 
 A failure that the change did not cause, such as a flaky test or a broken base branch,
-is `done` with the evidence in the reason when the repository's rules allow that, else
-`stop`.
+is `done` with the evidence in the reason when the repository's rules allow that or the
+developer's answer accepts it, else `stop`.
 
 While you decide, you may reply to and resolve the pull request's review threads and
 update the tracker, the way the repository's own rules say.

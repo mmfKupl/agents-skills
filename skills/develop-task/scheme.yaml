@@ -28,16 +28,9 @@ steps:
       hard: {size: hard}
   - name: fix
     sizes: [small, standard, hard]
-  - name: recheck
-    sizes: [small, standard, hard]
   - name: push
-  - name: checks
+  - name: final-check
     sizes: [small, standard, hard]
-  - name: evidence
-    chat: true
-    when: visible_change
-    sizes: [small, standard, hard]
-    artifact: evidence.md
   - name: closeout
     chat: true
     artifact: report.md

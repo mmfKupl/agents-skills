@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 import contract as C
+import replacing
 import scheme
 import steps_common as common
 import steps_review
@@ -165,8 +166,9 @@ def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, 
     form = MEDIA_TEXT.sub("", task_context.read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
              form, "# The Scope", task_context.read(run.dir / SCOPE_FILE), scheme.answers_text(run)]
-    summary = common.dispatch(run.dir / JOBS_DIR, job, "challenge", "\n\n".join(filter(None, parts)) + "\n",
-                              workspace=_state(run)["repo"], output_schema=CHALLENGE_SCHEMA, **_reader_copy(run))
+    summary = replacing.dispatch(run, job, "challenge", "The challenge of the Scope", lambda job, name: common.dispatch(
+        run.dir / JOBS_DIR, job, name, "\n\n".join(filter(None, parts)) + "\n", workspace=_state(run)["repo"],
+        output_schema=CHALLENGE_SCHEMA, **_reader_copy(run)))
     output = task_context.job_output(run, summary)
     guesses = [{"id": f"G{index}", "what": item["what"].strip(), "why": item["why"].strip()}
                for index, item in enumerate(output["guesses"], 1)]

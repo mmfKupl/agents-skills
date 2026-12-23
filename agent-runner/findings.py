@@ -1,7 +1,8 @@
 """The findings of one review run: claims in, one verdict per claim, the report's blocks out.
 
 Nobody but the verifier drops a claim. This module enforces it: every claim gets an id
-and a verifier packet without its severity, a report is refused while any id has no
+and a verifier packet without its severity, a verifier that gets several claims answers
+each with its own verdict and evidence, a report is refused while any id has no
 verdict, and a report that leaves out a verified claim fails validation.
 """
 
@@ -31,6 +32,9 @@ TEST_FLOOR = "P3"
 # From this share of common words on, two claims of one job under one title tell the same failure. In real runs a
 # repeated claim shared at least 0.81 and two different claims about one file at most 0.34.
 SAME_TOLD = 0.5
+# How many claims one verifier job gets, and how many jobs one set of claims: they all start at once, so the jobs are
+# no more than run together. Of 16 claims of one real review, 5 were about one file and 9 about one folder.
+GROUP_SIZE, MAX_GROUPS = 4, 4
 # A watch claim that repeats a review claim names it here, so they share one card.
 SAME_AS = "same_as"
 # Where a watch claim shows in the recording: `<video file> @ mm:ss`.
@@ -83,6 +87,18 @@ VERDICT_SCHEMA: dict[str, Any] = {
         "regression_missed": {"type": "boolean"},
     },
 }
+
+
+def _key(claim_id: str) -> str:
+    """The claim's id as a property of a job's answer; the vendors take no slash in one."""
+    return claim_id.replace("/", ".")
+
+
+def verdicts_schema(claims: list[dict[str, Any]]) -> dict[str, Any]:
+    """The answer of one verifier: a whole verdict for each claim it got, by the claim's id."""
+    keys = [_key(claim["id"]) for claim in claims]
+    return {"type": "object", "additionalProperties": False, "required": keys,
+            "properties": {key: VERDICT_SCHEMA for key in keys}}
 
 
 class FindingsError(ValueError):
@@ -215,6 +231,73 @@ def verifier_packet(claim: dict[str, Any]) -> str:
         *([f"- What the reviewer says about the base revision: {claim['base_behaviour']}"]
           if claim.get("base_behaviour") else []),
     ]) + "\n"
+
+
+def _area(claim: dict[str, Any]) -> tuple[str, ...]:
+    """The first file the claim names, as the parts of its path."""
+    found = PLACE.search(claim.get("where") or "")
+    return tuple(found.group(1).removeprefix("./").split("/")) if found else ()
+
+
+def _nearness(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> int:
+    """How many leading parts of a path two groups have in common at their nearest claims."""
+    def common_parts(one: tuple[str, ...], two: tuple[str, ...]) -> int:
+        return next((number for number, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
+
+    return max(common_parts(_area(one), _area(two)) for one in first for two in second)
+
+
+def verifier_groups(claims: list[dict[str, Any]], size: int = GROUP_SIZE) -> list[list[dict[str, Any]]]:
+    """The claims in a few groups by the area of the code they touch, one verifier each: about `size` claims in a group
+    and at most MAX_GROUPS groups. The claims about one file stay together, then the nearest files and folders."""
+    if not claims:
+        return []
+    count = min(MAX_GROUPS, -(-len(claims) // size))
+    most = max(size, -(-len(claims) // count)) + (1 if count > 1 and size > 1 else 0)
+    by_id = {claim["id"]: claim for claim in claims}
+    files: dict[Any, list[dict[str, Any]]] = {}
+    for claim in claims:
+        # A claim that repeats another one is checked beside it.
+        lead = by_id.get(claim.get(SAME_AS) or "", claim)
+        files.setdefault(_area(lead) or lead["id"], []).append(claim)
+    groups = [group[start:start + most] for group in files.values() for start in range(0, len(group), most)]
+    while len(groups) > count:
+        pairs = [(first, second) for first in range(len(groups)) for second in range(first + 1, len(groups))]
+        fitting = [pair for pair in pairs if len(groups[pair[0]]) + len(groups[pair[1]]) <= most]
+
+        def rank(pair: tuple[int, int]) -> tuple[int, int]:
+            one, two = groups[pair[0]], groups[pair[1]]
+            together = len(one) + len(two)
+            return (-_nearness(one, two), together) if fitting else (together, -_nearness(one, two))
+
+        first, second = min(fitting or pairs, key=rank)
+        groups[first] += groups.pop(second)
+    order = {claim["id"]: number for number, claim in enumerate(claims)}
+    return sorted((sorted(group, key=lambda claim: order[claim["id"]]) for group in groups),
+                  key=lambda group: order[group[0]["id"]])
+
+
+def read_verdicts(claims: list[dict[str, Any]], output: Any) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """The usable verdicts of one verifier by claim id, and why the other claims have none. One evidence given for two
+    claims shows that they were not checked one by one, unless both name one place."""
+    good: dict[str, dict[str, Any]] = {}
+    bad: dict[str, str] = {}
+    given = output if isinstance(output, dict) else {}
+    for claim in claims:
+        value = given.get(_key(claim["id"]))
+        try:
+            check_verdict(claim["id"], value)
+        except FindingsError as error:
+            bad[claim["id"]] = str(error)
+        else:
+            good[claim["id"]] = value
+    for claim in claims:
+        same = [other["id"] for other in claims if other is not claim and {claim["id"], other["id"]} <= set(good)
+                and _words(good[claim["id"]]["evidence"]) == _words(good[other["id"]]["evidence"])
+                and not _twins(claim, other) and not _twins(other, claim)]
+        if same:
+            bad[claim["id"]] = f"{claim['id']}: its evidence is word for word that of {', '.join(same)}"
+    return {claim_id: value for claim_id, value in good.items() if claim_id not in bad}, bad
 
 
 def check_verdict(claim_id: str, value: Any) -> None:

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import agent_models
+import closed_folders
 from agent_models import LimitsError, RunnerError
 
 NAME = "gemini"
@@ -478,6 +479,7 @@ def _jail(task: dict[str, Any], task_dir: str, scratch: str) -> list[str]:
     closed = [Path(folder) for folder in task["workspace"].get("read_dirs", [])] + [Path(task_dir)]
     closed += [Path(git.stdout.strip())] if git.returncode == 0 and git.stdout.strip() else []
     closed += [home / STATE_DIR / name for name in STATE_CLOSED]
+    command += closed_folders.mounts(task, "--ro-bind")
     # The machine's temporary folder may hold these and the copy, so they are bound after the job's own took its place.
     for path in dict.fromkeys(path.resolve() for path in closed if path.exists()):
         command += ["--ro-bind", str(path), str(path)]
@@ -532,7 +534,7 @@ def job_launch(
     review_copy = task["permissions"]["sandbox_mode"] == "review_copy"
     settings = {"permissions": {"deny": NO_MCP}} if wrapup else configuration["settings"]
     command = [
-        *(_jail(task, configuration["jail"], str(scratch)) if configuration["jail"] else []), binary,
+        *(_jail(task, configuration["jail"], str(scratch)) if configuration["jail"] else closed_folders.curtain(task)), binary,
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--json-schema", json.dumps(schema),
@@ -682,6 +684,8 @@ BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
+# A `deep` reviewer also reads the ticket and the pull request and runs probes, which did not fit in a reader's 420k.
+REVIEWER_BUDGETS = {**BUDGETS, "deep": (480000, 550000, 45, 4)}
 # Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. a `review-task` chat)
 # coordinate Linear + PR diffs + several job reports in one 1M-window session; 450k caused
 # premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).

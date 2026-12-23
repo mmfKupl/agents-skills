@@ -700,6 +700,21 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
+    def test_a_hard_review_has_room_past_where_the_first_real_ones_stopped(self) -> None:
+        # UIB-6709 (Claude) reached 427,415 tokens and UIB-7044 (Gemini) 420,388 at a soft limit of 420,000. The last
+        # answer of UIB-6709 took 115 s, and its 45 s of grace ended while it was being written.
+        for model in ("claude-opus-5-6", "gemini-4-neon"):
+            soft, hard, _, _ = run_dispatch.budget_for("deep", model, "reviewer")
+            self.assertEqual((soft, hard), (480000, 550000), model)
+            self.assertEqual(run_dispatch.budget_for("deep", model, "reader")[:2], (420000, 480000), model)
+            for profile in ("fast", "standard"):
+                self.assertEqual(run_dispatch.budget_for(profile, model, "reviewer")[:2],
+                                 run_dispatch.budget_for(profile, model, "reader")[:2], (model, profile))
+        for profile in run_dispatch.PROFILES:
+            self.assertGreaterEqual(run_dispatch.budget_for(profile, "claude-opus-5-6", "reviewer")[2], 120, profile)
+        self.assertEqual(run_dispatch.budget_for("deep", "gpt-6.3-astra", "reviewer"),
+                         run_dispatch.budget_for("deep", "gpt-6.3-astra"))
+
     def test_claude_readers_get_wider_budgets_while_workers_keep_their_window(self) -> None:
         import agent_runner
 

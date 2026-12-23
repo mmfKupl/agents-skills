@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import agent_models
+import closed_folders
 import safe_files
 from agent_models import LimitsError, RunnerError
 
@@ -525,6 +526,11 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
         settings["permissions"] = {"allow": list(READER_ALLOW), "deny": list(READER_DENY)}
     elif sandbox_mode == "review_copy":
         settings = _review_copy_settings(task, sandbox, task_path, worktree_root)
+    closed = closed_folders.closed(task["workspace"])
+    if sandbox and closed:
+        # For the shell: the file tools reach a folder that the job was not given only with an approval, and nobody gives one.
+        sandbox["filesystem"]["denyRead"] = [*sandbox["filesystem"].get("denyRead", []), *closed]
+        sandbox["filesystem"]["allowRead"] = closed_folders.reopened(task)
     tools, tracker = permissions["tools"], None
     if task["permissions"].get("tracker_access") == "read_only" and _tracker_entry(tracker_server()):
         tracker = tracker_server()
@@ -733,6 +739,16 @@ READER_BUDGETS = {
     "deep": (420000, 480000, 45, 4),
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
+}
+# A reviewer also reads the ticket and the pull request and runs probes, which a `deep` one did not finish in a
+# reader's 420k. Its grace covers its last answer: one with nine claims took two minutes, and a job stopped while it
+# writes that answer sends its whole context again, uncached, for the wrap-up turn.
+REVIEWER_BUDGETS = {
+    "fast": (155000, 180000, 180, 2),
+    "standard": (340000, 400000, 180, 3),
+    "deep": (480000, 550000, 180, 4),
+    "critical": (480000, 550000, 180, 5),
+    "exceptional": (480000, 550000, 180, 5),
 }
 CHAT_BUDGETS = BUDGETS
 # Fable high replaces Opus xhigh: it scores higher at about the same cost per task. Its

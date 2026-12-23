@@ -66,13 +66,14 @@ CLAIMS_NOTE = """\
 Write each claim the moment you have it, before you look further: a JSON file of its own
 in {claims_dir}, named 1.json, 2.json and so on, holding exactly one entry of the result's
 claims list in the same shape. Use your file-writing tool, not the shell. Never rewrite an
-earlier file. Your final output still lists every claim.
+earlier file. Your final output still lists every claim, each under the title in its file.
 """
 
 READER_STOP_STEER = """\
 Automatic runner stop: this session reached its context budget (not a user request).
 Stop new work now and return the required structured output with status "completed",
-built from what you have already read. List the areas you did not check in warnings.
+built from what you have already read, with every finding so far, saved to a file or not.
+List the areas you did not check in warnings.
 """
 CHECKPOINT_STEER = """\
 Automatic runner stop: this session reached its context budget (not a user request).
@@ -292,7 +293,7 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
             raise TaskValidationError("job.claims_dir must be an absolute existing directory")
 
     workspace = _require_optional_mapping(
-        root["workspace"], "workspace", {"cwd"}, {"read_dirs"}
+        root["workspace"], "workspace", {"cwd"}, {"read_dirs", "closed_dirs", "open_dirs"}
     )
     cwd_text = _nonempty_string(workspace["cwd"], "workspace.cwd")
     cwd = Path(cwd_text)
@@ -300,15 +301,13 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
         raise TaskValidationError("workspace.cwd must be absolute")
     if not cwd.is_dir():
         raise TaskValidationError("workspace.cwd must be an existing directory")
-    read_dirs = workspace.get("read_dirs", [])
-    if not isinstance(read_dirs, list):
-        raise TaskValidationError("workspace.read_dirs must be a list")
-    for index, item in enumerate(read_dirs):
-        directory = Path(_nonempty_string(item, f"workspace.read_dirs[{index}]"))
-        if not directory.is_absolute() or not directory.is_dir():
-            raise TaskValidationError(
-                f"workspace.read_dirs[{index}] must be an absolute existing directory"
-            )
+    for key in ("read_dirs", "closed_dirs", "open_dirs"):
+        if not isinstance(workspace.get(key, []), list):
+            raise TaskValidationError(f"workspace.{key} must be a list")
+        for index, item in enumerate(workspace.get(key, [])):
+            directory = Path(_nonempty_string(item, f"workspace.{key}[{index}]"))
+            if not directory.is_absolute() or not directory.is_dir():
+                raise TaskValidationError(f"workspace.{key}[{index}] must be an absolute existing directory")
 
     agent = _require_optional_mapping(
         root["agent"],

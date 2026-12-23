@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import agent_models
+import closed_folders
 import safe_files
 from agent_models import LimitsError, RunnerError
 
@@ -472,7 +473,8 @@ def job_launch(
             f"permissions.{PROFILE}": {**permissions, "filesystem": filesystem},
             "shell_environment_policy.set": {"TMPDIR": temporary},
         })
-    command = [binary, "exec", *(["resume"] if resume_session else []), "--json", "--ignore-user-config",
+    # On Linux Codex does not give back a folder to read inside one that its profile denies (checked on 0.179.0).
+    command = [*closed_folders.curtain(task), binary, "exec", *(["resume"] if resume_session else []), "--json", "--ignore-user-config",
                "--ignore-rules", "--skip-git-repo-check", "--model", configuration["model"],
                "--output-schema", str(schema_file)]
     for feature in (*FEATURES_OFF, *(("shell_tool",) if wrapup else ())):

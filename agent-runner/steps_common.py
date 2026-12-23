@@ -21,6 +21,7 @@ import yaml
 import agent_models
 import agent_projects as projects
 import agent_vendors
+import closed_folders
 import project_stands
 import run_dispatch
 import usage_limits
@@ -200,22 +201,35 @@ def command_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def closed_around(run_dir: Path) -> list[str]:
+    """The folder that the jobs of this run may not read: the run or the pair that a review is a part of."""
+    run_file = run_dir / closed_folders.RUN_FILE
+    if not run_file.is_file() or wctx.load_yaml_mapping(run_file).get("skill") != "review-task":
+        return []
+    return closed_folders.around(run_dir)
+
+
 def dispatch(
     jobs_dir: Path, job: Job, name: str, prompt: str, *, workspace: str, ephemeral_copy: bool = False,
     ref: str | None = None, output_schema: dict[str, Any] | None = None, read_dirs: list[str] | None = None,
-    claims_dir: Path | None = None, read_hosts: list[str] | None = None,
+    claims_dir: Path | None = None, read_hosts: list[str] | None = None, open_dirs: list[str] | None = None,
 ) -> dict[str, Any]:
     """One console job; returns the runner's summary with `code`. Never raises for a job
-    that ran and failed: the caller reads `job_problem`."""
+    that ran and failed: the caller reads `job_problem`. A job of a review inside another run
+    does not read that run; `open_dirs` are what it needs there besides `read_dirs`."""
     jobs_dir.mkdir(parents=True, exist_ok=True)
     prompt_file = jobs_dir / f"{name}.md"
     prompt_file.write_text(prompt, encoding="utf-8")
+    around = closed_around(jobs_dir.parent)
     try:
         code, output = run_dispatch.dispatch(
             role=job.role, profile=job.profile, prompt_file=str(prompt_file), workspace=workspace,
             vendor=job.vendor, model=job.model, effort=job.effort, reason="the scheme's tier for this step",
             ephemeral_copy=ephemeral_copy, ref=ref, output_schema=output_schema, read_dirs=read_dirs,
             tracker=job.tracker, claims_dir=str(claims_dir) if claims_dir else None, read_hosts=read_hosts,
+            closed={"closed_dirs": around, "open_dirs": list(open_dirs or [])} if around else None,
+            # In the machine's temporary folder the answer of this job would lie open to the other reviews.
+            job_root=str(jobs_dir) if around else None,
         )
     except agent_models.RunnerError as error:
         summary = {"code": 2, "job": name, "role": job.role, "error": {"type": "dispatch", "message": str(error)}}

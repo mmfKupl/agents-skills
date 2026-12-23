@@ -213,6 +213,25 @@ class ReviewFlowTest(ReviewRunCase):
                          ["Second save is lost", "The first value leaks into later saves", "Second save is lost"])
         self.assertEqual(result["claims"][2]["what_happens"], "Only with an empty value")
 
+    def test_a_claim_saved_and_then_repeated_in_other_words_goes_to_one_verifier(self) -> None:
+        # UIB-6709: F1 and F10 of the run were this one finding, and two verifiers checked it.
+        saved = {**claim("Pressing Stop as an answer finishes makes that answer free", severity="P1"),
+                 "where": "chat/app/agent/agent-loop.ts:432",
+                 "what_happens": "The provider has delivered the `completed` event and the Stop arrives while the stream "
+                                 "is closing: the loop returns and the turn is not saved."}
+        final = {**saved, "what_happens": saved["what_happens"].replace("the Stop", "Stop")}
+        unsaved = claim("Five parallel requests on a fresh trial all start")
+        self.answers["review"] = {**done("review", {"claims": [final, unsaved], "visible_change": False}),
+                                  "stopped_at_limit": True, "warnings": ["the linked tickets"]}
+        self.kept["review"] = [saved]
+        self.answers["verify-F2"] = self.answers["verify-F1"]
+        folder = self.create("repeated")
+        self.drive(folder)
+        claims = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+        self.assertEqual([item["title"] for item in claims], [final["title"], unsaved["title"]])
+        self.assertEqual(claims[0]["what_happens"], final["what_happens"])
+        self.assertEqual(sorted(name for name in self.prompts if name.startswith("verify-")), ["verify-F1", "verify-F2"])
+
     def test_the_reviewer_and_the_verifier_compare_with_the_change_before_its_merge(self) -> None:
         self.drive(self.create())
         self.assertNotIn("before its merge", self.prompts["review"] + self.prompts["verify-F1"])

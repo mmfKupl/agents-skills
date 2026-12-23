@@ -484,7 +484,7 @@ class RunChatTests(unittest.TestCase):
 
         for name in agent_vendors.NAMES:
             vendor_mod = agent_vendors.get(name)
-            for table_name in ("BUDGETS", "READER_BUDGETS", "CHAT_BUDGETS"):
+            for table_name in ("BUDGETS", "READER_BUDGETS", "REVIEWER_BUDGETS", "CHAT_BUDGETS"):
                 table = getattr(vendor_mod, table_name, None)
                 if table is None:
                     continue

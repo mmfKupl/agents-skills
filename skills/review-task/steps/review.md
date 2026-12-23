@@ -52,6 +52,20 @@ A good review:
   question for the owner. `Decisions already taken` are the owner's answers; reopen one
   only when the code contradicts it.
 
+Your context has a limit, and the review ends unfinished where it is reached. Whole
+source files and long output fill it, so keep them out:
+
+- read the diff once. Of a long file read the changed functions and what they call, by
+  line range, and find callers with a search, not by opening files whole;
+- send the output of tests, builds and probes to a file, and read back the totals and the
+  failing part. `tests.md` already says how each finished check ended: open its full log
+  only for a failure, and only there;
+- do not read the same thing twice, and do not search the disk for a tool the sandbox
+  lacks: say in the warnings what you could not run;
+- save each claim to its own file as soon as you have it, before the next question, not
+  all of them at the end. Keep its title in the final answer; what you learn later about
+  it goes there.
+
 Return every claim, one problem each. A verifier checks each one, so return a credible
 risk you could not settle too:
 

@@ -263,7 +263,8 @@ def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
         "# The launch", "",
         f"- Size: {run.size}; vendor: {agent_vendors.label(run.vendor())}",
         f"- Pair role: {run.option('pair_role') or 'none, a single review'}",
-        f"- Repository: {run.workspace}",
+        f"- Repository: {run.workspace}" + (
+            "; closed to the jobs of this review, which work in the checkout" if common.closed_around(run.dir) else ""),
         f"- Base {change['base']}, head {change['head']}" + (" with the uncommitted changes" if change["local"] else ""),
         f"- The diff: {run.dir / 'diff.patch'}; disposable checkout (deleted on finish, never link to it in report.md): {run.dir / CHECKOUT_DIR}",
         "", "## Changed files", "", *(f"- {name}" for name in names),
@@ -548,14 +549,10 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         run.data["partial_review"] = True
         run.save()
     # What a job stopped at its limit wrote down, or handed on in a checkpoint, its last answer may not repeat.
-    found = list(kept)
+    claims = F.add_saved(claims, kept)
     for output in summary.get("checkpoint_outputs") or []:
         with contextlib.suppress(F.FindingsError):
-            found += F.validate_claims(output)
-    # Only the same claim word for word is one: two failures of one place may share a title.
-    for claim in found:
-        if claim not in claims:
-            claims.append(claim)
+            claims = F.add_saved(claims, F.validate_claims(output))
     unproven = F.unproven(claims)
     if unproven:
         run.warn([f"the {step} step does not say what it ran or how the base behaves for: {'; '.join(unproven)}"])
@@ -769,7 +766,9 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
         lambda claim=claim: common.dispatch(
             run.dir / JOBS_DIR, job, f"verify-{claim['id']}", _verify_prompt(run, job, claim, inputs[claim["id"]]),
             workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True, output_schema=F.VERDICT_SCHEMA,
-            read_dirs=[str(inputs[claim["id"]])])
+            read_dirs=[str(inputs[claim["id"]])],
+            # The copy links its packages and built libraries here, and tests.md names the full output of each command.
+            open_dirs=[str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()])
         for claim in pending])
     scheme._check_stopping()
     stopped: list[str] = []

@@ -36,6 +36,12 @@ commands, flags, state files or run folders.
 - Everything that judges a change runs on T3 at every size, and nothing that judges runs on T1.
 - A double review is two full independent review-task runs on two vendors, each with its
   own verifier, plus a comparing run. It is a property of the launch, not of the scheme.
+- The jobs of a review inside another run (a develop-task run, a fix round, a pair) cannot read
+  the folder of that run: not the other reviews, not the worker's answers, not `fix.md` or
+  `not-fixed.yaml`. `closed_folders.py` names what is closed and what a job keeps there: the
+  folders its packet names, its claims, and the packages its copy links to. A verifier keeps
+  its inputs, the checkout and the full test output; the blind `approach` keeps only packages.
+  The chat that writes a pair's report is not held to this.
 - project-master keeps starting these skills from tracker events.
 
 ## The scheme file
@@ -181,6 +187,14 @@ Commands: `agent-dev`, `agent-review`,
 - A review job that stops at its context limit is recorded by the runner
   (`stopped_at_limit`); the report gets a `> Partial review` line on top and its
   Verdict must say `partial review: not read <what>`.
+- A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `hard` 480k tokens before it
+  is asked to finish, where a reader has 420k, and 180 seconds to write its last answer. The
+  budget holds the context, not the sum of tokens a job spends.
+- The verifier gets the claims of a stopped review's last answer and the claims it saved while it
+  worked. A saved claim is one with a final claim when both have the same kind and title, name a common
+  file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.
+  The final wording wins, and what only the saved one says was run or seen on the base is added to it.
+  Any other saved claim stays a claim of its own.
 
 ## Roles
 

@@ -8,6 +8,7 @@ verdict, and a report that leaves out a verified claim fails validation.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,9 @@ HIDDEN_FROM_VERIFIER = ("severity", "fix_direction")
 # A test claim above P3 names a regression that no test catches; it keeps its priority only when the
 # verifier made that breaking change and the tests stayed green.
 TEST_FLOOR = "P3"
+# From this share of common words on, two claims of one job under one title tell the same failure. In real runs a
+# repeated claim shared at least 0.81 and two different claims about one file at most 0.34.
+SAME_TOLD = 0.5
 # A watch claim that repeats a review claim names it here, so they share one card.
 SAME_AS = "same_as"
 # Where a watch claim shows in the recording: `<video file> @ mm:ss`.
@@ -125,6 +129,61 @@ def unproven(claims: list[dict[str, str]]) -> list[str]:
     """The titles of the defects that do not say what was run or how the base behaves."""
     return [claim["title"] for claim in claims
             if claim["kind"] == "defect" and UNSTATED in (claim.get(key) for key in PROOF_FIELDS)]
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def _facts(text: str) -> set[str]:
+    """The words of a proof that can carry a fact: numbers and all but the shortest words."""
+    return {word for word in _words(text) if len(word) > 3 or any(char.isdigit() for char in word)}
+
+
+def _files(claim: dict[str, str]) -> set[str]:
+    return {match.group(1).removeprefix("./") for match in PLACE.finditer(claim["where"])}
+
+
+def _likeness(saved: dict[str, str], final: dict[str, str]) -> float:
+    """How alike two claims of one job tell what happens, or 0 when they are not the same claim. Of 37 claims that
+    real jobs saved and then repeated in other words, 31 kept their title, all of these a file too, and 9 of them named
+    other lines, so the lines do not count. A claim with a new title stays apart: a second check costs less than a
+    lost failure."""
+    if saved["kind"] != final["kind"] or _words(saved["title"]) != _words(final["title"]):
+        return 0.0
+    here, there = _files(saved), _files(final)
+    if here != there and not here & there:
+        return 0.0
+    told = SequenceMatcher(None, _words(saved["what_happens"]), _words(final["what_happens"]), autojunk=False).ratio()
+    return told if told >= SAME_TOLD else 0.0
+
+
+def _with_saved_proof(final: dict[str, str], saved: dict[str, str]) -> dict[str, str]:
+    """The claim in its final words, with what the saved one says was run or seen on the base and the final does not."""
+    claim = {**saved, **final}
+    for key in PROOF_FIELDS:
+        before, after = saved[key], final[key]
+        if after in ("", UNSTATED):
+            claim[key] = before or after
+        elif before != UNSTATED and _facts(before) - _facts(after):
+            claim[key] = f"{after} Noted earlier in the review: {before}"
+    return claim
+
+
+def add_saved(claims: list[dict[str, str]], saved: list[dict[str, str]]) -> list[dict[str, str]]:
+    """A job's final claims together with those it saved while it worked. A saved claim that the job repeated is one
+    with it; each final claim takes at most one, so two failures that share a title and a place both stay."""
+    left = [claim for number, claim in enumerate(saved) if claim not in claims and claim not in saved[:number]]
+    free = {number for number, claim in enumerate(claims) if claim not in saved}
+    pairs = sorted(((_likeness(claim, claims[number]), -number, -place) for place, claim in enumerate(left)
+                    for number in free), reverse=True)
+    merged, taken = list(claims), set()
+    for likeness, number, place in pairs:
+        if likeness and -number in free and -place not in taken:
+            free.remove(-number)
+            taken.add(-place)
+            merged[-number] = _with_saved_proof(claims[-number], left[-place])
+    return merged + [claim for place, claim in enumerate(left) if place not in taken]
 
 
 def add_claims(findings: dict[str, Any], claims: list[dict[str, str]], source: str) -> list[dict[str, Any]]:

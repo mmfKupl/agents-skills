@@ -341,5 +341,77 @@ class ProofFieldsTest(unittest.TestCase):
         self.assertNotIn("P1", packet)
 
 
+class SavedClaimsTest(unittest.TestCase):
+    """Claims of real reviews, shortened: as the job saved them, and as its last answer repeats them."""
+
+    def told(self, title: str, where: str, what: str, run: str = findings.UNSTATED, base: str = findings.UNSTATED,
+             ) -> dict[str, str]:
+        return {**claim(title), "where": where, "what_happens": what, "check_run": run, "base_behaviour": base}
+
+    def steering(self, what: str, run: str, base: str) -> dict[str, str]:
+        return self.told('An oversized steering message gets a generic 400 instead of the agreed 413',
+                         "front/projects/chat/app/api/module.ts:86", what, run, base)
+
+    # UIB-6709, F2 and F11.
+    SAVED_STEERING = (
+        "Text over 100,000 characters returns 400 with no code. The earlier version of this PR did that; commit "
+        "0d58797afb removed it, together with the 413 handling in chat-api.service.ts:103. The builder itself cannot "
+        "reach this with the default settings, so the affected caller is an API client.",
+        "project-chat-routes.spec.ts on the head passes with 400; `git show 0d58797afb` shows the 413 branch being removed.",
+        "The base returned 400 for steering text over 100,000 characters (hard-coded limit).")
+    FINAL_STEERING = (
+        "Text over 100,000 characters returns 400 with no code. An earlier version of this PR did that; commit "
+        "0d58797afb removed it, together with the 413 handling in chat-api.service.ts:103. The builder cannot reach "
+        "this with default settings. The affected callers are API clients.",
+        "project-chat-routes.spec.ts passes on the head with 400.",
+        "The base returned 400 for steering text over a hard-coded 100,000 characters limit.")
+
+    def test_a_repeated_claim_is_one_in_its_final_words_and_keeps_the_saved_proof(self) -> None:
+        saved, final = self.steering(*self.SAVED_STEERING), self.steering(*self.FINAL_STEERING)
+        merged = findings.add_saved([final], [saved])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["what_happens"], final["what_happens"])
+        self.assertTrue(merged[0]["check_run"].startswith(final["check_run"]))
+        self.assertIn("`git show 0d58797afb` shows the 413 branch", merged[0]["check_run"])
+        self.assertEqual(merged[0]["base_behaviour"], final["base_behaviour"])
+        silent = {**final, "check_run": findings.UNSTATED}
+        self.assertEqual(findings.add_saved([silent], [saved])[0]["check_run"], saved["check_run"])
+
+    def test_a_repeated_claim_may_name_other_lines(self) -> None:
+        what = "For requests over 300 a minute from one IP the Worker answers 429 and the export stops."
+        title = "A group notebook export fails instead of pausing when the per-IP request limit is reached"
+        saved = self.told(title, "public/note-export.js:67 with cloudflare/worker.mjs:16,175", what)
+        final = self.told(title, "public/note-export.js:66 with cloudflare/worker.mjs:16,181", what)
+        self.assertEqual(findings.add_saved([final], [saved]), [final])
+
+    def test_two_failures_at_one_place_both_stay(self) -> None:
+        # UIB-6091: one line, two failures. The last answer may repeat either, both, or none.
+        where = "emailverification/EmailVerificationService.java:90"
+        spam = self.told("One person can be sent far more than five code emails a day", where,
+                         "The limits count rows by the whole email string, and the backend accepts two addresses in it.")
+        hang = self.told("Sign-up hangs when the SMTP server does not answer", where,
+                         "The code email is sent inside the register request, and the mail library waits without limit.")
+        self.assertEqual(findings.add_saved([hang], [spam, hang]), [hang, spam])
+        self.assertEqual(findings.add_saved([hang], [spam]), [hang, spam])
+        # Under one title as well: what happens tells them apart.
+        renamed = {**spam, "title": hang["title"]}
+        self.assertEqual(findings.add_saved([hang], [renamed]), [hang, renamed])
+
+    def test_a_final_claim_stands_for_one_saved_claim_only(self) -> None:
+        def refused(path: str) -> dict[str, str]:
+            return self.told("A refused request shows the wrong message", "chat.ts:824",
+                             f"When a {path} task is refused by the parallel limit, the chat says it has trouble connecting.")
+        paused, resumed = refused("paused"), refused("resumed")
+        final = {**resumed, "what_happens": resumed["what_happens"].replace("it has trouble", "there is trouble")}
+        self.assertEqual(findings.add_saved([final], [paused, resumed]), [final, paused])
+        self.assertEqual(findings.add_saved([final], [paused, paused, final]), [final, paused])
+
+    def test_another_kind_or_another_file_is_another_claim(self) -> None:
+        what = "The three settings are parsed by hand although a helper rejects bad values."
+        final = self.told("Settings are parsed by hand", "chat/config.ts:132", what)
+        for other in ({**final, "kind": "simpler"}, {**final, "where": "chat/env.ts:132"}):
+            self.assertEqual(findings.add_saved([final], [other]), [final, other])
+
+
 if __name__ == "__main__":
     unittest.main()

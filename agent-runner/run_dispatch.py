@@ -64,8 +64,8 @@ SLICES = {
 }
 def budget_for(profile: str, model: str, role: str | None = None) -> tuple[int, int, int, int]:
     vendor = agent_vendors.get(agent_models.vendor_of(model))
-    table = getattr(vendor, "READER_BUDGETS", vendor.BUDGETS) if role in ("reader", "reviewer") else vendor.BUDGETS
-    return table[profile]
+    tables = {"reader": ("READER_BUDGETS",), "reviewer": ("REVIEWER_BUDGETS", "READER_BUDGETS")}.get(role or "", ())
+    return next((getattr(vendor, name) for name in tables if hasattr(vendor, name)), vendor.BUDGETS)[profile]
 
 
 REPORT_ANSWER = """\
@@ -177,7 +177,7 @@ def build_task(
     persist_session: bool = False, resume_session: str | None = None,
     prior_session_usage: dict[str, int] | None = None, session_task: str = "",
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
-    read_hosts: list[str] | None = None,
+    read_hosts: list[str] | None = None, closed: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     if role == "implementation-worker":
         sandbox = "danger_full_access" if unrestricted else "workspace_write"
@@ -191,7 +191,7 @@ def build_task(
     else:
         sandbox = "read_only"
     soft, hard, grace, attempts = budget_for(profile, model, role)
-    workspace_value: dict[str, Any] = {"cwd": workspace}
+    workspace_value: dict[str, Any] = {"cwd": workspace, **(closed or {})}
     if read_dirs:
         workspace_value["read_dirs"] = [str(Path(item).resolve()) for item in read_dirs]
     job_block: dict[str, Any] = {"id": job_id, "prompt": prompt}
@@ -805,7 +805,7 @@ def dispatch(
     ref: str | None = None, resume_job: str | None = None, session_task: str = "",
     print_report: bool = False, respect_reserve: bool = False,
     output_schema: dict[str, Any] | None = None, tracker: bool = True, claims_dir: str | None = None,
-    read_hosts: list[str] | None = None,
+    read_hosts: list[str] | None = None, closed: dict[str, list[str]] | None = None, job_root: str | None = None,
 ) -> tuple[int, str]:
     if _STOPPING.is_set():
         raise agent_models.RunnerError("stopped by signal")
@@ -981,7 +981,7 @@ def dispatch(
             requested, job_effort, job_rule = plan(agent_models.ceiling_policy(ceiling))
             selected = capped(requested, ceiling)
             job_effort = agent_models.cap_effort(selected, job_effort, agent_models.ceiling_policy(ceiling))
-            job_dir = Path(tempfile.mkdtemp(prefix="agent-job-")) / job_id
+            job_dir = Path(tempfile.mkdtemp(prefix="agent-job-", dir=job_root)) / job_id
             job_dir.mkdir(mode=0o700)
             target_ws = Path(workspace).resolve()
             if ephemeral_copy:
@@ -993,7 +993,7 @@ def dispatch(
                 workspace=str(target_ws), unrestricted=unrestricted,
                 read_dirs=effective_read_dirs or None,
                 persist_session=(role == "implementation-worker"),
-                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir, read_hosts=read_hosts,
+                output_schema=output_schema, tracker=tracker, claims_dir=claims_dir, read_hosts=read_hosts, closed=closed,
             )
             task_path = job_dir / "task.yaml"
             task_path.write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True), "utf-8")
@@ -1124,7 +1124,7 @@ def dispatch(
                 requirements_file=requirements_file, attach_reports=attach_reports,
                 ephemeral_copy=ephemeral_copy, print_report=print_report,
                 output_schema=output_schema, tracker=tracker, claims_dir=claims_dir, read_hosts=read_hosts,
-                session_task=session_task,
+                session_task=session_task, closed=closed, job_root=job_root,
             )
         retry = yaml.safe_load(output)
         retry[key] = {"job": job_id, "model": requested, "error": error["message"]}

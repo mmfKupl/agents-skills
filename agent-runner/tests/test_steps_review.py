@@ -802,6 +802,32 @@ class EvidenceTest(ReviewRunCase):
         self.assertTrue((second / steps_review.EVIDENCE_FILE).is_file())
         self.assertIn(str(second / "evidence" / "save.webm"), (second / scheme.REPORT_FILE).read_text())
 
+    def test_a_claim_the_recording_repeats_is_checked_with_the_claim_it_repeats(self) -> None:
+        seen = {**claim("The second value is not shown", severity="P2"), "where": ""}
+        self.answers["watch"]["output"]["claims"] += [
+            {**seen, "title": "The first value stays on the screen", "media": "evidence/save.webm @ 00:01", "same_as": "R1"},
+            # A failure on the screen is not a cut: such a claim is one of its own.
+            {**seen, "title": "The fallback shows", "media": "evidence/save.webm @ 00:01", "same_as": "R2"}]
+        self.answers["verify-F5"] = self.answers["verify-F1"]
+        folder = self.create()
+        self.drive(folder)
+        self.record(folder)
+        self.drive(folder)
+        self.assertEqual(sorted(claim_id for ids in self.asked for claim_id in ids), ["F1", "F2", "F3", "F5"])
+        packet = self.prompts["verify-F1"].partition("## Claim F1")[2].partition("## Claim")[0]
+        self.assertIn("The recording shows the same failure, evidence/save.webm @ 00:01", packet)
+        self.assertNotIn("## Claim F4", self.prompts["verify-F1"])
+        inputs = self.read_dirs["verify-F1"][0]
+        self.assertIn(f"- {Path(inputs) / 'frames' / 'evidence-save-frame-001.0s.png'}", self.prompts["verify-F1"])
+        claims = {item["id"]: item for item in findings.load(folder / steps_review.FINDINGS_FILE)["claims"]}
+        self.assertEqual((claims["F4"]["same_as"], claims["F4"]["result"]), ("F1", claims["F1"]["result"]))
+        self.assertIn("(F5)", claims["F5"]["result"]["evidence"])
+        self.assertNotIn("same_as", claims["F5"])
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("the watch as [F4] P2 `The first value stays on the screen`; found by review and watch", blocks)
+        # The card says once how it was confirmed: the repeat has no confirmation of its own.
+        self.assertEqual(blocks.count("a test failed on the head (`pytest app_test.py`)"), 1)
+
     def test_a_run_with_a_recording_judges_it_alone(self) -> None:
         source = self.temp / "final-1"
         source.mkdir()

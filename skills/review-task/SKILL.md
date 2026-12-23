@@ -144,7 +144,8 @@ reviews.
 
 Then a cheap job looks at the recording's frames and screenshots against the request and
 the expected states, not at timing or animation, and returns what differs as claims
-with the moment they show at; the verifiers check them on those frames. At the report
+with the moment they show at; the verifiers check them on those frames, and one that repeats
+a claim of the review is checked with that claim, under one verdict. At the report
 step, this chat may re-check such a claim live on the run's place; a failing
 Playwright assertion is noted on the claim's line, and no re-check moves a claim out of
 the section its verdict gives it.

@@ -50,6 +50,13 @@ on the copies you get: the frames around that moment, the screenshots, and
 frame or screenshot shows what the claim says against a state the request or the scenario
 expected; when the line it names can be read, say whether that code explains it.
 
+A claim may carry a line `The recording shows the same failure`: the job that watched the
+recording saw what the claim describes at that moment. It is part of this claim, not a
+claim of its own, and your one verdict covers both. Check the claim as any other, and
+open the frames around that moment too. The claim is `confirmed` also when only a frame
+or screenshot shows the failure against an expected state; `evidence` then names it.
+When the frames show a failure the claim does not describe, say so in `evidence`.
+
 A deviation from the request that the pull request description, the notes or the
 ticket names as deliberate is `needs_a_decision` when the code does what the claim
 says: the author chose it, and the owner decides whether it stays. When

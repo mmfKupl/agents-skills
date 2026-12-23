@@ -211,8 +211,9 @@ def add_claims(findings: dict[str, Any], claims: list[dict[str, str]], source: s
     return added
 
 
-def verifier_packet(claim: dict[str, Any]) -> str:
-    """The claim as the verifier sees it: no severity and no fix, only what to check."""
+def verifier_packet(claim: dict[str, Any], seen: list[dict[str, Any]] | None = None) -> str:
+    """The claim as the verifier sees it: no severity and no fix, only what to check. `seen` are the claims
+    of the recording that repeat it."""
     shown = {key: value for key, value in claim.items()
              if key in CLAIM_FIELDS and key not in HIDDEN_FROM_VERIFIER}
     return "\n".join([
@@ -230,6 +231,9 @@ def verifier_packet(claim: dict[str, Any]) -> str:
         *([f"- What the reviewer says it ran: {claim['check_run']}"] if claim.get("check_run") else []),
         *([f"- What the reviewer says about the base revision: {claim['base_behaviour']}"]
           if claim.get("base_behaviour") else []),
+        *(f"- The recording shows the same failure, {item.get(MEDIA) or 'no moment named'}: {item['what_happens']}"
+          + (f" What its watcher says it opened: {item['check_run']}" if item.get("check_run") else "")
+          for item in seen or []),
     ]) + "\n"
 
 
@@ -336,6 +340,23 @@ def unverified(findings: dict[str, Any]) -> list[str]:
     return [claim["id"] for claim in findings["claims"] if "result" not in claim]
 
 
+def repeats(findings: dict[str, Any]) -> dict[str, str]:
+    """The claims of the recording that repeat a claim of their kind, each with the id of that claim. Such a claim
+    is not checked alone: the verifier of the claim it repeats gets it, and one verdict holds for both."""
+    kinds = {claim["id"]: claim["kind"] for claim in findings["claims"]}
+    return {claim["id"]: claim[SAME_AS] for claim in findings["claims"]
+            if claim.get("source") == "watch" and kinds.get(claim.get(SAME_AS)) == claim["kind"]}
+
+
+def share_verdicts(findings: dict[str, Any]) -> None:
+    """Each repeat takes the verdict of the claim it repeats, once a verifier gave one."""
+    by_id = {claim["id"]: claim for claim in findings["claims"]}
+    for claim_id, lead in repeats(findings).items():
+        if "result" in by_id[lead]:
+            by_id[claim_id]["result"] = {key: by_id[lead]["result"][key]
+                                         for key in ("verdict", "evidence", "on_base", "check")}
+
+
 def require_complete(findings: dict[str, Any]) -> None:
     missing = unverified(findings)
     if missing:
@@ -382,13 +403,13 @@ def _twins(claim: dict[str, Any], other: dict[str, Any]) -> bool:
 
 
 def defect_groups(findings: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """The confirmed new defects, one card each; claims of different sources that name one another, or sit at one
-    place, share a card, at most one per source, and the higher severity leads."""
+    """The confirmed new defects, one card each, and the higher severity leads. A claim that names another one
+    shares its card; so do claims of different sources at one place, at most one per source."""
     defects = _new_defects(findings)
     groups: list[list[dict[str, Any]]] = []
     for claim in sorted(defects, key=lambda item: (item.get("source") not in (None, "review"), not item.get(SAME_AS))):
-        home = next((group for group in groups if all(member.get("source") != claim.get("source") for member in group)
-                     and any(_twins(member, claim) for member in group)), None)
+        home = next((group for group in groups if any(_twins(member, claim) for member in group) and (
+            claim.get(SAME_AS) or all(member.get("source") != claim.get("source") for member in group))), None)
         if home is None:
             groups.append([claim])
         else:

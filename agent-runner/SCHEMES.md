@@ -403,7 +403,10 @@ final-check → closeout`
   never timing or animation, and returns `defect` claims with `media: <video> @ mm:ss`,
   `where` as file:line or empty, and `same_as` for a review claim. The verifier of such a
   claim gets the frames around that moment, the screenshots and `evidence.yaml` in its
-  inputs.
+  inputs. A watch claim that repeats a review claim is not checked alone (`findings.repeats`):
+  the verifier of that claim gets it as what the recording shows of the same failure, with its
+  frames, and the one verdict holds for both. Only a claim of its kind is a repeat: `same_as`
+  that names a cut or a test gap is dropped, and the claim is checked as one of its own.
 - `approach` is the "another solution" step it shares with brainstorm-task
   (`task_context.dispatch_solution`, one text). It gets the requirement, the Scope without its
   solution, mockup and history sections and without the places in the code its technical approach names (the five

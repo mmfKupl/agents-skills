@@ -293,6 +293,21 @@ class SamePlaceTest(unittest.TestCase):
         unplaced = self.found((self.at("A", "P2", ""), "review"), (self.at("B", "P2", ""), "watch"))
         self.assertEqual([len(group) for group in findings.defect_groups(unplaced)], [1, 1])
 
+    def test_every_moment_of_the_recording_that_repeats_a_claim_is_on_its_card(self) -> None:
+        seen = [({**self.at(title, "P2", ""), "media": f"evidence/one.webm @ {moment}", "same_as": "F1"}, "watch")
+                for title, moment in (("No badge on screen", "00:04"), ("No badge after a reload", "00:12"))]
+        result = self.found((self.at("Badge is missing", "P2", "app/badge.ts:7"), "review"), *seen)
+        self.assertEqual(findings.repeats(result), {"F2": "F1", "F3": "F1"})
+        cut = self.found(({**self.at("The helper is used once", "P3", "app/badge.ts:7"), "kind": "simpler"}, "review"), seen[0])
+        self.assertEqual(findings.repeats(cut), {})
+        findings.share_verdicts(result)
+        self.assertEqual([[item["id"] for item in group] for group in findings.defect_groups(result)], [["F1", "F2", "F3"]])
+        cards = findings.render(result).split("### Findings", 1)[1].split("### For", 1)[0]
+        self.assertEqual(cards.count("####"), 1)
+        self.assertIn("seen in the recording at evidence/one.webm @ 00:04; seen in the recording at "
+                      "evidence/one.webm @ 00:12", cards)
+        self.assertIn("; found by review and watch", cards)
+
     def test_three_sources_share_one_card_and_a_watch_lead_is_seen_in_the_recording(self) -> None:
         result = self.found((self.at("Badge is missing", "P2", "app/badge.ts:7"), "review"),
                             (self.at("No badge state", "P2", "app/badge.ts:7"), "approach"),

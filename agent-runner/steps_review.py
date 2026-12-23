@@ -732,11 +732,12 @@ def _review_ref(value: Any, count: int) -> int:
     return number if 0 < number <= count else 0
 
 
-def _resolve_same_as(claim: dict[str, Any], review_ids: list[str]) -> None:
-    """A watch claim names a review claim as R<n>, by its place in the review's list; the report knows it by its id."""
-    number = _review_ref(claim.get(F.SAME_AS), len(review_ids))
-    if claim.get("source") == "watch" and number:
-        claim[F.SAME_AS] = review_ids[number - 1]
+def _resolve_same_as(claim: dict[str, Any], reviewed: list[dict[str, Any]]) -> None:
+    """A watch claim names a review claim as R<n>, by its place in the review's list; the report knows it by its id.
+    Only a claim of its kind is the same finding: a failure on the screen is not a cut or a missing test."""
+    number = _review_ref(claim.get(F.SAME_AS), len(reviewed))
+    if claim.get("source") == "watch" and number and reviewed[number - 1]["kind"] == claim["kind"]:
+        claim[F.SAME_AS] = reviewed[number - 1]["id"]
     else:
         del claim[F.SAME_AS]
 
@@ -748,17 +749,17 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     findings = F.load(path)
     if findings.get("from") != digest:
         findings = {"from": digest, "claims": []}
-        review_ids: list[str] = []
+        reviewed: list[dict[str, Any]] = []
         for source, value in sources.items():
             incoming = value["claims"]
             if source == "approach":
-                incoming = [item for item in incoming if not _review_ref(item.get(F.SAME_AS), len(review_ids))]
+                incoming = [item for item in incoming if not _review_ref(item.get(F.SAME_AS), len(reviewed))]
             added = F.add_claims(findings, incoming, source)
             if source == "review":
-                review_ids = [claim["id"] for claim in added]
+                reviewed = added
             for claim in added:
                 if F.SAME_AS in claim:
-                    _resolve_same_as(claim, review_ids)
+                    _resolve_same_as(claim, reviewed)
         F.save(path, findings)
     return findings
 
@@ -799,10 +800,10 @@ def _watch_inputs(run: scheme.Run, claim: dict[str, Any], inputs: Path) -> None:
             shutil.copyfile(item["path"], inputs / "frames" / f"{name}-{Path(item['path']).name}")
 
 
-def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]], inputs: Path,
-                   place: dict[str, Any] | None) -> str:
+def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]], repeats: list[dict[str, Any]],
+                   inputs: Path, place: dict[str, Any] | None) -> str:
     seen: list[str] = []
-    if any(claim.get("source") == "watch" for claim in claims):
+    if any(claim.get("source") == "watch" for claim in (*claims, *repeats)):
         copies = sorted(str(path) for path in inputs.rglob("*") if path.is_file() and path.suffix != ".patch"
                         and path.name not in ("launch.md", "tests.md"))
         seen = ["## The recording\n\nA claim seen in the recording names its moment. The run folder's evidence is copied "
@@ -810,18 +811,22 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
                 f"each scenario expected is in {inputs / EVIDENCE_FILE}; the frames near each claim's moment are named by "
                 "their second.\n\n" + "\n".join(f"- {path}" for path in copies)]
     return _prompt(run, job.text, diff=True, criteria=False,
-                   extra=[*(F.verifier_packet(claim) for claim in claims), *seen, *stand_place.note(place)],
+                   extra=[*(F.verifier_packet(claim, [item for item in repeats if item[F.SAME_AS] == claim["id"]])
+                            for claim in claims), *seen, *stand_place.note(place)],
                    inputs=inputs, reader=False)
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     findings = _merged(run)
-    pending = [claim for claim in findings["claims"] if claim["id"] in F.unverified(findings)]
+    repeated = F.repeats(findings)
+    pending = [claim for claim in findings["claims"]
+               if claim["id"] in F.unverified(findings) and claim["id"] not in repeated]
     place = stand_place.running(run, run.data["review"]["head"]) if pending else None
 
     def call(name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
-        inputs = _verifier_inputs(run, name, claims)
-        return {"prompt": _verify_prompt(run, job, claims, inputs, place), "workspace": str(run.dir / CHECKOUT_DIR),
+        repeats = [claim for claim in findings["claims"] if repeated.get(claim["id"]) in [item["id"] for item in claims]]
+        inputs = _verifier_inputs(run, name, [*claims, *repeats])
+        return {"prompt": _verify_prompt(run, job, claims, repeats, inputs, place), "workspace": str(run.dir / CHECKOUT_DIR),
                 "read_dirs": [str(inputs)], "read_hosts": stand_place.hosts(place),
                 # The copy links its packages and built libraries here, and tests.md names the full output of each command.
                 "open_dirs": [str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()]}
@@ -830,6 +835,7 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
     stand_place.warn_missed(run, place)
     for claim_id, value in asked.verdicts.items():
         F.record_verdict(findings, claim_id, value)
+    F.share_verdicts(findings)
     F.save(run.dir / FINDINGS_FILE, findings)
     if asked.stopped:
         raise common.Stop("not every finding was checked: " + "; ".join(asked.stopped))

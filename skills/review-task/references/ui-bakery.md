@@ -33,6 +33,25 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review wait-preview <ru
 - A preview's address is made of its server's IP, which goes to another pull request once
   the server is deleted, while the first one's text still calls it ready. When the scripts
   at that address do not hold this change, run the same command with `--serves-another`.
+- One preview answers at three addresses, and all of them go into `stand.yaml`. `url` is the
+  main one, which the command prints, such as `https://ip-1-2-3-4.pr.uibakery.dev`: the
+  workspace, the builder under `/workbench`, `/api`, `/datasource`, `/chat`. `also` holds the
+  other two, the same host with a prefix:
+  - `https://share-ip-1-2-3-4.pr.uibakery.dev`: public apps. The links that `Share` makes lead
+    there (`UI_BAKERY_PUBLIC_APP_SERVER_NAME`), and an app behaves differently there than at
+    the main address, since its frame is on another origin than the page.
+  - `https://storybook-ip-1-2-3-4.pr.uibakery.dev`: Storybook, under `/bakery/` and
+    `/workbench/`. It comes up after the rest.
+
+  `.github/workflows/preview-hetzner/README.md`, `Private access`, names them; when it names
+  others, those count.
+- A local stand has one address, the one `bakery-dev-docker.sh url` prints: the script
+  publishes only `bakery`, which passes `/workbench`, `/api`, `/datasource`, `/chat` and
+  `/automation` on. Public apps open there too, and `also` stays empty unless you started
+  something beside it, such as a Storybook on its own port, or gave the stand a
+  `UI_BAKERY_PUBLIC_APP_SERVER_NAME` of its own. The product's own links lead to
+  `http://localhost:4200`, where nothing answers outside the stand: say in `notes` that a job
+  puts the stand's address in its place.
 - Capture evidence against the preview per
   [`../../visual-evidence/references/ui-bakery.md`](../../visual-evidence/references/ui-bakery.md).
 - When there is no pull request, its preview did not come up after a second build, or a

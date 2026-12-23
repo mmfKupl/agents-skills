@@ -6,6 +6,7 @@ How a place is brought up is the repository's rule and the chat's work; a run wi
 
 from __future__ import annotations
 
+import re
 import ssl
 import urllib.error
 import urllib.request
@@ -25,6 +26,9 @@ KINDS = ("preview", "local")
 # No way to run the change worked, or the change has nothing to run.
 NO_PLACE = ("none", "not_needed")
 ANSWER_SECONDS = 20
+# A host as a job's warning writes it, and the words that say the job did not get to it.
+NAMED_HOST = re.compile(r"(?<![\w.-])(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?", re.IGNORECASE)
+REFUSED = re.compile(r"refus|den(?:y|ied)|block|reject|not allow|unreachable|\bfail|\b403\b|(?:not|n't) (?:be )?(?:reach|open|load)", re.IGNORECASE)
 GIVEN_BACK = "given back when the jobs and the walk were done"
 
 
@@ -164,6 +168,39 @@ def hosts(place: dict[str, Any] | None) -> list[str]:
     return list(dict.fromkeys(host for host in found if host))
 
 
+def _same_place(host: str, known: str) -> bool:
+    """Whether `host` is another address of the place that `known` belongs to: a name under it, or one beside it that holds
+    its first label whole, as `share-pr-7.example.com` beside `pr-7.example.com`. On this machine only the port differs."""
+    if known in review_access.LOOPBACK or host in review_access.LOOPBACK:
+        return known in review_access.LOOPBACK and host in review_access.LOOPBACK
+    (label, _, parent), (own, _, beside) = host.partition("."), known.partition(".")
+    return host.endswith(f".{known}") or (parent == beside and f"-{own}-" in f"-{label}-")
+
+
+def missed(place: dict[str, Any] | None, warnings: list[str]) -> list[str]:
+    """The addresses of the place that a job was refused, by its warnings, because `stand.yaml` does not name them."""
+    opened = hosts(place)
+    names = {host.partition(":")[0] for host in opened}
+    found: dict[str, None] = {}
+    for line in (line for line in warnings if REFUSED.search(line)):
+        for match in NAMED_HOST.finditer(line):
+            host = match.group().lower()
+            name, _, port = host.partition(":")
+            if name in review_access.LOOPBACK:
+                unopened = bool(port) and host not in opened
+            else:
+                host, unopened = name, name not in names
+            if unopened and any(_same_place(name, known) for known in names):
+                found[host] = None
+    return list(found)
+
+
+def warn_missed(run: scheme.Run, place: dict[str, Any] | None) -> None:
+    """Says in the report which address of the place the jobs could not see. None is opened on a job's word."""
+    run.warn([f"{STAND_FILE} does not name {host}, another address of the same place, so a job's sandbox refused it: that job did "
+              "not see what runs there" for host in missed(place, run.data.get("warnings") or [])])
+
+
 def note(place: dict[str, Any] | None) -> list[str]:
     """What a job is told of the place, as a part of its packet."""
     if not place:
@@ -171,11 +208,12 @@ def note(place: dict[str, Any] | None) -> list[str]:
     return ["\n".join([
         "## Where the change runs", "",
         f"- {place['url']} serves this change at {place['head']}"
-        + (f"; the page also calls {', '.join(place['also'])}" if place.get("also") else "") + ".",
+        + (f"; the same place also answers at {', '.join(place['also'])}" if place.get("also") else "") + ".",
         f"- Signing in: {place.get('sign_in') or 'nobody said how; a page may not need it'}.",
         *([f"- {place['notes']}"] if place.get("notes") else []),
         "- You may use it as a user's browser does, with requests that change data too. Other jobs use it at the same time, "
         "so make an account and records of your own, and leave shared settings and the records of others as they are.",
         "- It runs the change as it is; to see the effect of an edit in your copy, run a test there.",
-        "- When your tools cannot reach it, or refuse a request that writes, say so in the warnings and check another way.",
+        "- When your tools cannot reach one of its addresses, or refuse a request that writes, say so in the warnings, with the "
+        "address, and check another way.",
     ])]

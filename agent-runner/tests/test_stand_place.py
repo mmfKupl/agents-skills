@@ -80,6 +80,34 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(review_access.address_host("file:///etc/passwd"))
 
 
+class MissedTest(unittest.TestCase):
+    """The first case is `stand.yaml` and the warnings of the live run of 2026-12-23 (review of UIB-7044)."""
+    main = "ip-138-199-148-227.pr.uibakery.dev"
+    place = {"status": "ready", "kind": "preview", "url": f"https://{main}", "also": [f"https://storybook-{main}"], "head": HEAD}
+
+    def missed(self, line: str, place: dict[str, Any] | None = None) -> list[str]:
+        return stand_place.missed(place or self.place, [line])
+
+    def test_a_refused_host_of_the_same_place_is_found(self) -> None:
+        self.assertEqual(self.missed(
+            f"reviewer: The sandbox refused the public app host share-{self.main}, so the badge on that address was not seen by "
+            "this review. The PR's e2e test opens the generated share link, and a PR comment reports it passed 2 of 2."),
+            [f"share-{self.main}"])
+        self.assertEqual(self.missed(f"reviewer: https://api.{self.main}/v1 could not be reached."), [f"api.{self.main}"])
+        self.assertEqual(self.missed("verifier: the page calls http://localhost:9090/api, which is blocked", LOCAL), ["localhost:9090"])
+
+    def test_an_open_host_another_place_and_a_host_nobody_refused_are_not(self) -> None:
+        for line in (f"reviewer: The sandbox refused a POST to {self.main}.", f"reviewer: storybook-{self.main}:443 refused one request",
+                     "reader: gh pr view 7861 failed: the sandbox denied api.github.com",
+                     "reader: The live Cloud value was not read (network to cloud.uibakery.io denied).",
+                     "reviewer: the sandbox refused ip-138-199-148-22.pr.uibakery.dev",
+                     f"reviewer: The links lead to share-{self.main}.",
+                     "reviewer: my own server on localhost:3000 was refused"):
+            with self.subTest(line=line):
+                self.assertEqual(self.missed(line), [])
+        self.assertEqual(stand_place.missed(None, ["the sandbox refused x.example.com"]), [])
+
+
 class SilentTest(unittest.TestCase):
     def test_an_answer_below_500_is_an_answer(self) -> None:
         class Handler(BaseHTTPRequestHandler):
@@ -146,6 +174,28 @@ class ReviewStandTest(review_base.ReviewRunCase):
         (folder / scheme.REPORT_FILE).write_text(review_base.placed(blocks), encoding="utf-8")
         self.drive(folder)
         common.release_stands.assert_any_call([str(folder / steps_review.CHECKOUT_DIR)])
+
+    def test_a_refused_address_of_the_place_becomes_a_warning_of_the_run(self) -> None:
+        folder, _ = self.start()
+        self.place(folder, **{**MissedTest.place, "head": scheme.open_run(folder).data["review"]["head"], "why": ""})
+        host = f"share-{MissedTest.main}"
+        self.answers["review"]["warnings"] = [f"The sandbox refused the public app host {host}, so it was not seen."]
+        self.drive(folder)
+        found = [line for line in scheme.open_run(folder).data["warnings"] if "stand.yaml does not name" in line]
+        self.assertEqual(len(found), 1)
+        self.assertIn(host, found[0])
+
+    def test_the_texts_ask_for_every_address_of_the_place(self) -> None:
+        skills = Path(__file__).resolve().parents[2] / "skills"
+        for skill in ("review-task", "develop-task"):
+            text = " ".join((skills / skill / "steps" / "stand.md").read_text(encoding="utf-8").split())
+            self.assertIn("every other address of the place", text)
+            reference = (skills / skill / "references" / "ui-bakery.md").read_text(encoding="utf-8")
+            for host in ("share-ip-", "storybook-ip-"):
+                self.assertIn(host, reference)
+        for module in ("stand_place", "scheme", "scheme_chat", "steps_review"):
+            source = (Path(stand_place.__file__).parent / f"{module}.py").read_text(encoding="utf-8")
+            self.assertNotIn("uibakery.dev", source)
 
     def test_without_a_place_the_review_goes_on_and_says_why(self) -> None:
         folder, _ = self.start()

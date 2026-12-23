@@ -598,12 +598,12 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
     return len(claims)
 
 
-def _reachable(run: scheme.Run) -> tuple[list[str], list[str]]:
-    """What the reviewer can open by itself besides the tracker, and the hosts its sandbox opens for that."""
+def _reachable(run: scheme.Run) -> tuple[list[str], dict[str, Any] | None]:
+    """What the reviewer can open by itself besides the tracker, and the place where the change runs."""
     review_data, place = run.data["review"], stand_place.running(run, run.data["review"]["head"])
     parsed = wctx.parse_pr_url(str(review_data["pr_info"].get("url") or ""))
     pr = [review_access.pull_request_note(review_data["pr"], parsed[1] if parsed else None)] if review_data["pr"] else []
-    return [*pr, *stand_place.note(place)], stand_place.hosts(place)
+    return [*pr, *stand_place.note(place)], place
 
 
 def own_vendor(_run: scheme.Run) -> str:
@@ -625,13 +625,15 @@ def _beside(run: scheme.Run) -> list[str]:
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     folders: list[Path] = []
-    note, hosts = _reachable(run)
+    note, place = _reachable(run)
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
     summary = replacing.dispatch(run, job, "review", "The review", lambda job, name: common.dispatch(
         run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
-        output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=hosts),
+        output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
+        read_hosts=stand_place.hosts(place)),
         beside=lambda: _beside(run))
     claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folders)
+    stand_place.warn_missed(run, place)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
                     if isinstance(output, dict) and isinstance(output.get("visible_change"), bool)), None)
     if visible is None:
@@ -825,6 +827,7 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
                 "open_dirs": [str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()]}
 
     asked = verification.ask(run, job, run.dir / JOBS_DIR, "verify", pending, call)
+    stand_place.warn_missed(run, place)
     for claim_id, value in asked.verdicts.items():
         F.record_verdict(findings, claim_id, value)
     F.save(run.dir / FINDINGS_FILE, findings)

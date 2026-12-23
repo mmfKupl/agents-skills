@@ -285,7 +285,7 @@ def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, boo
 
 
 def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """The files a model step read or changed and the commands it ran: kind, target, and line range."""
+    """The files a model step read or changed, the commands it ran and the tools of a server it called, as commands: kind, target, and line range."""
     message = _main_step(event)
     actions: list[tuple[str, str, str]] = []
     for block in (message or {}).get("content") or []:
@@ -300,6 +300,8 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
             actions.append(("command", str(given["command"]), ""))
         elif name in ("Edit", "Write", "NotebookEdit") and (given.get("file_path") or given.get("notebook_path")):
             actions.append(("edit", str(given.get("file_path") or given.get("notebook_path")), ""))
+        elif str(name).startswith("mcp__"):
+            actions.append(("command", f"{name} {json.dumps(given, ensure_ascii=False)}", ""))
     return actions
 
 

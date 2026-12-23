@@ -53,6 +53,10 @@ guidance, so that a fresh session can finish this turn without this conversation
 """
 
 
+# How much of one command a handoff shows: the head of a script the chat wrote says which one it is.
+HANDOFF_COMMAND_CHARS = 600
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -123,6 +127,9 @@ def _supervised(
     message, rotated = prompt, []
     last_usage: dict[str, int] | None = None
     handoff: dict[str, Any] | None = None
+    # What every session of the turn did, and the last checkpoint, for whoever goes on when none of them finished.
+    log: dict[str, Any] | None = None
+    checkpoint = ""
     for number in range(1, attempts + 1):
         if _stop_signal():
             return None, "", None, rotated, "stopped", last_usage
@@ -136,6 +143,7 @@ def _supervised(
         )
         if run.usage is not None:
             last_usage = run.usage
+        record["context_tokens"] = run.context_peak
         with files["output"].open("a", encoding="utf-8") as out:
             out.write(run.stdout)
         with files["stderr"].open("a", encoding="utf-8") as err:
@@ -146,23 +154,28 @@ def _supervised(
             copy = Path(record["workspace"]) / ".claude" / "worktrees" / record["worktree"]
             if copy.is_dir():
                 record["cwd"] = str(copy)
-        if run.stopped == "signal":
-            return run.returncode, run.stdout, run.session, rotated, "stopped", last_usage
-        if run.stopped == "timeout":
+        did = cli_supervisor.handoff(vendor, run.stdout, run.text)
+        log = cli_supervisor.merge_handoffs(log, did)
+        if run.stopped in ("signal", "timeout"):
+            _write_handoff(files["handoff"], checkpoint, log)
+            if run.stopped == "signal":
+                return run.returncode, run.stdout, run.session, rotated, "stopped", last_usage
             return None, run.stdout, run.session, rotated, "timed_out", last_usage
         carry: dict[str, Any] | None = None
         if run.stopped == "context":
             # A session stopped before a checkpoint hands over what its event log shows it did.
-            stopped = cli_supervisor.handoff(vendor, run.stdout, run.text)
+            stopped = did
             if cli_supervisor.looping(handoff, stopped):
                 rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
                                 "ended": "interrupted_for_context"})
+                _write_handoff(files["handoff"], checkpoint, log)
                 return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
             carry = handoff = cli_supervisor.merge_handoffs(handoff, stopped)
         elif run.steered:
             reply = str(vendor.parse_chat(run.stdout).get("result") or "")
             if reply.lstrip().startswith(CHECKPOINT):
                 carry = {"kind": "checkpoint", "text": reply.strip()}
+                checkpoint = carry["text"]
         if carry is None:
             return run.returncode, run.stdout, run.session, rotated, None, last_usage
         rotated.append({"session": run.session, "context_peak_tokens": run.context_peak,
@@ -173,7 +186,28 @@ def _supervised(
         message = (f"{prompt}\n\nA previous session of this chat stopped at its context budget "
                    f"(attempt {number} of {attempts}). Continue from only this handoff; do not infer "
                    f"or request its dialogue history:\n{json.dumps(carry, ensure_ascii=False)}")
+    _write_handoff(files["handoff"], checkpoint, log)
     return run.returncode, run.stdout, run.session, rotated, "context_exhausted", last_usage
+
+
+def _write_handoff(path: Path, checkpoint: str, log: dict[str, Any]) -> None:
+    """What a chat did in a turn it did not finish, for a fresh chat to read."""
+    commands = [f"{command[:HANDOFF_COMMAND_CHARS]}\n... [{len(command) - HANDOFF_COMMAND_CHARS} more characters]"
+                if len(command) > HANDOFF_COMMAND_CHARS else command for command in log["commands_run"]]
+    parts = ["# What a chat did in a turn it did not finish",
+             *([f"## Its last checkpoint\n\n{checkpoint}"] if checkpoint else []),
+             *([f"## What it wrote on the way\n\n{log['text']}"] if log["text"] else []),
+             *(["## The files it changed\n\n" + "\n".join(f"- {name}" for name in log["files_edited"])] if log["files_edited"] else []),
+             *(["## The files it read\n\n" + "\n".join(f"- {item['path']}" for item in log["files_read"])] if log["files_read"] else []),
+             *(["## The commands it ran and the tools it called, in order\n\n" + "\n\n".join(f"````\n{command}\n````" for command in commands)] if commands else [])]
+    path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
+
+def crowded(record: dict[str, Any]) -> bool:
+    """Whether a chat has used more than half of what a session may hold, however its turn ended. On 2026-12-23 a
+    chat that went on with a new step at 125k of 155k tokens was out of room within a minute, before any work on it."""
+    soft = agent_vendors.get(record["vendor"]).CHAT_BUDGETS[record.get("profile") or DEFAULT_PROFILE][0] if record.get("vendor") else 0
+    return bool(soft) and int(record.get("context_tokens") or 0) > soft / 2
 
 
 def _make_worktree(workspace: str, name: str, ref: str | None = None, *, link_deps: bool = False) -> str:
@@ -233,10 +267,10 @@ def _turn(
         prev_session = record.get("session")
         first = prev_session is None
         files = {name: run_dir / f"{name}-{number}.{suffix}" for name, suffix in (
-            ("prompt", "md"), ("result", "md"), ("output", "jsonl"), ("stderr", "log"))}
+            ("prompt", "md"), ("result", "md"), ("output", "jsonl"), ("stderr", "log"), ("handoff", "md"))}
         files["prompt"].write_text(prompt, encoding="utf-8")
         turn: dict[str, Any] = {"number": number, "started": _now(), "status": "running",
-                                **{name: str(path) for name, path in files.items()}}
+                                **{name: str(path) for name, path in files.items() if name != "handoff"}}
         record["turns"].append(turn)
         record["status"] = "running"
         record.pop("finished", None)
@@ -286,6 +320,8 @@ def _turn(
                 record["session"] = parsed["session"]
             if rotated:
                 turn["rotated"] = rotated
+            if files["handoff"].is_file():
+                turn["handoff"] = str(files["handoff"])
             finished = _now()
             turn.update(finished=finished, status=status, exit_code=code, usage=parsed.get("usage"),
                         cost_usd=parsed.get("cost_usd"), error=error)

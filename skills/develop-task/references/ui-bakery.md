@@ -62,7 +62,9 @@ The exceptions to `$develop-please` when it runs under develop-task:
 - **Dev stand:** start `run-bakery-dev-in-docker` only through `agent-projects stand take`
   and end it with `stand done` (`## Dev Stands`), never directly as `$develop-please` says.
 - **Previews:** `*.pr.uibakery.dev` and `test.uibakery.io` need the VPN or an allowlisted
-  VM IP; `next.uibakery.io` is public. Run remote e2e with `/suggest-e2e run` or
+  VM IP; `next.uibakery.io` is public. A preview answers at three addresses, `ip-…`,
+  `share-ip-…` (public apps) and `storybook-ip-…`, and a local stand at one: `stand.yaml` names
+  all of the place, as the reference below says. Run remote e2e with `/suggest-e2e run` or
   `/e2e-preview projects/e2e/tests/<dir-or-spec>`. How to wait for a PR's preview
   and sign in to it: [`../../review-task/references/ui-bakery.md`](../../review-task/references/ui-bakery.md).
   A scenario the preview cannot show runs on a local stand (`## Dev Stands`).

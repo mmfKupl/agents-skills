@@ -40,13 +40,19 @@ to the developer: the checks go on without one.
 status: ready            # or none, or not_needed
 kind: preview            # or local
 url: https://...         # what a user opens; an address on this machine with its port
-also: []                 # other addresses the page itself calls, such as an API on another port
+also: []                 # every other address of the place the product uses, as told below
 head: <the full commit the address serves>
 sign_in: <how a job signs in: where to register, or the test account of this stand>
 notes: <what a job has to know, such as a flag that is on, or where sent mail is read>
 why: ""                  # with local: what the preview cannot do here, or what stopped it from coming up
 reason: ""               # without a place: why none is needed, or what was tried and what stopped it
 ```
+
+`also` holds every other address of the place that the product itself uses: a second host
+that serves a part of it, such as published pages or a component catalogue, an API on
+another port. Of this place the jobs' sandboxes open only `url` and `also`, so what runs at an
+address left out here is not checked. The repository's rules and the reference file say
+which there are; look also at where the product's own links and the page's settings lead.
 
 `sign_in` never holds a password or a token of a real user or service: the jobs' packets
 are kept. The run checks that the address answers and refuses one that serves another head.

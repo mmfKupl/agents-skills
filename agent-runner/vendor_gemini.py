@@ -262,7 +262,7 @@ def stream_step(event: dict[str, Any]) -> tuple[int | None, str, str | None, boo
 
 
 def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """The files a finished tool step read or changed and the commands it ran: kind, target, and line range."""
+    """The files a finished tool step read or changed, the command it ran or the tool of a server it called, as a command: kind, target, and line range."""
     step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
     if step.get("step_type") != "tool" or step.get("state") != "DONE":
         return []
@@ -277,6 +277,9 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
         return [("command", str(parameters["CommandLine"]), "")]
     if name in ("write_file", "edit_file") and parameters.get("Path"):
         return [("edit", str(parameters["Path"]), "")]
+    if name == "call_mcp_tool":
+        given = json.dumps(parameters.get("Arguments"), ensure_ascii=False)
+        return [("command", f"{parameters.get('ServerName')} {parameters.get('ToolName')} {given}", "")]
     return []
 
 

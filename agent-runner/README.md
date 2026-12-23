@@ -315,9 +315,10 @@ agent-run-manifest chat-resume /absolute/run --prompt-file /absolute/answer.md
   Claude sidebar.
 - `--run-dir` holds `chat.yaml` and, for every turn, the prompt (`prompt-1.md`), the
   final message (`result-1.md`), the raw output (`output-1.jsonl`), and the error
-  output (`stderr-1.log`); the number is the turn's. Without it the command makes a
+  output (`stderr-1.log`); the number is the turn's. A turn that ended by a full context,
+  its time or a stop also leaves `handoff-1.md`, what it did, for a chat that goes on. Without it the command makes a
   temporary folder. One turn runs at a time per chat.
-- The command prints a summary with `status` (`completed`, `failed`, or `timed_out`),
+- The command prints a summary with `status` (`completed`, `failed`, `timed_out`, or `context_exhausted`),
   `session`, `usage` in the same convention as a job, `cost_usd` when the application
   reports it, and the final message as `report`. It exits with 0 only for
   `completed`. `--timeout-minutes`, 180 by default, stops a turn that runs too long.

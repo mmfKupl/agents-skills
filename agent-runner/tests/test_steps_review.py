@@ -426,8 +426,8 @@ class ReviewFlowTest(ReviewRunCase):
                              ({"status": "none", "reason": "no memory for a stand"}, [])):
             with self.subTest(place=place):
                 (run.dir / stand_place.STAND_FILE).write_text(yaml.safe_dump(place), encoding="utf-8")
-                notes, found = steps_review._reachable(run)
-                self.assertEqual(found, hosts)
+                notes, place_now = steps_review._reachable(run)
+                self.assertEqual(stand_place.hosts(place_now), hosts)
                 self.assertIn("review-threads 7 --repo acme/app", notes[0])
                 told = "\n".join(notes)
                 self.assertEqual("https://pr-7.example.com/app" in told, bool(hosts))

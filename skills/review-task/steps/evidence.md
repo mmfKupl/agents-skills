@@ -24,7 +24,9 @@ its stand back at its end.
 
 Save media under `evidence/` in the run folder, never in `checkout/`, and remove scratch
 Playwright specs from `checkout/`. Except for one preview-start comment allowed by the
-repository reference, stay read-only.
+repository reference, stay read-only. Keep the scripts of the walk and the results they print
+in `walk/` in the run folder, not in the machine's temporary folder: when your context
+fills up, another chat finishes this step from what lies there.
 
 Write `evidence.yaml` in the run folder:
 

@@ -91,7 +91,7 @@ STOPPED_KEPT = timedelta(days=1)
 CHAT_PROGRAM = re.compile(r"(?:^|/)(?:claude|codex|agy)$|/claude/versions/[^/]+$")
 
 
-# Names the run folder to the chat of a scheme run (`scheme.RUN_ENV`).
+# Names the run folder to the chat of a scheme run (`scheme_chat.RUN_ENV`).
 SCHEME_RUN_VARIABLE = "AGENT_SCHEME_RUN"
 
 
@@ -117,6 +117,26 @@ def _load(path: Path) -> list[dict[str, Any]]:
 
 def _save(path: Path, stands: list[dict[str, Any]]) -> None:
     projects._atomic_write(path, projects._dump({"stands": stands}))
+
+
+def stands_of(folders: list[str], run: str) -> list[dict[str, Any]]:
+    """The recorded stands that one of these folders holds or a chat of the scheme run `run` took, each with the
+    worktree it is held by: the stand of a pair stands in the folder of the other one."""
+    roots = {str(Path(folder).resolve()) for folder in folders}
+    found = []
+    for stand in _load(_path()):
+        own = next((holder for holder in stand.get("holders") or [stand]
+                    if holder.get("worktree") in roots or holder.get("run") == run), None)
+        if own:
+            found.append({**stand, "worktree": own["worktree"]})
+    return found
+
+
+def taken_by(run: str) -> list[str]:
+    """The worktrees whose stand only the chats of the scheme run `run` hold: `stand done` lets go of every holder there."""
+    return [stand["worktree"] for stand in stands_of([], run)
+            if all(holder.get("run") == run for holder in stand["holders"]
+                   if holder.get("worktree") == stand["worktree"] and _holder_alive(holder))]
 
 
 def _queue_path() -> Path:
@@ -443,7 +463,8 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
     caller_name = _mem_name(caller_root) if memory_only else _name(caller_root)
     head_sha = None if memory_only else _clean_head(caller_root)
     owner = _owner()
-    holder_record = {**owner, "worktree": str(caller_root)}
+    run = os.environ.get(SCHEME_RUN_VARIABLE)
+    holder_record = {**owner, "worktree": str(caller_root), **({"run": run} if run else {})}
     path = _path()
     queue_path = _queue_path()
     deadline = time.monotonic() + wait * 60
@@ -525,7 +546,7 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                 new_until = _stamp(now + timedelta(minutes=minutes))
                 if running_here and mine and mine.get("until", "") > new_until:
                     new_until = mine["until"]
-                primary_owner = {k: v for k, v in (holders[0] if holders else owner).items() if k != "worktree"}
+                primary_owner = {k: v for k, v in (holders[0] if holders else owner).items() if k not in ("worktree", "run")}
                 deferred_meta = (mine or {}).get("deferred_ephemeral_worktree")
                 entry = {
                     "name": name, "worktree": str(root),

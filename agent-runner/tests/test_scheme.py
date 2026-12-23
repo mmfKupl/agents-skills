@@ -873,19 +873,19 @@ class HeadlessTest(SchemeCase):
         run = scheme.open_run(folder)
         scheme.run_chat.request_stop("SIGTERM")
         with self.assertRaises(scheme._Stopped):
-            scheme._chat_turn(run, "start prompt")
+            scheme._chat_turn(run, "start prompt", [], "out.md")
         self.assertFalse((folder / scheme.CHAT_DIR).exists())
 
         (folder / scheme.CHAT_DIR).mkdir()
         (folder / scheme.CHAT_DIR / "chat.yaml").write_text("kind: agent-chat\nsession: s1\n", encoding="utf-8")
         with self.assertRaises(scheme._Stopped):
-            scheme._chat_turn(run, "resume prompt")
+            scheme._chat_turn(run, "resume prompt", [], "out.md")
 
         # Unrelated RunnerError without a stop still fails the step.
         scheme._reset_stop_for_tests()
         with mock.patch.object(scheme.run_chat, "resume", side_effect=scheme.agent_models.RunnerError("missing binary")):
             with self.assertRaisesRegex(common.StepFailed, "the chat did not start: missing binary"):
-                scheme._chat_turn(run, "resume prompt")
+                scheme._chat_turn(run, "resume prompt", [], "out.md")
 
 
 class TreeTest(SchemeCase):

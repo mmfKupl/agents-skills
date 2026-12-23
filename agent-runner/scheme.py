@@ -5,7 +5,7 @@ steps, run step by step into a run folder, with a chat for the decisions.
 next chat step, a stop or the end, `status` prints where the run stands, and `promote`
 turns a finished draft into a full size. In the
 interactive mode a chat called the command and gets the packet of the chat steps; in the
-headless mode the interpreter starts one chat itself and continues it at later chat steps.
+headless mode the interpreter keeps a chat of its own for them (`scheme_chat`).
 See SCHEMES.md.
 """
 
@@ -18,7 +18,6 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -33,6 +32,7 @@ import agent_models
 import agent_vendors
 import run_chat
 import run_dispatch
+import scheme_chat
 import steps_common as common
 import vendor_routing
 import workflow_context as wctx
@@ -40,7 +40,7 @@ import workflow_context as wctx
 SCHEME_FILE = "scheme.yaml"
 RUN_FILE = "run.yaml"
 STEPS_DIR = "steps"
-CHAT_DIR = "chat"
+CHAT_DIR = scheme_chat.CHAT_DIR
 REPORT_FILE = "report.md"
 QUESTION_FILE = "question.md"
 RUN_KIND = "scheme-run"
@@ -55,7 +55,6 @@ CHAT_TIMEOUT_MINUTES = 90.0
 # A step the run can do without holds the steps after it no longer than this.
 OPTIONAL_TIMEOUT_MINUTES = 120.0
 SKILLS_ENV = "AGENT_SCHEME_SKILLS"
-RUN_ENV = "AGENT_SCHEME_RUN"
 # In run.yaml until the first packet for an interactive chat, which carries the advice about that chat's model.
 HINT_DUE = "chat_model_hint_due"
 
@@ -607,9 +606,9 @@ def ask_chat(run: Run, text: Path, artifact: Path, files: list[Path], check: Cal
         if not headless:
             print("\n\n".join(parts) + "\n")
             raise common.Waiting()
-        if len(turns) >= CHAT_TURNS:
+        if len(_answered(turns)) >= CHAT_TURNS:
             raise common.StepFailed(f"{artifact.name}: {problem}")
-        turns.append(_chat_turn(run, "\n\n".join(parts) + "\n", timeout))
+        _chat_turn(run, "\n\n".join(parts) + "\n", turns, os.path.relpath(artifact, run.dir), timeout)
         problem = _artifact_problem(artifact, check)
     return turns
 
@@ -626,44 +625,33 @@ def _artifact_problem(artifact: Path, check: Callable[[Path], None]) -> str | No
     return None
 
 
-def _chat_turn(run: Run, text: str, timeout: float = CHAT_TIMEOUT_MINUTES) -> dict[str, Any]:
-    prompt = Path(tempfile.mkstemp(prefix="scheme-chat-", suffix=".md", dir=run.dir)[1])
-    prompt.write_text(text, encoding="utf-8")
-    chat_dir = run.dir / CHAT_DIR
-    env = {RUN_ENV: str(run.dir)}
+def _chat_turn(run: Run, text: str, turns: list[dict[str, Any]], asked: str, timeout: float = CHAT_TIMEOUT_MINUTES) -> None:
+    """One turn of a headless run's chat, added to `turns`, the ones made for what it is `asked`. A chat whose context is
+    full stops the run only the second time: after the first the caller looks at what it wrote, and asks a fresh one."""
+    _check_stopping()
     try:
-        chat_file = chat_dir / "chat.yaml"
-        if chat_file.is_file() and wctx.load_yaml_mapping(chat_file).get("session"):
-            _code, output = run_chat.resume(run_dir=str(chat_dir), prompt_file=str(prompt),
-                                            timeout_minutes=timeout, extra_env=env)
-        else:
-            if chat_file.is_file():
-                _check_stopping()
-                chat_dir.rename(common.unique_path(run.dir, f"{CHAT_DIR}-stopped", ""))
-            vendor = run.vendor()
-            model, effort = common.model_for(vendor, "T2" if run.size == "small" else "T3", "high",
-                                             run.data.get("ceiling"))
-            if run.data.get("lower_models"):
-                model = common.lower_model(model) or model
-            _code, output = run_chat.start(
-                workspace=run.workspace, model=model, effort=effort, prompt_file=str(prompt), vendor=vendor,
-                run_dir=str(chat_dir), name=f"{run.scheme.skill}-chat", access=chat_access(run.data["skill"]),
-                timeout_minutes=timeout, profile=common.SIZE_PROFILES.get(run.size, "standard"),
-                ignore_reserve=True, extra_env={**common.project_env(), **env})
+        summary = scheme_chat.turn(run, asked, text, access=chat_access(run.data["skill"]), timeout=timeout)
     except agent_models.RunnerError as error:
         _check_stopping()
         raise common.StepFailed(f"the chat did not start: {error}") from error
-    finally:
-        prompt.unlink(missing_ok=True)
-    summary = yaml.safe_load(output) or {}
-    if summary.get("status") == "stopped":
+    status = summary.get("status")
+    if status == "stopped":
         raise _Stopped(_STOP_REASON or str(summary.get("error") or "stopped by signal"))
     _check_stopping()
-    if summary.get("status") in ("timed_out", "context_exhausted"):
-        raise common.Stop(f"the run's chat ended with {summary['status']}; continue the run with `next`")
-    if summary.get("status") != "completed":
-        raise common.StepFailed(f"the run's chat failed: {summary.get('error') or summary.get('status')}")
-    return {key: summary[key] for key in ("vendor", "model", "effort", "turn", "usage", "cost_usd") if key in summary}
+    full = status == scheme_chat.FULL
+    if status == "timed_out" or (full and len(_answered(turns)) < len(turns)):
+        raise common.Stop(f"the run's chat ended with {status}; continue the run with `next`")
+    if status != "completed" and not full:
+        raise common.StepFailed(f"the run's chat failed: {summary.get('error') or status}")
+    turns.append({**{key: summary[key] for key in ("vendor", "model", "effort", "turn", "usage", "cost_usd") if key in summary},
+                  **({"status": status} if full else {})})
+    if full:
+        run.warn([f"the run's chat filled its context while it worked on {asked}; the run went on without a stop"])
+
+
+def _answered(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The turns the chat ended by itself."""
+    return [turn for turn in turns if turn.get("status") != scheme_chat.FULL]
 
 
 def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] | None:
@@ -679,9 +667,9 @@ def _chat_group(run: Run, steps: list[Step], headless: bool) -> dict[str, Any] |
         if not headless:
             print(packet(run, steps, errors, headless=False))
             return None
-        if len(turns) >= CHAT_TURNS:
+        if len(_answered(turns)) >= CHAT_TURNS:
             raise common.StepFailed("; ".join(f"{name}: {text}" for name, text in errors.items()))
-        turns.append(_chat_turn(run, packet(run, steps, errors, headless=True), timeout))
+        _chat_turn(run, packet(run, steps, errors, headless=True), turns, ", ".join(step.spec["artifact"] for step in steps), timeout)
         errors = _chat_errors(run, steps)
     return {"turns": turns}
 
@@ -922,6 +910,7 @@ def finish(run: Run, status: str, text: str = "") -> None:
             run.data["error"] = text
         run.save()
         common.release_stands(list(run.data.get("stand_dirs") or []))
+        common.release_taken(str(run.dir))
         hook = getattr(run.module, "finish", None)
         if hook:
             hook(run, status)
@@ -930,6 +919,7 @@ def finish(run: Run, status: str, text: str = "") -> None:
         run.data["report_path"] = str(report)
         common.report_add(run.data.get("project"), run.data.get("ticket"), getattr(run.module, "REPORT_KIND", run.scheme.skill), report)
         common.release_stands(list(run.data.get("stand_dirs") or []))
+        common.release_taken(str(run.dir))
         hook = getattr(run.module, "finish", None)
         if hook:
             hook(run, status)

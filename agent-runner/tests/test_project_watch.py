@@ -1742,9 +1742,11 @@ class ProjectWatchTests(unittest.TestCase):
     def test_comment_between_turning_on_and_the_first_reading_counts(self) -> None:
         self.project()
         self.reviewed("UIB-1")
-        self.commented = [commented("UIB-1", [comment("c1", 1, "fixed")])]
+        turned_on = (datetime.now(timezone.utc) - NOW) / timedelta(minutes=1)
+        self.commented = [commented("UIB-1", [comment("c1", turned_on + 1, "fixed")])]
 
-        self.assertEqual([event["ticket"] for event in project_watch.poll(NOW + timedelta(minutes=5))["new"]], ["UIB-1"])
+        polled = project_watch.poll(NOW + timedelta(minutes=turned_on + 5))
+        self.assertEqual([event["ticket"] for event in polled["new"]], ["UIB-1"])
 
     def test_closed_ticket_is_looked_at_again_after_a_day(self) -> None:
         self.watched_project()

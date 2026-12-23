@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_projects  # noqa: E402
 import project_stands  # noqa: E402
+import steps_common  # noqa: E402
 from agent_projects import ProjectsError  # noqa: E402
 
 # Stands in for the repository's script: it says which project it would start and
@@ -399,6 +400,22 @@ class StandTests(unittest.TestCase):
             removed = project_stands.stand_done(False, str(second))
         self.assertEqual(removed["state"], "removed")
         self.assertEqual(self.stands(), [])
+
+    def test_a_run_gives_back_what_its_chat_took_for_any_folder_but_not_what_another_chat_holds_there_too(self) -> None:
+        run = self.folder / "run"
+        run.mkdir()
+        (run / "run.yaml").write_text(f"pid: {os.getpid()}\n")
+        mockup, workspace = self.worktree("mockup"), self.worktree("workspace")
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "a-person"}):
+            project_stands.stand_take(["back"], "a person's check", 30, None, 0, str(workspace))
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "run-chat", project_stands.SCHEME_RUN_VARIABLE: str(run)}):
+            project_stands.stand_take(["back"], "mockups", 30, None, 0, str(mockup))
+            project_stands.stand_take(["back"], "evidence", 30, None, 0, str(workspace))
+        self.assertEqual([stand["worktree"] for stand in project_stands.stands_of([], str(run))], [str(mockup), str(workspace)])
+        steps_common.release_taken(str(run))
+        self.assertEqual([stand["name"] for stand in self.stands()], ["uibakery-workspace"])
+        steps_common.release_taken(str(self.folder / "another-run"))
+        self.assertEqual(len(self.stands()), 1)
 
     def test_ephemeral_primary_worktree_removal_is_deferred_until_secondary_holder_finishes(self) -> None:
         base = self.worktree("main-repo")

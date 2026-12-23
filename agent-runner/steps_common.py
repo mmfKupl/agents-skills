@@ -172,6 +172,20 @@ def release_stands(folders: list[str]) -> None:
                 project_stands.stand_done(False, folder)
 
 
+def release_taken(run: str) -> None:
+    """`stand done` for what the run's chats took for a folder the run does not know."""
+    with contextlib.suppress(Exception):
+        if taken := project_stands.taken_by(run):
+            release_stands(taken)
+
+
+def stands_of(folders: list[str], run: str) -> list[dict[str, Any]]:
+    """The stands on record that the run holds for these folders, or that its chats took."""
+    with contextlib.suppress(Exception):
+        return project_stands.stands_of(folders, run)
+    return []
+
+
 def remove_checkout(repo: str, folder: Path) -> None:
     """Removes a disposable worktree; one whose stand another run still uses goes with that stand."""
     with contextlib.suppress(Exception):

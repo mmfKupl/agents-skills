@@ -32,7 +32,8 @@ LAYERS = {
     "steps_common": {"agent_models", "agent_projects", "agent_vendors", "closed_folders", "project_stands", "run_dispatch", "usage_limits",
                      "vendor_routing", "workflow_context"},
     # The flow layer, from the interpreter up to the steps of each skill.
-    "scheme": {"agent_models", "agent_vendors", "run_chat", "run_dispatch", "steps_common", "vendor_routing",
+    "scheme_chat": {"run_chat", "steps_common", "workflow_context"},
+    "scheme": {"agent_models", "agent_vendors", "run_chat", "run_dispatch", "scheme_chat", "steps_common", "vendor_routing",
                "workflow_context"},
     "replacing": {"agent_models", "agent_vendors", "scheme", "steps_common"},
     "task_context": {"replacing", "scheme", "steps_common", "workflow_context"},

@@ -1241,7 +1241,7 @@ class CliSupervisionTests(RunnerTestCase):
         prompt = calls[0]["message"]["message"]["content"]
         self.assertIn(f"in {folder}, named 1.json", prompt)
         self.assertNotIn("Context budget", prompt)
-        self.assertNotIn("60", prompt.split("Assigned task")[0])
+        self.assertNotIn("60", prompt.split("Assigned task")[0].replace(str(self.root), ""))
 
     def test_a_review_job_writes_only_in_its_copy_and_reads_github_outside_the_sandbox(self) -> None:
         packet, claims = self.root / "packet", self.root / "claims"

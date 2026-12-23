@@ -103,6 +103,7 @@ One module (`scheme.py`) for all three skills. The steps are Python modules:
 
 | Module | Holds |
 |---|---|
+| `scheme_chat` | the chat of a headless run: which chat gets the next packet, and what a fresh one is told of the full one before it |
 | `steps_develop` | the steps of develop-task |
 | `develop_work` | the worktree of a run, the worker's session, the contract's checks, commits and merges |
 | `develop_fix` | the nested reviews, what of their findings is fixed, and the check of a fix |
@@ -133,9 +134,22 @@ Commands: `agent-dev`, `agent-review`,
     chat does the step, writes the artifact, calls `next` again. Long `next` calls are run
     by the chat as a background command.
   - headless (`--headless`, used by project-master): the interpreter is the parent. At
-    the first chat step it starts one chat with `run_chat.start`, at later ones it
-    continues it with `run_chat.resume`. No chat process exists while jobs run or while
+    the first chat step it starts a chat with `run_chat.start`, at later ones it
+    continues it with `run_chat.resume` while it has room. No chat process exists while jobs run or while
     Python waits for CI. A chat never parents a long step.
+- A headless run's chat and its context (`scheme_chat`). One turn of a chat takes several sessions, each going on from
+  the last one's handoff (`CHAT_BUDGETS` of the vendor).
+  - A chat that used more than half of a session's budget does not get the next chat step: a fresh one does. A question
+    answered or an artifact refused goes back to the chat that worked on it.
+  - When every session of a turn filled up (`context_exhausted`), the run does not stop. An artifact that is whole ends
+    the step; else a fresh chat finishes it, once for each thing the chat is asked, and the run warns of it. The second
+    time on the same step the run stops with `needs_user_input`, and `next` starts with a fresh chat.
+  - The folder of a chat set aside becomes `chat-full/`, and `chats_aside` in `run.yaml` keeps what it was asked for. Its
+    `handoff-<n>.md` holds its last checkpoint, what it wrote, its files, its commands and the tools of servers it called,
+    such as a comment it posted. The chat that gets the same step, also after a stop or another step between, is
+    told of every such folder, the files of the run folder written since, and the stands the run holds, which it uses or gives back.
+  - A stand records the run whose chat took it (`run` of its holder), so one taken for a folder outside `stand_dirs` is
+    told too and given back at the run's end, unless another live chat holds it for the same folder.
 - One record per step: `steps/NN-name.yaml` with `status` (`done | skipped | failed |
   stopped | needs_user_input`), `started`, `finished`, `head_sha`, `usage`, `jobs`,
   `question`. `next` resumes from the first step without a `done`/`skipped` record; a
@@ -360,9 +374,12 @@ final-check → closeout`
   local stand of `checkout/` when the preview cannot do what the check needs: it did not come up, or the change shows only
   under a condition a local stand can give (with a pull request Python refuses a local one with no `why`); else `none` with the reason, and the run goes on. How to bring one up is the
   repository's rule. `stand.yaml` holds `status`, `kind`, `url`, `also`, `head`, `sign_in`, `notes`, `why`, `reason`;
+  `also` names every other address of the place the product uses; which they are is told by the repository's
+  rules and `references/<repo>.md`. When a job's warning says that it was refused an address of the same place that is not
+  there, the run warns that `stand.yaml` does not name it (`stand_place.missed`), and opens nothing by itself.
   Python checks that it serves the head under review and answers. The reviewer and the verifiers get the
   address and may use it as a user's browser does; `approach` does not, since it would show the change.
-- What a sandbox opens for the place: Claude's, that host and port with every method, through its proxy; Antigravity's on Linux
+- What a sandbox opens for the place: Claude's, the hosts and ports of `url` and `also` with every method, through its proxy; Antigravity's on Linux
   has the whole network anyway; Codex's lets only reads through (GET, HEAD, OPTIONS).
 - `stand.yaml` also names, in `tests`, the tests of the change that need what no job has, such as Docker. The
   `tests` step runs them on the machine, and the reviewer reads the output. A reviewer names in its `warnings` a

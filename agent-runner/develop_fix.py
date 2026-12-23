@@ -325,6 +325,7 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
                 "read_hosts": stand_place.hosts(place)}
 
     asked = verification.ask(run, job, run.dir / JOBS_DIR, f"{prefix}-check", pending, call)
+    stand_place.warn_missed(run, place)
     with run.lock:
         for claim in pending:
             if value := asked.verdicts.get(claim["id"]):

@@ -22,6 +22,9 @@ cause it, put the proof in `not_this_change`: the same step failing without the 
 the developer's answer that it is fine.
 
 Save the media in `evidence/` beside `evidence.yaml`: a job compares them with the request.
+Keep the scripts of the walk and the results they print in `walk/` there too, not in the
+machine's temporary folder: when your context fills up, another chat finishes this step from
+what lies there.
 Publish nothing yet: the last walk's media go to the ticket at the report, when the final
 check is clean. Leave the places running; the run gives its stand back.
 

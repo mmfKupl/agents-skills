@@ -1016,6 +1016,115 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
         self.assertEqual((work / "value.txt").read_text(encoding="utf-8"), "unformatted\n")
 
+    def install_commit_editmsg_hook(self, log_file: Path, pre_sentinel: Path) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        commit_msg = hooks / "commit-msg"
+        commit_msg.write_text(
+            "#!/bin/sh\n"
+            "gitdir=$(git rev-parse --path-format=absolute --git-dir)\n"
+            "editmsg=\"$gitdir/COMMIT_EDITMSG\"\n"
+            f"echo \"call:$editmsg\" >> {str(log_file)!r}\n"
+            "if [ ! -f \"$editmsg\" ]; then\n"
+            "  echo \"Error: ENOENT: no such file or directory, open '$editmsg'\" >&2\n"
+            "  exit 1\n"
+            "fi\n"
+            "grep -q '^Merge ' \"$editmsg\" || { echo 'expected Merge message' >&2; exit 1; }\n",
+            encoding="utf-8",
+        )
+        commit_msg.chmod(0o755)
+        pre_commit = hooks / "pre-commit"
+        pre_commit.write_text(f"#!/bin/sh\necho ran >> {str(pre_sentinel)!r}\n", encoding="utf-8")
+        pre_commit.chmod(0o755)
+
+    def test_clean_merge_retries_once_when_commit_msg_hook_reads_missing_commit_editmsg(self) -> None:
+        self.push_elsewhere("branch-work.txt", branch="fix/latest")
+        self.push_elsewhere("target.txt", branch="main")
+        log_file, pre_sentinel = self.temp / "hook.log", self.temp / "pre-commit.ran"
+        self.install_commit_editmsg_hook(log_file, pre_sentinel)
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        work = develop_work.worktree(run)
+        self.assertEqual(develop_work.merge_target(run, work, "before the work begins"), [])
+        self.assertTrue((work / "target.txt").is_file())
+        self.assertEqual(len(git(work, "log", "-1", "--format=%P").split()), 2)
+        self.assertEqual(len(log_file.read_text(encoding="utf-8").splitlines()), 2)
+        self.assertFalse(pre_sentinel.exists())
+
+    def test_dirty_tree_autostash_keeps_changes_across_commit_editmsg_retry(self) -> None:
+        self.push_elsewhere("branch-work.txt", branch="fix/latest")
+        self.push_elsewhere("target.txt", branch="main")
+        log_file, pre_sentinel = self.temp / "hook-dirty.log", self.temp / "pre-dirty.ran"
+        self.install_commit_editmsg_hook(log_file, pre_sentinel)
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        work = develop_work.worktree(run)
+        (work / "app.py").write_text("VALUE = 'dirty-local-edit'\n", encoding="utf-8")
+        self.assertEqual(develop_work.merge_target(run, work, "dirty tree"), [])
+        self.assertTrue((work / "target.txt").is_file())
+        self.assertEqual((work / "app.py").read_text(encoding="utf-8"), "VALUE = 'dirty-local-edit'\n")
+        self.assertEqual(len(log_file.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_catch_up_merge_retries_on_missing_commit_editmsg(self) -> None:
+        self.push_elsewhere("branch-work.txt", branch="fix/latest")
+        self.push_elsewhere("target.txt", branch="main")
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        work = develop_work.worktree(run)
+        # Create a local merge commit so catch_up uses `git merge` instead of rebase.
+        git(work, "fetch", "-q", "origin", "main")
+        git(work, "merge", "--no-edit", "origin/main")
+        (develop_work._git_dir(work) / "COMMIT_EDITMSG").unlink(missing_ok=True)
+        self.push_elsewhere("remote-extra.txt", branch="fix/latest")
+        log_file, pre_sentinel = self.temp / "hook-catchup.log", self.temp / "pre-catchup.ran"
+        self.install_commit_editmsg_hook(log_file, pre_sentinel)
+        develop_work.catch_up(run, work, "fix/latest")
+        self.assertTrue((work / "remote-extra.txt").is_file())
+        self.assertEqual(len(log_file.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_commit_msg_hook_rejecting_for_another_reason_still_stops(self) -> None:
+        self.push_elsewhere("branch-work.txt", branch="fix/latest")
+        self.push_elsewhere("target.txt", branch="main")
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        hook.write_text("#!/bin/sh\necho 'policy rejected commit' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        work = develop_work.worktree(run)
+        with self.assertRaisesRegex(common.Stop, "policy rejected commit"):
+            develop_work.merge_target(run, work, "policy hook")
+        self.assertFalse(develop_work.merging(work))
+
+    def test_merge_with_real_conflicts_is_untouched_by_commit_editmsg_retry(self) -> None:
+        self.push_elsewhere("value.txt", branch="fix/latest")
+        self.push_elsewhere("value.txt-2", branch="main")
+        clone = self.temp / "other-value.txt-2"
+        (clone / "value.txt").write_text("theirs\n", encoding="utf-8")
+        git(clone, "commit", "-qam", "main edits value.txt")
+        git(clone, "push", "-q", "origin", "main")
+        log_file, pre_sentinel = self.temp / "hook-conflict.log", self.temp / "pre-conflict.ran"
+        self.install_commit_editmsg_hook(log_file, pre_sentinel)
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        run = scheme.open_run(folder)
+        work = develop_work.worktree(run)
+        with self.conflicts_resolved_as(folder, {"sync-conflicts": "good\n"}):
+            # Conflict goes to worker, never aborted/retried as a clean merge.
+            jobs = develop_work.merge_target(run, work, "real conflict")
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("worker:sync-conflicts", self.events)
+        self.assertEqual((work / "value.txt").read_text(encoding="utf-8"), "good\n")
+        self.assertEqual(len(log_file.read_text(encoding="utf-8").splitlines()), 1)
+
     def test_a_worker_that_declines_the_conflict_undoes_the_merge_and_asks(self) -> None:
         folder = self.sync_run()
         self.push_elsewhere("value.txt", branch="main")

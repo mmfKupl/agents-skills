@@ -13,6 +13,7 @@ import json
 import os
 import posixpath
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -505,6 +506,29 @@ def merging(work: Path) -> bool:
     return bool(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False).strip())
 
 
+def _git_dir(work: Path) -> Path:
+    return Path(git(work, "rev-parse", "--path-format=absolute", "--git-dir").strip())
+
+
+def _merge_clean(work: Path, ref: str) -> subprocess.CompletedProcess[str]:
+    """Merges `ref` with hooks on. When a clean merge fails because a hook expects `COMMIT_EDITMSG`
+    while git only wrote `MERGE_MSG` in a fresh worktree, copy `MERGE_MSG`, abort, and retry once."""
+    done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", "--autostash", ref],
+                          capture_output=True, text=True, check=False)
+    if done.returncode == 0 or git(work, "diff", "--name-only", "--diff-filter=U", check=False).strip():
+        return done
+    if "COMMIT_EDITMSG" not in (done.stdout or "") + (done.stderr or ""):
+        return done
+    gitdir = _git_dir(work)
+    merge_msg, edit_msg = gitdir / "MERGE_MSG", gitdir / "COMMIT_EDITMSG"
+    if not merge_msg.is_file() or edit_msg.exists():
+        return done
+    shutil.copyfile(merge_msg, edit_msg)
+    subprocess.run(["git", "-C", str(work), "merge", "--abort"], capture_output=True, check=False)
+    return subprocess.run(["git", "-C", str(work), "merge", "--no-edit", "--autostash", ref],
+                          capture_output=True, text=True, check=False)
+
+
 def catch_up(run: scheme.Run, work: Path, branch: str) -> None:
     """Brings the branch up to its origin: a fast-forward, or, when both moved, a rebase of the
     run's own commits, or a merge when they hold a merge commit that a rebase would flatten.
@@ -520,8 +544,12 @@ def catch_up(run: scheme.Run, work: Path, branch: str) -> None:
     if subprocess.run(["git", "-C", str(work), "merge-base", "--is-ancestor", remote, "HEAD"], check=False).returncode == 0:
         return
     merge = bool(git(work, "rev-list", "--merges", f"{remote}..HEAD").strip())
-    how = ["merge", "--no-edit", "--autostash", remote] if merge else ["rebase", "--autostash", remote]
-    done = subprocess.run(["git", "-C", str(work), *how], capture_output=True, text=True, check=False)
+    if merge:
+        how = ["merge"]
+        done = _merge_clean(work, remote)
+    else:
+        how = ["rebase", "--autostash", remote]
+        done = subprocess.run(["git", "-C", str(work), *how], capture_output=True, text=True, check=False)
     if done.returncode != 0:
         subprocess.run(["git", "-C", str(work), how[0], "--abort"], capture_output=True, check=False)
         raise common.Stop(f"{branch} moved on origin and the run's commits do not {how[0]} with it:\n\n"
@@ -623,8 +651,7 @@ def merge_target(run: scheme.Run, work: Path, reason: str) -> list[dict[str, Any
     if is_ancestor(work, base, "HEAD"):
         return []
     before = head_of(work)
-    done = subprocess.run(["git", "-C", str(work), "merge", "--no-edit", "--autostash", base],
-                          capture_output=True, text=True, check=False)
+    done = _merge_clean(work, base)
     if done.returncode == 0:
         return []
     conflicted = git(work, "diff", "--name-only", "--diff-filter=U", check=False).split()

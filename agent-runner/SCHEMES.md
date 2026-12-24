@@ -346,10 +346,10 @@ final-check → closeout`
   contract, how to treat remarks, the media, and the simplicity, tests and cost criteria files. Whenever a
   later turn, or a conflict before this step, starts a new session, that session gets the same packet first.
 - `verify`: runs the contract's commands. A failure goes back to the same worker session
-  with the raw output, twice; then stop. Pre-commit `verify` results are not shared with
-  reviews (one clean-checkout run per commit stays); a clean-worktree `sync-verify` pass
-  is recorded in `verified-checks.yaml` and shared with `settle` and sibling reviews on the
-  same commit.
+  with the raw output, twice; then stop. A pass in a worktree that is clean before and
+  after the checks is recorded in `verified-checks.yaml` as a `worktree` entry for
+  `settle` to reuse on the same commit; reviews never reuse `worktree` entries, so one
+  clean-checkout run per commit always stays.
 - `commit`: python, with hooks. Never `--no-verify`.
 - `review`: full nested review-task runs on the local branch, each on its own vendor, in
   `review/`, `review-2/` and `review-3/`; no comparing run. A `small` run whose diff has 600
@@ -441,12 +441,17 @@ final-check → closeout`
   has the whole network anyway; Codex's lets only reads through (GET, HEAD, OPTIONS).
 - `stand.yaml` also names, in `tests`, the tests of the change that need what no job has, such as Docker. The
   `tests` step runs them on the machine, and the reviewer reads the output. A reviewer names in its `warnings` a
-  test it wanted run and could not run. In a review nested in `develop-task`, `tests` reuses a passed result from
-  `verified-checks.yaml` (under a lock that checks for stop signals) only when `checkout/` is clean (no open merge,
-  no tracked or staged edits, and no untracked files apart from `__pycache__`) and the commit, tree, ordered command
-  list, and environment match (never a red, partial, interrupted, or older-than-commit result). Reused logs are copied
-  into `<review-dir>/tests-output/` and `tests.md` names where the result came from. Standalone reviews and both runs
-  of a `--cross` pair always run their commands fresh.
+  test it wanted run and could not run. In a review nested in `develop-task`, `tests` reuses a passed `checkout`
+  entry from `verified-checks.yaml` (under a lock that checks for stop signals) only when `checkout/` is clean
+  (no open merge, no tracked or staged edits, and no untracked files apart from `__pycache__`) and the commit,
+  tree, ordered command list, and environment match — where the environment is a hash of `command_env()` minus
+  shell, terminal, and session variables (only the hash is stored, never a value) plus `stand.yaml` — and never a
+  `worktree`, red, partial, interrupted, or older-than-commit entry. When the lock holder ends red, it leaves a
+  no-wait mark for that key so waiting sibling reviews run immediately in parallel instead of waiting for each
+  other (the red result is never reused). A failure to save the shared file warns and leaves the result unshared,
+  and an unreadable file counts as empty. Reused logs are copied into `<review-dir>/tests-output/` and `tests.md`
+  names where the result came from. Standalone reviews and both runs of a `--cross` pair always run their commands
+  fresh.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself, and
   gets the Scope whole (with its `Base-SHA:` header stripped from job packets so only the run's real
   base and head revisions are used; the file on disk keeps `Base-SHA:`) and the owner's decisions;

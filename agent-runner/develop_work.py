@@ -16,7 +16,6 @@ import posixpath
 import shlex
 import shutil
 import subprocess
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -375,10 +374,7 @@ def tail(stdout: str, stderr: str, limit: int = OUTPUT_TAIL) -> str:
     return _clip(out or err, limit)
 
 
-_VERIFY_RAW = threading.local()
-
-
-def run_command(work: Path, command: C.Command) -> tuple[bool, str]:
+def _run_command_raw(work: Path, command: C.Command) -> tuple[bool, str, str, str]:
     cwd = work / command.cwd
     try:
         done = subprocess.run(list(command.argv), cwd=cwd, env=common.command_env(), capture_output=True, text=True,
@@ -386,15 +382,14 @@ def run_command(work: Path, command: C.Command) -> tuple[bool, str]:
         ok, code, raw, output = done.returncode == 0, str(done.returncode), done.stdout + done.stderr, tail(done.stdout, done.stderr)
     except (OSError, subprocess.TimeoutExpired) as error:
         ok, code, raw, output = False, "not run", str(error), _clip(str(error), OUTPUT_TAIL)
-    capture = getattr(_VERIFY_RAW, "capture", None)
-    if capture is not None:
-        capture.append((code, raw))
-    return ok, (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
-                f"```\n{output}\n```")
+    text = (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
+            f"```\n{output}\n```")
+    return ok, code, raw, text
 
 
-def _is_pycache(path: str) -> bool:
-    return "__pycache__" in Path(path.replace("\\", "/")).parts or path.endswith((".pyc", ".pyo"))
+def run_command(work: Path, command: C.Command) -> tuple[bool, str]:
+    ok, _code, _raw, text = _run_command_raw(work, command)
+    return ok, text
 
 
 def _worktree_digest(work: Path) -> str:
@@ -405,7 +400,7 @@ def _worktree_digest(work: Path) -> str:
                                capture_output=True, check=False).stdout.split(b"\0")
     for raw in sorted(filter(None, untracked)):
         rel = raw.decode("utf-8", errors="replace")
-        if _is_pycache(rel):
+        if verified_checks._is_pycache(rel):
             continue
         digest.update(raw + b"\0")
         path = work / rel
@@ -425,17 +420,11 @@ def run_verify(run: scheme.Run, label: str) -> list[str]:
     failed, parts, raw_results = [], [f"# {label}"], []
     for command in agreed.verify:
         scheme._check_stopping()
-        captured: list[tuple[str, str]] = []
-        _VERIFY_RAW.capture = captured
-        try:
-            ok, text = run_command(work, command)
-        finally:
-            _VERIFY_RAW.capture = None
+        ok, code, output, text = _run_command_raw(work, command)
         scheme._check_stopping()
         parts.append(text)
         if not ok:
             failed.append(command.name)
-        code, output = captured[-1] if captured else ("0" if ok else "1", text)
         raw_results.append({"name": command.name, "code": code, "output": output})
     (run.dir / f"{label}.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
     if not failed and clean_before and identity is not None:
@@ -444,10 +433,9 @@ def run_verify(run: scheme.Run, label: str) -> list[str]:
             work,
             identity=identity,
             commands=[command.as_check() for command in agreed.verify],
-            setup=agreed.setup,
             source=label,
-            source_run=str(run.dir),
             results=raw_results,
+            run=run,
         )
     return failed
 
@@ -526,7 +514,7 @@ def _check_unowned(run: scheme.Run, work: Path, *, unstage: bool = True) -> None
     untracked: list[str] = []
     for xy, paths, display in _status_entries(work):
         if xy == "??":
-            if not all(_is_pycache(path) or _path_owned(path, owned) for path in paths):
+            if not all(verified_checks._is_pycache(path) or _path_owned(path, owned) for path in paths):
                 untracked.append(display)
             continue
         if xy == "!!":

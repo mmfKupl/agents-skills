@@ -115,7 +115,6 @@ def _launch(run: scheme.Run, work: Path, folder: str, seat: dict[str, Any], size
         "data": {"seated": True, "lower_models": seat["lower"]},
         "options": {"base": base, "checks_file": str(checks),
                     "checks_results_file": str(run.dir / verified_checks.VERIFY_RESULTS_FILE),
-                    "checks_env": {"setup": list(agreed.setup)} if agreed.setup else None,
                     "request_file": str(request), "notes_file": _notes_file(run),
                     "decisions_file": str(decisions) if answers else None, "pair_role": None, "for_develop": True,
                     "ticket": run.data.get("ticket"), "main_vendor": run.vendor(),
@@ -446,7 +445,6 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
                 run.dir / verified_checks.VERIFY_RESULTS_FILE,
                 work,
                 [command.as_check() for command in agreed.verify],
-                setup=agreed.setup,
             )
             if reused is not None:
                 verified_checks.write_reused_verify_md(run.dir / f"{prefix}-verify.md", f"{prefix}-verify", reused)

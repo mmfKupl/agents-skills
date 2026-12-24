@@ -1,15 +1,18 @@
 """Shared results of contract checks across sibling nested reviews and settle on one commit.
 
 A result is reused only when the tree is clean (no tracked/staged edits, no open merge, and no
-untracked files apart from __pycache__), and the commit, tree, ordered command list, and review
-environment match an earlier complete passing run. Red, partial, interrupted, or unclear runs
-never reuse or record results.
+untracked files apart from __pycache__), and the commit, tree, ordered command list, and
+environment hash match an earlier complete passing run. Every entry records where it ran
+(`checkout` or `worktree`): reviews reuse only `checkout` entries, while `settle` may reuse both.
+Red, partial, interrupted, or unclear runs never reuse or record results.
 """
 
 from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import json
 import os
 import posixpath
 import re
@@ -20,7 +23,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
 import yaml
 
@@ -32,7 +35,18 @@ import workflow_context as wctx
 VERIFY_RESULTS_FILE = "verified-checks.yaml"
 VERIFY_OUTPUT_DIR = "verify-output"
 ALLOWED_CHECK_KEYS = frozenset({"name", "cwd", "argv"})
+ORIGIN_CHECKOUT = "checkout"
+ORIGIN_WORKTREE = "worktree"
+ALLOWED_ORIGINS = frozenset({ORIGIN_CHECKOUT, ORIGIN_WORKTREE})
 LOCK_POLL_SECONDS = 0.05
+IGNORED_ENV_VARS = frozenset({
+    "PWD", "OLDPWD", "SHLVL", "_", "TMPDIR",
+    "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID",
+    "COLORTERM", "TTY", "COLUMNS", "LINES", "WINDOWID",
+    "ITERM_SESSION_ID", "WT_SESSION", "TMUX", "TMUX_PANE", "STY",
+    "XDG_SESSION_ID", "SESSION_MANAGER", "SSH_TTY", "SSH_CONNECTION", "SSH_CLIENT",
+    "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+})
 
 
 def _is_pycache(path: str) -> bool:
@@ -151,7 +165,7 @@ def _stand_key(stand_path: Path | None, *, required: bool) -> tuple[bool, dict[s
         return (False, None) if required else (True, None)
     try:
         place = yaml.safe_load(stand_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeError, yaml.YAMLError):
         return False, None
     if not isinstance(place, dict):
         return False, None
@@ -172,76 +186,149 @@ def _stand_key(stand_path: Path | None, *, required: bool) -> tuple[bool, dict[s
     return False, None
 
 
+def _env_hash(env: Mapping[str, str]) -> str:
+    digest = hashlib.sha256()
+    for name in sorted(env):
+        if name in IGNORED_ENV_VARS:
+            continue
+        digest.update(name.encode("utf-8", errors="surrogateescape"))
+        digest.update(b"\0")
+        digest.update(str(env[name]).encode("utf-8", errors="surrogateescape"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def environment_key(
     *,
     stand_path: Path | None = None,
     stand_required: bool = False,
-    setup: Sequence[str] | None = None,
-    extra: Any = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
     ok_stand, stand_value = _stand_key(stand_path, required=stand_required)
     if not ok_stand:
         return None
-    other_extra: dict[str, Any] = {}
-    resolved_setup = setup
-    if extra is not None:
-        if not isinstance(extra, Mapping):
-            return None
-        if resolved_setup is None and "setup" in extra:
-            resolved_setup = extra["setup"]
-        other_extra = {str(k): v for k, v in extra.items() if k != "setup"}
-    if resolved_setup is not None and (
-        not isinstance(resolved_setup, (list, tuple)) or not all(isinstance(a, str) for a in resolved_setup)
-    ):
-        return None
     resolved_env = common.command_env() if env is None else env
-    key: dict[str, Any] = {
-        "chrome_bin": str(resolved_env.get("CHROME_BIN") or ""),
-        "pythondontwritebytecode": str(resolved_env.get("PYTHONDONTWRITEBYTECODE") or ""),
+    return {
+        "env_hash": _env_hash(resolved_env),
         "stand": stand_value,
-        "setup": [str(a) for a in (resolved_setup or ())],
     }
-    if other_extra:
-        key["extra"] = other_extra
-    return key
 
 
 def review_environment_key(run: scheme.Run) -> dict[str, Any] | None:
     stand_opt = run.option("stand_file")
     stand_path = Path(str(stand_opt)) if stand_opt else (run.dir / stand_place.STAND_FILE)
-    return environment_key(stand_path=stand_path, stand_required=bool(stand_opt), extra=run.option("checks_env"))
+    return environment_key(stand_path=stand_path, stand_required=bool(stand_opt))
 
 
 @contextlib.contextmanager
-def lock(results_file: Path) -> Iterator[None]:
-    results_file.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = results_file.with_suffix(".lock")
-    with lock_path.open("a+", encoding="utf-8") as handle:
+def _acquire_lock(results_file: Path) -> Iterator[OSError | None]:
+    try:
+        results_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = results_file.with_suffix(".lock")
+        handle = lock_path.open("a+", encoding="utf-8")
+    except OSError as error:
+        yield error
+        return
+    acquired = False
+    try:
         while True:
             scheme._check_stopping()
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
                 break
             except BlockingIOError:
                 time.sleep(LOCK_POLL_SECONDS)
-        try:
-            scheme._check_stopping()
-            yield
-        finally:
+        scheme._check_stopping()
+    except OSError as error:
+        handle.close()
+        yield error
+        return
+    except BaseException:
+        if acquired:
+            with contextlib.suppress(OSError):
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+        raise
+    try:
+        yield None
+    finally:
+        with contextlib.suppress(OSError):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
 
 
-def _load_entries(results_file: Path) -> list[dict[str, Any]]:
+@contextlib.contextmanager
+def lock(results_file: Path) -> Iterator[None]:
+    with _acquire_lock(results_file) as error:
+        if error is not None:
+            raise error
+        yield
+
+
+def _key_digest(
+    head_sha: str,
+    tree_sha: str,
+    commands: Sequence[Mapping[str, Any]],
+    environment: Mapping[str, Any],
+) -> str:
+    payload = json.dumps(
+        {"head_sha": head_sha, "tree_sha": tree_sha, "commands": list(commands), "environment": dict(environment)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_state(results_file: Path) -> tuple[list[dict[str, Any]], list[str]]:
     if not results_file.is_file():
-        return []
+        return [], []
     try:
         data = yaml.safe_load(results_file.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return []
-    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-        return []
-    return [item for item in data["entries"] if isinstance(item, dict)]
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return [], []
+    if not isinstance(data, dict):
+        return [], []
+    raw_entries = data.get("entries")
+    entries = [item for item in raw_entries if isinstance(item, dict)] if isinstance(raw_entries, list) else []
+    raw_no_wait = data.get("no_wait")
+    no_wait = [item for item in raw_no_wait if isinstance(item, str)] if isinstance(raw_no_wait, list) else []
+    return entries, no_wait
+
+
+def _save_state(results_file: Path, entries: list[dict[str, Any]], no_wait: list[str]) -> None:
+    payload: dict[str, Any] = {"version": 1, "entries": entries}
+    if no_wait:
+        payload["no_wait"] = no_wait
+    wctx.save_yaml_atomic(results_file, payload)
+
+
+def _mark_no_wait(
+    results_file: Path,
+    *,
+    head_sha: str,
+    tree_sha: str,
+    commands: Sequence[Mapping[str, Any]],
+    environment: Mapping[str, Any],
+) -> None:
+    digest = _key_digest(head_sha, tree_sha, commands, environment)
+    entries, no_wait = _load_state(results_file)
+    if digest not in no_wait:
+        no_wait.append(digest)
+        _save_state(results_file, entries, no_wait)
+
+
+def _has_no_wait(
+    results_file: Path,
+    *,
+    head_sha: str,
+    tree_sha: str,
+    commands: Sequence[Mapping[str, Any]],
+    environment: Mapping[str, Any],
+) -> bool:
+    digest = _key_digest(head_sha, tree_sha, commands, environment)
+    _entries, no_wait = _load_state(results_file)
+    return digest in no_wait
 
 
 def lookup(
@@ -251,13 +338,18 @@ def lookup(
     tree_sha: str,
     checks: Sequence[Mapping[str, Any]],
     environment: Mapping[str, Any],
+    allowed_origins: Collection[str],
     commit_ts: int | None = None,
 ) -> dict[str, Any] | None:
     expected_commands = commands_key(checks)
-    if not head_sha or not tree_sha or expected_commands is None:
+    valid_origins = set(allowed_origins) & ALLOWED_ORIGINS
+    if not head_sha or not tree_sha or expected_commands is None or not valid_origins:
         return None
-    for entry in reversed(_load_entries(results_file)):
+    entries, _no_wait = _load_state(results_file)
+    for entry in reversed(entries):
         if entry.get("status") != "passed":
+            continue
+        if entry.get("origin") not in valid_origins:
             continue
         if entry.get("head_sha") != head_sha or entry.get("tree_sha") != tree_sha:
             continue
@@ -296,14 +388,15 @@ def record(
     tree_sha: str,
     checks: Sequence[Mapping[str, Any]],
     environment: Mapping[str, Any],
+    origin: str,
     source: str,
-    source_run: str,
     results: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any] | None:
     expected_commands = commands_key(checks)
     if (
         not head_sha
         or not tree_sha
+        or origin not in ALLOWED_ORIGINS
         or expected_commands is None
         or len(results) != len(expected_commands)
         or not all(str(item.get("code")) == "0" for item in results)
@@ -319,26 +412,31 @@ def record(
         stored.append({"name": name, "cwd": spec["cwd"], "argv": spec["argv"], "code": "0", "log": str(log_path)})
     entry = {
         "status": "passed",
+        "origin": origin,
         "head_sha": head_sha,
         "tree_sha": tree_sha,
         "commands": expected_commands,
         "environment": dict(environment),
         "source": source,
-        "source_run": source_run,
         "finished": wctx.utc_now(),
         "results": stored,
     }
+    entries, no_wait = _load_state(results_file)
     kept = [
-        item for item in _load_entries(results_file)
+        item for item in entries
         if not (
             item.get("head_sha") == head_sha
             and item.get("tree_sha") == tree_sha
             and item.get("commands") == expected_commands
             and item.get("environment") == environment
+            and item.get("origin") == origin
         )
     ]
     kept.append(entry)
-    wctx.save_yaml_atomic(results_file, {"version": 1, "entries": kept})
+    if origin == ORIGIN_CHECKOUT:
+        digest = _key_digest(head_sha, tree_sha, expected_commands, environment)
+        no_wait = [item for item in no_wait if item != digest]
+    _save_state(results_file, kept, no_wait)
     return entry
 
 
@@ -435,36 +533,88 @@ def run_review_checks(
         )
         return section, failure, 0, len(checks), None
 
-    assert identity is not None and env is not None
+    assert identity is not None and env is not None and cmds is not None
     head_sha, tree_sha = identity
     results_file = Path(str(results_opt))
-    with lock(results_file):
+    run_outside_lock = False
+    with _acquire_lock(results_file) as lock_error:
+        if lock_error is not None:
+            run.warn([f"could not lock shared check results at {results_file} ({lock_error}); results were not shared"])
+            _results, section, failure = _run_fresh_checks(
+                folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
+            )
+            return section, failure, 0, len(checks), None
         entry = lookup(
-            results_file, head_sha=head_sha, tree_sha=tree_sha, checks=checks, environment=env, commit_ts=commit_ts
+            results_file,
+            head_sha=head_sha,
+            tree_sha=tree_sha,
+            checks=checks,
+            environment=env,
+            allowed_origins=(ORIGIN_CHECKOUT,),
+            commit_ts=commit_ts,
         )
         if entry is not None:
             reused = _reuse_into_review(entry, checks, logs_dir=logs_dir)
             if reused is not None:
                 return reused, None, len(checks), 0, str(entry["source"])
-        results, section, failure = _run_fresh_checks(
-            folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
-        )
-        if (
-            len(results) == len(checks)
-            and all(item["code"] == "0" for item in results)
-            and commit_identity(folder) == identity
-        ):
-            scheme._check_stopping()
-            record(
-                results_file,
-                head_sha=head_sha,
-                tree_sha=tree_sha,
-                checks=checks,
-                environment=env,
-                source=f"{run.dir.name}/tests",
-                source_run=str(run.dir),
-                results=results,
+        if _has_no_wait(results_file, head_sha=head_sha, tree_sha=tree_sha, commands=cmds, environment=env):
+            run_outside_lock = True
+        else:
+            results, section, failure = _run_fresh_checks(
+                folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
             )
+            same_commit = commit_identity(folder) == identity
+            if len(results) == len(checks) and all(item["code"] == "0" for item in results) and same_commit:
+                scheme._check_stopping()
+                try:
+                    record(
+                        results_file,
+                        head_sha=head_sha,
+                        tree_sha=tree_sha,
+                        checks=checks,
+                        environment=env,
+                        origin=ORIGIN_CHECKOUT,
+                        source=f"{run.dir.name}/tests",
+                        results=results,
+                    )
+                except OSError as error:
+                    run.warn([f"could not save shared check results to {results_file} ({error}); results were not shared"])
+            elif same_commit and any(item["code"] != "0" for item in results):
+                try:
+                    _mark_no_wait(results_file, head_sha=head_sha, tree_sha=tree_sha, commands=cmds, environment=env)
+                except OSError as error:
+                    run.warn([f"could not update shared check state in {results_file} ({error})"])
+            return section, failure, 0, len(checks), None
+
+    assert run_outside_lock
+    results, section, failure = _run_fresh_checks(
+        folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
+    )
+    if (
+        len(results) == len(checks)
+        and all(item["code"] == "0" for item in results)
+        and commit_identity(folder) == identity
+    ):
+        scheme._check_stopping()
+        with _acquire_lock(results_file) as lock_error:
+            if lock_error is not None:
+                run.warn([f"could not save shared check results to {results_file} ({lock_error}); results were not shared"])
+            else:
+                scheme._check_stopping()
+                if commit_identity(folder) == identity:
+                    try:
+                        record(
+                            results_file,
+                            head_sha=head_sha,
+                            tree_sha=tree_sha,
+                            checks=checks,
+                            environment=env,
+                            origin=ORIGIN_CHECKOUT,
+                            source=f"{run.dir.name}/tests",
+                            results=results,
+                        )
+                    except OSError as error:
+                        run.warn([f"could not save shared check results to {results_file} ({error}); results were not shared"])
     return section, failure, 0, len(checks), None
 
 
@@ -474,34 +624,42 @@ def record_worktree_verify(
     *,
     identity: tuple[str, str] | None,
     commands: Sequence[Mapping[str, Any]],
-    setup: Sequence[str] | None,
     source: str,
-    source_run: str,
     results: Sequence[Mapping[str, Any]],
+    run: scheme.Run | None = None,
 ) -> bool:
     if identity is None or not commands:
         return False
-    env = environment_key(setup=setup)
+    env = environment_key()
     if env is None or commands_key(commands) is None:
         return False
     if len(results) != len(commands) or not all(str(item.get("code")) == "0" for item in results):
         return False
-    if commit_identity(work) != identity:
+    if not is_clean_tree(work) or commit_identity(work) != identity:
         return False
-    with lock(results_file):
-        scheme._check_stopping()
-        if commit_identity(work) != identity:
+    with _acquire_lock(results_file) as lock_error:
+        if lock_error is not None:
+            if run is not None:
+                run.warn([f"could not save shared check results to {results_file} ({lock_error}); results were not shared"])
             return False
-        recorded = record(
-            results_file,
-            head_sha=identity[0],
-            tree_sha=identity[1],
-            checks=commands,
-            environment=env,
-            source=source,
-            source_run=source_run,
-            results=results,
-        )
+        scheme._check_stopping()
+        if not is_clean_tree(work) or commit_identity(work) != identity:
+            return False
+        try:
+            recorded = record(
+                results_file,
+                head_sha=identity[0],
+                tree_sha=identity[1],
+                checks=commands,
+                environment=env,
+                origin=ORIGIN_WORKTREE,
+                source=source,
+                results=results,
+            )
+        except OSError as error:
+            if run is not None:
+                run.warn([f"could not save shared check results to {results_file} ({error}); results were not shared"])
+            return False
     return recorded is not None
 
 
@@ -509,19 +667,25 @@ def reuse_for_worktree(
     results_file: Path,
     work: Path,
     checks: Sequence[Mapping[str, Any]],
-    *,
-    setup: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     if not checks or not is_clean_tree(work):
         return None
     identity = commit_identity(work)
     commit_ts = commit_timestamp(work) if identity is not None else None
-    env = environment_key(setup=setup)
+    env = environment_key()
     if identity is None or commit_ts is None or env is None:
         return None
-    with lock(results_file):
+    with _acquire_lock(results_file) as lock_error:
+        if lock_error is not None:
+            return None
         return lookup(
-            results_file, head_sha=identity[0], tree_sha=identity[1], checks=checks, environment=env, commit_ts=commit_ts
+            results_file,
+            head_sha=identity[0],
+            tree_sha=identity[1],
+            checks=checks,
+            environment=env,
+            allowed_origins=(ORIGIN_CHECKOUT, ORIGIN_WORKTREE),
+            commit_ts=commit_ts,
         )
 
 

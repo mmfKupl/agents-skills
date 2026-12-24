@@ -207,9 +207,26 @@ class AskTest(unittest.TestCase):
         self.assertIn("Partial verification", marks[0])
         self.assertIn("F2", marks[0])
 
+    def test_stopped_at_limit_does_not_split_when_job_has_its_own_problem(self) -> None:
+        claims = [claim("F1", "a.py:1"), claim("F2", "a.py:50")]
+        asked = self.ask(claims, lambda name, ids: {"execution_status": "blocked", "stopped_at_limit": True})
+        self.assertEqual((len(self.calls), len(asked.stopped), asked.verdicts), (1, 1, {}))
+
+        self.calls.clear()
+        self.vendors.clear()
+        asked = self.ask(
+            claims,
+            lambda name, ids: ({**self.LIMIT, "stopped_at_limit": True} if self.vendors[name] == "claude"
+                               else {cid: verdict(f"checked {cid}") for cid in ids}),
+            vendor="claude",
+        )
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(sorted(asked.verdicts), ["F1", "F2"])
+        self.assertEqual(asked.stopped, [])
+
 
 class ProbesCopyTest(unittest.TestCase):
-    def test_copy_probes_skips_symlinks_respects_size_limit_and_keeps_collisions(self) -> None:
+    def test_copy_probes_skips_symlinks_and_dependency_dirs_and_enforces_caps(self) -> None:
         root = temp_folder.make(self, "probes-test-")
         outside = root / "outside.txt"
         outside.write_text("secret\n", encoding="utf-8")
@@ -217,31 +234,52 @@ class ProbesCopyTest(unittest.TestCase):
         outside_dir.mkdir()
         (outside_dir / "leak.py").write_text("leak\n", encoding="utf-8")
 
-        src1 = root / "src1"
-        (src1 / "sub").mkdir(parents=True)
-        (src1 / "probe.spec.ts").write_text("console.log('first');\n", encoding="utf-8")
-        (src1 / "sub" / "helper.py").write_text("x = 1\n", encoding="utf-8")
-        (src1 / "huge.log").write_bytes(b"L" * 5000)
-        (src1 / "link.txt").symlink_to(outside)
-        (src1 / "dangling.txt").symlink_to(root / "missing")
-        (src1 / "linked-dir").symlink_to(outside_dir)
+        src = root / "src"
+        (src / "sub").mkdir(parents=True)
+        (src / "probe.spec.ts").write_text("console.log('first');\n", encoding="utf-8")
+        (src / "sub" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+        (src / "huge.log").write_bytes(b"L" * 5000)
+        (src / "link.txt").symlink_to(outside)
+        (src / "dangling.txt").symlink_to(root / "missing")
+        (src / "linked-dir").symlink_to(outside_dir)
+        for skipped_dir in verification.PROBES_SKIP_DIRS:
+            (src / skipped_dir).mkdir()
+            (src / skipped_dir / "ignored.js").write_text("x\n", encoding="utf-8")
 
         dst = root / "dst"
-        copied = verification.copy_probes(src1, dst, max_bytes=200)
-        rel = sorted(str(path.relative_to(dst)) for path in copied)
+        result = verification.copy_probes(src, dst, max_bytes=200, max_files=50)
+        rel = sorted(str(path.relative_to(dst)) for path in result.copied)
         self.assertEqual(rel, ["probe.spec.ts", "sub/helper.py"])
+        self.assertEqual(result.skipped, 1)
         self.assertFalse((dst / "huge.log").exists())
         self.assertFalse((dst / "link.txt").exists())
         self.assertFalse((dst / "dangling.txt").exists())
         self.assertFalse((dst / "linked-dir").exists())
+        for skipped_dir in verification.PROBES_SKIP_DIRS:
+            self.assertFalse((dst / skipped_dir).exists())
 
-        src2 = root / "src2"
-        src2.mkdir()
-        (src2 / "probe.spec.ts").write_text("console.log('second');\n", encoding="utf-8")
-        copied2 = verification.copy_probes(src2, dst, max_bytes=400, on_collision="review-gemini")
-        self.assertEqual([str(path.relative_to(dst)) for path in copied2], ["review-gemini/probe.spec.ts"])
-        self.assertEqual((dst / "probe.spec.ts").read_text(encoding="utf-8"), "console.log('first');\n")
-        self.assertEqual((dst / "review-gemini" / "probe.spec.ts").read_text(encoding="utf-8"), "console.log('second');\n")
+        dst_capped = root / "dst-capped"
+        capped = verification.copy_probes(src, dst_capped, max_bytes=10_000, max_files=1)
+        self.assertEqual(len(capped.copied), 1)
+        self.assertEqual(capped.skipped, 2)
+
+    def test_probes_note_names_winning_attempt_and_left_out_count(self) -> None:
+        root = temp_folder.make(self, "probes-note-")
+        (root / "review").mkdir()
+        (root / "review-gemini").mkdir()
+        (root / "review" / "old.py").write_text("old\n", encoding="utf-8")
+        (root / "review-gemini" / "new.py").write_text("new\n", encoding="utf-8")
+
+        note = verification.probes_note(root, attempt="review-gemini", skipped=7)[0]
+        self.assertIn("reviewer attempt `review-gemini`", note)
+        self.assertIn(str(root / "review-gemini" / "new.py"), note)
+        self.assertIn("7 files were left out", note)
+
+        empty_dir = root / "empty"
+        empty_dir.mkdir()
+        only_skipped = verification.probes_note(empty_dir, attempt="review", skipped=1)[0]
+        self.assertIn("reviewer attempt `review`", only_skipped)
+        self.assertIn("1 file was left out", only_skipped)
 
 
 if __name__ == "__main__":

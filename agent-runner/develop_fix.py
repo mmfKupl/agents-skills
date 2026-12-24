@@ -341,17 +341,8 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
         extra_dirs: dict[str, Any] = {}
         if folders:
             inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
-            probes_root = inputs / verification.PROBES_DIR
-            remaining = verification.PROBES_MAX_BYTES
-            copied: list[Path] = []
-            for folder in folders:
-                if remaining <= 0:
-                    break
-                added = verification.copy_probes(run.dir / folder / verification.PROBES_DIR, probes_root / folder, max_bytes=remaining)
-                copied += added
-                remaining -= sum(path.stat().st_size for path in added)
-            if copied:
-                probe_notes = verification.probes_note(probes_root)
+            probe_notes, has_copied = verification.stage_fix_probes(run, folders, inputs)
+            if has_copied:
                 extra_dirs = {"read_dirs": [str(inputs)]}
         parts = [read(text), *packets, *probe_notes, *stand_place.note(place), dev_answers, chat_notes, said, note]
         return {"prompt": "\n\n".join(filter(None, parts)) + "\n", "workspace": str(work), "ref": "HEAD",

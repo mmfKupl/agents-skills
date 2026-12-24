@@ -75,7 +75,7 @@ REVIEW_SCHEMA: dict[str, Any] = {
 FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file", "scope_file", "ticket_file")
 OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--request-file", {"help": "requirements only (sent to review, verify, and blind approach; exclude Solution and earlier Findings)"}),
-    ("--notes-file", {"help": "author explanations and earlier review context (review and verify only, never sent to approach)"}),
+    ("--notes-file", {"help": "author explanations, companion PR links, and earlier review context (review and verify only, never sent to approach)"}),
     ("--checks-file", {"help": "YAML list of {name, cwd, argv}: the commands that test the change"}),
     ("--decisions-file", {"help": "decisions the task's owner already took or accepted as a risk, which the review does not "
                                     "reopen; the author's own explanations go in --notes-file"}),
@@ -269,15 +269,19 @@ def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) 
     request, notes, decisions = (task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file"))
     scope = task_context.scope_text(run.workspace, ticket, run.option("scope_file"))
     ticket_file = run.option("ticket_file")
-    if ticket_file and task_context.read(ticket_file):
-        src, dst = Path(ticket_file), run.dir / TICKET_TEXT_FILE
-        if src.resolve() != dst.resolve():
-            shutil.copyfile(src, dst)
+    if ticket_file:
+        src = Path(ticket_file)
+        if not src.is_file():
+            raise common.StepFailed(f"the ticket file {ticket_file} does not exist")
+        if task_context.read(src):
+            dst = run.dir / TICKET_TEXT_FILE
+            if src.resolve() != dst.resolve():
+                shutil.copyfile(src, dst)
     (run.dir / "ticket.md").write_text(task_context.request_text(
         ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True),
         encoding="utf-8")
     (run.dir / BLIND_REQUEST_FILE).write_text(task_context.blind_request_text(
-        ticket=ticket, request=request, scope=scope, change="" if ticket else named), encoding="utf-8")
+        ticket=ticket, request=request, scope=scope, change=named), encoding="utf-8")
 
 
 def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
@@ -543,7 +547,7 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
         if review_data.get("base") and review_data.get("head"):
             local = " (with uncommitted changes)" if review_data.get("local") else ""
             parts.append(f"Base revision: {review_data['base']}, head revision: {review_data['head']}{local}. "
-                         "Use this base for every `git show`, `git diff`, and `git archive` comparison.")
+                         "This is the base of the change; a base commit named in the Scope is outdated.")
         tested = f"; the test output is {where / 'tests.md'}" if (where / "tests.md").is_file() else ""
         parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}{tested}.")
         if (where / TICKET_TEXT_FILE).is_file():
@@ -660,8 +664,7 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
             run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
             output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
             read_hosts=stand_place.hosts(place))
-        if probes := summary.get("probes_dir"):
-            verification.copy_probes(Path(probes), run.dir / verification.PROBES_DIR, on_collision=name)
+        verification.save_attempt_probes(run, summary.get("probes_dir"), name)
         return summary
 
     summary = replacing.dispatch(run, job, "review", "The review", run_review, beside=lambda: _beside(run))
@@ -822,7 +825,7 @@ def _merged(run: scheme.Run) -> dict[str, Any]:
     return findings
 
 
-def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -> Path:
+def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -> tuple[Path, list[str]]:
     """The verifier reads only these copies: the run folder also holds the claims with their severity.
     Each verifier gets a folder of its own: parallel sandboxes that mount one folder race on it."""
     inputs = run.dir / VERIFIER_INPUTS_DIR / name
@@ -833,9 +836,7 @@ def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -
             shutil.copyfile(run.dir / file, inputs / file)
     for claim in watched:
         _watch_inputs(run, claim, inputs)
-    if any(claim.get("source") == "review" for claim in claims) and (run.dir / verification.PROBES_DIR).is_dir():
-        verification.copy_probes(run.dir / verification.PROBES_DIR, inputs / verification.PROBES_DIR)
-    return inputs
+    return inputs, verification.stage_run_probes(run, claims, inputs)
 
 
 def _watch_inputs(run: scheme.Run, claim: dict[str, Any], inputs: Path) -> None:
@@ -861,7 +862,7 @@ def _watch_inputs(run: scheme.Run, claim: dict[str, Any], inputs: Path) -> None:
 
 
 def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]], repeats: list[dict[str, Any]],
-                   inputs: Path, place: dict[str, Any] | None) -> str:
+                   inputs: Path, probe_notes: list[str], place: dict[str, Any] | None) -> str:
     seen: list[str] = []
     if any(claim.get("source") == "watch" for claim in (*claims, *repeats)):
         copies = sorted(str(path) for path in inputs.rglob("*") if path.is_file() and path.suffix != ".patch"
@@ -873,26 +874,8 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
                 "their second.\n\n" + "\n".join(f"- {path}" for path in copies)]
     return _prompt(run, job.text, diff=True, criteria=False,
                    extra=[*(F.verifier_packet(claim, [item for item in repeats if item[F.SAME_AS] == claim["id"]])
-                            for claim in claims), *verification.probes_note(inputs / verification.PROBES_DIR),
-                          *seen, *stand_place.note(place)],
+                            for claim in claims), *probe_notes, *seen, *stand_place.note(place)],
                    inputs=inputs, reader=False)
-
-
-_CLAIM_STEPS = {"review": "review", "approach": "approach-compare", "watch": "watch"}
-
-
-def _claim_raisers(run: scheme.Run, claims: list[dict[str, Any]]) -> list[str]:
-    """The vendors that raised `claims`, including tried vendors of steps whose saved claims were kept."""
-    moved = run.data.get(replacing.MOVED) or {}
-    tried = run.data.get(replacing.TRIED) or {}
-    kept = set(run.data.get("kept_replaced_claims") or ())
-    vendors: list[str] = []
-    for claim in claims:
-        step = _CLAIM_STEPS.get(str(claim.get("source") or ""), "review")
-        vendors.append(moved.get(step) or run.vendor())
-        if step in kept:
-            vendors.extend(tried.get(step) or ())
-    return list(dict.fromkeys(vendors))
 
 
 def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -903,7 +886,7 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
     place = stand_place.running(run, run.data["review"]["head"]) if pending else None
     raiser: str | None = None
     if pending:
-        raisers = _claim_raisers(run, pending)
+        raisers = verification.claim_raisers(run, pending)
         raiser = raisers[0]
         author = ((run.option("main_vendor") or own_vendor(run))
                   if (run.option("for_develop") or (run.data.get("review") or {}).get("local")) else None)
@@ -917,8 +900,8 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
 
     def call(name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
         repeats = [claim for claim in findings["claims"] if repeated.get(claim["id"]) in [item["id"] for item in claims]]
-        inputs = _verifier_inputs(run, name, [*claims, *repeats])
-        return {"prompt": _verify_prompt(run, job, claims, repeats, inputs, place), "workspace": str(run.dir / CHECKOUT_DIR),
+        inputs, probe_notes = _verifier_inputs(run, name, [*claims, *repeats])
+        return {"prompt": _verify_prompt(run, job, claims, repeats, inputs, probe_notes, place), "workspace": str(run.dir / CHECKOUT_DIR),
                 "read_dirs": [str(inputs)], "read_hosts": stand_place.hosts(place),
                 # The copy links its packages and built libraries here, and tests.md names the full output of each command.
                 "open_dirs": [str(folder) for folder in (run.dir / CHECKOUT_DIR, run.dir / TESTS_OUTPUT_DIR) if folder.is_dir()]}

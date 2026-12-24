@@ -70,23 +70,24 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   it as `--workspace`; when there is none, clone it, and ask the developer only when the
   clone fails.
 - For ticket reviews, separate the inputs clearly:
-  - `--request-file`: requirements only (problem, goal, acceptance requirements,
-    requirement comments, and companion PR links). It goes to `review`, `verify`, and
-    the blind `approach`; leave out `## Solution`, implementation summaries, author
+  - `--request-file`: requirements only (problem, goal, acceptance requirements, and
+    requirement comments). It goes to `review`, `verify`, and the blind `approach`;
+    leave out `## Solution`, implementation summaries, companion PR links, author
     explanations, and earlier `### Findings`.
   - `--ticket-file`: the raw saved ticket text and comments (kept in a file on disk for
     jobs without tracker access rather than inlined into the prompt; never sent to
     `approach`).
-  - `--notes-file`: author explanations, implementation comments, and earlier review
-    history framed as history to check (`review` and `verify` only; never sent to
-    `approach`).
+  - `--notes-file`: author explanations, links to other pull requests of the ticket,
+    implementation comments, and earlier review history framed as history to check
+    (`review` and `verify` only; never sent to `approach`).
   - `--decisions-file`: settled owner decisions or accepted risks only (never sent to
     `approach`; judging jobs do not read the local ticket record).
 - A ticket can have several pull requests, in its attachments and in links in its
   description, often in different repositories. They are one task: review all of them
-  without asking which. Start one run per pull request, each with `--pr <URL>` and a
-  `--request-file` naming the ticket requirements and the other pull requests, so that
-  each review checks its part against the rest. Then give one answer covering all of them.
+  without asking which. Start one run per pull request, each with `--pr <URL>`, a
+  `--request-file` naming the ticket requirements, and a `--notes-file` naming the
+  other pull requests, so that each review checks its part against the rest. Then give
+  one answer covering all of them.
 - `--decisions-file` holds only what the owner of the task already decided or accepted
   as a risk, not the author's own explanations, which go in `--notes-file`;
   the review names those as decided and does not reopen them. A finding that an

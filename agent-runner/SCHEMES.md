@@ -267,10 +267,12 @@ Commands: `agent-dev`, `agent-review`,
   file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.
   The final wording wins, and what only the saved one says was run or seen on the base is added to it.
   Any other saved claim stays a claim of its own.
-- Any scripts the reviewer put in `probes/` are copied into `run.dir/probes` (skipping symlinks,
-  under a size cap, keeping probes from replaced attempts), then copied into each verifier's own
-  input folder and listed in its packet for review claims. In `develop_fix.check_again`, probes from
-  each review whose claims are in the group are copied under `probes/<review-folder>/`.
+- Any scripts the reviewer put in `probes/` are copied into a folder per attempt under
+  `run.dir/probes/<attempt>` (skipping symlinks and build/dependency folders, up to 50 files and
+  2 MB; copy errors warn without losing claims), then copied into each verifier's own input folder
+  and listed in its packet for review claims, naming the attempt the claims come from and how many
+  files were left out. In `develop_fix.check_again`, probes from each review whose claims are in
+  the group are copied under `probes/<review-folder>/`.
 
 ## Roles
 
@@ -460,12 +462,10 @@ final-check → closeout`
   frames, and the one verdict holds for both. Only a claim of its kind is a repeat: `same_as`
   that names a cut or a test gap is dropped, and the claim is checked as one of its own.
 - `approach` is the "another solution" step it shares with brainstorm-task
-  (`task_context.dispatch_solution`, one text). It gets the requirement (with `## Solution` and
-  `### Findings` stripped from `--request-file`, keeping requirement comments and the tracker), the
-  Scope without its solution, mockup, module-changes and history sections and without code-place
-  hints inside its technical approach (including any non-point label whose list mostly starts with
-  file paths, while the five points stay), and the base, never the diff or head (and without PR
-  title or branch when a ticket is given), and says how it would solve the task; a material
+  (`task_context.dispatch_solution`, one text). It gets the requirement, the Scope without its
+  solution, mockup and history sections and without the places in the code its technical approach names (the five
+  points of that approach stay; its `Base-SHA:` header is stripped from job packets), and the base, not the diff,
+  and says how it would solve the task; a material
   difference from the diff becomes a claim, in `approach-compare`, which waits for the review and skips what it already claimed.
 - `findings.py` owns the findings: assigns ids, strips severity, builds one verifier
   packet per claim, puts the claims in groups by the area of the code (about four in each, at most four

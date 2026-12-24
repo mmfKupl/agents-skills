@@ -794,21 +794,22 @@ class ReviewFlowTest(ReviewRunCase):
         self.drive(folder)
 
         saved = folder / "probes"
-        self.assertEqual((saved / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+        self.assertEqual((saved / "review" / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
         self.assertEqual((saved / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"), "second probe\n")
-        self.assertEqual((saved / "extra.py").read_text(encoding="utf-8"), "assert 1 == 1\n")
-        self.assertFalse((saved / "escape.txt").exists())
+        self.assertEqual((saved / "review-gemini" / "extra.py").read_text(encoding="utf-8"), "assert 1 == 1\n")
+        self.assertFalse((saved / "review" / "escape.txt").exists())
 
         inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1"
-        self.assertEqual((inputs / "probes" / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+        self.assertEqual((inputs / "probes" / "review" / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
         self.assertEqual((inputs / "probes" / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"), "second probe\n")
         self.assertIn("## Probes from the review", self.prompts["verify-F1"])
-        self.assertIn(str(inputs / "probes" / "check.spec.ts"), self.prompts["verify-F1"])
-        self.assertNotIn(str(saved / "check.spec.ts"), self.prompts["verify-F1"])
+        self.assertIn("reviewer attempt `review-gemini`", self.prompts["verify-F1"])
+        self.assertIn(str(inputs / "probes" / "review-gemini" / "check.spec.ts"), self.prompts["verify-F1"])
+        self.assertNotIn(str(saved / "review-gemini" / "check.spec.ts"), self.prompts["verify-F1"])
 
         # Editing the verifier's copy leaves the reviewer's saved original untouched.
-        (inputs / "probes" / "check.spec.ts").write_text("edited by verifier\n", encoding="utf-8")
-        self.assertEqual((saved / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+        (inputs / "probes" / "review-gemini" / "check.spec.ts").write_text("edited by verifier\n", encoding="utf-8")
+        self.assertEqual((saved / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"), "second probe\n")
 
         # A verifier checking only an approach claim does not receive the reviewer's probes.
         self.prompts.clear()
@@ -820,6 +821,45 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertFalse((approach_inputs / "probes").exists())
         self.assertNotIn("## Probes from the review", self.prompts["verify-F1"])
 
+    def test_earlier_attempt_probes_cannot_starve_winning_attempt_and_restart_uses_new_folder(self) -> None:
+        probes1 = self.temp / "heavy-probes-1"
+        probes1.mkdir()
+        for idx in range(50):
+            (probes1 / f"fill-{idx:02d}.txt").write_text(f"filler {idx}\n", encoding="utf-8")
+        probes2 = self.temp / "winner-probes-2"
+        probes2.mkdir()
+        (probes2 / "winner.py").write_bytes(b"w" * 50_000)
+
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(probes1),
+                                  "error": {"message": "You've hit your usage limit."}}
+        self.answers["review-gemini"] = {**done("review-gemini", {"claims": [claim("Bug")], "visible_change": False}),
+                                         "probes_dir": str(probes2)}
+        folder = self.create("no-starve", size="small")
+        self.drive(folder)
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / "probes"
+        self.assertTrue((inputs / "review-gemini" / "winner.py").is_file())
+        self.assertIn("reviewer attempt `review-gemini`", self.prompts["verify-F1"])
+        self.assertIn("1 file was left out", self.prompts["verify-F1"])
+
+        # Stopping and restarting a review puts the new attempt in its own folder (review-2) and names it.
+        self.prompts.clear()
+        self.answers.pop("review-gemini", None)
+        probes_before = self.temp / "restart-probes-1"
+        probes_before.mkdir()
+        (probes_before / "check.py").write_text("stale\n", encoding="utf-8")
+        probes_after = self.temp / "restart-probes-2"
+        probes_after.mkdir()
+        (probes_after / "check.py").write_text("fresh\n", encoding="utf-8")
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(probes_before)}
+        restarted = self.create("restart-probes", size="small")
+        self.assertEqual(self.drive(restarted)[0], scheme.EXIT_FAILED)
+        self.answers["review"] = {**done("review", {"claims": [claim("Bug")], "visible_change": False}),
+                                  "probes_dir": str(probes_after)}
+        self.assertEqual(self.drive(restarted)[0], scheme.EXIT_DONE)
+        self.assertEqual((restarted / "probes" / "review" / "check.py").read_text(encoding="utf-8"), "stale\n")
+        self.assertEqual((restarted / "probes" / "review-2" / "check.py").read_text(encoding="utf-8"), "fresh\n")
+        self.assertIn("reviewer attempt `review-2`", self.prompts["verify-F1"])
+
     def test_stale_scope_base_sha_never_reaches_jobs_real_base_is_given_and_approach_never_gets_head(self) -> None:
         stale_sha = "1111111111111111111111111111111111111111"
         scope = self.temp / "stale-scope.md"
@@ -829,7 +869,7 @@ class ReviewFlowTest(ReviewRunCase):
         )
         request = self.temp / "req-comments.md"
         request.write_text(
-            "## Description\nKeep latest.\n\n## Solution\nUse lock.\n\n## Comments\n- Owner: preserve order.\n",
+            "## Description\nKeep latest.\n\n## Comments\n- Owner: preserve order.\n",
             encoding="utf-8",
         )
         folder = self.create("stale-base", ticket="ABC-7", scope_file=str(scope), request_file=str(request))
@@ -840,14 +880,120 @@ class ReviewFlowTest(ReviewRunCase):
         for name in ("review", "verify-F1", "approach-compare"):
             self.assertNotIn(stale_sha, self.prompts[name], name)
             self.assertIn(f"Base revision: {real_base}, head revision: {real_head}", self.prompts[name], name)
-        # approach gets neither the stale Base-SHA nor the head revision nor the branch name when a ticket is known.
+        # approach gets neither the stale Base-SHA nor the head revision, and keeps the branch line as on c910035.
         self.assertNotIn(stale_sha, self.prompts["approach"])
         self.assertNotIn(real_head, self.prompts["approach"])
-        self.assertNotIn("The branch under review:", self.prompts["approach"])
-        self.assertNotIn("Use lock.", self.prompts["approach"])
+        self.assertIn("The branch under review:", self.prompts["approach"])
         self.assertIn("preserve order.", self.prompts["approach"])
         # The raw scope file on disk keeps Base-SHA intact.
         self.assertEqual(wctx.parse_scope_header(scope.read_text(encoding="utf-8"))["base_sha"], stale_sha)
+
+    def test_approach_keeps_pr_title_and_branch_when_ticket_is_given(self) -> None:
+        folder = self.create("pr-approach", ticket="ABC-7")
+        run = scheme.open_run(folder)
+        change = {
+            "pr": 42,
+            "pr_info": {"title": "Fix concurrent save", "headRefName": "feat/abc-7", "baseRefName": "main",
+                        "body": "PR body must stay out of approach"},
+            "branch": None,
+        }
+        steps_review._write_request(run, "ABC-7", change)
+        blind = (folder / steps_review.BLIND_REQUEST_FILE).read_text(encoding="utf-8")
+        self.assertIn("## Pull request #42: Fix concurrent save", blind)
+        self.assertIn("Branch feat/abc-7 into main.", blind)
+        self.assertNotIn("PR body must stay out of approach", blind)
+
+    def test_missing_ticket_file_stops_the_start(self) -> None:
+        missing = self.temp / "missing-ticket.md"
+        folder = self.create("missing-ticket", size="small", ticket="ABC-7", ticket_file=str(missing))
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_FAILED)
+        self.assertIn("missing-ticket.md", scheme.open_run(folder).data.get("error") or "")
+
+    def test_probes_skip_dependency_dirs_cap_at_50_files_and_report_left_out(self) -> None:
+        probes_deps = self.temp / "job-probes-deps"
+        probes_deps.mkdir()
+        (probes_deps / "repro.spec.ts").write_text("x" * 3000, encoding="utf-8")
+        for skipped_dir in ("node_modules", ".venv", "venv", "__pycache__", ".git", "dist", "build"):
+            sub = probes_deps / skipped_dir / "pkg"
+            sub.mkdir(parents=True)
+            for idx in range(15 if skipped_dir == "node_modules" else 2):
+                (sub / f"f{idx}.js").write_text("y" * 350, encoding="utf-8")
+        self.answers["review"] = {**done("review", {"claims": [claim("Bug")], "visible_change": False}),
+                                  "probes_dir": str(probes_deps)}
+        folder = self.create("probes-deps", size="small")
+        self.drive(folder)
+        prompt = self.prompts["verify-F1"]
+        self.assertIn("repro.spec.ts", prompt)
+        for skipped_dir in ("node_modules", ".venv", "venv", "__pycache__", ".git", "dist", "build"):
+            self.assertNotIn(skipped_dir, prompt)
+
+        self.prompts.clear()
+        probes_many = self.temp / "job-probes-many"
+        probes_many.mkdir()
+        for idx in range(60):
+            (probes_many / f"probe-{idx:02d}.py").write_text(f"print({idx})\n", encoding="utf-8")
+        self.answers["review"] = {**done("review", {"claims": [claim("Bug")], "visible_change": False}),
+                                  "probes_dir": str(probes_many)}
+        folder_many = self.create("probes-many", size="small")
+        self.drive(folder_many)
+        copied_files = [p for p in (folder_many / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / "probes").rglob("*")
+                        if p.is_file()]
+        self.assertEqual(len(copied_files), 50)
+        self.assertIn("10", self.prompts["verify-F1"])
+        self.assertRegex(self.prompts["verify-F1"], r"10 files? (?:were )?left out")
+
+    def test_probe_copy_error_warns_without_losing_claims_or_failing_review(self) -> None:
+        probes1 = self.temp / "collide-probes-1"
+        probes1.mkdir()
+        (probes1 / "check").write_text("file from failed attempt\n", encoding="utf-8")
+        probes2 = self.temp / "collide-probes-2"
+        (probes2 / "check").mkdir(parents=True)
+        (probes2 / "check" / "repro.py").write_text("assert False\n", encoding="utf-8")
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(probes1),
+                                  "error": {"message": "You've hit your usage limit."}}
+        self.answers["review-gemini"] = {**done("review-gemini", {"claims": [claim("Second save is lost")],
+                                                                  "visible_change": False}),
+                                         "probes_dir": str(probes2)}
+        folder = self.create("probe-collision")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertTrue((folder / steps_review.CLAIM_FILES[0][1]).is_file())
+        self.assertEqual((folder / "probes" / "review" / "check").read_text(encoding="utf-8"),
+                         "file from failed attempt\n")
+        self.assertEqual((folder / "probes" / "review-gemini" / "check" / "repro.py").read_text(encoding="utf-8"),
+                         "assert False\n")
+
+        probes_err = self.temp / "err-probes"
+        probes_err.mkdir()
+        (probes_err / "repro.py").write_text("assert False\n", encoding="utf-8")
+        self.answers["review"] = {**done("review", {"claims": [claim("Still saved")], "visible_change": False}),
+                                  "probes_dir": str(probes_err)}
+        folder_err = self.create("probe-oserror")
+        real_copyfile = steps_review.shutil.copyfile
+
+        def fail_probe_copy(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            if Path(src).name == "repro.py":
+                raise OSError("No space left on device")
+            return real_copyfile(src, dst, *args, **kwargs)
+
+        with mock.patch("verification.shutil.copyfile", side_effect=fail_probe_copy):
+            code_err, _ = self.drive(folder_err)
+        self.assertEqual(code_err, scheme.EXIT_DONE)
+        self.assertTrue((folder_err / steps_review.CLAIM_FILES[0][1]).is_file())
+        warnings = scheme.open_run(folder_err).data.get("warnings") or []
+        self.assertTrue(any("No space left on device" in w for w in warnings), warnings)
+
+    def test_base_revision_note_does_not_contradict_before_merge_or_fix_review(self) -> None:
+        folder = self.create("base-note-before-merge", size="small", before_merge="deadbeef1234")
+        self.drive(folder)
+        review_data = scheme.open_run(folder).data["review"]
+        for name in ("review", "verify-F1"):
+            prompt = self.prompts[name]
+            self.assertIn(f"Base revision: {review_data['base']}, head revision: {review_data['head']}", prompt)
+            self.assertIn("This is the base of the change; a base commit named in the Scope is outdated.", prompt)
+            self.assertNotIn("Use this base for every", prompt)
+            self.assertIn("git show deadbeef1234:<path>", prompt)
 
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
         first = self.create("a")

@@ -251,6 +251,7 @@ class ProbesCopyTest(unittest.TestCase):
         rel = sorted(str(path.relative_to(dst)) for path in result.copied)
         self.assertEqual(rel, ["probe.spec.ts", "sub/helper.py"])
         self.assertEqual(result.skipped, 1)
+        self.assertEqual(result.skipped_dirs, tuple(sorted(verification.PROBES_SKIP_DIRS)))
         self.assertFalse((dst / "huge.log").exists())
         self.assertFalse((dst / "link.txt").exists())
         self.assertFalse((dst / "dangling.txt").exists())
@@ -263,6 +264,88 @@ class ProbesCopyTest(unittest.TestCase):
         self.assertEqual(len(capped.copied), 1)
         self.assertEqual(capped.skipped, 2)
 
+    def test_copy_probes_catches_error_per_file_and_counts_failed_file_as_left_out(self) -> None:
+        root = temp_folder.make(self, "probes-err-")
+        src = root / "src"
+        src.mkdir()
+        (src / "a.py").write_text("a = 1\n", encoding="utf-8")
+        (src / "b.py").write_text("b = 2\n", encoding="utf-8")
+        (src / "c.py").write_text("c = 3\n", encoding="utf-8")
+        dst = root / "dst"
+        real_copy = verification.shutil.copyfile
+
+        def fail_b(s: Any, d: Any, *args: Any, **kwargs: Any) -> Any:
+            if Path(s).name == "b.py":
+                raise OSError("disk error")
+            return real_copy(s, d, *args, **kwargs)
+
+        with mock.patch.object(verification.shutil, "copyfile", side_effect=fail_b):
+            result = verification.copy_probes(src, dst)
+        self.assertEqual([p.name for p in result.copied], ["a.py", "c.py"])
+        self.assertFalse((dst / "b.py").exists())
+        self.assertEqual(result.skipped, 1)
+        self.assertTrue(any("disk error" in err for err in result.errors), result.errors)
+
+    def test_stage_probes_splits_limits_evenly_across_contributing_attempts(self) -> None:
+        root = temp_folder.make(self, "probes-split-")
+        run_dir = root / "run"
+        run_dir.mkdir()
+        run = scheme.Run(run_dir, {"vendor": "claude", "options": {}}, None, None)
+        src = root / "saved"
+        for att in ("review", "review-gemini"):
+            (src / att).mkdir(parents=True)
+            for idx in range(8):
+                (src / att / f"{att}-{idx:02d}.py").write_text(f"x = {idx}\n", encoding="utf-8")
+        meta = {"attempt": "review-gemini", "attempts": ["review", "review-gemini"]}
+        dst_files = root / "dst-files"
+        res_files = verification.stage_probes(run, src, dst_files, probes_meta=meta, max_files=10, max_bytes=100_000)
+        self.assertEqual(len(list((dst_files / "review").glob("*.py"))), 5)
+        self.assertEqual(len(list((dst_files / "review-gemini").glob("*.py"))), 5)
+        self.assertEqual(res_files.skipped, 6)
+
+        src_bytes = root / "saved-bytes"
+        for att in ("review", "review-gemini"):
+            (src_bytes / att).mkdir(parents=True)
+            (src_bytes / att / "one.bin").write_bytes(b"a" * 100)
+            (src_bytes / att / "two.bin").write_bytes(b"b" * 100)
+        dst_bytes = root / "dst-bytes"
+        res_bytes = verification.stage_probes(run, src_bytes, dst_bytes, probes_meta=meta, max_files=50, max_bytes=200)
+        self.assertEqual(len(list((dst_bytes / "review").glob("*.bin"))), 1)
+        self.assertEqual(len(list((dst_bytes / "review-gemini").glob("*.bin"))), 1)
+        self.assertEqual(res_bytes.skipped, 2)
+
+        src_uneven = root / "saved-uneven"
+        (src_uneven / "review").mkdir(parents=True)
+        (src_uneven / "review" / "only.py").write_text("x = 1\n", encoding="utf-8")
+        (src_uneven / "review-gemini").mkdir(parents=True)
+        for idx in range(8):
+            (src_uneven / "review-gemini" / f"g-{idx:02d}.py").write_text("y = 2\n", encoding="utf-8")
+        dst_uneven = root / "dst-uneven"
+        res_uneven = verification.stage_probes(run, src_uneven, dst_uneven, probes_meta=meta, max_files=10, max_bytes=100_000)
+        self.assertEqual(len(list((dst_uneven / "review").glob("*.py"))), 1)
+        self.assertEqual(len(list((dst_uneven / "review-gemini").glob("*.py"))), 8)
+        self.assertEqual(res_uneven.skipped, 0)
+
+    def test_save_attempt_probes_clears_stale_counts_on_restart(self) -> None:
+        root = temp_folder.make(self, "probes-clear-")
+        run_dir = root / "run"
+        run_dir.mkdir()
+        run = scheme.Run(run_dir, {"vendor": "claude", "options": {}}, None, None)
+        first = root / "first"
+        (first / "build").mkdir(parents=True)
+        (first / "huge.bin").write_bytes(b"x" * (verification.PROBES_MAX_BYTES + 1))
+        (first / "build" / "repro.py").write_text("assert False\n", encoding="utf-8")
+        verification.save_attempt_probes(run, str(first), "review")
+        self.assertEqual(run.data["probes"]["skipped"], {"review": 1})
+        self.assertEqual(run.data["probes"]["skipped_dirs"], {"review": ["build"]})
+
+        second = root / "second"
+        second.mkdir()
+        (second / "ok.py").write_text("ok = True\n", encoding="utf-8")
+        verification.save_attempt_probes(run, str(second), "review")
+        self.assertNotIn("skipped", run.data["probes"])
+        self.assertNotIn("skipped_dirs", run.data["probes"])
+
     def test_probes_note_names_winning_attempt_and_left_out_count(self) -> None:
         root = temp_folder.make(self, "probes-note-")
         (root / "review").mkdir()
@@ -274,6 +357,17 @@ class ProbesCopyTest(unittest.TestCase):
         self.assertIn("reviewer attempt `review-gemini`", note)
         self.assertIn(str(root / "review-gemini" / "new.py"), note)
         self.assertIn("7 files were left out", note)
+
+        multi = verification.probes_note(
+            root, attempts=["review", "review-gemini"], skipped=2, skipped_dirs=("build",)
+        )[0]
+        self.assertNotIn("The claims come from reviewer attempt", multi)
+        self.assertIn("The claims may come from any of these reviewer attempts: `review`, `review-gemini`.", multi)
+        self.assertIn("### `review`", multi)
+        self.assertIn("### `review-gemini`", multi)
+        self.assertIn(str(root / "review" / "old.py"), multi)
+        self.assertIn(str(root / "review-gemini" / "new.py"), multi)
+        self.assertIn("Folder skipped by name: `build`.", multi)
 
         empty_dir = root / "empty"
         empty_dir.mkdir()

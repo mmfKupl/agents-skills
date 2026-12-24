@@ -580,7 +580,8 @@ def _kept_claims(folder: Path) -> list[dict[str, Any]]:
     return claims
 
 
-def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folders: list[Path]) -> int:
+def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folders: list[Path],
+            *, attempts: list[str] | None = None) -> int:
     """Writes the claims of a step down. `folders` hold what its job, the last one, and those it replaced wrote on the way."""
     partial = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
     unread = list(summary.get("warnings") or []) if partial else []
@@ -588,7 +589,8 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         # What a job stopped at its limit lists is what it did not read, not a problem of the harness.
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
-    replaced = [claim for folder in folders[:-1] for claim in _kept_claims(folder)]
+    replaced_by_folder = [_kept_claims(folder) for folder in folders[:-1]]
+    replaced = [claim for items in replaced_by_folder for claim in items]
     kept_steps = set(run.data.get("kept_replaced_claims") or ())
     if replaced:
         kept_steps.add(step)
@@ -596,21 +598,22 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         kept_steps.discard(step)
     if sorted(kept_steps) != (run.data.get("kept_replaced_claims") or []):
         run.update(kept_replaced_claims=sorted(kept_steps))
-    kept = (F.add_saved(_kept_claims(folders[-1]), replaced)
-            if (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
-            else [])
+    can_keep = (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+    last_saved = _kept_claims(folders[-1]) if can_keep else []
+    kept = F.add_saved(last_saved, replaced) if can_keep else []
     if problem and kept:
         # A reader that stopped at its limit, or whose last answer broke, still hands on
         # what it found up to then.
         run.warn(common.warnings_of([summary]))
         if not partial:
             run.mark(f"Partial review: the {step} step stopped early; its claims are the ones up to that point ({len(kept)}): {problem}.")
-        claims = kept
+        claims, last_contributed = kept, bool(last_saved)
     else:
         try:
             claims = F.validate_claims(_output(run, summary))
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
+        last_contributed = bool(claims or last_saved)
     if partial or kept:
         if partial:
             run.mark(f"Partial review: the {step} step stopped at its context limit"
@@ -621,7 +624,14 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
     claims = F.add_saved(F.add_saved(claims, kept), replaced)
     for output in summary.get("checkpoint_outputs") or []:
         with contextlib.suppress(F.FindingsError):
-            claims = F.add_saved(claims, F.validate_claims(output))
+            validated = F.validate_claims(output)
+            last_contributed = last_contributed or bool(validated)
+            claims = F.add_saved(claims, validated)
+    if attempts and len(attempts) == len(folders):
+        contributing = [att for att, items in zip(attempts[:-1], replaced_by_folder) if items]
+        if last_contributed or not contributing:
+            contributing.append(attempts[-1])
+        verification.set_claim_attempts(run, contributing)
     unproven = F.unproven(claims)
     if unproven:
         run.warn([f"the {step} step does not say what it ran or how the base behaves for: {'; '.join(unproven)}"])
@@ -656,6 +666,7 @@ def _beside(run: scheme.Run) -> list[str]:
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     folders: list[Path] = []
+    attempts: list[str] = []
     note, place = _reachable(run)
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
 
@@ -664,11 +675,11 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
             run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
             output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
             read_hosts=stand_place.hosts(place))
-        verification.save_attempt_probes(run, summary.get("probes_dir"), name)
+        attempts.append(verification.save_attempt_probes(run, summary.get("probes_dir"), name))
         return summary
 
     summary = replacing.dispatch(run, job, "review", "The review", run_review, beside=lambda: _beside(run))
-    claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folders)
+    claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folders, attempts=attempts)
     stand_place.warn_missed(run, place)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
                     if isinstance(output, dict) and isinstance(output.get("visible_change"), bool)), None)

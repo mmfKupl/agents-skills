@@ -29,6 +29,7 @@ import steps_common as common
 import steps_review
 import task_context
 import vendor_routing
+import verification
 import workflow_context as wctx
 import temp_folder
 
@@ -924,9 +925,13 @@ class ReviewFlowTest(ReviewRunCase):
         folder = self.create("probes-deps", size="small")
         self.drive(folder)
         prompt = self.prompts["verify-F1"]
+        staged_dir = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / "probes" / "review"
         self.assertIn("repro.spec.ts", prompt)
+        self.assertNotIn("f0.js", prompt)
+        self.assertIn("Folders skipped by name:", prompt)
         for skipped_dir in ("node_modules", ".venv", "venv", "__pycache__", ".git", "dist", "build"):
-            self.assertNotIn(skipped_dir, prompt)
+            self.assertFalse((staged_dir / skipped_dir).exists())
+            self.assertIn(f"`{skipped_dir}`", prompt)
 
         self.prompts.clear()
         probes_many = self.temp / "job-probes-many"
@@ -942,6 +947,75 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual(len(copied_files), 50)
         self.assertIn("10", self.prompts["verify-F1"])
         self.assertRegex(self.prompts["verify-F1"], r"10 files? (?:were )?left out")
+
+    def test_kept_replaced_claims_name_all_contributing_attempts_and_share_probe_limits(self) -> None:
+        probes1 = self.temp / "kept-probes-1"
+        probes1.mkdir()
+        for idx in range(30):
+            (probes1 / f"first-{idx:02d}.py").write_text(f"a = {idx}\n", encoding="utf-8")
+        probes2 = self.temp / "kept-probes-2"
+        probes2.mkdir()
+        for idx in range(50):
+            (probes2 / f"second-{idx:02d}.py").write_text(f"b = {idx}\n", encoding="utf-8")
+
+        self.kept["review"] = [claim("Saved before limit")]
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(probes1),
+                                  "error": {"message": "You've hit your usage limit."}}
+        self.answers["review-gemini"] = {**done("review-gemini", {"claims": [claim("Second attempt bug")],
+                                                                  "visible_change": False}),
+                                         "probes_dir": str(probes2)}
+        folder = self.create("kept-origin", size="small")
+        self.drive(folder)
+
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / "probes"
+        self.assertEqual(len(list((inputs / "review").glob("*.py"))), 25)
+        self.assertEqual(len(list((inputs / "review-gemini").glob("*.py"))), 25)
+        prompt = self.prompts["verify-F1"]
+        self.assertNotIn("The claims come from reviewer attempt `review-gemini`", prompt)
+        self.assertIn("The claims may come from any of these reviewer attempts: `review`, `review-gemini`.", prompt)
+        self.assertIn("### `review`", prompt)
+        self.assertIn("### `review-gemini`", prompt)
+        self.assertIn("30 files were left out", prompt)
+
+        # When only the replaced attempt produced claims, attribute them to it rather than the empty final attempt.
+        self.prompts.clear()
+        self.answers["review-gemini"] = {**done("review-gemini", {"claims": [], "visible_change": False}),
+                                         "probes_dir": str(probes2)}
+        only_first = self.create("kept-origin-only-first", size="small")
+        self.drive(only_first)
+        only_prompt = self.prompts["verify-F1"]
+        self.assertIn("The claims come from reviewer attempt `review`", only_prompt)
+        self.assertNotIn("The claims come from reviewer attempt `review-gemini`", only_prompt)
+
+    def test_restarted_review_clears_stale_left_out_count_and_reports_skipped_only_folder(self) -> None:
+        huge = self.temp / "huge-only-probes"
+        huge.mkdir()
+        (huge / "big.bin").write_bytes(b"x" * (verification.PROBES_MAX_BYTES + 1))
+        small = self.temp / "small-restart-probes"
+        small.mkdir()
+        (small / "ok.py").write_text("ok = True\n", encoding="utf-8")
+
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(huge)}
+        restarted = self.create("restart-stale-count", size="small")
+        self.assertEqual(self.drive(restarted)[0], scheme.EXIT_FAILED)
+        self.answers["review"] = {**done("review", {"claims": [claim("Bug")], "visible_change": False}),
+                                  "probes_dir": str(small)}
+        self.assertEqual(self.drive(restarted)[0], scheme.EXIT_DONE)
+        prompt = self.prompts["verify-F1"]
+        self.assertIn("ok.py", prompt)
+        self.assertNotIn("left out", prompt)
+
+        self.prompts.clear()
+        build_only = self.temp / "build-only-probes"
+        (build_only / "build").mkdir(parents=True)
+        (build_only / "build" / "repro.py").write_text("assert False\n", encoding="utf-8")
+        self.answers["review"] = {**done("review", {"claims": [claim("Bug")], "visible_change": False}),
+                                  "probes_dir": str(build_only)}
+        folder_build = self.create("build-only", size="small")
+        self.drive(folder_build)
+        build_prompt = self.prompts["verify-F1"]
+        self.assertIn("## Probes from the review", build_prompt)
+        self.assertIn("Folder skipped by name: `build`.", build_prompt)
 
     def test_probe_copy_error_warns_without_losing_claims_or_failing_review(self) -> None:
         probes1 = self.temp / "collide-probes-1"

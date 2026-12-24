@@ -335,7 +335,7 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
             cid.split("/", 1)[0]
             for claim in group if claim.get("source", "review") == "review"
             for cid in (claim["id"], *(claim.get("also_ids") or ()))
-            if "/" in cid and (run.dir / cid.split("/", 1)[0] / verification.PROBES_DIR).is_dir()
+            if "/" in cid and verification.has_saved_probes(run.dir / cid.split("/", 1)[0])
         ))
         probe_notes: list[str] = []
         extra_dirs: dict[str, Any] = {}

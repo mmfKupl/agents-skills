@@ -30,6 +30,7 @@ import steps_review
 import task_context
 import temp_folder
 import vendor_routing
+import verification
 import workflow_context as wctx
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
@@ -1899,10 +1900,24 @@ class DevelopFixTest(DevelopRunCase):
         def nested_with_probes(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
             result = original_nested(run, skill, size, launch)
             folder = run.dir / launch["folder"]
-            if launch["folder"] in ("review", "review-2", "review-3"):
-                probes = folder / "probes"
-                probes.mkdir(exist_ok=True)
-                (probes / "check.spec.ts").write_text(f"probe from {launch['folder']}\n", encoding="utf-8")
+            if launch["folder"] == "review":
+                (folder / "probes" / "review").mkdir(parents=True, exist_ok=True)
+                (folder / "probes" / "review" / "old.py").write_text("earlier attempt\n", encoding="utf-8")
+                (folder / "probes" / "review-gemini").mkdir(parents=True, exist_ok=True)
+                (folder / "probes" / "review-gemini" / "check.spec.ts").write_text("probe from review\n", encoding="utf-8")
+                (folder / scheme.RUN_FILE).write_text(
+                    yaml.safe_dump({"probes": {"attempt": "review-gemini", "attempts": ["review-gemini"]}}),
+                    encoding="utf-8",
+                )
+            elif launch["folder"] in ("review-2", "review-3"):
+                (folder / "probes" / "review").mkdir(parents=True, exist_ok=True)
+                (folder / "probes" / "review" / "check.spec.ts").write_text(
+                    f"probe from {launch['folder']}\n", encoding="utf-8"
+                )
+                (folder / scheme.RUN_FILE).write_text(
+                    yaml.safe_dump({"probes": {"attempt": "review", "attempts": ["review"]}}),
+                    encoding="utf-8",
+                )
             return result
 
         with mock.patch.object(scheme, "nested", side_effect=nested_with_probes):
@@ -1912,16 +1927,94 @@ class DevelopFixTest(DevelopRunCase):
         self.assertEqual(len(check_calls), 1)
         call_name, kwargs = next(iter(check_calls.items()))
         inputs = Path(kwargs["read_dirs"][0])
-        self.assertEqual((inputs / "probes" / "review" / "check.spec.ts").read_text(encoding="utf-8"), "probe from review\n")
-        self.assertEqual((inputs / "probes" / "review-2" / "check.spec.ts").read_text(encoding="utf-8"), "probe from review-2\n")
+        self.assertEqual((inputs / "probes" / "review" / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"),
+                         "probe from review\n")
+        self.assertEqual((inputs / "probes" / "review" / "review" / "old.py").read_text(encoding="utf-8"),
+                         "earlier attempt\n")
+        self.assertEqual((inputs / "probes" / "review-2" / "review" / "check.spec.ts").read_text(encoding="utf-8"),
+                         "probe from review-2\n")
         self.assertFalse((inputs / "probes" / "review-3").exists())
         prompt = self.prompts["fix-round-1-review-F1"]
         self.assertIn("## Probes from the review", prompt)
-        self.assertIn(str(inputs / "probes" / "review" / "check.spec.ts"), prompt)
-        self.assertIn(str(inputs / "probes" / "review-2" / "check.spec.ts"), prompt)
+        self.assertIn("For `review`, the claims come from reviewer attempt `review-gemini`.", prompt)
+        self.assertIn("For `review-2`, the claims come from reviewer attempt `review`.", prompt)
+        self.assertIn(str(inputs / "probes" / "review" / "review-gemini" / "check.spec.ts"), prompt)
+        self.assertIn(str(inputs / "probes" / "review-2" / "review" / "check.spec.ts"), prompt)
         self.assertNotIn(str(folder / "review" / "probes"), prompt)
         self.assertNotIn("review-3", prompt)
         self.assertTrue(call_name.startswith("fix-round-1-check-"))
+
+    def test_check_again_handles_partial_copy_error_and_reports_left_out_without_copied_files(self) -> None:
+        self.review_claims = {
+            "review": [{**confirmed("F1", "The old value wins"), "source": "review", "where": "a/one.py:1"}],
+        }
+        original_nested = self.nested
+
+        def nested_two_probes(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+            result = original_nested(run, skill, size, launch)
+            if launch["folder"] == "review":
+                folder = run.dir / "review"
+                (folder / "probes" / "review").mkdir(parents=True, exist_ok=True)
+                (folder / "probes" / "review" / "a.py").write_text("a = 1\n", encoding="utf-8")
+                (folder / "probes" / "review" / "b.py").write_text("b = 2\n", encoding="utf-8")
+                (folder / scheme.RUN_FILE).write_text(
+                    yaml.safe_dump({"probes": {"attempt": "review"}}), encoding="utf-8"
+                )
+            return result
+
+        real_copy = verification.shutil.copyfile
+
+        def fail_b(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            if Path(src).name == "b.py":
+                raise OSError("disk error")
+            return real_copy(src, dst, *args, **kwargs)
+
+        with mock.patch.object(scheme, "nested", side_effect=nested_two_probes), \
+                mock.patch.object(verification.shutil, "copyfile", side_effect=fail_b):
+            folder = self.to_closeout("small")
+
+        check_calls = {name: kwargs for name, kwargs in self.checked_with.items() if name.startswith("fix-round-1-check-")}
+        self.assertEqual(len(check_calls), 1)
+        _call_name, kwargs = next(iter(check_calls.items()))
+        self.assertIn("read_dirs", kwargs)
+        inputs = Path(kwargs["read_dirs"][0])
+        self.assertTrue((inputs / "probes" / "review" / "review" / "a.py").is_file())
+        prompt = self.prompts["fix-round-1-review-F1"]
+        self.assertIn(str(inputs / "probes" / "review" / "review" / "a.py"), prompt)
+        self.assertIn("1 file was left out", prompt)
+        warnings = scheme.open_run(folder).data.get("warnings") or []
+        self.assertTrue(any("disk error" in w for w in warnings), warnings)
+
+        # When no probe file was copied (e.g. only a 3 MB file or skipped folder), still report left-out info without read_dirs.
+        self.prompts.clear()
+        self.checked_with.clear()
+        self.events.clear()
+
+        def nested_only_skipped(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+            result = original_nested(run, skill, size, launch)
+            if launch["folder"] == "review":
+                folder = run.dir / "review"
+                (folder / scheme.RUN_FILE).write_text(
+                    yaml.safe_dump({"probes": {
+                        "attempt": "review",
+                        "skipped": {"review": 1},
+                        "skipped_dirs": {"review": ["build"]},
+                    }}),
+                    encoding="utf-8",
+                )
+            return result
+
+        with mock.patch.object(scheme, "nested", side_effect=nested_only_skipped):
+            self.to_closeout("standard")
+
+        check_calls2 = {name: kwargs for name, kwargs in self.checked_with.items() if name.startswith("fix-round-1-check-")}
+        self.assertEqual(len(check_calls2), 1)
+        _call_name2, kwargs2 = next(iter(check_calls2.items()))
+        self.assertNotIn("read_dirs", kwargs2)
+        prompt2 = self.prompts["fix-round-1-review-F1"]
+        self.assertIn("## Probes from the review", prompt2)
+        self.assertIn("1 file was left out", prompt2)
+        self.assertIn("Folder skipped by name: `build`.", prompt2)
 
     def test_an_open_finding_gets_a_second_round_with_reviews_of_its_own(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}

@@ -571,8 +571,13 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         summary = {**summary, "warnings": []}
     problem = common.job_problem(summary)
     replaced = [claim for folder in folders[:-1] for claim in _kept_claims(folder)]
+    kept_steps = set(run.data.get("kept_replaced_claims") or ())
     if replaced:
-        run.update(kept_replaced_claims=sorted({*(run.data.get("kept_replaced_claims") or ()), step}))
+        kept_steps.add(step)
+    else:
+        kept_steps.discard(step)
+    if sorted(kept_steps) != (run.data.get("kept_replaced_claims") or []):
+        run.update(kept_replaced_claims=sorted(kept_steps))
     kept = (F.add_saved(_kept_claims(folders[-1]), replaced)
             if (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
             else [])

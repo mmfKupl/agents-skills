@@ -2451,6 +2451,47 @@ class DevelopFixTest(DevelopRunCase):
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
         self.assertEqual(self.status(folder), "completed")
 
+    def test_inner_brainstorm_decisions_settled_by_developer_or_code_are_not_chat_decisions(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.scope(folder)
+        inner_dir = folder / steps_develop.BRAINSTORM_DIR
+        (inner_dir / scheme.RUN_FILE).write_text(yaml.safe_dump({
+            "kind": scheme.RUN_KIND, "status": "completed",
+        }), encoding="utf-8")
+        (inner_dir / "approve.yaml").write_text(yaml.safe_dump({
+            "holes": {},
+            "decisions": [
+                {"decision": "Keep CSV export", "why": "Ada chose it in the ticket", "settled_by": "the developer"},
+                {"decision": "Use UTF-8 encoding", "why": "already in export.py", "settled_by": "the code"},
+                {"decision": "No grace period", "why": "simplest", "settled_by": "autopilot default"},
+                {"decision": "Reuse existing modal", "why": "blind approach fit best", "settled_by": "the blind approach"},
+            ],
+            "questions": [],
+        }), encoding="utf-8")
+        self.contract(folder)
+        code, printed = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("Decided without you: No grace period (simplest)", printed)
+        self.assertIn("Decided without you: Reuse existing modal (blind approach fit best)", printed)
+        self.assertNotIn("Keep CSV export", printed)
+        self.assertNotIn("Use UTF-8 encoding", printed)
+        run = scheme.open_run(folder)
+        self.assertEqual(len(common.answers_by(run.data, common.ANSWER_BY_CHAT)), 2)
+        notes = (folder / develop_fix.NOTES_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("Keep CSV export", notes)
+        self.assertNotIn("Use UTF-8 encoding", notes)
+        self.assertIn("No grace period (simplest)", notes)
+        self.assertIn("Reuse existing modal (blind approach fit best)", notes)
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### Needs from you\n\nnone",
+                           "### Needs from you\n\n- Decided without you: No grace period (simplest)\n"
+                           "- Decided without you: Reuse existing modal (blind approach fit best)"),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+
     def test_scope_edit_without_chat_decision_or_with_unrelated_or_no_answer_still_stops(self) -> None:
         original, stops = self.worker, [0]
 
@@ -2540,6 +2581,197 @@ class DevelopFixTest(DevelopRunCase):
         run.data.setdefault("answers", []).append({"question": "Push?", "answer": "Yes"})
         run.save()
         steps_develop.check_chat_decision(scheme.open_run(folder), "Repaired tooling.")
+
+    def test_final_check_open_p0_p2_refusal_does_not_recommend_plain_next(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
+        folder, _ = self.to_stop()
+        events_before = len(self.events)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertEqual(self.events[events_before:], [])
+        code, output = self.chat_decision(folder, "Preview is back up.")
+        self.assertEqual(code, 2)
+        self.assertIn("--answer", output)
+        self.assertNotIn("plain `next`", output)
+
+    def test_chat_decision_reopening_red_checks_clears_limit_told(self) -> None:
+        red = [{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1"}]
+        self.checks_answers = [red, red, red]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertIn("limit_told", develop_work.state_of(scheme.open_run(folder)))
+        self.checks_answers = []
+        code, printed = self.chat_decision(folder, "Freed runner disk and reran CI.")
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertNotIn("limit_told", develop_work.state_of(scheme.open_run(folder)))
+        (folder / scheme.QUESTION_FILE).write_text("Closeout tooling broke.\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        code, printed = self.chat_decision(folder, "Fixed closeout tooling.")
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+
+    def test_scope_question_answer_does_not_unlock_push_or_reopen_round(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {f"fix-round-{n}-review-F1": "confirmed" for n in (1, 2, 3, 4)}
+        folder, _ = self.to_stop()
+        scope_path = folder / steps_develop.SCOPE_FILE
+        pushes_before = develop_work.state_of(scheme.open_run(folder))["pushes"]
+        self.assertEqual(pushes_before, develop_final.MAX_PUSHES)
+        # Approving a scope edit while stopped at the push limit must not reopen the round or permit a 4th push.
+        scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R11: extra note\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertIn("approve-scope", scheme.open_run(folder).data["question"])
+        self.assertEqual(self.answer(folder, "approve-scope: yes"), scheme.EXIT_STOP)
+        run = scheme.open_run(folder)
+        self.assertEqual(develop_work.state_of(run)["pushes"], pushes_before)
+        self.assertEqual(common.developer_answer_count(run.data), 0)
+        self.assertFalse(develop_final.may_push(run))
+        # Rejecting a scope edit after restoring the file also must not unlock a push.
+        scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R12: rejected note\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        scope_path.write_bytes((folder / steps_develop.SCOPE_SNAPSHOT).read_bytes())
+        self.assertEqual(self.answer(folder, "No, keep the old Scope."), scheme.EXIT_STOP)
+        run = scheme.open_run(folder)
+        self.assertEqual(develop_work.state_of(run)["pushes"], pushes_before)
+        self.assertEqual(common.developer_answer_count(run.data), 0)
+        self.assertFalse(develop_final.may_push(run))
+
+    def test_scope_edit_during_step_is_caught_by_scope_changes_before_rewriting_baseline(self) -> None:
+        self.checks_answers = [[{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1"}]]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        original_poll = steps_develop._poll
+        edited = [False]
+
+        def edit_during_poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
+            if not edited[0]:
+                edited[0] = True
+                (run.dir / steps_develop.SCOPE_FILE).write_text(
+                    f"Base-SHA: {git(self.repo, 'rev-parse', 'origin/main').strip()}\n"
+                    "Owning-modules: app.py\n\nGoal: latest\n\nRequirements:\n- R1: latest\n- R11: added mid-step\n",
+                    encoding="utf-8",
+                )
+            return original_poll(run, work, pr)
+
+        with mock.patch.object(steps_develop, "_poll", side_effect=edit_during_poll):
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        run = scheme.open_run(folder)
+        self.assertIn("R11: added mid-step", run.data["question"])
+        self.assertIn("approve-scope", run.data["question"])
+        self.assertNotIn("worker:fix-2", self.events)
+        self.assertNotIn("R11: added mid-step", (folder / steps_develop.SCOPE_SNAPSHOT).read_text(encoding="utf-8"))
+
+    def test_truncated_scope_diff_names_cut_characters_and_both_files(self) -> None:
+        import difflib
+
+        original, stopped = self.worker, []
+
+        def stop_once(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement" and not stopped:
+                stopped.append(True)
+                return {"code": 3, "job": "job-implement", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": "Need clarification."}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_once):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        scope_path = folder / steps_develop.SCOPE_FILE
+        baseline_text = (folder / steps_develop.SCOPE_SNAPSHOT).read_text(encoding="utf-8")
+        long_lines = "\n".join(f"- Wording line {i:02d}: " + ("word " * 10) for i in range(80))
+        scope_path.write_text(baseline_text + "\n" + long_lines + "\n- R9 is dropped\n", encoding="utf-8")
+        full_diff = "\n".join(difflib.unified_diff(
+            baseline_text.splitlines(), scope_path.read_text(encoding="utf-8").splitlines(),
+            fromfile="scope.md (before)", tofile="scope.md (now)", n=1, lineterm="",
+        ))
+        expected_cut = len(full_diff) - 2000
+        self.assertGreater(expected_cut, 0)
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn(str(expected_cut), question)
+        self.assertIn(str(folder / steps_develop.SCOPE_SNAPSHOT), question)
+        self.assertIn(str(folder / steps_develop.SCOPE_FILE), question)
+
+    def test_restored_scope_allows_chat_decision_even_while_pending_flag_is_set(self) -> None:
+        original, stopped = self.worker, []
+
+        def stop_once(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name == "implement" and not stopped:
+                stopped.append(True)
+                return {"code": 3, "job": "job-implement", "role": job.role, "execution_status": "blocked",
+                        "summary": "replan_required", "report": "Which helper?"}
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder)
+        with mock.patch.object(common, "dispatch_worker", side_effect=stop_once):
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            scope_path = folder / steps_develop.SCOPE_FILE
+            scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R11: unauthorized\n", encoding="utf-8")
+            self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+            self.assertTrue(develop_work.state_of(scheme.open_run(folder)).get("scope_change_pending"))
+            scope_path.write_bytes((folder / steps_develop.SCOPE_SNAPSHOT).read_bytes())
+            code, output = self.chat_decision(folder, "Use helper A.")
+        self.assertEqual(code, scheme.EXIT_DONE, output)
+        self.assertNotIn("scope_change_pending", develop_work.state_of(scheme.open_run(folder)))
+
+    def test_promoted_draft_with_existing_scope_md_records_hash_and_guards_edits(self) -> None:
+        folder = self.to_closeout("draft")
+        (folder / scheme.REPORT_FILE).write_text(REPORT, encoding="utf-8")
+        self.drive(folder)
+        scope_path = folder / steps_develop.SCOPE_FILE
+        scope_path.write_text(
+            f"Base-SHA: {git(self.repo, 'rev-parse', 'origin/main').strip()}\n"
+            "Owning-modules: app.py\n\nGoal: latest\n\nRequirements:\n- R1: keep latest\n",
+            encoding="utf-8",
+        )
+        run = scheme.open_run(folder)
+        self.assertIsNone(develop_work.state_of(run).get("scope_hash"))
+        scheme.promote(run, "standard")
+        run.save()
+        promoted_run = scheme.open_run(folder)
+        self.assertTrue(develop_work.state_of(promoted_run).get("scope_hash"))
+        self.assertTrue((folder / steps_develop.SCOPE_SNAPSHOT).is_file())
+        scope_path.write_text(scope_path.read_text(encoding="utf-8") + "\n- R2: silent edit\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertIn("R2: silent edit", scheme.open_run(folder).data["question"])
+
+    def test_chat_decision_continues_when_only_simpler_cut_is_open(self) -> None:
+        cut = {**confirmed("C1", "Drop unused helper"), "kind": "simpler", "severity": "P3"}
+        # Part A: red checks + confirmed simpler cut at push limit -> chat decision re-polls and re-checks without pushing.
+        red = [{"name": "ci", "state": "FAILURE", "bucket": "fail", "link": "https://ci/1"}]
+        self.review_claims = {"review": [cut]}
+        self.recheck_verdicts = {f"fix-round-{n}-review-C1": "confirmed" for n in (1, 2, 3)}
+        self.checks_answers = [red, red, red]
+        folder, _ = self.to_stop()
+        pushes_before = develop_work.state_of(scheme.open_run(folder))["pushes"]
+        self.assertEqual(pushes_before, develop_final.MAX_PUSHES)
+        self.checks_answers = []
+        self.recheck_verdicts["fix-round-3-review-C1"] = "did_not_hold_up"
+        code, printed = self.chat_decision(folder, "Freed runner disk and repaired verifier stand.")
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("## Step closeout", printed)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], pushes_before)
+
+        # Part B: undecided simpler cut alone with pushes left -> chat decision repeats the check.
+        self.temp, self.pr = self.temp / "simpler-undecided", None
+        self.review_claims = {"review": [cut]}
+        self.recheck_verdicts = {"fix-round-1-review-C1": "could_not_check"}
+        self.checks_answers = []
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, branch="fix/simpler-undecided")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.recheck_verdicts["fix-round-1-review-C1"] = "did_not_hold_up"
+        code, printed = self.chat_decision(folder, "Repaired verifier stand.")
+        self.assertEqual(code, scheme.EXIT_DONE, printed)
+        self.assertIn("## Step closeout", printed)
 
 
 class DevelopFinalCheckTest(DevelopRunCase):

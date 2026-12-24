@@ -402,7 +402,7 @@ def answers_by(data: dict[str, Any], who: str | None = None) -> list[dict[str, A
 
 
 def developer_answer_count(data: dict[str, Any]) -> int:
-    return len(answers_by(data, ANSWER_BY_DEVELOPER))
+    return sum(1 for item in answers_by(data, ANSWER_BY_DEVELOPER) if not item.get("scope_question"))
 
 
 _DECIDED_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?decided without you\b[:* ]*(\S.*)$", re.I | re.M)

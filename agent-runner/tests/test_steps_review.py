@@ -1306,6 +1306,24 @@ class ReserveTest(ReviewRunCase):
         self.assertIn("review", run.data["kept_replaced_claims"])
         self.assertEqual((self.jobs["review-codex"].vendor, self.jobs["verify-1"].vendor), ("codex", "claude"))
 
+    def test_resumed_review_step_clears_stale_moved_jobs_before_verifier_routing(self) -> None:
+        # Attempt 1: gemini hits usage limit, moves to codex, and codex returns invalid claims -> step fails with moved_jobs['review'] = 'codex'.
+        limit = {**done("review", None, "failed"), "error": {"message": "You've hit your usage limit."}}
+        ok_review = self.answers["review"]
+        self.answers["review"] = limit
+        self.answers["review-codex"] = done("review-codex", {"claims": "not-a-list", "visible_change": False})
+        folder = self.create("resumed-moved", vendor="gemini", size="small", for_develop=True, main_vendor="claude")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_FAILED)
+        self.assertEqual(scheme.open_run(folder).data[replacing.MOVED]["review"], "codex")
+        # Attempt 2: gemini now succeeds on resume -> claims belong to gemini, so verifier must avoid gemini and claude -> codex.
+        self.jobs.clear()
+        self.answers["review"] = ok_review
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        run = scheme.open_run(folder)
+        self.assertNotIn("review", run.data.get(replacing.MOVED) or {})
+        self.assertNotIn("review", run.data.get(replacing.TRIED) or {})
+        self.assertEqual(self.jobs["verify-1"].vendor, "codex")
+
     def test_verify_findings_lowers_model_when_falling_back_to_runs_own_vendor(self) -> None:
         folder = self.create("lower-fallback", vendor="claude", size="small", for_develop=True, main_vendor="claude")
         run = scheme.open_run(folder)

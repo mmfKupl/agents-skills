@@ -7,6 +7,7 @@ The steps of `steps_develop.py` and the review and check of a fix in `develop_fi
 from __future__ import annotations
 
 import contextlib
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -31,6 +32,8 @@ WORK_DIR = "worktree"
 CONTRACT_FILE = "contract.yaml"
 SCOPE_FILE = "scope.md"
 SCOPE_SNAPSHOT = ".scope-baseline.md"
+SCOPE_APPROVAL_WORD = "approve-scope"
+SCOPE_DIFF_LIMIT = 2000
 TICKET_TEXT_FILE = "ticket-text.md"
 WORKER_REQUEST_FILE = "worker-request.md"
 SETUP_FILE = "setup.md"
@@ -207,11 +210,70 @@ def record_scope_hash(run: scheme.Run) -> None:
     run.save()
 
 
+def _step_done(run: scheme.Run, name: str) -> bool:
+    found = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == name), None)
+    return bool(found and scheme.record_of(run, *found).get("status") in ("done", "skipped"))
+
+
+def _scope_locked(run: scheme.Run) -> bool:
+    return bool(state_of(run).get("scope_exists")) or _step_done(run, "scope")
+
+
+def scope_changed(run: scheme.Run) -> bool:
+    expected = state_of(run).get("scope_hash")
+    return bool(expected) and _scope_locked(run) and scope_hash(run) != expected
+
+
+def _scope_diff(run: scheme.Run) -> tuple[str, str]:
+    baseline, current = run.dir / SCOPE_SNAPSHOT, run.dir / SCOPE_FILE
+    if not current.is_file():
+        return "scope.md was removed.", ""
+    if not baseline.is_file():
+        return f"scope.md hash changed ({str(state_of(run).get('scope_hash') or '')[:12]} -> {scope_hash(run)[:12]}).", ""
+    diff = "\n".join(difflib.unified_diff(
+        baseline.read_text(encoding="utf-8").splitlines(), current.read_text(encoding="utf-8").splitlines(),
+        fromfile="scope.md (before)", tofile="scope.md (now)", n=1, lineterm="",
+    ))
+    if not diff:
+        return "scope.md changed.", ""
+    if len(diff) <= SCOPE_DIFF_LIMIT:
+        return diff, ""
+    cut = len(diff) - SCOPE_DIFF_LIMIT
+    note = (f"The diff above was cut by {cut} characters. Compare the full files before approving: "
+            f"{baseline} and {current}.\n\n")
+    return diff[:SCOPE_DIFF_LIMIT], note
+
+
+def check_scope_unchanged(run: scheme.Run) -> None:
+    """Stop with a question to the developer if scope.md changed without their approval."""
+    state = state_of(run)
+    expected = state.get("scope_hash")
+    if not expected or not _scope_locked(run):
+        return
+    current = scope_hash(run)
+    if current == expected:
+        if state.pop("scope_change_pending", None) is not None:
+            run.save()
+        return
+    state["scope_change_pending"] = {"hash": current}
+    run.save()
+    diff, cut_note = _scope_diff(run)
+    raise common.Stop(
+        "scope.md changed without the developer's approval:\n\n"
+        f"```diff\n{diff}\n```\n\n"
+        f"{cut_note}"
+        f"Ask the developer whether to approve this Scope change. If they agree, continue with "
+        f"`--answer \"{SCOPE_APPROVAL_WORD}: <their reply>\"` (the first word must be `{SCOPE_APPROVAL_WORD}`); "
+        f"otherwise restore {SCOPE_FILE} from {SCOPE_SNAPSHOT} and continue."
+    )
+
+
 def scope_changes(run: scheme.Run, work: Path) -> None:
     """Adds to the run's Scope what changed in its modules since it was written; the Scope itself stays whole."""
     path = run.dir / SCOPE_FILE
     if not path.is_file():
         return
+    check_scope_unchanged(run)
     text = path.read_text(encoding="utf-8").partition(f"\n{SCOPE_CHANGES}")[0].rstrip()
     found = wctx.scope_changes(work, text, target_ref(run))
     files = found["changed_files"]
@@ -249,6 +311,7 @@ def _media_section(run: scheme.Run) -> str:
 def worker_packet(run: scheme.Run) -> str:
     """What every worker session starts from: the step's text, the request, the ticket word for word, the Scope whole
     with what changed in its modules, the contract, how to treat remarks, the media and the criteria."""
+    check_scope_unchanged(run)
     if SCOPE_CHANGES not in read(run.dir / SCOPE_FILE):
         # A conflict in the first merge of the target branch comes before `prepare` adds them.
         scope_changes(run, worktree(run))

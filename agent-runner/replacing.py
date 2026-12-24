@@ -58,6 +58,14 @@ def dispatch(run: scheme.Run, job: common.Job, name: str, what: str, send: Calla
              beside: Callable[[], Sequence[str]] = tuple) -> dict[str, Any]:
     """The answer of the first vendor that gives one, else that of the last one tried. `send` starts one job; `beside`
     is asked at each move, and the run writes down where the job went, for the run beside it."""
+    if name in (run.data.get(MOVED) or {}) or name in (run.data.get(TRIED) or {}):
+        with choosing(run):
+            updates: dict[str, Any] = {}
+            for key in (MOVED, TRIED):
+                if name in (run.data.get(key) or {}):
+                    updates[key] = {item: value for item, value in run.data[key].items() if item != name}
+            if updates:
+                run.update(**updates)
     tried: list[str] = []
     while True:
         summary = send(job, f"{name}-{job.vendor}" if tried else name)

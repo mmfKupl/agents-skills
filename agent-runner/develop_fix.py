@@ -488,40 +488,48 @@ def confirmed_p0_p2_ids(run: scheme.Run) -> set[str]:
     return ids
 
 
-def has_open_p0_p2(run: scheme.Run) -> bool:
-    """Whether the run is stopped on open confirmed P0-P2 defects or a fix/final-check/settle stop holding one."""
+def open_p0_p2_state(run: scheme.Run) -> str | None:
+    """Whether an open confirmed P0-P2 defect blocks chat decisions: `'continues'` when plain `next` continues the step,
+    `'needs_answer'` when plain `next` stops with the same question, or None."""
     state = state_of(run)
     fix_step = next(((i, s) for i, s in enumerate(run.scheme.steps) if s.name == "fix"), None)
     if fix_step and scheme.record_of(run, *fix_step).get("status") in ("needs_user_input", "failed", "stopped"):
         if _fix_file_has_p0_p2(run.dir / "fix.md") or bool(confirmed_p0_p2_ids(run)):
-            return True
+            return "continues"
     final = state.get("final") or {}
     asking = final.get("asking")
     if asking and _fix_file_has_p0_p2(run.dir / f"{asking}.md"):
-        return True
+        return "continues"
     rounds = final.get("rounds") or []
     if rounds and rounds[-1].get("open"):
         last = rounds[-1]
         if "open_p0_p2" in last:
             if last["open_p0_p2"]:
-                return True
+                return "needs_answer"
         else:
             p0_p2 = confirmed_p0_p2_ids(run)
             verdicts = last.get("verdicts") or {}
             if any(v.get("verdict") != "did_not_hold_up" and (cid in p0_p2 or "/S" in cid) for cid, v in verdicts.items()):
-                return True
+                return "needs_answer"
     for record in (state.get("settled") or {}).values():
         if record.get("asking") and _fix_file_has_p0_p2(run.dir / f"{record['asking']}.md"):
-            return True
+            return "continues"
         s_rounds = record.get("rounds") or []
         if s_rounds:
+            last = s_rounds[-1]
             p0_p2 = confirmed_p0_p2_ids(run)
-            open_verdicts = [v for cid, v in (s_rounds[-1].get("verdicts") or {}).items()
-                             if v.get("verdict") != "did_not_hold_up" and cid in p0_p2]
-            if open_verdicts and (record.get("fixes", 0) >= record.get("limit", FIX_ROUNDS)
-                                  or all(v.get("verdict") in UNDECIDED for v in open_verdicts)):
-                return True
-    return False
+            verdicts = last.get("verdicts") or {}
+            open_ids = [cid for cid, v in verdicts.items() if v.get("verdict") != "did_not_hold_up" and cid in p0_p2]
+            if open_ids and (record.get("fixes", 0) >= record.get("limit", FIX_ROUNDS)
+                             or all(verdicts[cid].get("verdict") in UNDECIDED for cid in open_ids)):
+                fresh_ids = {claim["id"] for claim in confirmed(run, last.get("reviews") or ())[0]}
+                return "continues" if last.get("asked_again") or not any(cid in fresh_ids for cid in open_ids) else "needs_answer"
+    return None
+
+
+def has_open_p0_p2(run: scheme.Run) -> bool:
+    """Whether the run is stopped on open confirmed P0-P2 defects or a fix/final-check/settle stop holding one."""
+    return open_p0_p2_state(run) is not None
 
 
 def tries_to_dismiss_p0_p2(run: scheme.Run, text: str) -> bool:

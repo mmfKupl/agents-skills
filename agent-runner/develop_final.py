@@ -269,11 +269,15 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
-        elif current.get("open") and chat_told > current.get("chat_told", 0) and not current.get("open_claims"):
-            # Open only for red checks or a skipped walk: a chat decision repeats the poll or walk without pushing.
-            for key in ("open", "open_claims", "open_p0_p2"):
+        elif current.get("open") and chat_told > current.get("chat_told", 0) and not current.get("open_p0_p2", current.get("open_claims")):
+            # Open without P0-P2 defects: a chat decision repeats the poll, walk, or non-P0-P2 recheck without pushing.
+            had_claims = bool(current.pop("open_claims", False))
+            for key in ("open", "open_p0_p2"):
                 current.pop(key, None)
+            state.pop("limit_told", None)
             current["chat_told"] = chat_told
+            if had_claims:
+                current.update(checked=False, asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
             if current.pop("walk_open", False):
                 current.update(asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
                 for key in ("walk", "judged", "recording"):

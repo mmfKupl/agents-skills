@@ -69,10 +69,19 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   another repository than the workspace, find a local clone of that repository and pass
   it as `--workspace`; when there is none, clone it, and ask the developer only when the
   clone fails.
-- For ticket reviews, put requirements into `--request-file`, save the raw ticket text
-  and comments into `--ticket-file` (kept on disk for jobs without tracker access rather
-  than inlined into the prompt), and put settled owner decisions into `--decisions-file`
-  (judging jobs do not read the local ticket record).
+- For ticket reviews, separate the inputs clearly:
+  - `--request-file`: requirements only (problem, goal, acceptance requirements,
+    requirement comments, and companion PR links). It goes to `review`, `verify`, and
+    the blind `approach`; leave out `## Solution`, implementation summaries, author
+    explanations, and earlier `### Findings`.
+  - `--ticket-file`: the raw saved ticket text and comments (kept in a file on disk for
+    jobs without tracker access rather than inlined into the prompt; never sent to
+    `approach`).
+  - `--notes-file`: author explanations, implementation comments, and earlier review
+    history framed as history to check (`review` and `verify` only; never sent to
+    `approach`).
+  - `--decisions-file`: settled owner decisions or accepted risks only (never sent to
+    `approach`; judging jobs do not read the local ticket record).
 - A ticket can have several pull requests, in its attachments and in links in its
   description, often in different repositories. They are one task: review all of them
   without asking which. Start one run per pull request, each with `--pr <URL>` and a

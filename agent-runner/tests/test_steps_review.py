@@ -820,6 +820,35 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertFalse((approach_inputs / "probes").exists())
         self.assertNotIn("## Probes from the review", self.prompts["verify-F1"])
 
+    def test_stale_scope_base_sha_never_reaches_jobs_real_base_is_given_and_approach_never_gets_head(self) -> None:
+        stale_sha = "1111111111111111111111111111111111111111"
+        scope = self.temp / "stale-scope.md"
+        scope.write_text(
+            f"Base-SHA: {stale_sha}\nOwning-modules: app.py\n\n## Goal\nKeep edits.\n",
+            encoding="utf-8",
+        )
+        request = self.temp / "req-comments.md"
+        request.write_text(
+            "## Description\nKeep latest.\n\n## Solution\nUse lock.\n\n## Comments\n- Owner: preserve order.\n",
+            encoding="utf-8",
+        )
+        folder = self.create("stale-base", ticket="ABC-7", scope_file=str(scope), request_file=str(request))
+        self.drive(folder)
+        review_data = scheme.open_run(folder).data["review"]
+        real_base, real_head = review_data["base"], review_data["head"]
+        self.assertNotEqual(real_base, real_head)
+        for name in ("review", "verify-F1", "approach-compare"):
+            self.assertNotIn(stale_sha, self.prompts[name], name)
+            self.assertIn(f"Base revision: {real_base}, head revision: {real_head}", self.prompts[name], name)
+        # approach gets neither the stale Base-SHA nor the head revision nor the branch name when a ticket is known.
+        self.assertNotIn(stale_sha, self.prompts["approach"])
+        self.assertNotIn(real_head, self.prompts["approach"])
+        self.assertNotIn("The branch under review:", self.prompts["approach"])
+        self.assertNotIn("Use lock.", self.prompts["approach"])
+        self.assertIn("preserve order.", self.prompts["approach"])
+        # The raw scope file on disk keeps Base-SHA intact.
+        self.assertEqual(wctx.parse_scope_header(scope.read_text(encoding="utf-8"))["base_sha"], stale_sha)
+
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
         first = self.create("a")
         self.drive(first)

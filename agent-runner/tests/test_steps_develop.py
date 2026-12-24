@@ -27,6 +27,7 @@ import stand_place
 import steps_common as common
 import steps_develop
 import steps_review
+import task_context
 import temp_folder
 import vendor_routing
 import workflow_context as wctx
@@ -1590,8 +1591,11 @@ class DevelopInputTest(DevelopRunCase):
         self.assertEqual(self.record(folder, "scope")["status"], "skipped")
         given = Path(self.launches["review-2"]["options"]["scope_file"])
         self.assertTrue(given.is_absolute())
-        for text in (given.read_text(encoding="utf-8"), self.prompts["implement"]):
-            self.assertIn(scope, text)
+        on_disk = given.read_text(encoding="utf-8")
+        self.assertIn(scope, on_disk)
+        self.assertIn(task_context.without_base_sha(scope), self.prompts["implement"])
+        self.assertNotIn("Base-SHA:", self.prompts["implement"])
+        for text in (on_disk, self.prompts["implement"]):
             self.assertIn(f"{develop_work.SCOPE_CHANGES}\n\n- app.py\n", text)
             self.assertIn("Not compared: in neither revision: lib.", text)
 

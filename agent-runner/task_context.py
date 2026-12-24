@@ -33,10 +33,13 @@ SOLUTION_SCHEMA: dict[str, Any] = {
 SCOPE_SECTIONS = (
     "Goal", "Requirements", "Validation", "Technical approach", "Output contract", "Implementation constraints",
     "Delivery slices", "Out of scope", "Skipped by default", "Later work", "Open questions", "Assumptions",
-    "UI mockups", "Changes from previous version", "Solution",
+    "UI mockups", "Changes from previous version", "Changed in its modules since this Scope was written", "Solution",
 )
 # The parts of a Scope that show somebody's solution.
-SCOPE_SOLUTION = ("ui mockups", "changes from previous version", "solution")
+SCOPE_SOLUTION = (
+    "ui mockups", "changes from previous version", "changed in its modules since this scope was written", "solution",
+)
+REQUEST_SOLUTION = ("solution", "findings", "review findings")
 # The five points of a technical approach say what changes and what comes with it; they stay. Its places in the code
 # are hints where to start, under a label of their own such as `Key places in the code:` or `At most these places matter:`.
 SCOPE_POINTS = re.compile(
@@ -48,6 +51,13 @@ CODE_PLACES = re.compile(
     rf"|{_COUNT}places{_WHERE}+|where to (?:start|look|begin){_WHERE}?)(?:\s*\([^)]*\))?[*_`]*\s*(?::|$)", re.I)
 SCOPE_HEADING = re.compile(
     rf"^(?:(?P<marks>#{{1,6}})\s*(?P<title>.+)|(?:\*\*)?(?P<label>{'|'.join(map(re.escape, SCOPE_SECTIONS))})\b[^:\n]{{0,30}}:.*)$", re.I)
+REQUEST_HEADING = re.compile(
+    rf"^(?:(?P<marks>#{{1,6}})\s*(?P<title>.+)|(?:\*\*)?(?P<label>{'|'.join(map(re.escape, REQUEST_SOLUTION))})\b[^:\n]{{0,30}}:.*)$", re.I)
+_LIST_ITEM = re.compile(r"^(?P<indent>\s*)(?:[-*+]|\d+[.)])\s+(?P<rest>.+)$")
+_FILE_PATH = re.compile(
+    r"^(?:(?:\.{0,2}/)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7}"
+    r"|[A-Za-z0-9_-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|java|kt|go|rs|rb|php|cs|c|h|cpp|hpp|swift|scala|sql|sh|yaml|yml|json|toml|xml|html|css|scss|md|vue|svelte))$"
+)
 
 
 def read(path: str | Path | None) -> str:
@@ -75,6 +85,63 @@ def scope_sections(scope: str) -> set[str]:
     return {name.lower() for name in SCOPE_SECTIONS if any(title.startswith(name.lower()) for _level, title in found)}
 
 
+def _starts_with_file_path(text: str) -> bool:
+    stripped = text.lstrip(" *`_\"'([")
+    if re.match(r"^https?://", stripped, re.I):
+        return False
+    token = re.split(r'[\s`*",;:()\[\]—–]+', stripped, maxsplit=1)[0].rstrip("*_`.")
+    return bool(token and _FILE_PATH.fullmatch(token))
+
+
+def _drop_path_lists(lines: list[str]) -> list[str]:
+    """Drops any non-point label inside Technical approach whose list mostly starts with file paths."""
+    if len(lines) <= 1:
+        return lines
+    out = [lines[0]]
+    i = 1
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        is_bullet = bool(_LIST_ITEM.match(line))
+        is_label = (bool(stripped) and not SCOPE_POINTS.match(line)
+                    and (stripped.startswith("#") or stripped.rstrip(" *_`").endswith(":")))
+        if not is_label:
+            out.append(line)
+            i += 1
+            continue
+        j = i + 1
+        if j < len(lines) and not lines[j].strip():
+            j += 1
+        items, path_items, end = 0, 0, j
+        label_indent = len(line) - len(line.lstrip())
+        min_indent = label_indent + 1 if is_bullet else label_indent
+        while end < len(lines):
+            cur = lines[end]
+            if not cur.strip():
+                if end + 1 < len(lines):
+                    nxt = _LIST_ITEM.match(lines[end + 1])
+                    if nxt and len(nxt.group("indent")) >= min_indent:
+                        end += 1
+                        continue
+                break
+            match = _LIST_ITEM.match(cur)
+            if match and len(match.group("indent")) >= min_indent:
+                items += 1
+                if _starts_with_file_path(match.group("rest")):
+                    path_items += 1
+                end += 1
+            elif items and (len(cur) - len(cur.lstrip())) > min_indent and not cur.lstrip().startswith("#"):
+                end += 1
+            else:
+                break
+        if items and path_items * 2 > items:
+            i = end
+        else:
+            out.append(line)
+            i += 1
+    return out
+
+
 def without_code_places(approach: list[str]) -> list[str]:
     """The lines of a technical approach without the places in the code it names as hints."""
     kept: list[str] = []
@@ -93,7 +160,7 @@ def without_code_places(approach: list[str]) -> list[str]:
         blank = not line.strip()
         if not place:
             kept.append(line)
-    return kept
+    return _drop_path_lists(kept)
 
 
 def without_solution(scope: str) -> str:
@@ -106,7 +173,7 @@ def without_solution(scope: str) -> str:
     for line in scope.splitlines():
         level, title = _titles(line) or (0, "")
         known = title.startswith(tuple(map(str.lower, SCOPE_SECTIONS)))
-        if title and dropped_level is not None and (level <= dropped_level or known):
+        if title and dropped_level is not None and ((dropped_level == 0 and level > 0) or level <= dropped_level or known):
             dropped_level = None
         if title and approach is not None and (level and level <= approach_level or known):
             kept += without_code_places(approach)
@@ -120,8 +187,36 @@ def without_solution(scope: str) -> str:
     return "\n".join(kept + without_code_places(approach or [])).strip()
 
 
+def _header_key(line: str) -> str:
+    key, sep, _val = line.strip().partition(":")
+    return key.strip(" *`#-").lower() if sep else ""
+
+
+def without_base_sha(scope: str) -> str:
+    """Removes `Base-SHA:` header lines so no job mistakes an old Scope SHA for the change base."""
+    return "\n".join(line for idx, line in enumerate(scope.splitlines())
+                     if not (idx < 40 and _header_key(line) == "base-sha")).strip()
+
+
+def _without_request_sections(text: str) -> str:
+    """Drops Solution and Findings sections from a request file while keeping requirement comments intact."""
+    kept: list[str] = []
+    dropped_level: int | None = None
+    for line in text.splitlines():
+        match = REQUEST_HEADING.match(line)
+        level, title = ((len(match.group("marks") or ""), (match.group("title") or match.group("label")).strip(" *`:").lower())
+                        if match else (0, ""))
+        if title and dropped_level is not None and ((dropped_level == 0 and level > 0) or level <= dropped_level):
+            dropped_level = None
+        if title.startswith(REQUEST_SOLUTION):
+            dropped_level = level if dropped_level is None else min(dropped_level, level)
+        if dropped_level is None:
+            kept.append(line)
+    return "\n".join(kept).strip()
+
+
 def scope_part(scope: str) -> str:
-    return f"## The Scope of this task\n\n<scope>\n{scope}\n</scope>"
+    return f"## The Scope of this task\n\n<scope>\n{without_base_sha(scope)}\n</scope>"
 
 
 def saved_ticket_part(text: str) -> str:
@@ -156,6 +251,7 @@ def request_text(*, ticket: str | None, request: str = "", scope: str = "", deci
 def blind_request_text(*, ticket: str | None, request: str = "", scope: str = "", change: str = "") -> str:
     """The task for an independent solution: what was asked and nothing that would steer it to somebody's shape,
     so no notes, decisions, ticket history or pull request description, and no code places or solution from the Scope."""
+    request = _without_request_sections(request)
     parts = ["# The request", *([f"## Request\n\n{request}"] if request else []), *([change] if change else [])]
     parts.append(f"## Ticket {ticket}\n\n{BLIND_TICKET_READING}" if ticket else wctx.TICKET_FINDING)
     scope = without_solution(scope)
@@ -176,8 +272,8 @@ def job_output(run: scheme.Run, summary: dict[str, Any]) -> Any:
 def dispatch_solution(run: scheme.Run, job: common.Job, jobs_dir: Path, name: str, request: str, *, workspace: str,
                       extra: tuple[str, ...] = (), **copy: Any) -> dict[str, Any]:
     """One agent solves the task by itself, from the request and the repository without the change."""
-    parts = [read(job.text), (request if job.tracker else wctx.without_tracker(request)).strip(), *extra,
-             common.answers_text(run)]
+    body = request if job.tracker else wctx.without_tracker(request).replace(BLIND_TICKET_READING, "")
+    parts = [read(job.text), body.strip(), *extra, common.answers_text(run)]
     return replacing.dispatch(run, job, name, "The independent solution", lambda job, name: common.dispatch(
         jobs_dir, job, name, "\n\n".join(filter(None, parts)) + "\n", workspace=workspace, output_schema=SOLUTION_SCHEMA, **copy))
 

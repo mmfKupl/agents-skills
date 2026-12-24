@@ -74,8 +74,8 @@ REVIEW_SCHEMA: dict[str, Any] = {
 }
 FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file", "scope_file", "ticket_file")
 OPTIONS: list[tuple[str, dict[str, Any]]] = [
-    ("--request-file", {"help": "the requirement the change answers"}),
-    ("--notes-file", {"help": "notes from whoever started the review"}),
+    ("--request-file", {"help": "requirements only (sent to review, verify, and blind approach; exclude Solution and earlier Findings)"}),
+    ("--notes-file", {"help": "author explanations and earlier review context (review and verify only, never sent to approach)"}),
     ("--checks-file", {"help": "YAML list of {name, cwd, argv}: the commands that test the change"}),
     ("--decisions-file", {"help": "decisions the task's owner already took or accepted as a risk, which the review does not "
                                     "reopen; the author's own explanations go in --notes-file"}),
@@ -277,7 +277,7 @@ def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) 
         ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True),
         encoding="utf-8")
     (run.dir / BLIND_REQUEST_FILE).write_text(task_context.blind_request_text(
-        ticket=ticket, request=request, scope=scope, change=named), encoding="utf-8")
+        ticket=ticket, request=request, scope=scope, change="" if ticket else named), encoding="utf-8")
 
 
 def _launch_text(run: scheme.Run, change: dict[str, Any]) -> str:
@@ -539,6 +539,11 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
         parts += [(run.scheme.root / "criteria" / name).read_text(encoding="utf-8").strip() for name in CRITERIA]
     if diff:
         where = inputs or run.dir
+        review_data = run.data.get("review") or {}
+        if review_data.get("base") and review_data.get("head"):
+            local = " (with uncommitted changes)" if review_data.get("local") else ""
+            parts.append(f"Base revision: {review_data['base']}, head revision: {review_data['head']}{local}. "
+                         "Use this base for every `git show`, `git diff`, and `git archive` comparison.")
         tested = f"; the test output is {where / 'tests.md'}" if (where / "tests.md").is_file() else ""
         parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}{tested}.")
         if (where / TICKET_TEXT_FILE).is_file():

@@ -435,7 +435,9 @@ final-check → closeout`
   `tests` step runs them on the machine, and the reviewer reads the output. A reviewer names in its `warnings` a
   test it wanted run and could not run.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself, and
-  gets the Scope whole and the owner's decisions; a request file never replaces the ticket.
+  gets the Scope whole (with its `Base-SHA:` header stripped from job packets so only the run's real
+  base and head revisions are used; the file on disk keeps `Base-SHA:`) and the owner's decisions;
+  a request file never replaces the ticket.
 - `review` returns numbered claims by JSON schema: `title`, `severity`, `where`, `what
   happens`, `why it matters`, `how to check`, `check run` (the check with its output, or why none was run), `base
   behaviour` (what the base revision does), `fix direction`, and `visible_change`: whether a user
@@ -458,9 +460,12 @@ final-check → closeout`
   frames, and the one verdict holds for both. Only a claim of its kind is a repeat: `same_as`
   that names a cut or a test gap is dropped, and the claim is checked as one of its own.
 - `approach` is the "another solution" step it shares with brainstorm-task
-  (`task_context.dispatch_solution`, one text). It gets the requirement, the Scope without its
-  solution, mockup and history sections and without the places in the code its technical approach names (the five
-  points of that approach stay), and the base, not the diff, and says how it would solve the task; a material
+  (`task_context.dispatch_solution`, one text). It gets the requirement (with `## Solution` and
+  `### Findings` stripped from `--request-file`, keeping requirement comments and the tracker), the
+  Scope without its solution, mockup, module-changes and history sections and without code-place
+  hints inside its technical approach (including any non-point label whose list mostly starts with
+  file paths, while the five points stay), and the base, never the diff or head (and without PR
+  title or branch when a ticket is given), and says how it would solve the task; a material
   difference from the diff becomes a claim, in `approach-compare`, which waits for the review and skips what it already claimed.
 - `findings.py` owns the findings: assigns ids, strips severity, builds one verifier
   packet per claim, puts the claims in groups by the area of the code (about four in each, at most four

@@ -578,7 +578,8 @@ class VerifiedChecksTest(unittest.TestCase):
             except BaseException as exc:  # noqa: BLE001
                 caught.append(exc)
 
-        with verified_checks.lock(results_file):
+        with verified_checks._acquire_lock(results_file) as lock_error:
+            self.assertIsNone(lock_error)
             t = threading.Thread(target=waiter)
             t.start()
             waiting_started.wait(timeout=5)
@@ -689,6 +690,256 @@ class VerifiedChecksTest(unittest.TestCase):
             text = (parent / name / "tests.md").read_text(encoding="utf-8")
             self.assertIn("failed, exit 1", text)
             self.assertNotIn("Reused passed results", text)
+
+    def test_flaky_red_key_stays_marked_never_reused_and_later_reviews_run_in_parallel(self) -> None:
+        parent = self.temp / "dev-run"
+        parent.mkdir()
+        counter = self.temp / "count.txt"
+        checks = parent / "checks.yaml"
+        checks.write_text(yaml.safe_dump([counter_check("unit", counter)]), encoding="utf-8")
+        results_file = parent / verified_checks.VERIFY_RESULTS_FILE
+
+        run_a, steps_a = self._prepare_review(parent / "a", checks, results_file=results_file, vendor="gemini")
+        run_b, steps_b = self._prepare_review(parent / "b", checks, results_file=results_file, vendor="codex")
+        run_c, steps_c = self._prepare_review(parent / "c", checks, results_file=results_file, vendor="claude")
+        run_d, steps_d = self._prepare_review(parent / "d", checks, results_file=results_file, vendor="gemini")
+        run_e, steps_e = self._prepare_review(parent / "e", checks, results_file=results_file, vendor="codex")
+
+        real_run_check = steps_review._run_check
+        bc_barrier = threading.Barrier(2)
+        de_barrier = threading.Barrier(2)
+        fail_dirs = {"a", "c"}
+
+        def flaky_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
+            name = folder.parent.name
+            if name in ("b", "c"):
+                bc_barrier.wait(timeout=2.0)
+            elif name in ("d", "e"):
+                de_barrier.wait(timeout=2.0)
+            res = real_run_check(folder, check)
+            if name in fail_dirs:
+                res["code"] = "1"
+            return res
+
+        def run_pair_parallel(
+            first: tuple[scheme.Run, dict[str, scheme.Step]],
+            second: tuple[scheme.Run, dict[str, scheme.Step]],
+        ) -> list[dict[str, Any]]:
+            start = threading.Barrier(2)
+            outs: list[dict[str, Any]] = []
+            errs: list[BaseException] = []
+
+            def worker(run: scheme.Run, steps: dict[str, scheme.Step]) -> None:
+                try:
+                    start.wait(timeout=5)
+                    outs.append(steps_review.tests(run, steps["tests"]))
+                except BaseException as exc:  # noqa: BLE001
+                    errs.append(exc)
+
+            t1 = threading.Thread(target=worker, args=first)
+            t2 = threading.Thread(target=worker, args=second)
+            t1.start()
+            t2.start()
+            t1.join(timeout=15)
+            t2.join(timeout=15)
+            self.assertEqual(errs, [])
+            return outs
+
+        with mock.patch.object(steps_review, "_run_check", side_effect=flaky_check):
+            out_a = steps_review.tests(run_a, steps_a["tests"])
+            outs_bc = run_pair_parallel((run_b, steps_b), (run_c, steps_c))
+            outs_de = run_pair_parallel((run_d, steps_d), (run_e, steps_e))
+
+        self.assertEqual((out_a["ran_checks"], out_a["reused_checks"]), (1, 0))
+        self.assertTrue(all(o["ran_checks"] == 1 and o["reused_checks"] == 0 for o in outs_bc))
+        self.assertTrue(all(o["ran_checks"] == 1 and o["reused_checks"] == 0 for o in outs_de))
+        self.assertEqual(count_runs(counter), 5)
+        for name in ("a", "b", "c", "d", "e"):
+            self.assertNotIn("Reused passed results", (parent / name / "tests.md").read_text(encoding="utf-8"))
+
+        verified_checks.record_worktree_verify(
+            results_file,
+            self.repo,
+            identity=verified_checks.commit_identity(self.repo),
+            commands=yaml.safe_load(checks.read_text(encoding="utf-8")),
+            source="verify",
+            results=[{"name": "unit", "code": "0", "output": "ok"}],
+        )
+        self.assertIsNone(
+            verified_checks.reuse_for_worktree(
+                results_file, self.repo, yaml.safe_load(checks.read_text(encoding="utf-8"))
+            )
+        )
+
+    def test_red_then_parallel_green_still_never_reuses_for_that_key(self) -> None:
+        parent = self.temp / "dev-run"
+        parent.mkdir()
+        counter = self.temp / "count.txt"
+        checks = parent / "checks.yaml"
+        checks.write_text(yaml.safe_dump([counter_check("unit", counter)]), encoding="utf-8")
+        results_file = parent / verified_checks.VERIFY_RESULTS_FILE
+
+        run_a, steps_a = self._prepare_review(parent / "a", checks, results_file=results_file, vendor="gemini")
+        run_b, steps_b = self._prepare_review(parent / "b", checks, results_file=results_file, vendor="codex")
+        run_c, steps_c = self._prepare_review(parent / "c", checks, results_file=results_file, vendor="claude")
+        run_d, steps_d = self._prepare_review(parent / "d", checks, results_file=results_file, vendor="gemini")
+
+        real_run_check = steps_review._run_check
+        bc_barrier = threading.Barrier(2)
+
+        def flaky_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
+            name = folder.parent.name
+            if name in ("b", "c"):
+                bc_barrier.wait(timeout=2.0)
+            res = real_run_check(folder, check)
+            if name == "a":
+                res["code"] = "1"
+            return res
+
+        with mock.patch.object(steps_review, "_run_check", side_effect=flaky_check):
+            steps_review.tests(run_a, steps_a["tests"])
+            start = threading.Barrier(2)
+            errs: list[BaseException] = []
+
+            def worker(run: scheme.Run, steps: dict[str, scheme.Step]) -> None:
+                try:
+                    start.wait(timeout=5)
+                    steps_review.tests(run, steps["tests"])
+                except BaseException as exc:  # noqa: BLE001
+                    errs.append(exc)
+
+            t1 = threading.Thread(target=worker, args=(run_b, steps_b))
+            t2 = threading.Thread(target=worker, args=(run_c, steps_c))
+            t1.start()
+            t2.start()
+            t1.join(timeout=15)
+            t2.join(timeout=15)
+            self.assertEqual(errs, [])
+            out_d = steps_review.tests(run_d, steps_d["tests"])
+
+        self.assertEqual((out_d["ran_checks"], out_d["reused_checks"]), (1, 0))
+        self.assertEqual(count_runs(counter), 4)
+        self.assertNotIn("Reused passed results", (parent / "d" / "tests.md").read_text(encoding="utf-8"))
+
+    def test_no_wait_mark_is_scoped_to_commit_so_new_commit_shares(self) -> None:
+        parent = self.temp / "dev-run"
+        parent.mkdir()
+        counter = self.temp / "count.txt"
+        script = (
+            "import fcntl, pathlib, sys; "
+            f"p = pathlib.Path({str(counter)!r}); "
+            "fh = p.open('a+', encoding='utf-8'); fcntl.flock(fh.fileno(), fcntl.LOCK_EX); "
+            "fh.write('1\\n'); fh.close(); "
+            "sys.exit(0 if 'VALUE = 3' in pathlib.Path('app.py').read_text(encoding='utf-8') else 1)"
+        )
+        checks = parent / "checks.yaml"
+        checks.write_text(yaml.safe_dump([{"name": "unit", "cwd": ".", "argv": [sys.executable, "-c", script]}]),
+                          encoding="utf-8")
+        results_file = parent / verified_checks.VERIFY_RESULTS_FILE
+
+        run1, steps1 = self._prepare_review(parent / "red-c1", checks, results_file=results_file)
+        out1 = steps_review.tests(run1, steps1["tests"])
+        self.assertEqual((out1["ran_checks"], out1["reused_checks"]), (1, 0))
+        self.assertEqual(count_runs(counter), 1)
+
+        (self.repo / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "fix-value")
+
+        run2, steps2 = self._prepare_review(parent / "green-c2-a", checks, results_file=results_file, vendor="gemini")
+        run3, steps3 = self._prepare_review(parent / "green-c2-b", checks, results_file=results_file, vendor="codex")
+        out2 = steps_review.tests(run2, steps2["tests"])
+        out3 = steps_review.tests(run3, steps3["tests"])
+        self.assertEqual(count_runs(counter), 2)
+        self.assertEqual((out2["ran_checks"], out2["reused_checks"]), (1, 0))
+        self.assertEqual((out3["ran_checks"], out3["reused_checks"]), (0, 1))
+        self.assertEqual(out3["reused_from"], "green-c2-a/tests")
+
+    def test_commit_moving_during_run_outside_lock_records_nothing(self) -> None:
+        parent = self.temp / "dev-run"
+        parent.mkdir()
+        counter = self.temp / "count.txt"
+        checks = parent / "checks.yaml"
+        checks.write_text(yaml.safe_dump([counter_check("unit", counter)]), encoding="utf-8")
+        results_file = parent / verified_checks.VERIFY_RESULTS_FILE
+
+        run1, steps1 = self._prepare_review(parent / "red-first", checks, results_file=results_file)
+        real_run_check = steps_review._run_check
+
+        def fail_once(folder: Path, check: dict[str, Any]) -> dict[str, str]:
+            res = real_run_check(folder, check)
+            res["code"] = "1"
+            return res
+
+        with mock.patch.object(steps_review, "_run_check", side_effect=fail_once):
+            steps_review.tests(run1, steps1["tests"])
+
+        run2, steps2 = self._prepare_review(parent / "moved-unlocked", checks, results_file=results_file)
+
+        def move_head_during_unlocked_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
+            res = real_run_check(folder, check)
+            (folder / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
+            git(folder, "commit", "-qam", "moved outside lock")
+            return res
+
+        with mock.patch.object(steps_review, "_run_check", side_effect=move_head_during_unlocked_check):
+            out2 = steps_review.tests(run2, steps2["tests"])
+
+        self.assertEqual((out2["ran_checks"], out2["reused_checks"]), (1, 0))
+        state = yaml.safe_load(results_file.read_text(encoding="utf-8"))
+        self.assertEqual(state.get("entries"), [])
+        self.assertEqual(len(state.get("no_wait") or []), 1)
+
+    def test_damaged_results_and_stand_files_count_as_empty(self) -> None:
+        parent = self.temp / "dev-run"
+        parent.mkdir()
+        counter = self.temp / "count.txt"
+        checks = parent / "checks.yaml"
+        checks.write_text(yaml.safe_dump([counter_check("unit", counter)]), encoding="utf-8")
+        results_file = parent / verified_checks.VERIFY_RESULTS_FILE
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}").strip()
+        cmds = verified_checks.commands_key(yaml.safe_load(checks.read_text(encoding="utf-8")))
+        assert cmds is not None
+        env = verified_checks.environment_key()
+        assert env is not None
+
+        damaged_payloads: list[tuple[str, bytes | str]] = [
+            ("bad-date", "entries: 2026-13-45\n"),
+            ("bad-utf8", b"\xff\xfe\x00not-utf8"),
+            ("truncated-yaml", "entries: [\n"),
+            ("deep-nesting", "entries: " + "[" * 500 + "]" * 500 + "\n"),
+            ("list-root", "- a\n- b\n"),
+            ("bad-no-wait", "version: 1\nentries: []\nno_wait: 123\n"),
+            ("unhashable-origin", yaml.safe_dump({
+                "version": 1,
+                "entries": [{"status": "passed", "origin": ["checkout"], "head_sha": head, "tree_sha": tree}],
+            })),
+            ("nul-log-path", yaml.safe_dump({
+                "version": 1,
+                "entries": [{
+                    "status": "passed", "origin": "checkout", "head_sha": head, "tree_sha": tree,
+                    "commands": cmds, "environment": env, "source": "a/tests", "finished": "2099-01-01T00:00:00Z",
+                    "results": [{"name": "unit", **cmds[0], "code": "0", "log": "bad\x00path"}],
+                }],
+            })),
+        ]
+        for idx, (label, payload) in enumerate(damaged_payloads, 1):
+            if isinstance(payload, bytes):
+                results_file.write_bytes(payload)
+            else:
+                results_file.write_text(payload, encoding="utf-8")
+            run, steps = self._prepare_review(parent / f"review-{label}", checks, results_file=results_file)
+            out = steps_review.tests(run, steps["tests"])
+            self.assertEqual((out["ran_checks"], out["reused_checks"]), (1, 0), label)
+            self.assertEqual(count_runs(counter), idx, label)
+
+        bad_stand = parent / "bad-date-stand.yaml"
+        bad_stand.write_text("status: ready\nhead: 2026-13-45\n", encoding="utf-8")
+        run_s, steps_s = self._prepare_review(parent / "review-bad-stand", checks,
+                                              results_file=results_file, stand_file=bad_stand)
+        out_s = steps_review.tests(run_s, steps_s["tests"])
+        self.assertEqual((out_s["ran_checks"], out_s["reused_checks"]), (1, 0))
+        self.assertEqual(count_runs(counter), len(damaged_payloads) + 1)
 
     def test_save_failure_warns_without_failing_step_and_unreadable_results_counts_as_empty(self) -> None:
         parent = self.temp / "dev-run"

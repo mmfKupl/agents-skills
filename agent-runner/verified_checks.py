@@ -165,12 +165,12 @@ def _stand_key(stand_path: Path | None, *, required: bool) -> tuple[bool, dict[s
         return (False, None) if required else (True, None)
     try:
         place = yaml.safe_load(stand_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
         return False, None
     if not isinstance(place, dict):
         return False, None
     status = place.get("status")
-    if status in stand_place.NO_PLACE:
+    if isinstance(status, str) and status in stand_place.NO_PLACE:
         return True, None
     if status == "ready":
         also = place.get("also")
@@ -258,14 +258,6 @@ def _acquire_lock(results_file: Path) -> Iterator[OSError | None]:
         handle.close()
 
 
-@contextlib.contextmanager
-def lock(results_file: Path) -> Iterator[None]:
-    with _acquire_lock(results_file) as error:
-        if error is not None:
-            raise error
-        yield
-
-
 def _key_digest(
     head_sha: str,
     tree_sha: str,
@@ -285,7 +277,7 @@ def _load_state(results_file: Path) -> tuple[list[dict[str, Any]], list[str]]:
         return [], []
     try:
         data = yaml.safe_load(results_file.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
         return [], []
     if not isinstance(data, dict):
         return [], []
@@ -345,11 +337,14 @@ def lookup(
     valid_origins = set(allowed_origins) & ALLOWED_ORIGINS
     if not head_sha or not tree_sha or expected_commands is None or not valid_origins:
         return None
-    entries, _no_wait = _load_state(results_file)
+    entries, no_wait = _load_state(results_file)
+    if _key_digest(head_sha, tree_sha, expected_commands, environment) in no_wait:
+        return None
     for entry in reversed(entries):
         if entry.get("status") != "passed":
             continue
-        if entry.get("origin") not in valid_origins:
+        origin = entry.get("origin")
+        if not isinstance(origin, str) or origin not in valid_origins:
             continue
         if entry.get("head_sha") != head_sha or entry.get("tree_sha") != tree_sha:
             continue
@@ -373,7 +368,14 @@ def lookup(
                 valid = False
                 break
             log_path = item.get("log")
-            if not isinstance(log_path, str) or not log_path or not Path(log_path).is_file():
+            if not isinstance(log_path, str) or not log_path:
+                valid = False
+                break
+            try:
+                is_file = Path(log_path).is_file()
+            except (OSError, ValueError):
+                is_file = False
+            if not is_file:
                 valid = False
                 break
         if valid:
@@ -433,9 +435,6 @@ def record(
         )
     ]
     kept.append(entry)
-    if origin == ORIGIN_CHECKOUT:
-        digest = _key_digest(head_sha, tree_sha, expected_commands, environment)
-        no_wait = [item for item in no_wait if item != digest]
     _save_state(results_file, kept, no_wait)
     return entry
 
@@ -544,22 +543,22 @@ def run_review_checks(
                 folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
             )
             return section, failure, 0, len(checks), None
-        entry = lookup(
-            results_file,
-            head_sha=head_sha,
-            tree_sha=tree_sha,
-            checks=checks,
-            environment=env,
-            allowed_origins=(ORIGIN_CHECKOUT,),
-            commit_ts=commit_ts,
-        )
-        if entry is not None:
-            reused = _reuse_into_review(entry, checks, logs_dir=logs_dir)
-            if reused is not None:
-                return reused, None, len(checks), 0, str(entry["source"])
         if _has_no_wait(results_file, head_sha=head_sha, tree_sha=tree_sha, commands=cmds, environment=env):
             run_outside_lock = True
         else:
+            entry = lookup(
+                results_file,
+                head_sha=head_sha,
+                tree_sha=tree_sha,
+                checks=checks,
+                environment=env,
+                allowed_origins=(ORIGIN_CHECKOUT,),
+                commit_ts=commit_ts,
+            )
+            if entry is not None:
+                reused = _reuse_into_review(entry, checks, logs_dir=logs_dir)
+                if reused is not None:
+                    return reused, None, len(checks), 0, str(entry["source"])
             results, section, failure = _run_fresh_checks(
                 folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
             )
@@ -587,34 +586,9 @@ def run_review_checks(
             return section, failure, 0, len(checks), None
 
     assert run_outside_lock
-    results, section, failure = _run_fresh_checks(
+    _results, section, failure = _run_fresh_checks(
         folder, checks, logs_dir=logs_dir, run_check=run_check, first_failure=first_failure
     )
-    if (
-        len(results) == len(checks)
-        and all(item["code"] == "0" for item in results)
-        and commit_identity(folder) == identity
-    ):
-        scheme._check_stopping()
-        with _acquire_lock(results_file) as lock_error:
-            if lock_error is not None:
-                run.warn([f"could not save shared check results to {results_file} ({lock_error}); results were not shared"])
-            else:
-                scheme._check_stopping()
-                if commit_identity(folder) == identity:
-                    try:
-                        record(
-                            results_file,
-                            head_sha=head_sha,
-                            tree_sha=tree_sha,
-                            checks=checks,
-                            environment=env,
-                            origin=ORIGIN_CHECKOUT,
-                            source=f"{run.dir.name}/tests",
-                            results=results,
-                        )
-                    except OSError as error:
-                        run.warn([f"could not save shared check results to {results_file} ({error}); results were not shared"])
     return section, failure, 0, len(checks), None
 
 

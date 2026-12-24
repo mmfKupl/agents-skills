@@ -188,7 +188,7 @@ run. `tests.md` in the run folder gives one line per command the run was given, 
 the path of its full output, the first failure whole, and the pull request's checks in
 CI with the head they ran on. In a review nested in `develop-task`, when a clean-checkout
 passed result for the same commit, command list, and environment is reused from a sibling
-review or a clean verify, `tests.md` says so and names where it came from, with the full
+review, `tests.md` says so and names where it came from, with the full
 output copied into `tests-output/`; standalone reviews and both runs of a `--cross` pair
 always run their commands fresh. A suite that passed in CI on the reviewed head is not run
 again: name it on the Checks line in Details with the job and its result. When you find no run,

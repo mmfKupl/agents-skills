@@ -1884,6 +1884,41 @@ class DevelopFixTest(DevelopRunCase):
         self.assertEqual([(job.role, job.model) for job in jobs], [("finding-verifier", "gemini-4-neon")])
         self.assertIn("printed the latest value", self.prompts["fix-round-1-review-F1"])
 
+    def test_check_again_copies_each_reviews_probes_under_its_name_only_for_claims_in_group(self) -> None:
+        self.review_claims = {
+            "review": [{**confirmed("F1", "The old value wins"), "source": "review", "where": "a/one.py:1"}],
+            "review-2": [{**confirmed("F1", "Null value breaks"), "source": "review", "where": "a/two.py:1"}],
+            "review-3": [],
+        }
+        original_nested = self.nested
+
+        def nested_with_probes(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+            result = original_nested(run, skill, size, launch)
+            folder = run.dir / launch["folder"]
+            if launch["folder"] in ("review", "review-2", "review-3"):
+                probes = folder / "probes"
+                probes.mkdir(exist_ok=True)
+                (probes / "check.spec.ts").write_text(f"probe from {launch['folder']}\n", encoding="utf-8")
+            return result
+
+        with mock.patch.object(scheme, "nested", side_effect=nested_with_probes):
+            folder = self.to_closeout("hard")
+
+        check_calls = {name: kwargs for name, kwargs in self.checked_with.items() if name.startswith("fix-round-1-check-")}
+        self.assertEqual(len(check_calls), 1)
+        call_name, kwargs = next(iter(check_calls.items()))
+        inputs = Path(kwargs["read_dirs"][0])
+        self.assertEqual((inputs / "probes" / "review" / "check.spec.ts").read_text(encoding="utf-8"), "probe from review\n")
+        self.assertEqual((inputs / "probes" / "review-2" / "check.spec.ts").read_text(encoding="utf-8"), "probe from review-2\n")
+        self.assertFalse((inputs / "probes" / "review-3").exists())
+        prompt = self.prompts["fix-round-1-review-F1"]
+        self.assertIn("## Probes from the review", prompt)
+        self.assertIn(str(inputs / "probes" / "review" / "check.spec.ts"), prompt)
+        self.assertIn(str(inputs / "probes" / "review-2" / "check.spec.ts"), prompt)
+        self.assertNotIn(str(folder / "review" / "probes"), prompt)
+        self.assertNotIn("review-3", prompt)
+        self.assertTrue(call_name.startswith("fix-round-1-check-"))
+
     def test_an_open_finding_gets_a_second_round_with_reviews_of_its_own(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}

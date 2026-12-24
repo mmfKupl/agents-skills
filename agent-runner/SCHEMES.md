@@ -267,6 +267,10 @@ Commands: `agent-dev`, `agent-review`,
   file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.
   The final wording wins, and what only the saved one says was run or seen on the base is added to it.
   Any other saved claim stays a claim of its own.
+- Any scripts the reviewer put in `probes/` are copied into `run.dir/probes` (skipping symlinks,
+  under a size cap, keeping probes from replaced attempts), then copied into each verifier's own
+  input folder and listed in its packet for review claims. In `develop_fix.check_again`, probes from
+  each review whose claims are in the group are copied under `probes/<review-folder>/`.
 
 ## Roles
 

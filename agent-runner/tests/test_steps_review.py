@@ -773,6 +773,53 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn(str(review_ticket), self.prompts["review"])
         self.assertIn(str(verify_ticket), self.prompts["verify-F1"])
 
+    def test_reviewer_probes_are_copied_to_review_verifiers_only_and_survive_replacement(self) -> None:
+        outside = self.temp / "secret.txt"
+        outside.write_text("outside\n", encoding="utf-8")
+        probes1 = self.temp / "job-probes-1"
+        probes1.mkdir()
+        (probes1 / "check.spec.ts").write_text("first probe\n", encoding="utf-8")
+        (probes1 / "escape.txt").symlink_to(outside)
+        probes2 = self.temp / "job-probes-2"
+        probes2.mkdir()
+        (probes2 / "check.spec.ts").write_text("second probe\n", encoding="utf-8")
+        (probes2 / "extra.py").write_text("assert 1 == 1\n", encoding="utf-8")
+
+        self.answers["review"] = {**done("review", None, "failed"), "probes_dir": str(probes1),
+                                  "error": {"message": "You've hit your usage limit."}}
+        self.answers["review-gemini"] = {**done("review-gemini", {"claims": [claim("Second save is lost")],
+                                                                  "visible_change": False}),
+                                         "probes_dir": str(probes2)}
+        folder = self.create("with-probes")
+        self.drive(folder)
+
+        saved = folder / "probes"
+        self.assertEqual((saved / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+        self.assertEqual((saved / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"), "second probe\n")
+        self.assertEqual((saved / "extra.py").read_text(encoding="utf-8"), "assert 1 == 1\n")
+        self.assertFalse((saved / "escape.txt").exists())
+
+        inputs = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1"
+        self.assertEqual((inputs / "probes" / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+        self.assertEqual((inputs / "probes" / "review-gemini" / "check.spec.ts").read_text(encoding="utf-8"), "second probe\n")
+        self.assertIn("## Probes from the review", self.prompts["verify-F1"])
+        self.assertIn(str(inputs / "probes" / "check.spec.ts"), self.prompts["verify-F1"])
+        self.assertNotIn(str(saved / "check.spec.ts"), self.prompts["verify-F1"])
+
+        # Editing the verifier's copy leaves the reviewer's saved original untouched.
+        (inputs / "probes" / "check.spec.ts").write_text("edited by verifier\n", encoding="utf-8")
+        self.assertEqual((saved / "check.spec.ts").read_text(encoding="utf-8"), "first probe\n")
+
+        # A verifier checking only an approach claim does not receive the reviewer's probes.
+        self.prompts.clear()
+        self.answers["review"] = {**done("review", {"claims": [], "visible_change": False}), "probes_dir": str(probes1)}
+        self.answers["approach-compare"] = done("approach-compare", {"claims": [claim("Approach missed case")]})
+        approach_only = self.create("approach-only-probes")
+        self.drive(approach_only)
+        approach_inputs = approach_only / steps_review.VERIFIER_INPUTS_DIR / "verify-1"
+        self.assertFalse((approach_inputs / "probes").exists())
+        self.assertNotIn("## Probes from the review", self.prompts["verify-F1"])
+
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
         first = self.create("a")
         self.drive(first)

@@ -3,6 +3,8 @@ with its evidence for every claim. A review and the check of a fix both ask here
 
 from __future__ import annotations
 
+import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -13,6 +15,48 @@ import scheme
 import steps_common as common
 
 WHAT = "The check of the findings"
+PROBES_DIR = "probes"
+PROBES_MAX_BYTES = 2 * 1024 * 1024
+
+
+def copy_probes(src: Path, dst: Path, *, max_bytes: int = PROBES_MAX_BYTES, on_collision: str = "") -> list[Path]:
+    """Copies regular probe files (skipping symlinks) up to `max_bytes`, smallest first so scripts are not
+    crowded out by large logs or screenshots."""
+    if not src.is_dir() or src.is_symlink():
+        return []
+    candidates: list[tuple[int, Path, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        here = Path(dirpath)
+        dirnames[:] = sorted(name for name in dirnames if not (here / name).is_symlink())
+        for name in filenames:
+            path = here / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            candidates.append((path.stat().st_size, path.relative_to(src), path))
+    used = sum(p.stat().st_size for p in dst.rglob("*") if p.is_file() and not p.is_symlink()) if dst.is_dir() else 0
+    copied: list[Path] = []
+    for size, rel, path in sorted(candidates, key=lambda item: (item[0], item[1].as_posix())):
+        if used + size > max_bytes:
+            continue
+        target = dst / rel
+        if on_collision and target.exists():
+            target = dst / on_collision / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        used += size
+        copied.append(target)
+    return sorted(copied)
+
+
+def probes_note(probes_dir: Path) -> list[str]:
+    if not probes_dir.is_dir():
+        return []
+    files = sorted(path for path in probes_dir.rglob("*") if path.is_file() and not path.is_symlink())
+    if not files:
+        return []
+    return ["## Probes from the review\n\nThe reviewer saved these probes under "
+            f"{probes_dir} (copies for this check; copy into your working folder to run or edit):\n\n"
+            + "\n".join(f"- {path}" for path in files)]
 
 
 @dataclass

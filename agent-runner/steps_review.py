@@ -649,11 +649,17 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     folders: list[Path] = []
     note, place = _reachable(run)
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
-    summary = replacing.dispatch(run, job, "review", "The review", lambda job, name: common.dispatch(
-        run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
-        output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
-        read_hosts=stand_place.hosts(place)),
-        beside=lambda: _beside(run))
+
+    def run_review(job: common.Job, name: str) -> dict[str, Any]:
+        summary = common.dispatch(
+            run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
+            output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
+            read_hosts=stand_place.hosts(place))
+        if probes := summary.get("probes_dir"):
+            verification.copy_probes(Path(probes), run.dir / verification.PROBES_DIR, on_collision=name)
+        return summary
+
+    summary = replacing.dispatch(run, job, "review", "The review", run_review, beside=lambda: _beside(run))
     claims = _claims(run, "review", summary, CLAIM_FILES[0][1], folders)
     stand_place.warn_missed(run, place)
     visible = next((output["visible_change"] for output in [summary.get("output"), *reversed(summary.get("checkpoint_outputs") or [])]
@@ -822,6 +828,8 @@ def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -
             shutil.copyfile(run.dir / file, inputs / file)
     for claim in watched:
         _watch_inputs(run, claim, inputs)
+    if any(claim.get("source") == "review" for claim in claims) and (run.dir / verification.PROBES_DIR).is_dir():
+        verification.copy_probes(run.dir / verification.PROBES_DIR, inputs / verification.PROBES_DIR)
     return inputs
 
 
@@ -852,14 +860,16 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
     seen: list[str] = []
     if any(claim.get("source") == "watch" for claim in (*claims, *repeats)):
         copies = sorted(str(path) for path in inputs.rglob("*") if path.is_file() and path.suffix != ".patch"
-                        and path.name not in ("launch.md", "tests.md", TICKET_TEXT_FILE))
+                        and path.name not in ("launch.md", "tests.md", TICKET_TEXT_FILE)
+                        and not path.is_relative_to(inputs / verification.PROBES_DIR))
         seen = ["## The recording\n\nA claim seen in the recording names its moment. The run folder's evidence is copied "
                 f"here; a path such a claim names under the run folder is the copy at the same path under {inputs}. What "
                 f"each scenario expected is in {inputs / EVIDENCE_FILE}; the frames near each claim's moment are named by "
                 "their second.\n\n" + "\n".join(f"- {path}" for path in copies)]
     return _prompt(run, job.text, diff=True, criteria=False,
                    extra=[*(F.verifier_packet(claim, [item for item in repeats if item[F.SAME_AS] == claim["id"]])
-                            for claim in claims), *seen, *stand_place.note(place)],
+                            for claim in claims), *verification.probes_note(inputs / verification.PROBES_DIR),
+                          *seen, *stand_place.note(place)],
                    inputs=inputs, reader=False)
 
 

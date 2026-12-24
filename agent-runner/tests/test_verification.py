@@ -208,5 +208,41 @@ class AskTest(unittest.TestCase):
         self.assertIn("F2", marks[0])
 
 
+class ProbesCopyTest(unittest.TestCase):
+    def test_copy_probes_skips_symlinks_respects_size_limit_and_keeps_collisions(self) -> None:
+        root = temp_folder.make(self, "probes-test-")
+        outside = root / "outside.txt"
+        outside.write_text("secret\n", encoding="utf-8")
+        outside_dir = root / "outside-dir"
+        outside_dir.mkdir()
+        (outside_dir / "leak.py").write_text("leak\n", encoding="utf-8")
+
+        src1 = root / "src1"
+        (src1 / "sub").mkdir(parents=True)
+        (src1 / "probe.spec.ts").write_text("console.log('first');\n", encoding="utf-8")
+        (src1 / "sub" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+        (src1 / "huge.log").write_bytes(b"L" * 5000)
+        (src1 / "link.txt").symlink_to(outside)
+        (src1 / "dangling.txt").symlink_to(root / "missing")
+        (src1 / "linked-dir").symlink_to(outside_dir)
+
+        dst = root / "dst"
+        copied = verification.copy_probes(src1, dst, max_bytes=200)
+        rel = sorted(str(path.relative_to(dst)) for path in copied)
+        self.assertEqual(rel, ["probe.spec.ts", "sub/helper.py"])
+        self.assertFalse((dst / "huge.log").exists())
+        self.assertFalse((dst / "link.txt").exists())
+        self.assertFalse((dst / "dangling.txt").exists())
+        self.assertFalse((dst / "linked-dir").exists())
+
+        src2 = root / "src2"
+        src2.mkdir()
+        (src2 / "probe.spec.ts").write_text("console.log('second');\n", encoding="utf-8")
+        copied2 = verification.copy_probes(src2, dst, max_bytes=400, on_collision="review-gemini")
+        self.assertEqual([str(path.relative_to(dst)) for path in copied2], ["review-gemini/probe.spec.ts"])
+        self.assertEqual((dst / "probe.spec.ts").read_text(encoding="utf-8"), "console.log('first');\n")
+        self.assertEqual((dst / "review-gemini" / "probe.spec.ts").read_text(encoding="utf-8"), "console.log('second');\n")
+
+
 if __name__ == "__main__":
     unittest.main()

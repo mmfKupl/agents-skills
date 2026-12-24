@@ -328,12 +328,34 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
 
     place = stand_place.running(run, head_of(work), place_file) if place_file else None
 
-    def call(_name: str, group: list[dict[str, Any]]) -> dict[str, Any]:
+    def call(name: str, group: list[dict[str, Any]]) -> dict[str, Any]:
         packets = [f"{F.verifier_packet(claim)}- The earlier check: {(claim.get('result') or {}).get('check', '')}"
                    for claim in group]
-        parts = [read(text), *packets, *stand_place.note(place), dev_answers, chat_notes, said, note]
+        folders = list(dict.fromkeys(
+            cid.split("/", 1)[0]
+            for claim in group if claim.get("source", "review") == "review"
+            for cid in (claim["id"], *(claim.get("also_ids") or ()))
+            if "/" in cid and (run.dir / cid.split("/", 1)[0] / verification.PROBES_DIR).is_dir()
+        ))
+        probe_notes: list[str] = []
+        extra_dirs: dict[str, Any] = {}
+        if folders:
+            inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
+            probes_root = inputs / verification.PROBES_DIR
+            remaining = verification.PROBES_MAX_BYTES
+            copied: list[Path] = []
+            for folder in folders:
+                if remaining <= 0:
+                    break
+                added = verification.copy_probes(run.dir / folder / verification.PROBES_DIR, probes_root / folder, max_bytes=remaining)
+                copied += added
+                remaining -= sum(path.stat().st_size for path in added)
+            if copied:
+                probe_notes = verification.probes_note(probes_root)
+                extra_dirs = {"read_dirs": [str(inputs)]}
+        parts = [read(text), *packets, *probe_notes, *stand_place.note(place), dev_answers, chat_notes, said, note]
         return {"prompt": "\n\n".join(filter(None, parts)) + "\n", "workspace": str(work), "ref": "HEAD",
-                "read_hosts": stand_place.hosts(place)}
+                "read_hosts": stand_place.hosts(place), **extra_dirs}
 
     asked = verification.ask(run, job, run.dir / JOBS_DIR, f"{prefix}-check", pending, call)
     stand_place.warn_missed(run, place)

@@ -16,7 +16,9 @@ before you check the next. When claims are about the same failure, still answer 
 
 A claim may say what the reviewer ran and how the base behaves. That is part of the
 claim, not evidence for it: repeat the check or make a better one, and look at the base
-yourself. That the request, the Scope or the notes ask for the behaviour does not make
+yourself. If the claim names a probe under `probes/`, the reviewer's saved copy is listed
+under `Probes from the review`; inspect it there or copy it into your working folder to
+run or adapt it. That the request, the Scope or the notes ask for the behaviour does not make
 the claim wrong when it breaks a user, a caller or stored data.
 
 Run a check before you rely on reading: a focused test, a temporary probe, or a

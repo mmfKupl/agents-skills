@@ -673,6 +673,24 @@ class ClaudeEngineTests(RunnerTestCase):
         filesystem = vendor_claude._writer_sandbox_filesystem(job / "task.yaml")
         self.assertIn(str((self.root / "run").resolve()), filesystem["denyWrite"])
 
+    def test_claude_worker_can_still_write_in_run_worktree_when_run_dir_is_in_read_dirs(self) -> None:
+        run_dir = self.root / "develop-run"
+        worktree = run_dir / "worktree"
+        job = self.root / "tmp-job" / "implementation-worker"
+        for path in (worktree, job):
+            path.mkdir(parents=True)
+        (run_dir / "run.yaml").write_text("skill: develop-task\n", encoding="utf-8")
+        task_path = job / "task.yaml"
+        value = self.claude_task("workspace_write")
+        value["workspace"] = {"cwd": str(worktree), "read_dirs": [str(run_dir)]}
+        task_path.write_text(yaml.safe_dump(value), encoding="utf-8")
+        task = runner.parse_task(task_path.read_bytes(), task_path)
+        config = vendor_claude.job_configuration(task, task_path, worktree.resolve())
+        deny_write = config["settings"]["sandbox"]["filesystem"]["denyWrite"]
+        for denied in deny_write:
+            self.assertFalse(worktree.resolve().is_relative_to(Path(denied).resolve()),
+                             f"denyWrite entry {denied!r} blocks writes to worker worktree {worktree}")
+
     def test_large_prompt_reaches_a_slow_reader(self) -> None:
         task = self.claude_task()
         task["job"] = {"id": "job-1", "prompt": "x" * 200_000}

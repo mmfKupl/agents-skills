@@ -186,7 +186,11 @@ a check of the pull request that runs its suite and passed on that head (the rep
 own run. A green job that does not run it, or a sentence that it passed, is not such a
 run. `tests.md` in the run folder gives one line per command the run was given, with
 the path of its full output, the first failure whole, and the pull request's checks in
-CI with the head they ran on. A suite that passed in CI on the reviewed head is not run
+CI with the head they ran on. In a review nested in `develop-task`, when a clean-checkout
+passed result for the same commit, command list, and environment is reused from a sibling
+review or a clean verify, `tests.md` says so and names where it came from, with the full
+output copied into `tests-output/`; standalone reviews and both runs of a `--cross` pair
+always run their commands fresh. A suite that passed in CI on the reviewed head is not run
 again: name it on the Checks line in Details with the job and its result. When you find no run,
 run the test alone, by file or name, in the background while you write; a failure of the code or the test is a candidate, a failure of the environment
 is retried once. When a run is impossible, say under Not checked what you tried, the

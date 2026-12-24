@@ -16,6 +16,7 @@ import posixpath
 import shlex
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ import run_manifest
 import scheme
 import steps_common as common
 import steps_review
+import verified_checks
 import workflow_context as wctx
 from task_context import read, saved_ticket_part, scope_part
 
@@ -373,14 +375,20 @@ def tail(stdout: str, stderr: str, limit: int = OUTPUT_TAIL) -> str:
     return _clip(out or err, limit)
 
 
+_VERIFY_RAW = threading.local()
+
+
 def run_command(work: Path, command: C.Command) -> tuple[bool, str]:
     cwd = work / command.cwd
     try:
         done = subprocess.run(list(command.argv), cwd=cwd, env=common.command_env(), capture_output=True, text=True,
                               timeout=COMMAND_TIMEOUT_SECONDS, check=False)
-        ok, code, output = done.returncode == 0, str(done.returncode), tail(done.stdout, done.stderr)
+        ok, code, raw, output = done.returncode == 0, str(done.returncode), done.stdout + done.stderr, tail(done.stdout, done.stderr)
     except (OSError, subprocess.TimeoutExpired) as error:
-        ok, code, output = False, "not run", _clip(str(error), OUTPUT_TAIL)
+        ok, code, raw, output = False, "not run", str(error), _clip(str(error), OUTPUT_TAIL)
+    capture = getattr(_VERIFY_RAW, "capture", None)
+    if capture is not None:
+        capture.append((code, raw))
     return ok, (f"## {command.name}: exit {code}\n\n`{shlex.join(command.argv)}` in `{command.cwd}`\n\n"
                 f"```\n{output}\n```")
 
@@ -411,13 +419,36 @@ def _worktree_digest(work: Path) -> str:
 
 def run_verify(run: scheme.Run, label: str) -> list[str]:
     """Runs the contract's commands into `<label>.md`; returns the names that failed."""
-    work, failed, parts = worktree(run), [], [f"# {label}"]
-    for command in contract_of(run).verify:
-        ok, text = run_command(work, command)
+    work, agreed = worktree(run), contract_of(run)
+    clean_before = verified_checks.is_clean_tree(work)
+    identity = verified_checks.commit_identity(work) if clean_before else None
+    failed, parts, raw_results = [], [f"# {label}"], []
+    for command in agreed.verify:
+        scheme._check_stopping()
+        captured: list[tuple[str, str]] = []
+        _VERIFY_RAW.capture = captured
+        try:
+            ok, text = run_command(work, command)
+        finally:
+            _VERIFY_RAW.capture = None
+        scheme._check_stopping()
         parts.append(text)
         if not ok:
             failed.append(command.name)
+        code, output = captured[-1] if captured else ("0" if ok else "1", text)
+        raw_results.append({"name": command.name, "code": code, "output": output})
     (run.dir / f"{label}.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    if not failed and clean_before and identity is not None:
+        verified_checks.record_worktree_verify(
+            run.dir / verified_checks.VERIFY_RESULTS_FILE,
+            work,
+            identity=identity,
+            commands=[command.as_check() for command in agreed.verify],
+            setup=agreed.setup,
+            source=label,
+            source_run=str(run.dir),
+            results=raw_results,
+        )
     return failed
 
 

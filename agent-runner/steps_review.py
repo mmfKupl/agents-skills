@@ -33,6 +33,7 @@ import steps_common as common
 import task_context
 import vendor_routing
 import verification
+import verified_checks
 import workflow_context as wctx
 # The interpreter takes the `wait-preview` command from this module.
 from pr_preview import add_commands, handle_command
@@ -494,21 +495,15 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     checks = _checks(run.option("checks_file")) if run.option("checks_file") else []
     # The tests that need what no job's sandbox has, such as Docker: the stand step names them, this step has it.
     checks += stand_place.read(run.dir / stand_place.STAND_FILE).get("tests") or []
+    reused_count, ran_count, reused_from = 0, 0, None
     if checks:
-        logs = run.dir / TESTS_OUTPUT_DIR
-        logs.mkdir(exist_ok=True)
-        results = [_run_check(folder, check) for check in checks]
-        lines = []
-        for number, result in enumerate(results, 1):
-            log = logs / f"{number}-{re.sub(r'[^A-Za-z0-9_.-]+', '-', result['name']).strip('-') or 'check'}.log"
-            log.write_text(result["output"], encoding="utf-8")
-            outcome = "passed" if result["code"] == "0" else "failed"
-            lines.append(f"- {result['name']}: {outcome}, exit {result['code']}; {result['command']}; full output: {log}")
-        parts.append("## Commands given to the run\n\n" + "\n".join(lines))
-        failed = next((result for result in results if result["code"] != "0"), None)
-        if failed:
-            parts.append(f"## First failure: {failed['name']}\n\n```\n"
-                         f"{_first_failure(failed['stdout'], failed['stderr'])}\n```")
+        section, failure, reused_count, ran_count, reused_from = verified_checks.run_review_checks(
+            run, folder, review, checks,
+            logs_dir=run.dir / TESTS_OUTPUT_DIR, run_check=_run_check, first_failure=_first_failure,
+        )
+        parts.append(section)
+        if failure:
+            parts.append(failure)
     else:
         parts.append("No commands were given to the run, and the stand step named no test that needs Docker. A test of the change that did not pass in CI on the reviewed "
                      "head still needs a run.")
@@ -518,7 +513,10 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     changed = [name for name in names if TEST_NAME.search(name)]
     parts.append("## Test files the change touches\n\n" + ("\n".join(f"- {name}" for name in changed) or "none"))
     (run.dir / "tests.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
-    return {"test_files": len(changed)}
+    result: dict[str, Any] = {"test_files": len(changed), "reused_checks": reused_count, "ran_checks": ran_count}
+    if reused_from:
+        result["reused_from"] = reused_from
+    return result
 
 
 # The base of a review is the target branch as it was merged in, and what a resolution lost is not there either.

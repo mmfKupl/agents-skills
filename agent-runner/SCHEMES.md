@@ -113,6 +113,7 @@ One module (`scheme.py`) for all three skills. The steps are Python modules:
 | `verification` | the verifier jobs of one set of claims, for a review and for the check of a fix |
 | `stand_place` | the place where the change runs: `stand.yaml`, what a job is told of it, what its sandbox opens |
 | `pr_preview` | `agent-review wait-preview`: waits for a pull request's preview at zero tokens and asks for a build |
+| `verified_checks` | shared results of the contract's checks across sibling nested reviews and `settle` on one clean commit |
 | `steps_brainstorm` | the steps of brainstorm-task |
 | `task_context` | what every scheme shows its jobs of the task (ticket, Scope, decisions), and the "another solution" step |
 | `review_access` | what a reviewer may read by itself, and the address a job may reach |
@@ -345,12 +346,17 @@ final-check → closeout`
   contract, how to treat remarks, the media, and the simplicity, tests and cost criteria files. Whenever a
   later turn, or a conflict before this step, starts a new session, that session gets the same packet first.
 - `verify`: runs the contract's commands. A failure goes back to the same worker session
-  with the raw output, twice; then stop.
+  with the raw output, twice; then stop. Pre-commit `verify` results are not shared with
+  reviews (one clean-checkout run per commit stays); a clean-worktree `sync-verify` pass
+  is recorded in `verified-checks.yaml` and shared with `settle` and sibling reviews on the
+  same commit.
 - `commit`: python, with hooks. Never `--no-verify`.
 - `review`: full nested review-task runs on the local branch, each on its own vendor, in
   `review/`, `review-2/` and `review-3/`; no comparing run. A `small` run whose diff has 600
   changed lines or more is reviewed as `standard`. On an open pull request only this run's
-  changes are reviewed.
+  changes are reviewed. Sibling reviews of one commit share passed check results under a
+  lock (`verified-checks.yaml`) instead of each rerunning the contract's commands, copying
+  the full logs into each review's own `tests-output/` so `closed_folders.py` stays closed.
 - `fix`: the same worker session gets the confirmed findings that are new in this change: defects
   P0-P2 and `simpler` cuts, in the reviewer's words. A suggested fix is advice, and the worker may
   answer `not reproduced` with what it ran. P3 defects, `test` claims and older problems go to
@@ -435,7 +441,12 @@ final-check → closeout`
   has the whole network anyway; Codex's lets only reads through (GET, HEAD, OPTIONS).
 - `stand.yaml` also names, in `tests`, the tests of the change that need what no job has, such as Docker. The
   `tests` step runs them on the machine, and the reviewer reads the output. A reviewer names in its `warnings` a
-  test it wanted run and could not run.
+  test it wanted run and could not run. In a review nested in `develop-task`, `tests` reuses a passed result from
+  `verified-checks.yaml` (under a lock that checks for stop signals) only when `checkout/` is clean (no open merge,
+  no tracked or staged edits, and no untracked files apart from `__pycache__`) and the commit, tree, ordered command
+  list, and environment match (never a red, partial, interrupted, or older-than-commit result). Reused logs are copied
+  into `<review-dir>/tests-output/` and `tests.md` names where the result came from. Standalone reviews and both runs
+  of a `--cross` pair always run their commands fresh.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself, and
   gets the Scope whole (with its `Base-SHA:` header stripped from job packets so only the run's real
   base and head revisions are used; the file on disk keeps `Base-SHA:`) and the owner's decisions;

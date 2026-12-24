@@ -20,6 +20,7 @@ import steps_common as common
 import steps_review
 import vendor_routing
 import verification
+import verified_checks
 import workflow_context as wctx
 from develop_work import (
     CONTRACT_FILE, JOBS_DIR, NOT_REPRODUCED, REMARKS_RULE, SCOPE_FILE, TICKET_TEXT_FILE, answer_path, commit_owned, contract_of, git, has_scope,
@@ -103,15 +104,19 @@ def _notes_file(run: scheme.Run) -> str | None:
 def _launch(run: scheme.Run, work: Path, folder: str, seat: dict[str, Any], size: str, base: str,
             request: Path, before_merge: str | None = None, **more: Any) -> dict[str, Any]:
     checks, decisions, answers = run.dir / CHECKS_FILE, run.dir / DECISIONS_FILE, common.developer_answers_text(run)
+    agreed = contract_of(run)
     ticket_text = run.dir / TICKET_TEXT_FILE
-    checks.write_text(yaml.safe_dump([command.as_check() for command in contract_of(run).verify], sort_keys=False),
+    checks.write_text(yaml.safe_dump([command.as_check() for command in agreed.verify], sort_keys=False),
                       encoding="utf-8")
     if answers:
         decisions.write_text(answers + "\n", encoding="utf-8")
     return {
         "folder": folder, "vendor": seat["vendor"], "target": None, "workspace": str(work), "size": size,
         "data": {"seated": True, "lower_models": seat["lower"]},
-        "options": {"base": base, "checks_file": str(checks), "request_file": str(request), "notes_file": _notes_file(run),
+        "options": {"base": base, "checks_file": str(checks),
+                    "checks_results_file": str(run.dir / verified_checks.VERIFY_RESULTS_FILE),
+                    "checks_env": {"setup": list(agreed.setup)} if agreed.setup else None,
+                    "request_file": str(request), "notes_file": _notes_file(run),
                     "decisions_file": str(decisions) if answers else None, "pair_role": None, "for_develop": True,
                     "ticket": run.data.get("ticket"), "main_vendor": run.vendor(),
                     "scope_file": str(run.dir / SCOPE_FILE) if has_scope(run) else None,
@@ -436,10 +441,20 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
             record["limit"] = max(record["limit"], record["fixes"] + 1)
         run.save()
         if not current.get("verified"):
-            failed = run_verify(run, f"{prefix}-verify")
-            if failed:
-                raise common.Stop(f"after the fix the contract's checks fail: {', '.join(failed)}; "
-                                  f"see {run.dir / f'{prefix}-verify.md'}")
+            agreed = contract_of(run)
+            reused = verified_checks.reuse_for_worktree(
+                run.dir / verified_checks.VERIFY_RESULTS_FILE,
+                work,
+                [command.as_check() for command in agreed.verify],
+                setup=agreed.setup,
+            )
+            if reused is not None:
+                verified_checks.write_reused_verify_md(run.dir / f"{prefix}-verify.md", f"{prefix}-verify", reused)
+            else:
+                failed = run_verify(run, f"{prefix}-verify")
+                if failed:
+                    raise common.Stop(f"after the fix the contract's checks fail: {', '.join(failed)}; "
+                                      f"see {run.dir / f'{prefix}-verify.md'}")
             current["verified"] = True
             run.save()
         earlier = confirmed(run, [folder for past in rounds[:-1] for folder in past["reviews"]])[0]

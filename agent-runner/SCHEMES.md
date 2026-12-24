@@ -245,7 +245,10 @@ Commands: `agent-dev`, `agent-review`,
   other, also when they are processes of their own (`replacing.choosing`). A pair succeeds only when
   both reviews finished.
 - A vendor without the tracker, which is Codex, says in its warnings what it could not read. A
-  nested review gets the ticket's text the chat saved (`ticket-text.md`) as well.
+  review given `--ticket-file` (including every nested review) keeps the saved ticket text in
+  `ticket-text.md` (and a copy in each verifier's input folder) and names that file in the packet
+  for targeted search instead of inlining it; judging jobs (`review-task`) also omit the local
+  ticket record (`~/agent-projects/tickets/<TICKET>.md`).
 - Jobs are told their time and token limits in the task text; the hard limits stay as a
   safety net and end the step with `needs_user_input`.
 - Agents in unattended runs have a place in their output to report a problem with the
@@ -253,7 +256,9 @@ Commands: `agent-dev`, `agent-review`,
   `The harness:` lines, never into Suggestions.
 - A review job that stops at its context limit is recorded by the runner
   (`stopped_at_limit`); the report gets a `> Partial review` line on top and its
-  Verdict must say `partial review: not read <what>`.
+  Verdict must say `partial review: not read <what>`. A multi-claim verifier that stops at its
+  context limit is split and retried one claim at a time; a single-claim verifier keeps its verdict
+  and adds a `Partial verification:` mark.
 - A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `hard` 480k tokens before it
   is asked to finish, where a reader has 420k, and 180 seconds to write its last answer. The
   budget holds the context, not the sum of tokens a job spends.

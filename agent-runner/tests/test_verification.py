@@ -182,6 +182,31 @@ class AskTest(unittest.TestCase):
         self.assertEqual(tried, ["claude", "codex", "gemini"])
         self.assertEqual(asked.verdicts["F1"]["verdict"], "confirmed")
 
+    def test_stopped_at_limit_splits_multi_claim_group_and_marks_single_claim(self) -> None:
+        claims = [claim("F1", "a.py:1"), claim("F2", "a.py:50")]
+        calls: list[tuple[str, list[str]]] = []
+
+        def dispatch(jobs_dir: Path, job: Any, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            ids = kwargs["output_schema"]["required"]
+            calls.append((name, ids))
+            if len(ids) > 1:
+                return {"code": 0, "job": name, "role": "finding-verifier", "execution_status": "completed",
+                        "stopped_at_limit": True, "output": {cid: verdict(f"rushed {cid}") for cid in ids}}
+            return {"code": 0, "job": name, "role": "finding-verifier", "execution_status": "completed",
+                    "stopped_at_limit": ids == ["F2"], "output": {ids[0]: verdict(f"checked {ids[0]}")}}
+
+        job = common.Job("finding-verifier", "claude", common.model_for("claude", "T3", "high", None)[0], "high", "fast", Path("x"))
+        with mock.patch.object(common, "dispatch", side_effect=dispatch):
+            asked = verification.ask(self.run_, job, self.jobs_dir, "verify", claims,
+                                     lambda name, group: {"prompt": " ".join(item["id"] for item in group), "workspace": "."})
+        self.assertEqual(sorted(calls), [("verify-1", ["F1", "F2"]), ("verify-again-1", ["F1"]), ("verify-again-2", ["F2"])])
+        self.assertEqual({cid: v["evidence"] for cid, v in asked.verdicts.items()},
+                         {"F1": "checked F1", "F2": "checked F2"})
+        marks = self.run_.data.get("marks") or []
+        self.assertEqual(len(marks), 1)
+        self.assertIn("Partial verification", marks[0])
+        self.assertIn("F2", marks[0])
+
 
 if __name__ == "__main__":
     unittest.main()

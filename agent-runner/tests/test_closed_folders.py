@@ -293,6 +293,50 @@ class ReviewJobsTest(base.ReviewRunCase):
         calls = self.drive_real_dispatch(self.create())
         self.assertEqual({(call["closed"], call["job_root"]) for call in calls.values()}, {(None, None)})
 
+    def test_codex_reviewer_and_verifier_can_open_ticket_text_inside_closed_folders(self) -> None:
+        develop = self.temp / "runs/develop"
+        (develop / "review-2").mkdir(parents=True)
+        (develop / "run.yaml").write_text("skill: develop-task\n", encoding="utf-8")
+        ticket_src = develop / "ticket-text.md"
+        ticket_src.write_text("TICKET_SECRET_BODY\n", encoding="utf-8")
+        folder = self.create("develop/review", vendor="codex", ticket="ABC-7", ticket_file=str(ticket_src))
+        self.answers["verify-F2"] = self.answers["verify-F1"]
+        calls = self.drive_real_dispatch(folder)
+        for name, expected_file in (("review", folder / steps_review.TICKET_TEXT_FILE),
+                                    ("verify-1", folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / steps_review.TICKET_TEXT_FILE)):
+            with self.subTest(job=name):
+                self.assertTrue(expected_file.is_file())
+                call = calls[name]
+                workspace = {"cwd": call["workspace"], "read_dirs": call["read_dirs"] or [], **call["closed"]}
+                kept = closed_folders.reopened({"workspace": workspace, "job": {"claims_dir": call["claims_dir"]}})
+                self.assertTrue(any(expected_file.resolve().is_relative_to(Path(item).resolve()) for item in kept), kept)
+                if BWRAP and CODEX:
+                    mode = "review_copy" if name == "review" else "workspace_write"
+                    copy = self.temp / f"codex-{name}"
+                    copy.mkdir()
+                    subprocess.run(["git", "init", "-q", str(copy)], check=True)
+                    task_dir = folder / "jobs" / f"check-{name}"
+                    for sub in (task_dir / "scratch", task_dir / "private"):
+                        sub.mkdir(parents=True, exist_ok=True)
+                    task_file = task_dir / "task.yaml"
+                    task_doc = ClosedFoldersTest.task("codex", mode, copy, read_dirs=call["read_dirs"] or [],
+                                                      closed_dirs=call["closed"]["closed_dirs"])
+                    task_file.write_text(yaml.safe_dump(task_doc), encoding="utf-8")
+                    task = runner.parse_task(task_file.read_bytes(), task_file)
+                    config = vendor_codex.job_configuration(task, task_file, copy)
+                    command, _ = vendor_codex.job_launch(
+                        "codex", task, config, schema={"type": "object"}, instructions="", worker_prompt="x",
+                        scratch=str(task_dir / "scratch"), private=str(task_dir / "private"), resume_session=None)
+                    held = [part for flag, option in zip(command, command[1:])
+                            if flag == "-c" and option.startswith(("permissions.", "features.network")) for part in (flag, option)]
+                    script = f"cat '{expected_file}' 2>/dev/null; cat '{ticket_src}' 2>/dev/null || echo PARENT_HIDDEN"
+                    with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.temp)}):
+                        done = subprocess.run([*curtain_of(command), str(CODEX), "sandbox", "-P", vendor_codex.PROFILE, *held,
+                                               "sh", "-c", script], cwd=copy, stdin=subprocess.DEVNULL, capture_output=True,
+                                              text=True, check=False, timeout=60)
+                    self.assertIn("TICKET_SECRET_BODY", done.stdout)
+                    self.assertIn("PARENT_HIDDEN", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

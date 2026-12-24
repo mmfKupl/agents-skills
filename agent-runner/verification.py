@@ -74,11 +74,12 @@ def ask(run: scheme.Run, job: common.Job, jobs_dir: Path, prefix: str, claims: l
         unused: dict[tuple[str, ...], tuple[_Group, list[dict[str, Any]], list[str]]] = {}
         for group, summary in zip(groups, summaries):
             problem = common.job_problem(summary)
-            full = summary.get("execution_status") == "context_exhausted"
-            if full and len(group.claims) > 1:
+            exhausted = summary.get("execution_status") == "context_exhausted"
+            limited = bool(summary.get("stopped_at_limit"))
+            if (exhausted or limited) and len(group.claims) > 1:
                 # The claims of a group that filled the context may well fit one by one.
                 following += [_Group(part, group.job, group.tried, "again") for part in F.verifier_groups(group.claims, size=1)]
-            elif problem and common.stops_run(summary) and not full:
+            elif problem and common.stops_run(summary) and not exhausted:
                 asked.stopped.append(problem)
             elif problem:
                 tried = (*group.tried, group.job.vendor)
@@ -89,6 +90,9 @@ def ask(run: scheme.Run, job: common.Job, jobs_dir: Path, prefix: str, claims: l
                     asked.stopped.append(f"no vendor is left to check {', '.join(claim['id'] for claim in group.claims)}: {problem}")
             else:
                 good, bad = F.read_verdicts(group.claims, summary["output"])
+                if limited and good:
+                    run.mark(f"Partial verification: {summary.get('job')} stopped at its context limit "
+                             f"while checking {group.claims[0]['id']}.")
                 asked.verdicts.update(good)
                 if bad:
                     _group, left, why = unused.setdefault((*group.tried, group.job.vendor), (group, [], []))

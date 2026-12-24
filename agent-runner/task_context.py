@@ -141,9 +141,10 @@ def request_text(*, ticket: str | None, request: str = "", scope: str = "", deci
     parts += [change] if change else []
     if ticket:
         parts.append(f"## Ticket {ticket}" + (f"\n\n{wctx.TICKET_READING}" if tracker else ""))
-        record = wctx.ticket_record_context(ticket)
-        if record.get("available") and record.get("content"):
-            parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
+        if not judging:
+            record = wctx.ticket_record_context(ticket)
+            if record.get("available") and record.get("content"):
+                parts.append(wctx.fence_untrusted(str(record["content"]), "ticket record"))
     elif judging or find_ticket:
         parts.append(wctx.TICKET_FINDING)
     parts += [saved_ticket_part(ticket_text)] if ticket_text else []

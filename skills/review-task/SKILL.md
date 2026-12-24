@@ -37,7 +37,7 @@ rest. Start it from this chat:
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|ref> \
   --workspace /absolute/repo [--size small|standard|hard] [--vendor claude|gemini|codex] \
-  [--request-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
+  [--request-file F] [--ticket-file F] [--notes-file F] [--decisions-file F] [--checks-file F] [--cross] \
   [--pr <PR URL>]
 ```
 
@@ -69,9 +69,10 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   another repository than the workspace, find a local clone of that repository and pass
   it as `--workspace`; when there is none, clone it, and ask the developer only when the
   clone fails.
-- For ticket reviews, fetch the ticket description and requirement comments into
-  `--request-file` (and owner decisions into `--decisions-file`): verifiers have no
-  tracker access.
+- For ticket reviews, put requirements into `--request-file`, save the raw ticket text
+  and comments into `--ticket-file` (kept on disk for jobs without tracker access rather
+  than inlined into the prompt), and put settled owner decisions into `--decisions-file`
+  (judging jobs do not read the local ticket record).
 - A ticket can have several pull requests, in its attachments and in links in its
   description, often in different repositories. They are one task: review all of them
   without asking which. Start one run per pull request, each with `--pr <URL>` and a

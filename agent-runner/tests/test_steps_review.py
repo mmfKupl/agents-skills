@@ -494,8 +494,10 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertNotIn(wctx.TICKET_READING, self.prompts["approach"])
         self.assertNotIn("Prior develop run touched app.py", self.prompts["approach"])
         self.assertIn(wctx.TICKET_READING, self.prompts["review"])
-        self.assertIn("Prior develop run touched app.py", self.prompts["review"])
+        self.assertNotIn("Prior develop run touched app.py", self.prompts["review"])
+        self.assertNotIn("Prior develop run touched app.py", self.prompts["verify-F1"])
         self.assertIn(wctx.TICKET_READING, self.prompts["approach-compare"])
+        self.assertNotIn("Prior develop run touched app.py", self.prompts["approach-compare"])
 
     def test_a_test_claim_drops_to_p3_unless_the_verifier_shows_the_regression(self) -> None:
         self.answers["review"] = done("review", {"claims": [claim("No test catches a lost save", "test", "P2"),
@@ -698,6 +700,78 @@ class ReviewFlowTest(ReviewRunCase):
     def test_small_runs_no_approach(self) -> None:
         self.drive(self.create(size="small"))
         self.assertNotIn("approach", self.prompts)
+
+    def test_ticket_file_goes_to_a_file_for_every_size_and_verifier_inputs(self) -> None:
+        ticket_src = self.temp / "saved-ticket.md"
+        body = "Description: preserve latest edits.\n\n## Comments\n- Ada: comment-marker-42\n"
+        ticket_src.write_text(body, encoding="utf-8")
+        record = {"available": True, "content": "local-history-entry"}
+        for size in ("small", "standard"):
+            with self.subTest(size=size), mock.patch.object(wctx, "ticket_record_context", return_value=record):
+                self.prompts.clear()
+                folder = self.create(f"ticket-file-{size}", size=size, ticket="ABC-7", ticket_file=str(ticket_src))
+                self.drive(folder)
+                copied = folder / steps_review.TICKET_TEXT_FILE
+                self.assertTrue(copied.is_file())
+                self.assertEqual(copied.read_text(encoding="utf-8"), body)
+                self.assertNotIn("comment-marker-42", (folder / "ticket.md").read_text(encoding="utf-8"))
+                self.assertNotIn("comment-marker-42", self.prompts["review"])
+                self.assertNotIn("local-history-entry", self.prompts["review"])
+                self.assertIn(str(copied), self.prompts["review"])
+                self.assertIn("search it", self.prompts["review"].lower())
+                verifier_copy = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / steps_review.TICKET_TEXT_FILE
+                self.assertTrue(verifier_copy.is_file())
+                self.assertEqual(verifier_copy.read_text(encoding="utf-8"), body)
+                self.assertNotIn("comment-marker-42", self.prompts["verify-F1"])
+                self.assertNotIn("local-history-entry", self.prompts["verify-F1"])
+                self.assertIn(str(verifier_copy), self.prompts["verify-F1"])
+                self.assertIn("search it", self.prompts["verify-F1"].lower())
+                if size == "standard":
+                    self.assertNotIn("comment-marker-42", self.prompts["approach"])
+                    self.assertNotIn(str(copied), self.prompts["approach"])
+
+    def test_ticket_file_is_a_cli_option_for_standalone_reviews(self) -> None:
+        self.assertIn("ticket_file", steps_review.FILE_OPTIONS)
+        flags = [flag for flag, _opts in steps_review.OPTIONS]
+        self.assertIn("--ticket-file", flags)
+
+    def test_fix_review_packet_from_large_ticket_and_large_fix_fits_fast_budget(self) -> None:
+        import run_dispatch
+
+        ticket_src = self.temp / "large-ticket.md"
+        large_ticket = "# ABC-7\n\n" + "".join(f"Comment {i}: " + ("ticket-comment-detail " * 25) + "\n" for i in range(900))
+        ticket_src.write_text(large_ticket, encoding="utf-8")
+        fix_request = self.temp / "fix-round-1-request.md"
+        large_fix = "# Review a fix (fix-round-1)\n\n" + ("Fixed handler path and added validation check.\n" * 400)
+        fix_request.write_text(large_fix, encoding="utf-8")
+        scope_src = self.temp / "large-scope.md"
+        scope_src.write_text("## Goal\nKeep edits.\n\n## Requirements\n" + ("- R: preserve latest value.\n" * 300),
+                             encoding="utf-8")
+        large_record = {"available": True, "content": "2026-12-23 review: not ready (P1 x1)\n" * 800}
+        with mock.patch.object(wctx, "ticket_record_context", return_value=large_record):
+            folder = self.create("large-fix-review", size="small", ticket="ABC-7", for_develop=True,
+                                 request_file=str(fix_request), scope_file=str(scope_src), ticket_file=str(ticket_src))
+            self.drive(folder)
+
+        reviewer_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "reviewer")[0]
+        verifier_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "finding-verifier")[0]
+        self.assertEqual(reviewer_soft, 155000)
+        self.assertEqual(verifier_soft, 155000)
+        # Even at a conservative 3 chars per token, the packet stays well under half the 155k fast budget.
+        self.assertLess(len(self.prompts["review"]) / 3, reviewer_soft / 2)
+        self.assertLess(len(self.prompts["verify-F1"]) / 3, verifier_soft / 2)
+        self.assertNotIn("ticket-comment-detail", self.prompts["review"])
+        self.assertNotIn("ticket-comment-detail", self.prompts["verify-F1"])
+        self.assertNotIn("not ready (P1 x1)", self.prompts["review"])
+        self.assertNotIn("not ready (P1 x1)", self.prompts["verify-F1"])
+        review_ticket = folder / steps_review.TICKET_TEXT_FILE
+        verify_ticket = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / steps_review.TICKET_TEXT_FILE
+        self.assertTrue(review_ticket.is_file())
+        self.assertTrue(verify_ticket.is_file())
+        self.assertEqual(review_ticket.read_text(encoding="utf-8"), large_ticket)
+        self.assertEqual(verify_ticket.read_text(encoding="utf-8"), large_ticket)
+        self.assertIn(str(review_ticket), self.prompts["review"])
+        self.assertIn(str(verify_ticket), self.prompts["verify-F1"])
 
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
         first = self.create("a")

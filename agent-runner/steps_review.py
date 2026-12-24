@@ -47,6 +47,7 @@ COMPARE_DIR = "compare"
 PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
+TICKET_TEXT_FILE = "ticket-text.md"
 BLOCKS_FILE = "findings-blocks.md"
 APPROACH_FILE = "approach.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
@@ -71,7 +72,7 @@ REVIEW_SCHEMA: dict[str, Any] = {
     **F.CLAIMS_SCHEMA, "required": [*F.CLAIMS_SCHEMA["required"], "visible_change"],
     "properties": {**F.CLAIMS_SCHEMA["properties"], "visible_change": {"type": "boolean"}},
 }
-FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file", "scope_file")
+FILE_OPTIONS = ("request_file", "notes_file", "checks_file", "decisions_file", "scope_file", "ticket_file")
 OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--request-file", {"help": "the requirement the change answers"}),
     ("--notes-file", {"help": "notes from whoever started the review"}),
@@ -79,6 +80,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ("--decisions-file", {"help": "decisions the task's owner already took or accepted as a risk, which the review does not "
                                     "reopen; the author's own explanations go in --notes-file"}),
     ("--scope-file", {"help": "the Scope of the task; by default the newest local Scope of the ticket"}),
+    ("--ticket-file", {"help": "the saved ticket text and comments, kept in a file for jobs without tracker access"}),
     ("--pair-role", {"choices": ("primary", "secondary")}),
     ("--main-vendor", {"choices": agent_vendors.NAMES, "help": "with --pair-role: the vendor the first review runs on, "
                                                                "which this one keeps away from"}),
@@ -266,9 +268,13 @@ def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) 
     body = "\n\n" + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description") if info else ""
     request, notes, decisions = (task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file"))
     scope = task_context.scope_text(run.workspace, ticket, run.option("scope_file"))
+    ticket_file = run.option("ticket_file")
+    if ticket_file and task_context.read(ticket_file):
+        src, dst = Path(ticket_file), run.dir / TICKET_TEXT_FILE
+        if src.resolve() != dst.resolve():
+            shutil.copyfile(src, dst)
     (run.dir / "ticket.md").write_text(task_context.request_text(
-        ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True,
-        ticket_text=task_context.read(run.option("ticket_file"))),
+        ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True),
         encoding="utf-8")
     (run.dir / BLIND_REQUEST_FILE).write_text(task_context.blind_request_text(
         ticket=ticket, request=request, scope=scope, change=named), encoding="utf-8")
@@ -535,6 +541,9 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
         where = inputs or run.dir
         tested = f"; the test output is {where / 'tests.md'}" if (where / "tests.md").is_file() else ""
         parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}{tested}.")
+        if (where / TICKET_TEXT_FILE).is_file():
+            parts.append(f"The saved ticket text (description and comments) is {where / TICKET_TEXT_FILE}; "
+                         "search it for a named comment or detail rather than reading it through.")
     return "\n\n".join([*parts, *extra]) + "\n"
 
 
@@ -808,7 +817,7 @@ def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -
     inputs = run.dir / VERIFIER_INPUTS_DIR / name
     inputs.mkdir(parents=True, exist_ok=True)
     watched = [claim for claim in claims if claim.get("source") == "watch"]
-    for file in ("diff.patch", "launch.md", "tests.md", *([EVIDENCE_FILE] if watched else [])):
+    for file in ("diff.patch", "launch.md", "tests.md", TICKET_TEXT_FILE, *([EVIDENCE_FILE] if watched else [])):
         if (run.dir / file).is_file():
             shutil.copyfile(run.dir / file, inputs / file)
     for claim in watched:
@@ -843,7 +852,7 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
     seen: list[str] = []
     if any(claim.get("source") == "watch" for claim in (*claims, *repeats)):
         copies = sorted(str(path) for path in inputs.rglob("*") if path.is_file() and path.suffix != ".patch"
-                        and path.name not in ("launch.md", "tests.md"))
+                        and path.name not in ("launch.md", "tests.md", TICKET_TEXT_FILE))
         seen = ["## The recording\n\nA claim seen in the recording names its moment. The run folder's evidence is copied "
                 f"here; a path such a claim names under the run folder is the copy at the same path under {inputs}. What "
                 f"each scenario expected is in {inputs / EVIDENCE_FILE}; the frames near each claim's moment are named by "
@@ -1069,7 +1078,7 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     first, moved = agent_vendors.vendor_name(args.vendor) if args.vendor else vendor_routing.normalize_order()[0], None
     if not args.for_develop:
         first, moved = scheme.chat_vendor("review-task", first, args.tier_ceiling)
-    options = {name: getattr(args, name) for name in FILE_OPTIONS}
+    options = {name: getattr(args, name, None) for name in FILE_OPTIONS}
     children = []
     for (name, role), vendor, (beside, _role) in zip(PAIR_DIRS, (first, common.other_vendor(first)), reversed(PAIR_DIRS)):
         children.append(scheme.create("review-task", target=args.target, workspace=args.workspace, size=args.size,

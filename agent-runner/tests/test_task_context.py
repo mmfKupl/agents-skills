@@ -92,9 +92,14 @@ class RequestTest(unittest.TestCase):
 
     def test_the_ticket_is_read_in_the_tracker_also_with_a_request(self) -> None:
         text = task_context.request_text(ticket="ABC-7", request="r", scope="s", decisions="d", notes="n", judging=True)
-        for part in (wctx.TICKET_READING, "<scope>\ns\n</scope>", "## Decisions already taken\n\nd", "history",
+        for part in (wctx.TICKET_READING, "<scope>\ns\n</scope>", "## Decisions already taken\n\nd",
                      task_context.YARDSTICK):
             self.assertIn(part, text)
+        self.assertNotIn("history", text)
+
+        non_judging = task_context.request_text(ticket="ABC-7", request="r", scope="s", decisions="d", notes="n", judging=False)
+        self.assertIn("history", non_judging)
+        self.assertNotIn(task_context.YARDSTICK, non_judging)
 
     def test_only_a_review_is_told_what_to_judge_by(self) -> None:
         self.assertNotIn(task_context.YARDSTICK, task_context.request_text(ticket="ABC-7"))

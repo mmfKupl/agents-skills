@@ -977,6 +977,30 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertIn("Branch feat/abc-7 into main.", blind)
         self.assertNotIn("PR body must stay out of approach", blind)
 
+    def test_write_request_strips_bot_blocks_from_pr_body_and_keeps_other_text(self) -> None:
+        folder = self.create("pr-bot-blocks", ticket="ABC-7")
+        run = scheme.open_run(folder)
+        body = (
+            "## How to check\nRun DatasourceControllerTest.\n\n"
+            "<!-- suggest-e2e-coverage:start -->\n<details><summary>Suggested E2E coverage</summary>\n"
+            "- sql.spec.ts\n</details>\n<!-- suggest-e2e-coverage:end -->\n\n"
+            "<!-- unmatched:start -->\nAuthor note after unmatched marker.\n"
+        )
+        change = {
+            "pr": 7752,
+            "pr_info": {"title": "Restrict steps", "headRefName": "feat/uib-6868", "baseRefName": "dev", "body": body},
+            "branch": None,
+        }
+        steps_review._write_request(run, "ABC-7", change)
+        ticket = (folder / "ticket.md").read_text(encoding="utf-8")
+        self.assertIn("Run DatasourceControllerTest.", ticket)
+        self.assertIn("Author note after unmatched marker.", ticket)
+        self.assertIn("<!-- unmatched:start -->", ticket)
+        self.assertNotIn("Suggested E2E coverage", ticket)
+        self.assertNotIn("- sql.spec.ts", ticket)
+        self.assertIn("suggest-e2e-coverage", ticket)
+        self.assertIn("read it on the pull request", ticket)
+
     def test_missing_ticket_file_stops_the_start(self) -> None:
         missing = self.temp / "missing-ticket.md"
         folder = self.create("missing-ticket", size="small", ticket="ABC-7", ticket_file=str(missing))

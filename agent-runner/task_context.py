@@ -48,6 +48,8 @@ CODE_PLACES = re.compile(
     rf"|{_COUNT}places{_WHERE}+|where to (?:start|look|begin){_WHERE}?)(?:\s*\([^)]*\))?[*_`]*\s*(?::|$)", re.I)
 SCOPE_HEADING = re.compile(
     rf"^(?:(?P<marks>#{{1,6}})\s*(?P<title>.+)|(?:\*\*)?(?P<label>{'|'.join(map(re.escape, SCOPE_SECTIONS))})\b[^:\n]{{0,30}}:.*)$", re.I)
+# HTML-comment-delimited bot sections in a PR description (e.g. suggest-e2e-coverage, preview-hetzner).
+BOT_BLOCK = re.compile(r"<!--\s*(?P<name>[A-Za-z0-9_.-]+):start\s*-->.*?<!--\s*(?P=name):end\s*-->", re.S)
 
 
 def read(path: str | Path | None) -> str:
@@ -129,6 +131,14 @@ def without_base_sha(scope: str) -> str:
     """Removes `Base-SHA:` header lines so no job mistakes an old Scope SHA for the change base."""
     return "\n".join(line for idx, line in enumerate(scope.splitlines())
                      if not (idx < 40 and _header_key(line) == "base-sha")).strip()
+
+
+def without_bot_blocks(text: str) -> str:
+    """Replaces matched `<!-- NAME:start -->` ... `<!-- NAME:end -->` bot blocks with a one-line notice."""
+    return BOT_BLOCK.sub(
+        lambda match: f"[bot block `{match.group('name')}` omitted; read it on the pull request]",
+        text,
+    )
 
 
 def scope_part(scope: str) -> str:

@@ -245,6 +245,33 @@ class RequestTest(unittest.TestCase):
         ):
             self.assertIn(expected, blind)
 
+    def test_without_bot_blocks_cuts_only_matching_start_end_pairs_and_keeps_surrounding_text(self) -> None:
+        body = (
+            "## Summary\nChecks every step.\n\n"
+            "<!-- suggest-e2e-coverage:start -->\n<details>\n- 46 tests\n</details>\n<!-- suggest-e2e-coverage:end -->\n\n"
+            "Middle note stays.\n\n"
+            "<!-- preview-hetzner:start -->\nStatus: Deleted\n<!-- preview-hetzner:end -->\n\n"
+            "Tail stays.\n"
+        )
+        cleaned = task_context.without_bot_blocks(body)
+        self.assertIn("## Summary\nChecks every step.\n\n", cleaned)
+        self.assertIn("\n\nMiddle note stays.\n\n", cleaned)
+        self.assertIn("\n\nTail stays.\n", cleaned)
+        self.assertNotIn("46 tests", cleaned)
+        self.assertNotIn("Status: Deleted", cleaned)
+        self.assertIn("suggest-e2e-coverage", cleaned)
+        self.assertIn("preview-hetzner", cleaned)
+        self.assertIn("read it on the pull request", cleaned)
+
+        unmatched = "Intro.\n<!-- orphan:start -->\nStill part of the description.\n<!-- other:end -->\nEnd."
+        self.assertEqual(task_context.without_bot_blocks(unmatched), unmatched)
+
+        mixed = "Keep A.\n<!-- orphan:start -->\nKeep B.\n<!-- bot:start -->\nDrop me.\n<!-- bot:end -->\nKeep C."
+        cleaned_mixed = task_context.without_bot_blocks(mixed)
+        self.assertIn("Keep A.\n<!-- orphan:start -->\nKeep B.\n", cleaned_mixed)
+        self.assertIn("\nKeep C.", cleaned_mixed)
+        self.assertNotIn("Drop me.", cleaned_mixed)
+
 
 if __name__ == "__main__":
     unittest.main()

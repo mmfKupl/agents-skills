@@ -266,7 +266,8 @@ def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) 
     info = change["pr_info"]
     named = (f"## Pull request #{change['pr']}: {info.get('title', '')}\n\nBranch {info.get('headRefName', '')} "
              f"into {info.get('baseRefName', '')}." if info else change["branch"] or "")
-    body = "\n\n" + wctx.fence_untrusted(str(info.get("body") or ""), "pull request description") if info else ""
+    body = ("\n\n" + wctx.fence_untrusted(task_context.without_bot_blocks(str(info.get("body") or "")),
+                                          "pull request description")) if info else ""
     request, notes, decisions = (task_context.read(run.option(name)) for name in ("request_file", "notes_file", "decisions_file"))
     scope = task_context.scope_text(run.workspace, ticket, run.option("scope_file"))
     ticket_file = run.option("ticket_file")

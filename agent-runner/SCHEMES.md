@@ -460,7 +460,9 @@ final-check → closeout`
   and an unreadable file counts as empty. Reused logs are copied into `<review-dir>/tests-output/` and `tests.md`
   names where the result came from. Standalone reviews and both runs of a `--cross` pair always run their commands
   fresh.
-- The reviewer reads the ticket, its comments, the linked tickets and the pull request itself, and
+- The reviewer reads the ticket, its comments, the linked tickets and the pull request itself
+  (HTML-comment-delimited bot blocks `<!-- NAME:start -->` … `<!-- NAME:end -->` in the PR
+  description are replaced in the packet by a one-line note pointing to the pull request), and
   gets the Scope whole (with its `Base-SHA:` header stripped from job packets so only the run's real
   base and head revisions are used; the file on disk keeps `Base-SHA:`) and the owner's decisions;
   a request file never replaces the ticket.

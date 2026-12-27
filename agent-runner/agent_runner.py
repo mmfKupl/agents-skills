@@ -73,7 +73,9 @@ READER_STOP_STEER = """\
 Automatic runner stop: this session reached its context budget (not a user request).
 Stop new work now and return the required structured output with status "completed",
 built from what you have already read, with every finding so far, saved to a file or not.
-List the areas you did not check in warnings.
+If the result schema has `not_read`, list there only what you did not read or run and would
+have with more room (empty if nothing remains), and keep what the stand, the sandbox or
+the tracker could not do in `warnings`; otherwise list what you did not check in `warnings`.
 """
 CHECKPOINT_STEER = """\
 Automatic runner stop: this session reached its context budget (not a user request).
@@ -102,10 +104,12 @@ This session's context budget is used up, file, shell and every other work tool 
 disabled, and no fresh session follows. Return the required structured output once,
 through the same final-output channel as any final answer, and write no prose or JSON
 copy of it before that. Use status "completed" built from what you have already read,
-listing the areas you did not check in warnings, or status "blocked" and the obstacle
-when the task cannot be answered from it. `result` must match the job's result schema
-exactly, or be null when blocked: unfinished findings go into it as entries of that
-schema's shape, or into `report`.
+or status "blocked" and the obstacle when the task cannot be answered from it. If the
+result schema has `not_read`, list there only what you did not read or run and would have
+with more room (empty if nothing remains), and keep what the stand, the sandbox or the
+tracker could not do in `warnings`; otherwise list what you did not check in `warnings`.
+`result` must match the job's result schema exactly, or be null when blocked: unfinished
+findings go into it as entries of that schema's shape, or into `report`.
 """
 # The wrap-up turn's room above the context the session reached, and how long it may hang.
 WRAPUP_EXTRA_TOKENS = 100_000

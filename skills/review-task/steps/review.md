@@ -96,5 +96,10 @@ Set `visible_change` to true when a user can see the change: a screen, a dialog,
 message, or what a page shows changes. A change only an API caller, a job or a test sees
 is false. The run uses it to decide whether to record the change.
 
+Set `not_read` to short items for what you did not read or run because the review hit its
+context limit and would have checked with more room; leave `not_read` empty when nothing
+was left out for lack of room. What the stand, the sandbox or the tracker could not do
+stays in `warnings`, not in `not_read`.
+
 Return an empty list when you find nothing; a claim invented to have one wastes the
 verifier's run.

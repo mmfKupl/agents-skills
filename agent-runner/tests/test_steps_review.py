@@ -333,6 +333,79 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("### Verdict\n\ncannot tell\n", (dev_folder / scheme.REPORT_FILE).read_text())
 
+    def test_a_steered_review_with_empty_not_read_is_whole_and_keeps_its_warnings(self) -> None:
+        p3 = claim("Minor wording drift", severity="P3")
+        self.answers["review"] = {**done("review", {"claims": [p3], "not_read": [], "visible_change": False}),
+                                  "job": "reader", "stopped_at_limit": True,
+                                  "warnings": ["the stand has no workbench"]}
+        self.kept["review"] = [p3]
+        self.answers["verify-F1"] = done("verify-F1", {"verdict": "confirmed", "evidence": "checked",
+                                                       "on_base": False, "check": "grep"})
+        folder = self.create("steered-whole", size="small")
+        _, printed = self.drive(folder)
+        run = scheme.open_run(folder)
+        self.assertFalse(run.data.get("partial_review"))
+        self.assertNotIn("> Partial review", printed)
+        self.assertFalse(any("Partial review" in mark for mark in run.data["marks"]))
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("Verdict from the verified claims: ready", blocks)
+        (folder / scheme.REPORT_FILE).write_text(placed(blocks, "ready: one P3 only"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        report = (folder / scheme.REPORT_FILE).read_text()
+        self.assertNotIn("> Partial review", report)
+        details = report.partition("### Details")[2].partition("\n### ")[0]
+        self.assertIn("asked to finish at its context limit", details)
+        self.assertIn("reader: the stand has no workbench", details)
+        self.assertNotIn("not read: the stand has no workbench", report)
+
+    def test_a_steered_review_with_non_empty_not_read_is_partial_and_lists_only_not_read(self) -> None:
+        self.answers["review"] = {**done("review", {"claims": [], "not_read": ["staging", "non-default branches"],
+                                                    "visible_change": False}),
+                                  "job": "reader", "stopped_at_limit": True,
+                                  "warnings": ["sandbox refused sed"]}
+        folder = self.create("steered-partial", size="small")
+        _, printed = self.drive(folder)
+        banner = "> Partial review: the review step stopped at its context limit; not read: staging; non-default branches."
+        self.assertIn(banner, printed)
+        self.assertNotIn("not read: sandbox refused sed", printed)
+        run = scheme.open_run(folder)
+        self.assertTrue(run.data.get("partial_review"))
+        self.assertIn("reader: sandbox refused sed", run.data["warnings"])
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("Verdict from the verified claims: cannot tell", blocks)
+        (folder / scheme.REPORT_FILE).write_text(
+            placed(blocks, "cannot tell: partial review: not read staging and non-default branches"), encoding="utf-8")
+        code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_DONE)
+        report = (folder / scheme.REPORT_FILE).read_text()
+        self.assertTrue(report.startswith(banner))
+        self.assertIn("reader: sandbox refused sed", report.partition("### Details")[2])
+
+    def test_approach_compare_uses_not_read_the_same_way(self) -> None:
+        self.answers["review"] = done("review", {"claims": [], "not_read": [], "visible_change": False})
+        self.answers["approach-compare"] = {**done("approach-compare", {"claims": [], "not_read": []}),
+                                            "job": "approach-compare", "stopped_at_limit": True,
+                                            "warnings": ["no tests run"]}
+        folder = self.create("compare-whole")
+        self.drive(folder)
+        run = scheme.open_run(folder)
+        self.assertFalse(run.data.get("partial_review"))
+        self.assertIn("approach-compare: no tests run", run.data["warnings"])
+        self.assertTrue(any("approach-compare step was asked to finish at its context limit" in line
+                            for line in run.data["warnings"]))
+
+        self.answers["approach-compare"] = {**done("approach-compare", {"claims": [], "not_read": ["migration rollback"]}),
+                                            "job": "approach-compare", "stopped_at_limit": True,
+                                            "warnings": ["no tests run"]}
+        folder2 = self.create("compare-partial")
+        _, printed = self.drive(folder2)
+        self.assertIn("> Partial review: the approach-compare step stopped at its context limit; not read: migration rollback.",
+                      printed)
+        run2 = scheme.open_run(folder2)
+        self.assertTrue(run2.data.get("partial_review"))
+        self.assertIn("approach-compare: no tests run", run2.data["warnings"])
+
     def test_a_reader_that_finished_is_taken_from_its_output_not_its_notes(self) -> None:
         self.kept["review"] = [claim("A note only")]
         folder = self.create()

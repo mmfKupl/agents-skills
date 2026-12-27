@@ -39,6 +39,8 @@ GROUP_SIZE, MAX_GROUPS = 4, 4
 SAME_AS = "same_as"
 # Where a watch claim shows in the recording: `<video file> @ mm:ss`.
 MEDIA = "media"
+# What a reader job did not read or run because it ran out of context room.
+NOT_READ = "not_read"
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
 PLACE = re.compile(r"([\w@~+-]*(?:[./][\w@~+-]+)*\.\w+)(?::(\d+)(?:\s*[-–]\s*(\d+))?)?")
 # A card's heading: `#### P2 [F1] — title`, its priority first, then the ids it stands for.
@@ -53,7 +55,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["claims"],
+        "required": ["claims", NOT_READ],
         "properties": {
             "claims": {
                 "type": "array",
@@ -69,6 +71,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
                     },
                 },
             },
+            NOT_READ: {"type": "array", "items": _TEXT},
         },
     }
 
@@ -139,6 +142,16 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
                  for key in PROOF_FIELDS}
         checked.append({name: claim[name].strip() for name in CLAIM_FIELDS} | proof | optional)
     return checked
+
+
+def not_read_of(value: Any) -> list[str] | None:
+    """What a job says it left unread for lack of context room, or None when the answer lacks a valid field."""
+    if not isinstance(value, dict) or NOT_READ not in value:
+        return None
+    raw = value[NOT_READ]
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        return None
+    return [item.strip() for item in raw if item.strip()]
 
 
 def unproven(claims: list[dict[str, str]]) -> list[str]:

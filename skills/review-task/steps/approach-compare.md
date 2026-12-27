@@ -30,4 +30,6 @@ behaviour is a `defect`; weaker or missing tests are `test`; a cut that keeps th
 *requested* behaviour is `simpler` and names the exact cut and why the requested
 behaviour stays the same. Behaviour the request did not ask for, such as an option, a
 fallback, or a case nobody named, can be cut. Return an empty list when nothing
-material differs.
+material differs. Set `not_read` to short items you skipped because this step hit its
+context limit and would have checked with more room, or leave it empty when nothing was
+left out for lack of room; keep stand, sandbox or tracker limits in `warnings`.

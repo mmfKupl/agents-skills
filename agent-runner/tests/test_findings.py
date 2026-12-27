@@ -341,6 +341,17 @@ class ProofFieldsTest(unittest.TestCase):
     def test_the_schema_asks_for_the_check_and_the_base(self) -> None:
         for schema in (findings.CLAIMS_SCHEMA, findings.WATCH_SCHEMA):
             self.assertLessEqual(set(findings.PROOF_FIELDS), set(schema["properties"]["claims"]["items"]["required"]))
+            self.assertIn(findings.NOT_READ, schema["required"])
+            self.assertEqual(schema["properties"][findings.NOT_READ], {"type": "array", "items": {"type": "string"}})
+
+    def test_not_read_of_distinguishes_empty_list_from_missing_or_malformed_field(self) -> None:
+        self.assertEqual(findings.not_read_of({"claims": [], "not_read": []}), [])
+        self.assertEqual(findings.not_read_of({"claims": [], "not_read": ["  ", ""]}), [])
+        self.assertEqual(findings.not_read_of({"claims": [], "not_read": [" staging ", "non-default branches"]}),
+                         ["staging", "non-default branches"])
+        self.assertIsNone(findings.not_read_of({"claims": []}))
+        for bad in (None, [], {"not_read": None}, {"not_read": "staging"}, {"not_read": [123]}):
+            self.assertIsNone(findings.not_read_of(bad))
 
     def test_a_defect_that_leaves_them_out_is_kept_and_marked(self) -> None:
         cut = {**self.CLAIM, "kind": "simpler", "title": "cut"}

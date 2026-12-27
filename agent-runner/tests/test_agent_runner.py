@@ -1157,7 +1157,10 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["later"][0]["message"]["content"], runner.READER_STOP_STEER)
-        self.assertIn("context budget", runner.READER_STOP_STEER)
+        for steer in (runner.READER_STOP_STEER, runner.WRAPUP_LAST_STEER):
+            self.assertIn("context budget", steer)
+            self.assertIn("not_read", steer)
+            self.assertIn("warnings", steer)
         self.assertIn("not a user request", runner.READER_STOP_STEER)
         self.assertIn("context budget", runner.CHECKPOINT_STEER)
         self.assertIn("not a user request", runner.CHECKPOINT_STEER)

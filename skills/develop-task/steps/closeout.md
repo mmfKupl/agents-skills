@@ -27,8 +27,8 @@ A good report:
 - says under `How to see it` which scenario ran where, from each `evidence.yaml` and
   `stand.yaml` of the last `final-<n>/` folder, and for one on a local stand why the preview
   was not enough;
-- says `partial review: not read <what>` in `Details` when a review stopped at its
-  context limit;
+- says `partial review: not read <what>` in `Details` when a review was marked partial
+  after stopping at its context limit with items left unread;
 - gives the pull request, the branch and the ticket under `State`.
 
 Write `report.md` in the run folder; the run copies it to the repository's report

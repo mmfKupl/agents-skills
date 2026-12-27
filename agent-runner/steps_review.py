@@ -581,12 +581,14 @@ def _kept_claims(folder: Path) -> list[dict[str, Any]]:
 def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, folders: list[Path],
             *, attempts: list[str] | None = None) -> int:
     """Writes the claims of a step down. `folders` hold what its job, the last one, and those it replaced wrote on the way."""
-    partial = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
-    unread = list(summary.get("warnings") or []) if partial else []
-    if partial:
-        # What a job stopped at its limit lists is what it did not read, not a problem of the harness.
-        summary = {**summary, "warnings": []}
+    limited = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
     problem = common.job_problem(summary)
+    reported_unread = F.not_read_of(summary.get("output")) if limited and not problem else None
+    partial = limited and (problem is not None or reported_unread is None or bool(reported_unread))
+    unread = (reported_unread if reported_unread is not None else list(summary.get("warnings") or [])) if partial else []
+    if partial and reported_unread is None:
+        # An answer without `not_read` (older code or another role) listed unread areas in warnings.
+        summary = {**summary, "warnings": []}
     replaced_by_folder = [_kept_claims(folder) for folder in folders[:-1]]
     replaced = [claim for items in replaced_by_folder for claim in items]
     kept_steps = set(run.data.get("kept_replaced_claims") or ())
@@ -596,7 +598,7 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         kept_steps.discard(step)
     if sorted(kept_steps) != (run.data.get("kept_replaced_claims") or []):
         run.update(kept_replaced_claims=sorted(kept_steps))
-    can_keep = (problem or partial) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+    can_keep = (problem or limited) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
     last_saved = _kept_claims(folders[-1]) if can_keep else []
     kept = F.add_saved(last_saved, replaced) if can_keep else []
     if problem and kept:
@@ -612,7 +614,9 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
         last_contributed = bool(claims or last_saved)
-    if partial or kept:
+    if limited and not partial:
+        run.warn([f"the {step} step was asked to finish at its context limit; it reported nothing left unread."])
+    if partial or (problem and kept):
         if partial:
             run.mark(f"Partial review: the {step} step stopped at its context limit"
                      + (f" ({len(kept)} claims kept)" if problem and kept else "") + "; not read: "

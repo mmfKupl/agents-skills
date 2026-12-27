@@ -128,6 +128,8 @@ if mode == "ok" and "--json-schema" in sys.argv:
     result = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
     if "visible_change" in shape:
         result["visible_change"] = False
+    if "not_read" in shape:
+        result["not_read"] = []
     output = {{"status": "completed", "summary": "done", "report": "done", "completed": [], "remaining": [],
               "changed_files": [], "artifacts": [], "validation": [], "warnings": [], "questions": [], "result": result}}
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "done",
@@ -148,6 +150,8 @@ if mode == "ok" and "--json-schema" in sys.argv:
     value = {{"claims": []}} if "claims" in shape else {{"approach": "The change takes the simplest way."}}
     if "visible_change" in shape:
         value["visible_change"] = False
+    if "not_read" in shape:
+        value["not_read"] = []
     result["structured_output"] = {{"status": "completed", "summary": "done", "report": "done", "completed": [],
                                    "remaining": [], "changed_files": [], "artifacts": [], "validation": [],
                                    "warnings": [], "questions": [], "result": value}}

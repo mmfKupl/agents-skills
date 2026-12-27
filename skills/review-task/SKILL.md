@@ -266,9 +266,14 @@ field is missing.
 
 The ticket, the PR and the head in the verdict line are links, in the report and in the chat.
 
-When a review job stopped at its context limit, the run puts a `> Partial review: ...`
-line above the report, forbids verdict `ready` (use `cannot tell`, `ready after fixes`,
-or `not ready`), and refuses a Verdict that does not say `partial review: not read <what>`.
+When a review job stopped at its context limit and left items in `not_read` (or returned
+no valid answer with `not_read`), the run puts a `> Partial review: ...` line above the
+report listing only what was left unread, forbids verdict `ready` (use `cannot tell`,
+`ready after fixes`, or `not ready`), and refuses a Verdict that does not say
+`partial review: not read <what>`. When it was asked to finish at its context limit and
+returned an empty `not_read`, the review is whole: no partial mark, ordinary verdict
+rules, warnings stay warnings, and Details notes that it was asked to finish at its
+context limit.
 
 The reply in the chat has the same sections in the same order, except that `Details`
 and `Suggestions` give way to one line with the path of `report.md`.

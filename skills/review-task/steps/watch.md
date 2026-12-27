@@ -37,4 +37,7 @@ Return each difference as a claim with `kind: defect`:
 - `fix_direction`: one or two sentences.
 
 When a difference is one the review already claimed, still return it with `same_as` set
-to that review claim's number (`R2`). Return an empty list when the recordings match.
+to that review claim's number (`R2`). Return an empty list when the recordings match. Set
+`not_read` to short items you skipped because this step hit its context limit and would
+have checked with more room, or leave it empty when nothing was left out for lack of room;
+keep environment or tool limits in `warnings`.

@@ -255,11 +255,17 @@ Commands: `agent-dev`, `agent-review`,
 - Agents in unattended runs have a place in their output to report a problem with the
   harness itself; the interpreter copies these into the report's Details as
   `The harness:` lines, never into Suggestions.
-- A review job that stops at its context limit is recorded by the runner
-  (`stopped_at_limit`); the report gets a `> Partial review` line on top and its
-  Verdict must say `partial review: not read <what>`. A multi-claim verifier that stops at its
-  context limit is split and retried one claim at a time; a single-claim verifier keeps its verdict
-  and adds a `Partial verification:` mark.
+- A review job (`review`, `approach-compare`, `watch`) that stops at its context limit is recorded
+  by the runner (`stopped_at_limit`). Its output has a `not_read` list of short items skipped for
+  lack of context room (while stand, sandbox or tracker limits stay in `warnings`): when it
+  returns a valid answer with an empty `not_read`, the review is treated as whole (no partial
+  mark, ordinary verdict rules, warnings stay warnings, and Details gets one line that the step
+  was asked to finish at its context limit). With a non-empty `not_read`, without the field, or
+  without a valid answer (`context_exhausted`), the report gets a `> Partial review` line on top
+  (listing only `not_read` when the field is present) and its Verdict must say
+  `partial review: not read <what>`. A multi-claim verifier that stops at its context limit is
+  split and retried one claim at a time; a single-claim verifier keeps its verdict and adds a
+  `Partial verification:` mark.
 - A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `hard` 480k tokens before it
   is asked to finish, where a reader has 420k, and 180 seconds to write its last answer. The
   budget holds the context, not the sum of tokens a job spends.
@@ -458,7 +464,8 @@ final-check → closeout`
   a request file never replaces the ticket.
 - `review` returns numbered claims by JSON schema: `title`, `severity`, `where`, `what
   happens`, `why it matters`, `how to check`, `check run` (the check with its output, or why none was run), `base
-  behaviour` (what the base revision does), `fix direction`, and `visible_change`: whether a user
+  behaviour` (what the base revision does), `fix direction`, `not_read` (short items skipped for
+  lack of context room), and `visible_change`: whether a user
   can see the change.
 - `evidence` (chat) runs when `visible_change` is true or the review named a scenario in its warnings (`Scenario:`), and
   not for develop-task, the secondary run of a pair, or a reused review. On a change no user can see it may answer

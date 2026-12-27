@@ -687,8 +687,9 @@ BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A `deep` reviewer also reads the ticket and the pull request and runs probes, which did not fit in a reader's 420k.
-REVIEWER_BUDGETS = {**BUDGETS, "deep": (480000, 550000, 45, 4)}
+# A `deep` reviewer also reads the ticket and the pull request and runs probes, and Gemini takes no message mid-run
+# so hitting the soft limit kills in-flight probes immediately.
+REVIEWER_BUDGETS = {**BUDGETS, "deep": (650000, 750000, 45, 4)}
 # Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. a `review-task` chat)
 # coordinate Linear + PR diffs + several job reports in one 1M-window session; 450k caused
 # premature rotation (`os.killpg` killing child `dispatch` jobs and doubling review cost).

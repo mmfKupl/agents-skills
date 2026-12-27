@@ -829,9 +829,9 @@ class ReviewFlowTest(ReviewRunCase):
 
         reviewer_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "reviewer")[0]
         verifier_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "finding-verifier")[0]
-        self.assertEqual(reviewer_soft, 155000)
+        self.assertEqual(reviewer_soft, 225000)
         self.assertEqual(verifier_soft, 155000)
-        # Even at a conservative 3 chars per token, the packet stays well under half the 155k fast budget.
+        # Even at a conservative 3 chars per token, the packet stays well under half the fast budget.
         self.assertLess(len(self.prompts["review"]) / 3, reviewer_soft / 2)
         self.assertLess(len(self.prompts["verify-F1"]) / 3, verifier_soft / 2)
         self.assertNotIn("ticket-comment-detail", self.prompts["review"])

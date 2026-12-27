@@ -266,9 +266,10 @@ Commands: `agent-dev`, `agent-review`,
   `partial review: not read <what>`. A multi-claim verifier that stops at its context limit is
   split and retried one claim at a time; a single-claim verifier keeps its verdict and adds a
   `Partial verification:` mark.
-- A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `hard` 480k tokens before it
-  is asked to finish, where a reader has 420k, and 180 seconds to write its last answer. The
-  budget holds the context, not the sum of tokens a job spends.
+- A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `small` (`fast`) 225k
+  tokens on Claude and Gemini, and on `hard` 480k tokens before it is asked to finish, where a
+  reader has 420k, and 180 seconds on Claude to write its last answer. The budget holds the
+  context, not the sum of tokens a job spends.
 - The verifier gets the claims of a stopped review's last answer and the claims it saved while it
   worked. A saved claim is one with a final claim when both have the same kind and title, name a common
   file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.

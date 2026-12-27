@@ -773,11 +773,11 @@ READER_BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A reviewer also reads the ticket and the pull request and runs probes, which a `deep` one did not finish in a
-# reader's 420k. Its grace covers its last answer: one with nine claims took two minutes, and a job stopped while it
-# writes that answer sends its whole context again, uncached, for the wrap-up turn.
+# A reviewer also reads the ticket and the pull request and runs probes, which a `fast` one did not finish in 155k
+# and a `deep` one did not finish in a reader's 420k. Its grace covers its last answer: one with nine claims took two
+# minutes, and a job stopped while it writes that answer sends its whole context again, uncached, for the wrap-up turn.
 REVIEWER_BUDGETS = {
-    "fast": (155000, 180000, 180, 2),
+    "fast": (225000, 260000, 180, 2),
     "standard": (340000, 400000, 180, 3),
     "deep": (480000, 550000, 180, 4),
     "critical": (480000, 550000, 180, 5),

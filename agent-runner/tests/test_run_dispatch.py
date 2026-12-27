@@ -714,9 +714,11 @@ class DispatchTests(unittest.TestCase):
             soft, hard, _, _ = run_dispatch.budget_for("deep", model, "reviewer")
             self.assertEqual((soft, hard), (480000, 550000), model)
             self.assertEqual(run_dispatch.budget_for("deep", model, "reader")[:2], (420000, 480000), model)
-            for profile in ("fast", "standard"):
-                self.assertEqual(run_dispatch.budget_for(profile, model, "reviewer")[:2],
-                                 run_dispatch.budget_for(profile, model, "reader")[:2], (model, profile))
+            self.assertEqual(run_dispatch.budget_for("standard", model, "reviewer")[:2],
+                             run_dispatch.budget_for("standard", model, "reader")[:2], model)
+        self.assertEqual(run_dispatch.budget_for("fast", "claude-opus-5-6", "reviewer"), (225000, 260000, 180, 2))
+        self.assertEqual(run_dispatch.budget_for("fast", "claude-opus-5-6", "reader")[:2], (155000, 180000))
+        self.assertEqual(run_dispatch.budget_for("fast", "gemini-4-neon", "reviewer")[:2], (225000, 260000))
         for profile in run_dispatch.PROFILES:
             self.assertGreaterEqual(run_dispatch.budget_for(profile, "claude-opus-5-6", "reviewer")[2], 120, profile)
         # A verifier answers for a group of claims, so its context is a reader's.

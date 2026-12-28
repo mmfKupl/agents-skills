@@ -263,11 +263,14 @@ sync_managed_entries() {
   printf '%s\n' "${current_entries}" > "${manifest_file}"
 }
 
+# Each entry of the source replaces the target's entry of that name whole, so that a file the
+# repository removed does not stay in the copy. What only the target has stays.
 install_tree() {
   local source_dir="$1"
   local target_dir="$2"
   local label="$3"
   local track_managed="${4:-1}"
+  local name staged
 
   if [[ ! -d "${source_dir}" ]]; then
     echo "${label} source directory not found, skipping: ${source_dir}"
@@ -275,15 +278,24 @@ install_tree() {
   fi
 
   mkdir -p "${target_dir}"
+  if [[ "${source_dir}" -ef "${target_dir}" ]]; then
+    echo "${label} target ${target_dir} is the source itself, skipping"
+    return
+  fi
   if [[ "${track_managed}" == 1 ]]; then
     sync_managed_entries "${source_dir}" "${target_dir}"
   fi
 
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -a --exclude=".DS_Store" --exclude=".system" "${source_dir}/" "${target_dir}/"
-  else
-    cp -R "${source_dir}/." "${target_dir}/"
-  fi
+  while IFS= read -r name; do
+    [[ -n "${name}" ]] || continue
+    staged="${target_dir}/.${name}.new-$$"
+    rm -rf "${staged}"
+    cp -Rp "${source_dir}/${name}" "${staged}"
+    find "${staged}" -name .DS_Store -delete
+    # Without a trailing slash `rm` takes a symlink itself and never the folder it points to.
+    rm -rf "${target_dir:?}/${name}"
+    mv "${staged}" "${target_dir}/${name}"
+  done < <(ls -1A "${source_dir}" | grep -Ev '^(\.DS_Store|\.system|\.agents-skills-managed)$' || true)
 
   echo "Installed ${label} from ${source_dir} to ${target_dir}"
 }

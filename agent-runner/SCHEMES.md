@@ -90,6 +90,8 @@ steps:
   `visual_choice`, `needs_evidence`, …). Unknown names fail validation at load.
 - Tiers are in the table below. T4 only when the developer names it for a run
   (`--tier-ceiling`/trigger `model:`), never from a scheme.
+  Under that ceiling a `T3 xhigh` step and a `T3+` step run on T4 at `xhigh`; without it
+  `T3+` is T3 at the effort the scheme gives (the `hard` review: `high`).
 - A size also selects the runner's budget profile.
 - Validation at load: unknown keys, unknown step functions, roles, conditions and sizes
   are errors with the file and the step name.
@@ -424,7 +426,7 @@ final-check → closeout`
 | mode | agent reader, `tracker: false`, `when: size_open` (no `--size` was given): chooses the size by what a mistake in the change would cost | T1 low | T1 low | T1 low |
 | stand | chat, `optional`, `when: needs_stand` | on | on | on |
 | tests | python: runs the given checks and the tests `stand.yaml` names, attaches the output | on | on | on |
-| review | agent reviewer in its own copy, the run's vendor | T3 high | T3 high | T3 xhigh |
+| review | agent reviewer in its own copy, the run's vendor | T3 high | T3 high | T3+ high |
 | approach | agent reader, blind to the diff, at the base, beside `review` | off | T3 high | T3 high |
 | approach-compare | agent reader, `when: approach_made` | off | T3 high | T3 high |
 | evidence | chat (visual-evidence skill), `when: needs_evidence`, `unless: reused` | on | on | on |

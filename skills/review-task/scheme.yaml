@@ -25,7 +25,7 @@ steps:
     sizes:
       small: {tier: T3, effort: high}
       standard: {tier: T3, effort: high}
-      hard: {tier: T3, effort: xhigh}
+      hard: {tier: T3+, effort: high}
   - name: approach
     agent: reader
     unless: no_new_review

@@ -157,6 +157,11 @@ class LoopTest(SchemeCase):
         self.assertEqual(common.model_for("claude", "T3", "xhigh", "T4"), ("claude-fable-5-2", "xhigh"))
         self.assertEqual(common.model_for("gemini", "T3", "xhigh", None), ("gemini-4-neon", "xhigh"))
         self.assertEqual(common.model_for("gemini", "T3", "high", "T4"), ("gemini-4-neon", "high"))
+        # T3+ runs at its own effort and goes to T4 only when the developer asks for T4.
+        self.assertEqual(common.model_for("claude", "T3+", "high", None), ("claude-opus-5-6", "high"))
+        self.assertEqual(common.model_for("claude", "T3+", "high", "T4"), ("claude-fable-5-2", "xhigh"))
+        self.assertEqual(common.model_for("gemini", "T3+", "high", "T4"), ("gemini-4-carbon", "high"))
+        self.assertEqual(common.model_for("claude", "T3+", "high", "T2"), ("claude-sonnet-5-6", "high"))
         self.write_scheme([{"name": "look", "agent": "reader", "sizes": {"standard": {"tier": "T3", "effort": "xhigh"}}}])
         t4_run = scheme.open_run(scheme.create(
             SKILL, target=None, workspace=str(self.temp), size="standard", vendor="gemini", ceiling="T4",

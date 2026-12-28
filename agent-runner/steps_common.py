@@ -86,11 +86,12 @@ def other_vendor(vendor: str) -> str:
 
 def model_for(vendor: str, tier: str, effort: str, ceiling: str | None) -> tuple[str, str]:
     """The model of `vendor` for a scheme tier. A T4 ceiling lifts the strongest steps
-    (T3 xhigh) to T4; a lower ceiling caps every step under it."""
-    rank = TIERS[tier]
+    (T3 xhigh, and `T3+`, which runs at its own effort without that ceiling) to T4 xhigh;
+    a lower ceiling caps every step under it."""
+    rank = TIERS[tier.rstrip("+")]
     limit = TIERS.get((ceiling or "").upper())
-    if limit == 4 and rank == 3 and effort == "xhigh":
-        rank = 4
+    if limit == 4 and rank == 3 and (effort == "xhigh" or tier.endswith("+")):
+        rank, effort = 4, "xhigh"
     if limit and rank > limit:
         rank = limit
     own = next(m for m in agent_models.vendor_models(vendor) if rank in m.serves)

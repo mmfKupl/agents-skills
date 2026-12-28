@@ -537,7 +537,7 @@ class ReviewFlowTest(ReviewRunCase):
     def test_everything_that_judges_runs_on_t3_at_every_size(self) -> None:
         steps = {step.name: step for step in scheme.load("review-task").steps}
         for name in ("review", "approach", "verify-findings"):
-            self.assertEqual({size["tier"] for size in steps[name].spec["sizes"].values()}, {"T3"}, name)
+            self.assertEqual({size["tier"].rstrip("+") for size in steps[name].spec["sizes"].values()}, {"T3"}, name)
         self.assertIn("small", steps["review"].spec["sizes"])
         self.assertIn("small", steps["verify-findings"].spec["sizes"])
 
@@ -1270,7 +1270,7 @@ class ModeTest(ReviewRunCase):
         self.answers["mode"] = done("mode", {"size": "hard", "reason": "It changes who may read a project."})
         folder = self.create(size_open=True)
         self.drive(folder)
-        self.assertEqual((scheme.open_run(folder).size, self.jobs["review"].effort), ("hard", "xhigh"))
+        self.assertEqual((scheme.open_run(folder).size, self.jobs["review"].effort), ("hard", "high"))
         self.answers["mode"] = done("mode", {"size": "deep", "reason": "?"})
         other = self.create("b", size_open=True)
         self.drive(other)

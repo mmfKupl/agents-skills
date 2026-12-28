@@ -49,7 +49,7 @@ REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "bra
 TOP_KEYS = ("skill", "sizes", "steps")
 STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
              "tracker", "text", "optional")
-SCHEME_TIERS = ("T1", "T2", "T3")
+SCHEME_TIERS = ("T1", "T2", "T3", "T3+")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
 CHAT_TURNS = 3
 CHAT_TIMEOUT_MINUTES = 90.0

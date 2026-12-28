@@ -39,7 +39,8 @@ value = {{
                    for checkpoint in json.loads(os.environ.get("FAKE_CHECKPOINTS", "[]"))),
                  {{"number": 1, "thread_id": os.environ.get("FAKE_THREAD_ID", "sess-worker-1"),
                   "context_peak_tokens": int(os.environ.get("FAKE_CONTEXT_PEAK", "50000")),
-                  **({{"steered": True}} if os.environ.get("FAKE_STEERED") else {{}})}}],
+                  **({{"steered": True}} if os.environ.get("FAKE_STEERED") else {{}}),
+                  **({{"wrapup": True}} if os.environ.get("FAKE_WRAPUP") else {{}})}}],
     "usage": {{"input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 10,
                "output_tokens": 7, "reasoning_output_tokens": 2, "total_tokens": 107}},
     "outcome": {{"status": "completed", "summary": "done",
@@ -349,6 +350,16 @@ class DispatchTests(unittest.TestCase):
                 model="sonnet", effort="high", reason="scheme step", output_schema=schema,
             )
         self.assertTrue(summary["stopped_at_limit"])
+        self.assertEqual(summary["stopped_how"], "steered")
+
+        for env in ({"FAKE_WRAPUP": "1"}, {"FAKE_STEERED": "1", "FAKE_WRAPUP": "1"}):
+            with patch.dict(os.environ, env):
+                code, summary = self.dispatch(
+                    role="reader", profile="standard", workspace=str(self.workspace),
+                    model="sonnet", effort="high", reason="scheme step", output_schema=schema,
+                )
+            self.assertTrue(summary["stopped_at_limit"])
+            self.assertEqual(summary["stopped_how"], "wrapup")
 
         # An earlier attempt stopped at its limit, and the last one finished the reading.
         with patch.dict(os.environ, {"FAKE_CHECKPOINTS": json.dumps(checkpoints[:1]), "FAKE_EARLY_STEERED": "1"}):
@@ -357,6 +368,7 @@ class DispatchTests(unittest.TestCase):
                 model="sonnet", effort="high", reason="scheme step", output_schema=schema,
             )
         self.assertNotIn("stopped_at_limit", summary)
+        self.assertNotIn("stopped_how", summary)
 
     def test_worker_resume_job_reuses_session_under_the_soft_limit_and_falls_back_over_it_or_rev_change(self) -> None:
         code1, first = self.dispatch(
@@ -712,6 +724,14 @@ class DispatchTests(unittest.TestCase):
         # answer of UIB-6709 took 115 s, and its 45 s of grace ended while it was being written.
         self.assertEqual(run_dispatch.budget_for("deep", "claude-opus-5-6", "reviewer"), (480000, 550000, 180, 4))
         self.assertEqual(run_dispatch.budget_for("deep", "gemini-4-neon", "reviewer"), (650000, 750000, 45, 4))
+        self.assertEqual(run_dispatch.budget_for("critical", "gemini-4-neon", "reviewer"), (650000, 750000, 60, 5))
+        self.assertEqual(run_dispatch.budget_for("exceptional", "gemini-4-neon", "reviewer"), (650000, 750000, 60, 5))
+        prev_gemini = (0, 0)
+        for profile in run_dispatch.PROFILES:
+            soft, hard = run_dispatch.budget_for(profile, "gemini-4-neon", "reviewer")[:2]
+            self.assertGreaterEqual(soft, prev_gemini[0], profile)
+            self.assertGreaterEqual(hard, prev_gemini[1], profile)
+            prev_gemini = (soft, hard)
         for model in ("claude-opus-5-6", "gemini-4-neon"):
             self.assertEqual(run_dispatch.budget_for("deep", model, "reader")[:2], (420000, 480000), model)
             self.assertEqual(run_dispatch.budget_for("standard", model, "reviewer")[:2],

@@ -1158,9 +1158,12 @@ class CliSupervisionTests(RunnerTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["later"][0]["message"]["content"], runner.READER_STOP_STEER)
         for steer in (runner.READER_STOP_STEER, runner.WRAPUP_LAST_STEER):
-            self.assertIn("context budget", steer)
-            self.assertIn("not_read", steer)
-            self.assertIn("warnings", steer)
+            flat = " ".join(steer.split())
+            self.assertIn("context budget", flat)
+            self.assertIn('status "completed"', flat)
+            self.assertIn("`not_read`, list there only what you did not read or run", flat)
+            self.assertIn("empty if nothing remains", flat)
+            self.assertIn("what the stand, the sandbox or the tracker could not do in `warnings`", flat)
         self.assertIn("not a user request", runner.READER_STOP_STEER)
         self.assertIn("context budget", runner.CHECKPOINT_STEER)
         self.assertIn("not a user request", runner.CHECKPOINT_STEER)
@@ -1212,6 +1215,50 @@ class CliSupervisionTests(RunnerTestCase):
         ])
         self.assertEqual(invocation.status, "completed")
         self.assertEqual(result["outcome"]["summary"], "from the reply")
+        self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
+
+    def test_cli_outcome_and_wrapup_recovery_accept_review_and_approach_compare_without_not_read(self) -> None:
+        import findings
+        import steps_review
+
+        run = cli_supervisor.CliRun(
+            stdout="", stderr="", returncode=0, stopped=None, session="s", context_peak=0, text="",
+            steered=True, usage=None,
+        )
+        for name, schema, payload in (
+            ("review", steps_review.REVIEW_SCHEMA, {"claims": [], "visible_change": False}),
+            ("approach-compare", findings.CLAIMS_SCHEMA, {"claims": []}),
+            ("watch", findings.WATCH_SCHEMA, {"claims": []}),
+        ):
+            for status in ("completed", "checkpoint"):
+                with self.subTest(step=name, status=status):
+                    result_doc = runner._initial_result("exec-1", self.root / "task.yaml", "sha")
+                    attempt = runner._cli_attempt(result_doc, 1)
+                    writer = runner.AtomicResultWriter(self.root / f"{name}-{status}.yaml")
+                    structured = worker_output(status, result=payload, warnings=["sandbox refused sed"])
+                    outcome = runner._cli_outcome(
+                        attempt, run, structured, result_doc, writer, runner.SignalState(),
+                        output_schema=schema, reader=True,
+                    )
+                    self.assertEqual(outcome.action, "completed")
+                    assert outcome.outcome is not None
+                    self.assertEqual(outcome.outcome["result"], payload)
+
+            with self.subTest(step=name, mode="salvaged"):
+                structured = worker_output("completed", result=payload, warnings=["sandbox refused sed"])
+                recovered = runner._salvaged_output([], "Final JSON:\n" + json.dumps(structured), schema)
+                self.assertIsNotNone(recovered)
+                assert recovered is not None
+                self.assertEqual(recovered["result"], payload)
+                self.assertEqual(recovered["warnings"], ["sandbox refused sed", runner.SALVAGED_WARNING])
+
+        answer = worker_output(summary="wrap-up without not_read", result={"claims": [], "visible_change": False})
+        invocation, result, _ = self.run_script("gemini-4-carbon", [
+            [agy_step(65), "wait"],
+            [agy_step(10, json.dumps(answer)), agy_result(None, status="ERROR", error="interrupted")],
+        ], output_schema=steps_review.REVIEW_SCHEMA)
+        self.assertEqual(invocation.status, "completed")
+        self.assertEqual(result["outcome"]["result"], {"claims": [], "visible_change": False})
         self.assertEqual(result["outcome"]["warnings"], [runner.SALVAGED_WARNING])
 
     def test_a_claude_job_runs_no_command_in_the_background_and_counts_every_turn(self) -> None:

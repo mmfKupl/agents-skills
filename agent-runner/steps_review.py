@@ -584,8 +584,9 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
     """Writes the claims of a step down. `folders` hold what its job, the last one, and those it replaced wrote on the way."""
     limited = bool(summary.get("stopped_at_limit")) or summary.get("execution_status") == "context_exhausted"
     problem = common.job_problem(summary)
-    reported_unread = F.not_read_of(summary.get("output")) if limited and not problem else None
-    partial = limited and (problem is not None or reported_unread is None or bool(reported_unread))
+    reported_unread = F.not_read_of(summary.get("output")) if not problem else None
+    partial = limited and (problem is not None or bool(summary.get("checkpoint_outputs"))
+                           or reported_unread is None or bool(reported_unread))
     unread = (reported_unread if reported_unread is not None else list(summary.get("warnings") or [])) if partial else []
     if partial and reported_unread is None:
         # An answer without `not_read` (older code or another role) listed unread areas in warnings.
@@ -615,8 +616,11 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         except F.FindingsError as error:
             raise common.StepFailed(f"{summary.get('job')}: {error}") from error
         last_contributed = bool(claims or last_saved)
+    if not limited and reported_unread:
+        run.warn([f"the {step} step names as not read: {'; '.join(reported_unread)}"])
     if limited and not partial:
-        run.warn([f"the {step} step was asked to finish at its context limit; it reported nothing left unread."])
+        how = "was cut off" if summary.get("stopped_how") == "wrapup" else "was asked to finish"
+        run.warn([f"the {step} step {how} at its context limit; it reported nothing left unread."])
     if partial or (problem and kept):
         if partial:
             run.mark(f"Partial review: the {step} step stopped at its context limit"

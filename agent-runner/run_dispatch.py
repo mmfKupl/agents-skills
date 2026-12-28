@@ -1097,9 +1097,8 @@ def dispatch(
             **({"warnings": outcome["warnings"]} if outcome.get("warnings") else {}),
             # Only the last attempt says whether the job ended stopped at its limit: an
             # earlier one may have been steered and a later one finished the reading.
-            **({"stopped_at_limit": True} if any(
-                isinstance(attempt, dict) and (attempt.get("steered") or attempt.get("wrapup"))
-                for attempt in (result.get("attempts") or [])[-1:]) else {}),
+            **({"stopped_at_limit": True, "stopped_how": "wrapup" if last_attempt.get("wrapup") else "steered"}
+               if isinstance(last_attempt, dict) and (last_attempt.get("wrapup") or last_attempt.get("steered")) else {}),
         )
         if role == "project-check":
             # The watching script branches on this, so it does not parse the report.

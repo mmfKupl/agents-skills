@@ -272,6 +272,32 @@ class RequestTest(unittest.TestCase):
         self.assertIn("\nKeep C.", cleaned_mixed)
         self.assertNotIn("Drop me.", cleaned_mixed)
 
+    def test_without_bot_blocks_handles_unmatched_same_name_nested_and_inline_markers(self) -> None:
+        unmatched_same = (
+            "Intro.\n<!-- a:start -->\nHuman text stays.\n<!-- a:start -->\nDrop me.\n<!-- a:end -->\nOutro.\n"
+        )
+        cleaned = task_context.without_bot_blocks(unmatched_same)
+        self.assertEqual(
+            cleaned,
+            "Intro.\n<!-- a:start -->\nHuman text stays.\n"
+            "[bot block `a` omitted; read it on the pull request]\nOutro.\n",
+        )
+
+        nested_same = (
+            "Intro.\n<!-- a:start -->\nouter head\n<!-- a:start -->\ninner\n<!-- a:end -->\n"
+            "outer tail\n<!-- a:end -->\nOutro.\n"
+        )
+        cleaned_nested = task_context.without_bot_blocks(nested_same)
+        self.assertEqual(
+            cleaned_nested,
+            "Intro.\n[bot block `a` omitted; read it on the pull request]\nOutro.\n",
+        )
+
+        quoted_inline = "The bot wraps output in `<!-- a:start -->` and `<!-- a:end -->` comments.\n"
+        self.assertEqual(task_context.without_bot_blocks(quoted_inline), quoted_inline)
+        quoted_multiline = "Mention `<!-- a:start -->`\nKeep middle.\n`<!-- a:end -->` end.\n"
+        self.assertEqual(task_context.without_bot_blocks(quoted_multiline), quoted_multiline)
+
 
 if __name__ == "__main__":
     unittest.main()

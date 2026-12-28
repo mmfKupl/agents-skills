@@ -341,7 +341,7 @@ class ProofFieldsTest(unittest.TestCase):
     def test_the_schema_asks_for_the_check_and_the_base(self) -> None:
         for schema in (findings.CLAIMS_SCHEMA, findings.WATCH_SCHEMA):
             self.assertLessEqual(set(findings.PROOF_FIELDS), set(schema["properties"]["claims"]["items"]["required"]))
-            self.assertIn(findings.NOT_READ, schema["required"])
+            self.assertNotIn(findings.NOT_READ, schema["required"])
             self.assertEqual(schema["properties"][findings.NOT_READ], {"type": "array", "items": {"type": "string"}})
 
     def test_not_read_of_distinguishes_empty_list_from_missing_or_malformed_field(self) -> None:

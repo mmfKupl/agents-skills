@@ -55,7 +55,7 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["claims", NOT_READ],
+        "required": ["claims"],
         "properties": {
             "claims": {
                 "type": "array",

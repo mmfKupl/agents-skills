@@ -49,7 +49,7 @@ CODE_PLACES = re.compile(
 SCOPE_HEADING = re.compile(
     rf"^(?:(?P<marks>#{{1,6}})\s*(?P<title>.+)|(?:\*\*)?(?P<label>{'|'.join(map(re.escape, SCOPE_SECTIONS))})\b[^:\n]{{0,30}}:.*)$", re.I)
 # HTML-comment-delimited bot sections in a PR description (e.g. suggest-e2e-coverage, preview-hetzner).
-BOT_BLOCK = re.compile(r"<!--\s*(?P<name>[A-Za-z0-9_.-]+):start\s*-->.*?<!--\s*(?P=name):end\s*-->", re.S)
+BOT_MARKER = re.compile(r"^[ \t]*<!--\s*(?P<name>[A-Za-z0-9_.-]+):(?P<kind>start|end)\s*-->[ \t]*$")
 
 
 def read(path: str | Path | None) -> str:
@@ -135,10 +135,25 @@ def without_base_sha(scope: str) -> str:
 
 def without_bot_blocks(text: str) -> str:
     """Replaces matched `<!-- NAME:start -->` ... `<!-- NAME:end -->` bot blocks with a one-line notice."""
-    return BOT_BLOCK.sub(
-        lambda match: f"[bot block `{match.group('name')}` omitted; read it on the pull request]",
-        text,
-    )
+    out: list[str] = []
+    starts: dict[str, list[int]] = {}
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        match = BOT_MARKER.match(stripped)
+        if match and match.group("kind") == "start":
+            starts.setdefault(match.group("name"), []).append(len(out))
+            out.append(line)
+        elif match and starts.get(match.group("name")):
+            name = match.group("name")
+            start = starts[name].pop()
+            for positions in starts.values():
+                while positions and positions[-1] > start:
+                    positions.pop()
+            ending = line[len(stripped):]
+            out[start:] = [f"[bot block `{name}` omitted; read it on the pull request]{ending}"]
+        else:
+            out.append(line)
+    return "".join(out)
 
 
 def scope_part(scope: str) -> str:

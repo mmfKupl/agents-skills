@@ -54,6 +54,12 @@ class ContractTest(unittest.TestCase):
         self.assertIsNone(self.parse().wait)
         self.assertIsNone(self.parse().setup)
 
+    def test_the_tracker_line_may_be_left_out_but_not_empty(self) -> None:
+        self.assertEqual(self.parse().tracker, "")
+        self.assertEqual(self.parse(tracker=" set to in progress ").tracker, "set to in progress")
+        for empty in ("", "  ", None, ["in progress"]):
+            self.refused("tracker must be a non-empty string", tracker=empty)
+
     def test_the_criteria_may_be_left_out_but_not_empty(self) -> None:
         data = {key: value for key, value in valid().items() if key != "criteria"}
         self.assertEqual(C.parse(data, self.repo, self.run_dir).criteria, ())

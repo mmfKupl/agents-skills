@@ -13,8 +13,9 @@ and ask whether to implement.
 
 In Claude Code read [`references/claude-code.md`](references/claude-code.md) first; in
 Antigravity read [`references/antigravity.md`](references/antigravity.md). When this
-skill's `references/` holds a file named after the repository, read it before the
-contract: it lists that repository's exceptions.
+skill's `references/` holds a file named after the repository, or one whose first lines
+name the repository or the prefix of its tickets, read it before the contract: it lists
+that repository's exceptions.
 
 ## How to run
 
@@ -39,7 +40,8 @@ only when no prefix is known.
 
 `start` and `next` run until a chat step, print its packet and exit 0; write the
 artifacts it names, then run `agent-dev next`. Exit 3 means the run stopped with a
-question under `Needs from you` in the run's `report.md`. Continue with
+question under `Needs from you` in the run's `report.md`; for a run with a ticket the
+output says what the ticket has to show then. Continue with
 `--answer` / `--answer-file` only for what the developer themselves replied, or with
 `--chat-decision` / `--chat-decision-file` when this chat may decide by itself under the
 rule below; every later step and agent reads them under separate headings. Exit 1 means
@@ -71,8 +73,9 @@ and marks that in the report; when no review can run, nothing is pushed.
 - **scope** (only when the run found no Scope of the ticket on this machine): save the one
   the ticket holds, or run brainstorm-task in autopilot in this chat, and go on by
   yourself; the packet says how.
-- **contract**: read the repository's rules first, then write `contract.yaml` and the
-  pull request text; the packet says what goes in it. Our skill owns implement, verify,
+- **contract**: read the repository's rules first, bring the ticket to the state they give
+  for the start of work, then write `contract.yaml` and the pull request text; the packet
+  says what goes in it. Our skill owns implement, verify,
   review and fix; everything that touches the remote and the tracker is done the way
   the repository's own rules say.
 - **final-check**, after the push and while the pull request's checks run. The run asks for
@@ -119,9 +122,12 @@ and marks that in the report; when no review can run, nothing is pushed.
   or in-progress job outputs to ask early.
 
 At any chat step, when the run cannot go on without the developer, write the question to
-the file the packet names instead. Never ask for leave to do side actions: do the ones the
-repository's rules require, such as the issues they say to file, and put the rest under
-`Follow-ups` with ready-to-post text.
+the file the packet names instead. Whenever the run waits for the developer, after an exit 3
+or after a question this chat wrote itself, the ticket shows it, the way the repository's
+rules say, and shows work again before the run continues.
+
+Never ask for leave to do side actions: do the ones the repository's rules require, such as
+the issues they say to file, and put the rest under `Follow-ups` with ready-to-post text.
 
 Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with type
 `develop`.
@@ -155,7 +161,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <unfixed edge cases with likelihood and rationale; or none>
 
 ### State
-<completed | blocked | needs_user_input | stopped_by_user; clickable ticket link (`- **Ticket:** [<ID>](<url>)`) when tracked; PR URL and state; branch and git state; the lines the repository's rules require>
+<completed | blocked | needs_user_input | stopped_by_user; clickable ticket link (`- **Ticket:** [<ID>](<url>)`) and `- **Tracker:** <what the ticket shows after the closeout>` when tracked; PR URL and state; branch and git state; the lines the repository's rules require>
 
 ### Details
 - **Checks:** <one line: the contract's checks and tests that were run, each with its result; CI is only in State>
@@ -182,7 +188,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <verdict in one line; fixed items in short lines; each item not fixed with its full id and title>
 
 ### State
-<clickable ticket link when tracked; PR link and state, branch, checks; the lines the repository's rules require>
+<clickable ticket link and the `- **Tracker:**` line when tracked; PR link and state, branch, checks; the lines the repository's rules require>
 
 **Full report:** <clickable link to `.agent-reports/...-develop.md`>
 

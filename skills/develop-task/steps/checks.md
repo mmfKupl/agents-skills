@@ -24,8 +24,9 @@ A failure that the change did not cause, such as a flaky test or a broken base b
 is `done` with the evidence in the reason when the repository's rules allow that or the
 developer's answer accepts it, else `stop`.
 
-While you decide, you may reply to and resolve the pull request's review threads and
-update the tracker, the way the repository's own rules say.
+While you decide, you may reply to and resolve the pull request's review threads, the way
+the repository's own rules say. The ticket shows what the run does now, the way those rules
+say, when they have a state for it.
 
 Write the decision as YAML, the reason in quotes:
 `{decision: wait | fix | sync | done | stop, reason: "<one line>"}`.

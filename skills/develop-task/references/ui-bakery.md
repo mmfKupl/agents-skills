@@ -1,7 +1,9 @@
 # UI Bakery Repository Context
 
-Load this reference only after repository evidence identifies the UI Bakery
-monorepo. Verify every starting assumption against current code.
+This file covers the UI Bakery monorepo (`uibakery`) whole, and every other repository of
+the team whose tickets have the prefix `UIB`, such as `uibakery-deployment`, for the tracker
+part only (`## A UIB ticket in another repository`). Load it only after repository evidence
+identifies one of them. Verify every starting assumption against current code.
 
 Tickets use the prefix `UIB`, so `6709` means `UIB-6709`.
 
@@ -17,8 +19,12 @@ Linear language rule.
 Read it from the task branch's `.agents/skills/develop-please`; when the branch does not
 have that folder yet, from `git show origin/dev:.agents/skills/develop-please/<file>`.
 Never read the older `.codex/skills/develop-please` copy.
-Read its `SKILL.md` and `references/linear.md`, and `references/e2e-preview.md`,
-`references/validation.md` and `references/e2e-auto.md` when their conditions apply.
+Read its `SKILL.md` and `references/linear.md` whole before the contract and before you
+take anything from below, and `references/e2e-preview.md`, `references/validation.md` and
+`references/e2e-auto.md` when their conditions apply. Taking the `pr-facts.cjs` command
+below is not reading the rules: the tracker states for the moments the run's packets name
+(the start of work, the wait for the checks, the wait for an answer, the closeout) are in
+`references/linear.md`.
 
 The contract's `wait` is its `pr-facts.cjs` with `--pr "{pr}"` (the runner substitutes the
 opened PR number when it starts the command, so it also works on a detached `HEAD` when the branch is
@@ -53,8 +59,8 @@ The exceptions to `$develop-please` when it runs under develop-task:
   a separate comment. No Ready closeout while a defect it shows is open.
 - **Final chat response:** develop-task's report format; `$develop-please`'s `Final Chat
   Response` bullet block goes verbatim inside `### State` together with a `- **Branch:**`
-  line, without another `- **Linear:**` or `- **Ticket:**` line. `### Needs from you`
-  stays in the chat, never in Linear.
+  line and the `- **Tracker:**` line the run asks for, without another `- **Linear:**` or
+  `- **Ticket:**` line. `### Needs from you` stays in the chat, never in Linear.
 - **Delegation:** develop-task's workers and reviews are allowed, despite
   `$develop-please`'s "Do not use subagents".
 - **Dev stand:** start `run-bakery-dev-in-docker` only through `agent-projects stand take`
@@ -68,6 +74,17 @@ The exceptions to `$develop-please` when it runs under develop-task:
   A scenario the preview cannot show runs on a local stand (`## Dev Stands`).
 
 Every Linear text is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
+
+## A UIB ticket in another repository
+
+A ticket with the `UIB` prefix worked in another repository of the team, such as
+`uibakery-deployment`, follows the same `references/linear.md` for the tracker. Read it
+from a checkout of the monorepo: `git -C <uibakery checkout> show
+origin/dev:.agents/skills/develop-please/references/linear.md`; on this machine the
+checkout is `~/uibakery`. The rest of `$develop-please` (the preview, e2e, `pr-facts.cjs`,
+the PR title rules) is the monorepo's and does not apply there, and neither do the other
+sections of this file: the branch, the commit and the pull request follow that
+repository's own files.
 
 ## Owner Map
 

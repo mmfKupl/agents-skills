@@ -59,6 +59,7 @@ RED_BUCKETS = ("fail", "cancel")
 UI_EXTENSIONS = (".html", ".vue", ".svelte", ".tsx", ".jsx", ".css", ".scss", ".sass", ".less")
 # Where in the tracker the chat found the Scope: a link, or words such as "the comment of Ada of 12 May in ABC-7".
 SCOPE_SOURCE = re.compile(r"Scope-source:[ \t]*\S")
+TRACKER_LINE = re.compile(r"^- \*\*Tracker:\*\*[ \t]*\S", re.M)
 REPORT_SECTIONS = ("What changed", "How to see it", "Needs from you", "Follow-ups", "Final review",
                    "Not checked", "Accepted risks", "State", "Details", "Suggestions")
 OPTIONS: list[tuple[str, dict[str, Any]]] = [
@@ -79,6 +80,10 @@ def _check_contract(run: scheme.Run) -> None:
     if ticket and not read(run.dir / TICKET_TEXT_FILE):
         raise ValueError(f"save the description of {ticket} and its comments word for word to {run.dir / TICKET_TEXT_FILE}: "
                          "the worker cannot open the tracker and reads the ticket there")
+    if ticket and not agreed.tracker:
+        raise ValueError(f"the contract of {ticket} has no `tracker`: read the repository's rules for the tracker, bring the "
+                         "ticket to the state they give for the start of work, and write under `tracker` what you set, or "
+                         "why the rules ask for nothing")
 
 
 def _validate_scope(run: scheme.Run) -> bool:
@@ -462,15 +467,24 @@ def _wait_with_chat(run: scheme.Run, work: Path, look: Callable[[int], Path | No
     """Waits with `look`, whose output the chat judges each time; with none there is nothing to judge."""
     state, jobs, turns = state_of(run), [], []
     while True:
-        answers = common.developer_answer_count(run.data)
-        if answers > state.get("wait_answers", 0):
-            state.update(real_waits=0, wait_answers=answers)
-            run.save()
-        if state.get("real_waits", 0) >= MAX_WAIT_EXITS:
-            state["wait_answers"] = answers
-            run.save()
-            raise common.Stop(f"the run waited {MAX_WAIT_EXITS} times for the pull request's checks without settling")
+        answers, head = common.developer_answer_count(run.data), state.get("pushed")
+        # The limit is on the waits for the checks of one pushed head. A state without `wait_head` is an older version's.
+        if answers > state.get("wait_answers", 0) or head != state.get("wait_head", head):
+            state["real_waits"] = 0
+            for key in ("wait_chat", "wait_again"):
+                state.pop(key, None)
+        state.update(wait_answers=answers, wait_head=head)
+        run.save()
         index = state.get("wait_exits", 0) + 1
+        if state.get("real_waits", 0) >= MAX_WAIT_EXITS and state.get("wait_again") != index:
+            # A chat decision given after the stop buys one more look at the checks, `wait_again`, and no second one.
+            decided = len(common.answers_by(run.data, common.ANSWER_BY_CHAT))
+            if "wait_again" in state or decided <= state.get("wait_chat", decided):
+                state["wait_chat"] = decided
+                run.save()
+                raise common.Stop(f"the run waited {MAX_WAIT_EXITS} times for the pull request's checks without settling")
+            state["wait_again"] = index
+            run.save()
         output = look(index)
         if output is None:
             return {"red": "", "jobs": jobs, "turns": turns}
@@ -527,6 +541,10 @@ def _check_report(run: scheme.Run) -> None:
     missing = [name for name in REPORT_SECTIONS if f"### {name}" not in report]
     if missing:
         raise ValueError(f"the report has no section {', '.join(missing)}; keep every section, `none` when empty")
+    ticket, state_section = run.data.get("ticket"), report.partition("### State")[2].partition("\n### ")[0]
+    if ticket and not TRACKER_LINE.search(state_section):
+        raise ValueError(f"the report does not say what {ticket} shows in the tracker: after the closeout the repository's "
+                         "rules ask for, add a line `- **Tracker:** <what the ticket shows now>` to State")
     unnamed = _missing_not_fixed(run, report)
     if unnamed:
         raise ValueError(f"the report leaves out findings that were not fixed: {', '.join(unnamed)}; list each one of "
@@ -625,6 +643,9 @@ def _copy_report(run: scheme.Run) -> None:
 
 def finish(run: scheme.Run, status: str) -> None:
     common.ticket_release(run.data.get("ticket"), f"develop {status}", run.data.get("chat_id") or "")
+    if status == "needs_user_input" and run.data.get("ticket") and run.data.get("mode") != "headless":
+        # The chat that reads this output is the one that keeps the ticket; a headless run has no such reader.
+        print((run.scheme.root / "steps" / "stop.md").read_text(encoding="utf-8").strip())
     if status == "completed":
         _copy_report(run)
     else:
@@ -645,7 +666,8 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["pr"]["draft"] = False
     state = state_of(run)
-    for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "reviewed_head", "reviews",
+    for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "wait_head", "wait_chat", "wait_again",
+                "reviewed_head", "reviews",
                 "seats", "settled", "turns", "report_copy",
                 # The draft's worker never saw the Scope, its push says nothing about the target branch by now, and
                 # its worktree, with what `setup` installed there, is gone.

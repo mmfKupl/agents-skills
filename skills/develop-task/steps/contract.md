@@ -9,8 +9,9 @@ worker follows the one it is given.
 Our skill owns implement, verify, review and fix; everything that touches the remote and
 the tracker is done the way the repository's own rules say. Before writing the contract,
 read those rules: a repository skill for development such as `develop-please`,
-`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the commit lint configuration, and a file
-under this skill's `references/` named after the repository when there is one. Put what
+`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the commit lint configuration, and the file
+under this skill's `references/` for the repository when there is one: it is named after the
+repository, or its first lines name the repository or the prefix of its tickets. Put what
 they require for the branch, the commit, the pull request and the wait for its checks
 into the contract. Read the ticket and its comments in the tracker with your own tools.
 When you read it, save its description and all its comments, word for word, to
@@ -19,6 +20,10 @@ so the run refuses the contract of a ticket without this file. Save its screensh
 videos, design images and the images behind its design links into `media/` in the run
 folder, the way the repository's rules say to fetch them: their links may expire, and the
 worker sees only these copies.
+
+When the run has a ticket, bring the ticket, before you continue the run, to the state the
+repository's rules give for the start of work, and write under `tracker` what you set, or
+why those rules ask for nothing. The run refuses the contract of a ticket without it.
 
 Write `contract.yaml` in the run folder:
 
@@ -41,6 +46,7 @@ setup: [<the repository's install command, as argv>]   # optional: runs once in 
 visible_change: true      # whether a user can see the change
 media:                    # optional: the ticket's media saved in the run folder
   - media/<file>
+tracker: "<what you set in the tracker at the start of work, or why the repository's rules ask for nothing>"   # a run with a ticket needs it
 ```
 
 A good contract:

@@ -175,7 +175,8 @@ Commands: `agent-dev`, `agent-review`,
   brainstorm run) is marked `> Decided without you: ...` and required under
   `### Needs from you` (or `### Decided without you`) in `report.md`, and `Decided without
   you:` lines do not count as pending questions for the developer. Chat decisions never
-  reset developer-answer counters (pushes, rounds, waits); in `develop-task` they are
+  reset developer-answer counters (pushes, rounds, waits; at the limit of the waits one buys a single more look at
+  the checks); in `develop-task` they are
   refused (exit 2) at a fix stop (needs_user_input, failed, or stopped) while `fix.md`
   holds a confirmed P0–P2 defect (for a pure environment repair there, plain `next`
   continues), when an open final-check or settle round holds an unclosed P0–P2 claim (a
@@ -344,7 +345,8 @@ final-check → closeout`
   repository; includes the existing specs of the files to change), `commit_message`,
   `branch`, `base`, `pr` (`title`, `body_file`, `draft`), `wait` (optional argv of the
   repository's own wait command), `setup` (optional argv run once in a new worktree),
-  `visible_change`. Before writing it the chat reads the
+  `visible_change`, `tracker` (what the chat set in the tracker at the start of work, or why
+  the repository's rules ask for nothing; required for a run with a ticket). Before writing it the chat reads the
   repository's rules. One precedence sentence governs: our skill owns implement, verify,
   review and fix; everything that touches the remote and the tracker is done the way the
   repository says. It saves the ticket and its comments word for word to `ticket-text.md`; a
@@ -394,7 +396,9 @@ final-check → closeout`
   4. The stand is given back, and the checks are waited for at zero tokens, with a deadline and a cap on wake-ups.
      With no `wait` command Python polls `gh pr checks` until none goes on; once the developer
      answered about a red check, the chat judges what is red with that answer. With one, each exit's raw output is handed to the
-     chat, which answers `wait | fix | sync | done | stop`.
+     chat, which answers `wait | fix | sync | done | stop`. Six `wait` answers for the checks of one pushed head stop
+     the run with a question; a new pushed head or the developer's answer starts the count again, and a chat decision
+     given after the stop has the chat look at fresh output once more.
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
   check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes to
   `not-fixed.yaml`. A run pushes code three times at most, and a fix that changed nothing counts too; what is open then, a walk that was skipped, or a check
@@ -409,7 +413,11 @@ final-check → closeout`
   stops. Such a push counts as one of the three and starts the final check again; a merge without the worker's
   code does neither.
 - `closeout`: the report goes to a file and to the chat always; plus whatever the
-  repository's rules require.
+  repository's rules require. The report of a run with a ticket says in `State`, on a `- **Tracker:**` line, what
+  the ticket shows.
+- The ticket: the skill and the runner know no tracker. The chat is told the moment (the start of work in the `contract`
+  packet, the wait for the checks, a stop with a question in the output of an interactive run's exit 3 from
+  `steps/stop.md`, the closeout) and takes what to set from the repository's rules.
 - `promote`: turns a finished draft run into `standard` (or the named size); it re-enters
   at `verify`, and the reviews run before the push that makes the PR ready. They judge by the
   ticket and by a Scope it has by then; the draft's `criteria` do not reach them, and leave

@@ -11,7 +11,8 @@ from typing import Any
 
 import yaml
 
-KEYS = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "wait", "setup", "visible_change", "media")
+KEYS = ("criteria", "owned_paths", "verify", "commit_message", "branch", "base", "pr", "wait", "setup", "visible_change", "media",
+        "tracker")
 # `criteria` may be left out: a run with a Scope takes the requirements from it.
 REQUIRED = ("owned_paths", "verify", "commit_message", "branch", "base", "pr", "visible_change")
 PR_KEYS = ("title", "body_file", "draft")
@@ -52,6 +53,8 @@ class Contract:
     visible_change: bool
     media: tuple[Path, ...] = ()
     setup: tuple[str, ...] | None = None
+    # What the chat set in the tracker at the start of work; a run with a ticket requires it.
+    tracker: str = ""
 
 
 def _strings(value: Any, key: str) -> tuple[str, ...]:
@@ -155,6 +158,7 @@ def parse(data: Any, repo: Path, run_dir: Path) -> Contract:
         pr=_pr(data["pr"], run_dir), wait=None if wait is None else _argv(wait, "wait"),
         visible_change=data["visible_change"], media=_media(data.get("media"), run_dir),
         setup=None if setup is None else _argv(setup, "setup"),
+        tracker=_text(data["tracker"], "tracker") if "tracker" in data else "",
     )
 
 

@@ -29,7 +29,9 @@ A good report:
   was not enough;
 - says `partial review: not read <what>` in `Details` when a review was marked partial
   after stopping at its context limit with items left unread;
-- gives the pull request, the branch and the ticket under `State`.
+- gives the pull request, the branch and the ticket under `State`, and for a run with a
+  ticket a line `- **Tracker:** <what the ticket shows after the closeout>`. The run refuses
+  the report of a ticket without that line.
 
 Write `report.md` in the run folder; the run copies it to the repository's report
 folder. Never link into `worktree/` or the `checkout/` of a review (`review/`, `review-2/`,

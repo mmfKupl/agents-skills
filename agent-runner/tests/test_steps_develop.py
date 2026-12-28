@@ -191,7 +191,7 @@ class DevelopRunCase(unittest.TestCase):
             "verify": [{"name": "value", "cwd": ".", "argv": [sys.executable, "-c", CHECK_VALUE]}],
             "commit_message": "fix: keep the latest value", "branch": "fix/latest", "base": "main",
             "pr": {"title": "fix: keep the latest value", "body_file": "pr-body.md", "draft": False},
-            "visible_change": False, **changes,
+            "visible_change": False, **({"tracker": "set to in progress"} if data.get("ticket") else {}), **changes,
         }
         (folder / steps_develop.CONTRACT_FILE).write_text(yaml.safe_dump(data), encoding="utf-8")
 
@@ -525,6 +525,37 @@ class DevelopFlowTest(DevelopRunCase):
         code, _ = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertEqual(self.status(folder), "completed")
+
+    def test_the_report_of_a_ticket_says_what_the_ticket_shows(self) -> None:
+        folder = self.to_closeout("small", "ABC-12")
+        for state in ("none", "- **Tracker:**", "**Tracker:** In Review"):
+            (folder / scheme.REPORT_FILE).write_text(REPORT.replace("### State\n\nnone", f"### State\n\n{state}"),
+                                                     encoding="utf-8")
+            code, printed = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_DONE)
+            self.assertIn("the report does not say what ABC-12 shows in the tracker", printed)
+        (folder / scheme.REPORT_FILE).write_text(
+            REPORT.replace("### State\n\nnone", "### State\n\n- **Ticket:** ABC-12\n- **Tracker:** In Review, with the report"),
+            encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        self.assertEqual(self.status(folder), "completed")
+
+    def test_a_stop_of_an_interactive_run_with_a_ticket_says_what_the_ticket_shows(self) -> None:
+        note = (SKILLS / "develop-task" / "steps" / "stop.md").read_text(encoding="utf-8").strip()
+        # Each size is a run folder of its own.
+        for size, target, mode, told in (("small", "ABC-12", "interactive", True), ("standard", None, "interactive", False),
+                                         ("hard", "ABC-13", "headless", False)):
+            with self.subTest(target=target, mode=mode):
+                folder = self.create(size, target)
+                self.drive(folder)
+                run = scheme.open_run(folder)
+                run.update(mode=mode)
+                (folder / scheme.QUESTION_FILE).write_text("Which table?\n", encoding="utf-8")
+                code, printed = self.drive(folder)
+                self.assertEqual(code, scheme.EXIT_STOP)
+                self.assertEqual(note in printed, told, printed)
+                # The report the run writes for the stop is not asked for the ticket's state.
+                self.assertNotIn("Tracker", (folder / scheme.REPORT_FILE).read_text(encoding="utf-8"))
 
     def test_a_partial_review_must_be_named_in_the_details(self) -> None:
         folder = self.to_closeout()
@@ -907,23 +938,59 @@ class DevelopChecksTest(DevelopRunCase):
                 self.assertIn(f"waited {steps_develop.MAX_WAIT_EXITS} times", scheme.open_run(folder).data["question"])
         # Plain next without --answer stays stopped.
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
-        # A chat decision does not reset real_waits: the run stays stopped.
+        # A chat decision has the chat look at fresh output once more, and does not reset real_waits.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "keep waiting"])
+        self.assertEqual(code, scheme.EXIT_DONE)
+        self.assertIn("wait-9.txt", out.getvalue())
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["real_waits"], steps_develop.MAX_WAIT_EXITS)
+        # The look is still owed when the run is continued before the decision is written.
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_DONE)
+        # Another `wait` stops with the same question, and a second chat decision buys no second look.
+        (folder / "checks" / "decision-9.yaml").write_text("decision: wait\nreason: still going\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        self.assertIn(f"waited {steps_develop.MAX_WAIT_EXITS} times", scheme.open_run(folder).data["question"])
         with contextlib.redirect_stdout(io.StringIO()):
             code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "keep waiting"])
         self.assertEqual(code, scheme.EXIT_STOP)
-        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["real_waits"], steps_develop.MAX_WAIT_EXITS)
-        # Answering resets real_waits and advances monotonically to wait-9.txt.
+        self.assertFalse((folder / "checks" / "wait-10.txt").exists())
+        # Answering resets real_waits and advances monotonically to wait-10.txt.
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = scheme.main("develop-task", ["next", str(folder), "--answer", "keep waiting"])
         self.assertEqual(code, scheme.EXIT_DONE)
-        self.assertIn("wait-9.txt", out.getvalue())
-        self.assertTrue((folder / "checks" / "wait-9.txt").is_file())
-        (folder / "checks" / "decision-9.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
+        self.assertIn("wait-10.txt", out.getvalue())
+        self.assertTrue((folder / "checks" / "wait-10.txt").is_file())
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["real_waits"], 0)
+        (folder / "checks" / "decision-10.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
         code, printed = self.drive(folder)
         self.assertEqual(code, scheme.EXIT_DONE)
         self.assertIn("## Step closeout", printed)
-        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["wait_exits"], 9)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["wait_exits"], 10)
+
+    def test_the_wait_limit_counts_the_waits_for_one_pushed_head(self) -> None:
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=[sys.executable, "-c", "print('STATUS: pending')"])
+        self.drive(folder)
+        almost = steps_develop.MAX_WAIT_EXITS - 1
+        choices = [*(["wait"] * almost), "fix", *(["wait"] * steps_develop.MAX_WAIT_EXITS)]
+        for index, choice in enumerate(choices, 1):
+            if index == 2:
+                # A state an older version wrote names no head beside the count, and the count goes on.
+                run = scheme.open_run(folder)
+                del develop_work.state_of(run)["wait_head"]
+                run.save()
+            if choice == "fix":
+                state = develop_work.state_of(scheme.open_run(folder))
+                self.assertEqual((state["real_waits"], state["wait_head"]), (almost, state["pushed"]))
+            (folder / "checks" / f"decision-{index}.yaml").write_text(
+                f"decision: {choice}\nreason: round {index}\n", encoding="utf-8")
+            code, printed = self.drive(folder)
+            self.assertEqual(code, scheme.EXIT_DONE if index < len(choices) else scheme.EXIT_STOP, (index, choice, printed))
+        state = develop_work.state_of(scheme.open_run(folder))
+        self.assertEqual((state["real_waits"], state["pushes"]), (steps_develop.MAX_WAIT_EXITS, 2))
 
     def sync_run(self) -> Path:
         folder = self.create("small")
@@ -1616,6 +1683,23 @@ class DevelopInputTest(DevelopRunCase):
         _, printed = self.drive(folder)
         self.assertIn("save the description of ABC-12 and its comments word for word", printed)
         self.assertNotIn("worker:implement", self.events)
+
+    def test_a_contract_of_a_ticket_says_what_was_set_in_the_tracker(self) -> None:
+        folder = self.create("small", "ABC-12")
+        self.drive(folder)
+        self.contract(folder)
+        path = folder / steps_develop.CONTRACT_FILE
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        del data["tracker"]
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        _, printed = self.drive(folder)
+        self.assertIn("the contract of ABC-12 has no `tracker`: read the repository's rules for the tracker", printed)
+        self.assertNotIn("worker:implement", self.events)
+        # A run without a ticket needs none and may have one.
+        other = self.create("standard")
+        self.drive(other)
+        self.contract(other, tracker="no ticket, nothing to set")
+        self.assertIn("## Step closeout", self.drive(other)[1])
 
     def test_a_run_without_a_scope_asks_the_chat_for_one_and_goes_on_by_itself(self) -> None:
         folder = self.create("small", "ABC-12")

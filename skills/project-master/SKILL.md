@@ -275,8 +275,8 @@ other. Once both are in, a third run compares them. The board and the news give 
 ticket and its title, then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
 analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a `second` model, as `my review` does,
-starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads the size
-and risk of the pull request and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
+starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads what the
+pull request changes, judges what a mistake in it would cost, and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
 (Gemini 4 Neon while above reserve, else Claude Opus) for a small change with no pair; a pair on `T3 high`
 (Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair at `T4` (Gemini 4 Carbon `high` + Claude Fable `xhigh`)
 for a hard one. Each review of a pair is told in its first message to leave

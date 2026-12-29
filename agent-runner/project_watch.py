@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import agent_models
@@ -169,18 +170,8 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }
 """
-# How large a pull request is, for a check that picks a run by the change.
-CHANGE_PATHS = 60
-CHANGE_QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      baseRefName changedFiles additions deletions
-      files(first: %d) { nodes { path } }
-    }
-  }
-}
-""" % CHANGE_PATHS
+# How many changed paths a check that picks a run by the change is shown, and how many files GitHub gives of one diff.
+CHANGE_PATHS, COMPARE_FILES = 60, 300
 ISSUES_QUERY = """
 query($filter: IssueFilter, $after: String) {
   issues(filter: $filter, first: 25, after: $after) {
@@ -604,20 +595,23 @@ def _issues(scope: dict[str, Any], statuses: list[str], me: str) -> list[dict[st
     return [found[key] for key in sorted(found)]
 
 
-def github(query: str, **variables: Any) -> dict[str, Any]:
-    """Send one read query through `gh`, which holds the login."""
-    command = ["gh", "api", "graphql", "-f", f"query={query}"]
-    for key, value in variables.items():
-        command += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+def github_get(*arguments: str) -> Any:
+    """One read call of `gh api`, which holds the login: an address of the REST API, or `graphql` with its fields."""
     try:
-        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+        done = subprocess.run(["gh", "api", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
         payload = json.loads(done.stdout) if done.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         raise ProjectsError(f"GitHub cannot be reached through `gh`: {error}") from error
     if done.returncode != 0 or payload.get("errors"):
         reason = (done.stderr.strip().splitlines() or [str((payload.get("errors") or [{}])[0].get("message"))])[-1]
         raise ProjectsError(f"GitHub refused the query: {reason}")
-    return payload["data"]
+    return payload
+
+
+def github(query: str, **variables: Any) -> dict[str, Any]:
+    """Send one read query through `gh`."""
+    fields = [part for key, value in variables.items() for part in ("-F" if isinstance(value, int) else "-f", f"{key}={value}")]
+    return github_get("graphql", "-f", f"query={query}", *fields)["data"]
 
 
 def _comment_items(issue: dict[str, Any], me: str) -> list[dict[str, Any]]:
@@ -672,23 +666,30 @@ def _pull_url(issue: dict[str, Any]) -> str | None:
 
 
 def _change(issue: dict[str, Any]) -> str:
-    """How large the ticket's pull request is, as text for the check; when there is none
-    or GitHub cannot be read, one line that says so, and the event goes to the check anyway."""
+    """What the ticket's pull request changes, as text for the check: the diff of its head against the merge base with
+    its target branch as it is now. The pull request's own counters are not read: they can count a merge of the target
+    as the change. With no pull request or no answer, one line says so, and the event goes to the check anyway."""
     url = _pull_url(issue)
     if url is None:
         return "No pull request was found on the ticket."
     owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
     try:
-        pull = (github(CHANGE_QUERY, owner=owner, name=name, number=int(number)).get("repository") or {}).get("pullRequest")
-        if not pull:
-            raise ProjectsError("GitHub has no such pull request")
-    except ProjectsError as error:
-        return f"The pull request {url} could not be read: {error}"
-    paths = [str(node.get("path")) for node in (pull.get("files") or {}).get("nodes") or []]
-    more = f"the first {len(paths)} of {pull['changedFiles']}" if pull["changedFiles"] > len(paths) else "all"
-    return "\n".join([f"Pull request #{number} into `{pull['baseRefName']}`: {pull['changedFiles']} changed files, "
-                      f"{pull['additions']} lines added, {pull['deletions']} lines deleted.",
-                      f"Changed paths ({more}):", *(f"- {path}" for path in paths)])
+        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        # By the head's commit id, which the target's repository holds for a fork's pull request too.
+        target, head = pull["base"]["ref"], pull["head"]["sha"]
+        files = github_get(f"repos/{owner}/{name}/compare/{quote(target)}...{head}?per_page=1")["files"]
+        rows = sorted(((int(file["additions"]), int(file["deletions"]), str(file["filename"]), "patch" in file)
+                       for file in files), key=lambda row: (-row[0] - row[1], row[2]))
+    except (ProjectsError, KeyError, TypeError, ValueError) as error:
+        return f"The pull request {url} could not be read: {error if isinstance(error, ProjectsError) else repr(error)}"
+    lines = f"{sum(row[0] for row in rows)} lines added, {sum(row[1] for row in rows)} lines deleted"
+    count = f"{len(rows)} changed files, {lines}" if len(rows) < COMPARE_FILES else \
+        f"at least {len(rows)} changed files; GitHub gives only the first {len(rows)}, which have {lines}"
+    shown = rows[:CHANGE_PATHS]
+    return "\n".join([f"Pull request #{number} into `{target}`: {count}.",
+                      f"Changed paths, the largest first ({len(shown)} of {'those ' * (len(rows) >= COMPARE_FILES)}{len(rows)}):",
+                      *(f"- {path} ({f'+{added}/-{deleted}' if text or added or deleted else 'binary'})"
+                        for added, deleted, path, text in shown)])
 
 
 def _asking(text: str, prefix: str) -> str | None:

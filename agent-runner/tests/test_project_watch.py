@@ -80,6 +80,27 @@ def issue(identifier: str, *, status: str = "In Review", assignee: str | None = 
     }
 
 
+HEAD = "a91230b9caa2e1b2b414b49af4a28d49baabc579"
+
+
+def changed(path: str, added: int, deleted: int, binary: bool = False) -> dict:
+    """One file of a diff as GitHub's compare returns it: a binary file has no `patch`."""
+    return {"filename": path, "status": "modified", "additions": added, "deletions": deleted, "changes": added + deleted,
+            **({} if binary else {"patch": "@@"})}
+
+
+def diff_of(files: object, **pull: object):
+    """GitHub's REST answers for one pull request into `main`: the pull request, then the diff of its head against its
+    target. `files` that is an error is raised by the diff, and None is a diff with no list of files."""
+    def answer(path: str) -> dict:
+        if "/pulls/" in path:
+            return {"base": {"ref": "main"}, "head": {"sha": HEAD}, **pull}
+        if isinstance(files, Exception):
+            raise files
+        return {"status": "diverged"} if files is None else {"status": "diverged", "files": files}
+    return answer
+
+
 def at(minutes: float) -> str:
     return (NOW + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -718,38 +739,86 @@ class ProjectWatchTests(unittest.TestCase):
         os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
         self.watched_project()
 
-    def test_a_move_goes_to_the_check_with_the_size_of_its_pull_request(self) -> None:
+    def test_a_move_goes_to_the_check_with_the_diff_of_its_pull_request_not_with_its_counters(self) -> None:
         self.shipped_project()
         self.issues = [issue("UIB-1", minutes_ago=30, pull="https://github.com/acme/app/pull/7"),
                        issue("UIB-2", minutes_ago=30)]
-        pull = {"baseRefName": "main", "changedFiles": 90, "additions": 40, "deletions": 5,
-                "files": {"nodes": [{"path": "src/limits.py"}, {"path": "docs/limits.md"}]}}
+        # The pull request counts a merge of its target as its own change; the diff does not.
+        stale = {"changed_files": 441, "additions": 15250, "deletions": 4256}
 
-        with patch.object(project_watch, "github", return_value={"repository": {"pullRequest": pull}}) as github:
+        with patch.object(project_watch, "github_get", side_effect=diff_of(
+                [changed("docs/limits.md", 2, 1), changed("src/limits.py", 30, 4)], **stale)) as github_get:
             new = project_watch.poll(NOW)["new"]
 
         self.assertEqual([(event["ticket"], event["state"], event["run"]) for event in new],
                          [("UIB-1", "checking", None), ("UIB-2", "checking", None)])
-        self.assertEqual(github.call_args.kwargs, {"owner": "acme", "name": "app", "number": 7})
-        self.assertIn("files(first: 60)", github.call_args.args[0])
+        self.assertEqual([call.args for call in github_get.call_args_list],
+                         [("repos/acme/app/pulls/7",), (f"repos/acme/app/compare/main...{HEAD}?per_page=1",)])
         packet = Path(new[0]["check_dir"], "packet.md").read_text()
         self.assertIn("Outcomes, answer with exactly one: review, review_small, review_deep, author_fixed, author_replied, noise",
                       packet)
         self.assertRegex(packet, r"## The change\n\n<<<([0-9a-f]{12})\n"
-                                 r"Pull request #7 into `main`: 90 changed files, 40 lines added, 5 lines deleted\.\n"
-                                 r"Changed paths \(the first 2 of 90\):\n- src/limits\.py\n- docs/limits\.md\n\1>>>")
+                                 r"Pull request #7 into `main`: 2 changed files, 32 lines added, 5 lines deleted\.\n"
+                                 r"Changed paths, the largest first \(2 of 2\):\n"
+                                 r"- src/limits\.py \(\+30/-4\)\n- docs/limits\.md \(\+2/-1\)\n\1>>>")
+        self.assertNotRegex(packet, "441|15250|4256")
         self.assertIn("No pull request was found on the ticket.", Path(new[1]["check_dir"], "packet.md").read_text())
+
+    def test_the_change_lists_the_largest_paths_first_and_says_how_many_it_shows(self) -> None:
+        files = [changed(f"src/part{number:02}.py", number, 0) for number in range(1, 70)]
+        files += [changed("src/a.py", 1, 68), changed("logo.png", 0, 0, binary=True), changed("empty.txt", 0, 0)]
+
+        with patch.object(project_watch, "github_get", side_effect=diff_of(files)):
+            lines = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
+
+        self.assertEqual(lines[:5], ["Pull request #7 into `main`: 72 changed files, 2416 lines added, 68 lines deleted.",
+                                     "Changed paths, the largest first (60 of 72):",
+                                     "- src/a.py (+1/-68)", "- src/part69.py (+69/-0)", "- src/part68.py (+68/-0)"])
+        self.assertEqual((len(lines), lines[-1]), (2 + project_watch.CHANGE_PATHS, "- src/part11.py (+11/-0)"))
+        with patch.object(project_watch, "github_get", side_effect=diff_of(files[-2:])):
+            small = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
+        self.assertEqual(small[2:], ["- empty.txt (+0/-0)", "- logo.png (binary)"])
+
+    def test_a_diff_that_github_gives_in_part_is_not_counted_as_whole(self) -> None:
+        files = [changed(f"src/part{number:03}.py", 1, 1) for number in range(project_watch.COMPARE_FILES)]
+
+        with patch.object(project_watch, "github_get", side_effect=diff_of(files)):
+            lines = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
+
+        self.assertEqual(lines[:2], ["Pull request #7 into `main`: at least 300 changed files; GitHub gives only the first 300, "
+                                     "which have 300 lines added, 300 lines deleted.",
+                                     "Changed paths, the largest first (60 of those 300):"])
+
+    def test_a_pull_request_from_a_fork_is_compared_in_the_repository_of_its_target(self) -> None:
+        fork = {"head": {"sha": HEAD, "ref": "release/1.x", "label": "stranger:release/1.x", "repo": {"full_name": "stranger/app"}},
+                "base": {"ref": "release/1.x #2", "repo": {"full_name": "acme/app"}}}
+
+        with patch.object(project_watch, "github_get", side_effect=diff_of([changed("a.py", 1, 0)], **fork)) as github_get:
+            text = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7"))
+
+        self.assertEqual(github_get.call_args.args, (f"repos/acme/app/compare/release/1.x%20%232...{HEAD}?per_page=1",))
+        self.assertTrue(text.startswith("Pull request #7 into `release/1.x #2`: 1 changed files, 1 lines added"), text)
 
     def test_a_move_reaches_the_check_when_github_cannot_be_read(self) -> None:
         self.shipped_project()
         self.issues = [issue("UIB-1", minutes_ago=30, pull="https://github.com/acme/app/pull/7")]
 
-        with patch.object(project_watch, "github", side_effect=agent_projects.ProjectsError("GitHub refused the query: no")):
+        with patch.object(project_watch, "github_get", side_effect=agent_projects.ProjectsError("GitHub refused the query: no")):
             event = project_watch.poll(NOW)["new"][0]
 
         self.assertEqual(event["state"], "checking")
         self.assertIn("The pull request https://github.com/acme/app/pull/7 could not be read: GitHub refused the query: no",
                       Path(event["check_dir"], "packet.md").read_text())
+
+    def test_a_diff_that_cannot_be_read_is_one_line_without_the_counters_of_the_pull_request(self) -> None:
+        stale = {"changed_files": 441, "additions": 15250, "deletions": 4256}
+        refused = diff_of(agent_projects.ProjectsError("GitHub refused the query: gh: Not Found (HTTP 404)"), **stale)
+        for answer, reason in ((refused, "GitHub refused the query: gh: Not Found (HTTP 404)"),
+                               (diff_of(None, **stale), "KeyError('files')"),
+                               (diff_of([{"filename": "a.py"}], **stale), "KeyError('additions')")):
+            with patch.object(project_watch, "github_get", side_effect=answer):
+                text = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7"))
+            self.assertEqual(text, f"The pull request https://github.com/acme/app/pull/7 could not be read: {reason}")
 
     def test_the_check_picks_one_review_for_a_small_change_and_a_pair_on_fable_for_a_hard_one(self) -> None:
         self.shipped_project()

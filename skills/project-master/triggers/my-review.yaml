@@ -50,18 +50,28 @@ check:
 
     The ticket was moved to In Review, or created in it: pick the review, one
     of review_small, review, review_deep, and never another outcome. Read "The
-    change" and the ticket, and judge by what the change is, not by its size
-    alone. Risk areas are security, authentication, permissions, billing,
-    persistence and migrations, destructive behavior, concurrency, and public
-    contracts.
-    - review_small: a small local change on an established pattern with a low
-      blast radius, such as texts, styles, docs, config, or a narrow fix, of
-      roughly up to ten files and a couple of hundred lines, that touches none
-      of the risk areas;
-    - review_deep: the change touches several risk areas at once, or it is
-      large, crosses layers, and is hard to validate;
-    - review: everything else, and whenever "The change" says that no pull
-      request was found or that it could not be read, or the choice is unclear.
+    change" and the ticket, and judge by what a mistake in this change would
+    cost, never by how many files or lines it has: one changed line can lose
+    data or open access, and three hundred lines can be a harmless move of
+    code. The changed paths and the ticket say what the change touches.
+    - review_small: a mistake would be seen at once and hurts little. The
+      change is narrow and touches no stored data, money, access, sign-in,
+      security, shared contracts or background work: a style or layout fix, a
+      text, a local fix of one screen's behaviour, a test, a comment, a
+      renaming inside one module;
+    - review: everything between: new behaviour or a fix with logic of its
+      own, where a mistake stays inside one feature and can be rolled back
+      with the code. Also whenever "The change" says that no pull request was
+      found or that it could not be read;
+    - review_deep: a mistake would be costly or hard to see or undo: access
+      rights, sign-in, secrets, tenant boundaries; billing, credits, limits;
+      stored data, migrations, deletion; work that runs in parallel, queues,
+      retries; a contract others depend on, such as a public API, a stored
+      format, a release or deployment step; a change that reaches into
+      several parts of the product at once.
+    When the ticket and the changed paths disagree about what the change
+    does, judge by the paths. When you hesitate between two reviews, take the
+    deeper one.
 
     A comment or a review on the pull request came in: pick one of
     author_fixed, author_replied, noise, and never a review outcome. Read the

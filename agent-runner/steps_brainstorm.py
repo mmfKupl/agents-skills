@@ -38,6 +38,8 @@ APPROVE_FILE = "approve.yaml"
 TRACKER_LINE = " Read the ticket and its comments in the tracker with your own tools."
 # Nor does it save the ticket's text and media, so it is not told to, and the contract's form has no media for it.
 MEDIA_TEXT = re.compile(r"\nWhen you read it, save its description.*?(?=\n\n)|\nmedia:[^\n]*\n  - media/<file>", re.S)
+# Nor does it keep the ticket, so the contract's form has no start-of-work rule and no `tracker` key for it.
+TICKET_STATE_TEXT = re.compile(r"\n\nWhen the run has a ticket, bring the ticket.*?(?=\n\n)|\ntracker:[^\n]*", re.S)
 VISUAL_CHOICE = re.compile(r"^\W*visual choice\W*:\W*(yes|no)\b", re.IGNORECASE | re.MULTILINE)
 SCOPE_SECTIONS = ("Goal", "Requirements", "Validation", "Technical approach")
 REPORT_SECTIONS = ("Verdict", "Problem and how it will work", "Why this way", "Needs from you", "Suggestions")
@@ -163,7 +165,8 @@ def _contract_problem(run: scheme.Run, text: str, body: str) -> str | None:
 
 
 def challenge(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    form = MEDIA_TEXT.sub("", task_context.read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, ""))
+    form = task_context.read(scheme.load("develop-task").root / "steps" / "contract.md").replace(TRACKER_LINE, "")
+    form = TICKET_STATE_TEXT.sub("", MEDIA_TEXT.sub("", form))
     parts = [job.text.read_text(encoding="utf-8").strip(), "# How develop-task asks for the contract",
              form, "# The Scope", task_context.read(run.dir / SCOPE_FILE), common.answers_text(run)]
     summary = replacing.dispatch(run, job, "challenge", "The challenge of the Scope", lambda job, name: common.dispatch(

@@ -219,15 +219,21 @@ class BrainstormScopeTest(BrainstormRunCase):
 
 class BrainstormChallengeTest(BrainstormRunCase):
     def test_the_challenge_runs_off_the_tracker_and_is_not_told_to_read_it(self) -> None:
-        self.to_approve()
+        folder = self.to_approve()
         self.assertFalse(self.jobs["challenge"].tracker)
         self.assertTrue(self.jobs["approaches"].tracker)
         self.assertNotIn("in the tracker with your own tools", self.prompts["challenge"])
-        for words in ("ticket-text.md", "Save its screenshots", "worker sees only these copies"):
+        for words in ("ticket-text.md", "Save its screenshots", "worker sees only these copies", "bring the ticket",
+                      "the start of work", "refuses the contract of a ticket", "tracker:"):
             self.assertIn(words, " ".join((SKILLS / "develop-task/steps/contract.md").read_text().split()))
             self.assertNotIn(words, " ".join(self.prompts["challenge"].split()))
         self.assertNotIn("media/<file>", self.prompts["challenge"])
         self.assertIn("visible_change: true", self.prompts["challenge"])
+        # The form is whole around what was taken out, and a contract written from it, without `tracker`, is accepted.
+        self.assertIn("worker follows the one it is given.\n\nOur skill owns", self.prompts["challenge"])
+        self.assertIn("\n\nWrite `contract.yaml` in the run folder:", self.prompts["challenge"])
+        self.assertNotIn("tracker", GOOD_CONTRACT)
+        self.assertEqual(yaml.safe_load((folder / steps_brainstorm.GUESSES_FILE).read_text(encoding="utf-8"))["guesses"], [])
 
     def test_approaches_off_the_tracker_are_not_told_to_read_the_ticket(self) -> None:
         run = scheme.open_run(self.create())

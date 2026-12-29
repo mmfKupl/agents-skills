@@ -176,7 +176,7 @@ Commands: `agent-dev`, `agent-review`,
   `### Needs from you` (or `### Decided without you`) in `report.md`, and `Decided without
   you:` lines do not count as pending questions for the developer. Chat decisions never
   reset developer-answer counters (pushes, rounds, waits; at the limit of the waits one buys a single more look at
-  the checks); in `develop-task` they are
+  the checks, and a second one is refused, exit 2); in `develop-task` they are
   refused (exit 2) at a fix stop (needs_user_input, failed, or stopped) while `fix.md`
   holds a confirmed P0–P2 defect (for a pure environment repair there, plain `next`
   continues), when an open final-check or settle round holds an unclosed P0–P2 claim (a
@@ -416,7 +416,7 @@ final-check → closeout`
   repository's rules require. The report of a run with a ticket says in `State`, on a `- **Tracker:**` line, what
   the ticket shows.
 - The ticket: the skill and the runner know no tracker. The chat is told the moment (the start of work in the `contract`
-  packet, the wait for the checks, a stop with a question in the output of an interactive run's exit 3 from
+  packet, the decision on the checks of a contract with `wait`, a stop with a question in the output of an interactive run's exit 3 from
   `steps/stop.md`, the closeout) and takes what to set from the repository's rules.
 - `promote`: turns a finished draft run into `standard` (or the named size); it re-enters
   at `verify`, and the reviews run before the push that makes the PR ready. They judge by the

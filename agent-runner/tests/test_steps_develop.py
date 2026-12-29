@@ -528,9 +528,10 @@ class DevelopFlowTest(DevelopRunCase):
 
     def test_the_report_of_a_ticket_says_what_the_ticket_shows(self) -> None:
         folder = self.to_closeout("small", "ABC-12")
-        for state in ("none", "- **Tracker:**", "**Tracker:** In Review"):
-            (folder / scheme.REPORT_FILE).write_text(REPORT.replace("### State\n\nnone", f"### State\n\n{state}"),
-                                                     encoding="utf-8")
+        elsewhere = REPORT.replace("### Details\n\nnone", "### Details\n\n- **Tracker:** In Review")
+        for report in (REPORT, elsewhere, *(REPORT.replace("### State\n\nnone", f"### State\n\n{state}")
+                                            for state in ("- **Tracker:**", "**Tracker:** In Review"))):
+            (folder / scheme.REPORT_FILE).write_text(report, encoding="utf-8")
             code, printed = self.drive(folder)
             self.assertEqual(code, scheme.EXIT_DONE)
             self.assertIn("the report does not say what ABC-12 shows in the tracker", printed)
@@ -951,9 +952,17 @@ class DevelopChecksTest(DevelopRunCase):
         (folder / "checks" / "decision-9.yaml").write_text("decision: wait\nreason: still going\n", encoding="utf-8")
         self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
         self.assertIn(f"waited {steps_develop.MAX_WAIT_EXITS} times", scheme.open_run(folder).data["question"])
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "keep waiting"])
-        self.assertEqual(code, scheme.EXIT_STOP)
+        # It is refused before it is recorded, so the report gets no decision that decided nothing.
+        recorded = scheme.open_run(folder).data
+        for text in ("keep waiting", "the e2e job is slow today, wait for it"):
+            refusal = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(refusal):
+                code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", text])
+            self.assertEqual(code, 2)
+            self.assertIn("only the developer's answer continues the run now", refusal.getvalue())
+            after = scheme.open_run(folder).data
+            self.assertEqual((after["answers"], after.get("marks"), after["status"]),
+                             (recorded["answers"], recorded.get("marks"), "needs_user_input"))
         self.assertFalse((folder / "checks" / "wait-10.txt").exists())
         # Answering resets real_waits and advances monotonically to wait-10.txt.
         out = io.StringIO()
@@ -974,23 +983,38 @@ class DevelopChecksTest(DevelopRunCase):
         self.drive(folder)
         self.contract(folder, wait=[sys.executable, "-c", "print('STATUS: pending')"])
         self.drive(folder)
-        almost = steps_develop.MAX_WAIT_EXITS - 1
-        choices = [*(["wait"] * almost), "fix", *(["wait"] * steps_develop.MAX_WAIT_EXITS)]
-        for index, choice in enumerate(choices, 1):
+        limit = steps_develop.MAX_WAIT_EXITS
+
+        def decide(index: int, choice: str) -> int:
+            (folder / "checks" / f"decision-{index}.yaml").write_text(f"decision: {choice}\nreason: round {index}\n",
+                                                                      encoding="utf-8")
+            return self.drive(folder)[0]
+
+        def look_again(index: int) -> None:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", f"look again at {index}"])
+            self.assertEqual((code, f"wait-{index}.txt" in out.getvalue()), (scheme.EXIT_DONE, True), out.getvalue())
+
+        for index in range(1, limit + 1):
             if index == 2:
                 # A state an older version wrote names no head beside the count, and the count goes on.
                 run = scheme.open_run(folder)
                 del develop_work.state_of(run)["wait_head"]
                 run.save()
-            if choice == "fix":
-                state = develop_work.state_of(scheme.open_run(folder))
-                self.assertEqual((state["real_waits"], state["wait_head"]), (almost, state["pushed"]))
-            (folder / "checks" / f"decision-{index}.yaml").write_text(
-                f"decision: {choice}\nreason: round {index}\n", encoding="utf-8")
-            code, printed = self.drive(folder)
-            self.assertEqual(code, scheme.EXIT_DONE if index < len(choices) else scheme.EXIT_STOP, (index, choice, printed))
+            self.assertEqual(decide(index, "wait"), scheme.EXIT_DONE if index < limit else scheme.EXIT_STOP, index)
         state = develop_work.state_of(scheme.open_run(folder))
-        self.assertEqual((state["real_waits"], state["pushes"]), (steps_develop.MAX_WAIT_EXITS, 2))
+        self.assertEqual((state["real_waits"], state["wait_head"]), (limit, state["pushed"]))
+        # The one more look of this head is used, and its fix pushes another head.
+        look_again(limit + 1)
+        self.assertEqual(decide(limit + 1, "fix"), scheme.EXIT_DONE)
+        first = limit + 2
+        for index in range(first, first + limit):
+            self.assertEqual(decide(index, "wait"), scheme.EXIT_DONE if index < first + limit - 1 else scheme.EXIT_STOP, index)
+        state = develop_work.state_of(scheme.open_run(folder))
+        self.assertEqual((state["real_waits"], state["pushes"]), (limit, 2))
+        # The new head has a look of its own.
+        look_again(first + limit)
 
     def sync_run(self) -> Path:
         folder = self.create("small")

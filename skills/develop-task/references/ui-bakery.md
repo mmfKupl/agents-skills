@@ -23,7 +23,7 @@ Read its `SKILL.md` and `references/linear.md` whole before the contract and bef
 take anything from below, and `references/e2e-preview.md`, `references/validation.md` and
 `references/e2e-auto.md` when their conditions apply. Taking the `pr-facts.cjs` command
 below is not reading the rules: the tracker states for the moments the run's packets name
-(the start of work, the wait for the checks, the wait for an answer, the closeout) are in
+(the start of work, the wait for an answer, the closeout) are in
 `references/linear.md`.
 
 The contract's `wait` is its `pr-facts.cjs` with `--pr "{pr}"` (the runner substitutes the

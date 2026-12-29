@@ -723,9 +723,20 @@ def _push_limit_blocks_chat(run: scheme.Run) -> bool:
     return True
 
 
+def _wait_limit_blocks_chat(run: scheme.Run) -> bool:
+    """The run stopped at the limit of waits again after the one more look a chat decision bought."""
+    state = state_of(run)
+    return (state.get("real_waits", 0) >= MAX_WAIT_EXITS and state.get("wait_exits", 0) >= state.get("wait_again", float("inf"))
+            and state.get("pushed") == state.get("wait_head")
+            and common.developer_answer_count(run.data) <= state.get("wait_answers", 0))
+
+
 def check_chat_decision(run: scheme.Run, text: str) -> None:
     """Refuse --chat-decision where only the developer may decide."""
     ask = "ask the developer and continue with `--answer`"
+    if _wait_limit_blocks_chat(run):
+        raise scheme.SchemeError("--chat-decision already had the checks looked at once more after the limit of waits, and "
+                                 f"only the developer's answer continues the run now: {ask}")
     if state_of(run).get("scope_change_pending") and scope_changed(run):
         raise scheme.SchemeError(f"--chat-decision cannot approve a change to scope.md: {ask}")
     open_state = develop_fix.open_p0_p2_state(run)

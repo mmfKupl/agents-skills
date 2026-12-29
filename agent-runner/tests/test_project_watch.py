@@ -788,7 +788,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(text(few), [
             "Pull request #7 into `main`: 4 changed files, 5 lines added, 3 lines deleted in the files GitHub gave a size for; "
             "it gave none for 1, so these totals are partial.", "Changed paths, the largest first (4 of 4):",
-            "- src/a.py (+3/-1)", "- src/moved.py (+2/-2)", "- logo.png (size not given)", "- new/b.py (renamed)"])
+            "- src/a.py (+3/-1)", "- src/moved.py (+2/-2)", "- new/b.py (renamed)", "- logo.png (size not given)"])
         # A file only renamed has no lines indeed, so it alone leaves the totals whole.
         self.assertEqual(text(few[:2])[0], "Pull request #7 into `main`: 2 changed files, 3 lines added, 1 lines deleted.")
         # Past GitHub's limit of a diff every later file comes with no size: half of the places stay theirs.
@@ -798,6 +798,14 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual((large[1], large[2], large[31], large[32], large[-1]), (
             "Changed paths, the largest first (60 of 200):", "- a/part100.py (+100/-0)", "- a/part071.py (+71/-0)",
             "- b/late000.py (size not given)", "- b/late029.py (size not given)"))
+        # Renames do not take the places kept for the files with no size, and few sized files leave theirs to the others.
+        mixed = text([changed(f"a/part{number:03}.py", number, 0) for number in range(1, 81)]
+                     + [changed(f"a/ren{number:02}.py", 0, 0, patch=False, status="renamed") for number in range(30)]
+                     + [changed(f"z/late{number:02}.py", 0, 0, patch=False) for number in range(30)])
+        self.assertEqual((mixed[31], mixed[32], mixed[-1]), ("- a/part051.py (+51/-0)", "- z/late00.py (size not given)",
+                                                             "- z/late29.py (size not given)"))
+        alone = text([changed(f"z/late{number:02}.py", 0, 0, patch=False) for number in range(80)])
+        self.assertEqual((alone[1], len(alone)), ("Changed paths, the largest first (60 of 80):", 62))
 
     def test_a_pull_request_whose_head_is_already_in_its_target_is_not_a_change_of_no_lines(self) -> None:
         with patch.object(project_watch, "github_get", side_effect=diff_of([])):
@@ -1049,7 +1057,9 @@ class ProjectWatchTests(unittest.TestCase):
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle(read_tracker=False)
 
-        self.assertEqual(self.news()[2], "review Antigravity (gemini-4-neon, high) dismissed")
+        news = self.news()
+        self.assertEqual(news[2], "review Antigravity (gemini-4-neon, high) dismissed")
+        self.assertNotIn("review running", news[0])
 
     def test_the_first_review_of_a_pair_still_waits_for_the_limit_of_its_own_agent(self) -> None:
         self.started_pair()
@@ -3086,7 +3096,7 @@ run:
 
         def report(event: int, kind: str, asks: str = "") -> None:
             with project_watch._state() as state:
-                state["events"][event - 1].update(state="started", started=project_watch._stamp(), **facts)
+                state["events"][event - 1].update(state="started", started=project_watch._stamp())
             with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(event)}), \
                     patch.object(sys, "stdin", io.StringIO(f"### Verdict\nready: nothing found.\n{asks}")):
                 self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", kind)
@@ -3130,6 +3140,20 @@ run:
             state["events"][0].update(state="finished", note="stopped at its limit")
         report(1, "review")
         self.assertEqual(self.news()[0], "`UIB-7` — _Limits_")
+
+    def test_a_pair_with_a_held_run_has_no_word_of_how_far_it_is_and_an_urgent_one_keeps_its_mark(self) -> None:
+        report = self.pair(urgent=True)
+        with project_watch._state() as state:
+            state["events"][0].update(state="held")
+        report(2, "review")
+        self.assertEqual(self.news()[0], "`UIB-7` _urgent_ — _Limits_")
+        with project_watch._state() as state:
+            state["events"][0].update(state="started")
+        report(1, "review")
+        with project_watch._state() as state:
+            project_watch._queue_analyses(state, self.home, {})
+        report(3, "analysis")
+        self.assertEqual(self.news()[0], "**`UIB-7` _urgent_ — review ready** — _Limits_")
 
     def test_the_last_news_of_a_pair_with_no_questions_says_in_bold_that_the_review_is_ready(self) -> None:
         report = self.pair()

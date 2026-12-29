@@ -687,15 +687,15 @@ def _change(issue: dict[str, Any]) -> str:
         rows = sorted(((int(file["additions"]), int(file["deletions"]), str(file["filename"]),
                         "" if file["additions"] or file["deletions"] or "patch" in file else
                         "renamed" if file.get("status") == "renamed" else "size not given")
-                       for file in files), key=lambda row: (bool(row[3]), -row[0] - row[1], row[2]))
+                       for file in files), key=lambda row: (row[3] == "size not given", -row[0] - row[1], row[2]))
     except (ProjectsError, KeyError, TypeError, ValueError) as error:
         return f"The pull request {url} could not be read: {error if isinstance(error, ProjectsError) else repr(error)}"
-    sized, unknown = [row for row in rows if not row[3]], sum(1 for row in rows if row[3] == "size not given")
+    unknown = len(rows) - len(sized := [row for row in rows if row[3] != "size not given"])
     lines = f"{sum(row[0] for row in rows)} lines added, {sum(row[1] for row in rows)} lines deleted" + (
         f" in the files GitHub gave a size for; it gave none for {unknown}, so these totals are partial" if unknown else "")
     count = f"{len(rows)} changed files, {lines}" if len(rows) < COMPARE_FILES else \
         f"at least {len(rows)} changed files; GitHub gives only the first {len(rows)}, which have {lines}"
-    # The files with no size keep up to half of the places, so that the sized ones do not push them all out.
+    # The files with no size keep up to half of the places; a file only renamed has its size, no lines.
     kept = min(len(rows) - len(sized), max(CHANGE_PATHS - len(sized), CHANGE_PATHS // 2))
     shown = sized[:CHANGE_PATHS - kept] + rows[len(sized):len(sized) + kept]
     return "\n".join([f"Pull request #{number} into `{target}`: {count}.",
@@ -2744,7 +2744,7 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
             "url": reviews[0].get("url"), "what": "both reviews of a pair are in", "state": "waiting",
             "asked": {"command": "\n".join([f"/cross-review analyze {ticket}", "The two reports:", *lines]),
                       "model": model, "effort": effort},
-            "pair": pair, "analysis": True, "known": True})
+            "pair": pair, "analysis": True, "known": True, **({"urgent": True} if reviews[0].get("urgent") else {})})
 
 
 def _round_status(parts: list[dict[str, Any]], link: bool = True) -> list[str]:
@@ -2894,7 +2894,7 @@ def news(project: str) -> str:
                         1 for part in parts if part["path"])
                     if done < runs:
                         # No word of how far a pair is once it cannot finish: a run ended with no report, or with a note.
-                        stuck = any(part["event"]["state"] not in ("held", *MOVING_STATES) and
+                        stuck = any(part["event"]["state"] not in MOVING_STATES and
                                     (not part["path"] or part["event"].get("note")) for part in parts)
                         entry["pair"] = _round_status(parts)
                         entry["mark"] = None if stuck else say("news_pair_going", **slots, done=done, all=runs)

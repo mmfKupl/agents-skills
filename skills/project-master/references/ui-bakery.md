@@ -23,7 +23,7 @@ Load this reference only after repository evidence identifies the UI Bakery mono
   review by the pull request: one `T3 medium` review on the primary vendor (Gemini 4 Neon
   while above reserve, else Claude Opus) for a small change; a pair on `T3 high` (Gemini 4
   Neon + Claude Opus) with a comparison run for an ordinary one; and a pair at `T4`
-  (Gemini 4 Carbon `high` + Claude Fable `xhigh`) for a hard one.
+  (Gemini 4 Carbon `high` + Claude Fable `high`) for a hard one.
 - Development runs as `$develop-task <ticket>`. In UI Bakery, the host chat of
   `$develop-task` loads the full `$develop-please` skill from where
   [`../../develop-task/references/ui-bakery.md`](../../develop-task/references/ui-bakery.md)

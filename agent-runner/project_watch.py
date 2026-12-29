@@ -3824,7 +3824,7 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
     below it, the developer's own words. With `pair`, the step runs twice at once, on
     Claude and on the other agent, as two independent runs whose reports the board shows together.
     With `vendor`, the agent the developer named runs the step, on its peer of the model."""
-    if vendor and (model or pair or vendor not in agent_vendors.NAMES):
+    if vendor is not None and (model or pair or vendor not in agent_vendors.NAMES):
         raise ProjectsError(f"--vendor is one of {', '.join(agent_vendors.NAMES)}, and does not go with --model, which "
                             "names the agent by its model, or with --pair, which runs on two agents")
     root = projects._require_home()
@@ -4376,7 +4376,7 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.action == "add":
         text = "" if sys.stdin.isatty() else sys.stdin.read()
         if args.trigger:
-            if args.model or args.effort or args.pair or args.vendor:
+            if args.model or args.effort or args.pair or args.vendor is not None:
                 raise ProjectsError("--model, --vendor, --effort, and --pair do not go with --trigger: the trigger names the run "
                                     "for each outcome")
             return add_sorted(args.project, args.ticket, text, args.trigger, args.title, args.url)

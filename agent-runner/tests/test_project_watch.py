@@ -1434,10 +1434,14 @@ class ProjectWatchTests(unittest.TestCase):
         for options, words in ((("--vendor", "claude", "--model", "opus"), "does not go with --model"),
                                (("--vendor", "claude", "--pair"), "does not go with --model"),
                                (("--vendor", "nope"), "--vendor is one of claude"),
+                               (("--vendor", ""), "--vendor is one of claude"),
+                               (("--vendor", "", "--trigger", "my review"), "do not go with --trigger"),
                                (("--vendor", "codex"), "codex cannot hold a chat to `no_writes`, which `review-task` needs"),
                                (("--vendor", "claude", "--trigger", "my review"), "do not go with --trigger")):
             self.assertIn(words, add("UIB-17", *options)[2])
         self.assertEqual((asked("UIB-17"), turn()), (("claude-opus-5-6", "high"), {"billing": {"my review": "claude"}}))
+        self.assertEqual((asked("UIB-18", "--vendor", "gemini", "--effort", "medium"), turn()),
+                         (("gemini-4-neon", "medium"), {"billing": {"my review": "claude"}}))
         self.assertEqual({event["state"] for event in self.by_id().values()}, {"waiting"})
         self.ok("project", "remove", "billing")
         self.assertEqual(turn(), {})
@@ -1450,7 +1454,8 @@ class ProjectWatchTests(unittest.TestCase):
     def test_a_step_takes_its_turn_in_the_first_trigger_of_the_project_that_spreads_its_skill(self) -> None:
         self.pick_triggers("alternate")
         plain = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace("name: my review\n", "name: plain review\n")
-        self.write_trigger(self.root / "mine", plain.replace("    model: opus\n", "    model: sonnet\n"), "plain-review.yaml")
+        plain = plain.replace("    model: opus\n", "    model: sonnet\n").replace("    effort: high\n", "    effort: low\n")
+        self.write_trigger(self.root / "mine", plain, "plain-review.yaml")
         self.project(watched=False)
         self.ok("project", "triggers", "billing", "--on", "plain review")
         self.ok("project", "triggers", "billing", "--on", "my review")
@@ -1461,6 +1466,9 @@ class ProjectWatchTests(unittest.TestCase):
                          ["gemini-4-neon", "claude-opus-5-6", "gemini-4-neon"])
         self.ok("project", "triggers", "billing", "--off", "my review")
         self.assertEqual([self.asking("UIB-10"), self.asking("UIB-11", "--vendor", "gemini")], ["sonnet", "gemini-helium"])
+        # The effort comes with the model: the spreading trigger's while it is on, then the other one's.
+        self.assertEqual([self.by_id()[number]["asked"]["effort"] for number in (1, 2, 3, 4, 5)],
+                         ["high", "high", "high", "low", "low"])
 
     def test_under_pick_a_run_the_developer_sent_on_passes_over_a_vendor_at_its_limit(self) -> None:
         triggers = self.pick_triggers("alternate")
@@ -1522,9 +1530,9 @@ class ProjectWatchTests(unittest.TestCase):
             went += [self.asking("UIB-8"), self.asking("UIB-9", "--vendor", "claude")]
 
         self.assertEqual((went, chosen.call_count), (["claude-opus-5-6", "gemini-4-neon", "claude-opus-5-6"], 2))
-        row = self.ok("status", "--project", "billing")["vendor_order"][0]
-        self.assertEqual(row["goes_note"], "`goes` follows the order as written: where the next run goes is not known "
-                                           "before it starts")
+        for row in (self.ok("status", "--project", "billing")["vendor_order"][0], self.ok("status")["vendor_order"][0]):
+            self.assertEqual(row["goes_note"], "`goes` follows the order as written: where the next run goes is not "
+                                               "known before it starts")
 
     def test_the_second_review_that_moves_by_itself_is_not_given_to_a_vendor_that_cannot_hold_it(self) -> None:
         triggers = self.pick_triggers("alternate", "gemini, claude, codex")
@@ -1562,7 +1570,8 @@ class ProjectWatchTests(unittest.TestCase):
                          ["gemini-4-neon", "claude-opus-5-6"])
         kept = yaml.safe_load((self.home / "watch.yaml").read_text())
         self.assertNotIn("turns", kept)
-        self.assertNotIn("pick", self.ok("status", "--project", "billing")["vendor_order"][0])
+        for row in (self.ok("status", "--project", "billing")["vendor_order"][0], self.ok("status")["vendor_order"][0]):
+            self.assertFalse({"pick", "goes_note"} & set(row))
 
     def test_a_record_written_before_pick_is_read_and_gets_its_turns(self) -> None:
         triggers = self.pick_triggers("alternate")

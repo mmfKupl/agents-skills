@@ -263,14 +263,14 @@ sync_managed_entries() {
   printf '%s\n' "${current_entries}" > "${manifest_file}"
 }
 
-# Each entry of the source replaces the target's entry of that name whole, so that a file the
+# After it each entry of the source equals the target's entry of that name, so that a file the
 # repository removed does not stay in the copy. What only the target has stays.
 install_tree() {
   local source_dir="$1"
   local target_dir="$2"
   local label="$3"
   local track_managed="${4:-1}"
-  local name staged
+  local name source target path
 
   if [[ ! -d "${source_dir}" ]]; then
     echo "${label} source directory not found, skipping: ${source_dir}"
@@ -288,13 +288,22 @@ install_tree() {
 
   while IFS= read -r name; do
     [[ -n "${name}" ]] || continue
-    staged="${target_dir}/.${name}.new-$$"
-    rm -rf "${staged}"
-    cp -Rp "${source_dir}/${name}" "${staged}"
-    find "${staged}" -name .DS_Store -delete
-    # Without a trailing slash `rm` takes a symlink itself and never the folder it points to.
-    rm -rf "${target_dir:?}/${name}"
-    mv "${staged}" "${target_dir}/${name}"
+    source="${source_dir}/${name}"
+    target="${target_dir}/${name}"
+    # The link itself goes, never what it points to: a copy into it would change the folder it names.
+    [[ ! -L "${target}" ]] || rm -f "${target}"
+    # Another install may run at the same time, so nothing here removes what it copies: `cp` fails
+    # on a file the other one made in the same moment and writes over it the second time, and what
+    # the source does not have is removed after the copy, where the other one may have removed it.
+    if [[ ! -d "${source}" ]]; then
+      cp -p "${source}" "${target}" 2>/dev/null || cp -p "${source}" "${target}"
+    else
+      mkdir -p "${target}"
+      cp -Rp "${source}/." "${target}/" 2>/dev/null || cp -Rp "${source}/." "${target}/"
+      (cd "${target}" && { find . -mindepth 1 2>/dev/null || true; }) | while IFS= read -r path; do
+        [[ "${path}" != */.DS_Store && ( -e "${source}/${path}" || -L "${source}/${path}" ) ]] || rm -rf "${target:?}/${path}"
+      done
+    fi
   done < <(ls -1A "${source_dir}" | grep -Ev '^(\.DS_Store|\.system|\.agents-skills-managed)$' || true)
 
   echo "Installed ${label} from ${source_dir} to ${target_dir}"

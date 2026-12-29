@@ -117,55 +117,91 @@ class InstalledTest(unittest.TestCase):
 
 
 class InstallTreeTest(unittest.TestCase):
-    """`install_tree` of scripts/install-skills.sh, run on folders of a test."""
+    """`install_tree` of scripts/install-skills.sh, run on folders of a test. It uses no rsync, so a machine without one installs the same."""
 
-    def install(self, source: Path, target: Path) -> None:
+    def setUp(self) -> None:
+        self.temp = temp_folder.make(self, "install-tree-test-")
+
+    def command(self, source: Path, target: Path, managed: str = "1") -> list[str]:
         script = (ROOT / "scripts" / "install-skills.sh").read_text(encoding="utf-8")
         functions = "\n".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0)
                               for name in ("sync_managed_entries", "install_tree"))
-        subprocess.run(["bash", "-c", f'set -euo pipefail\n{functions}\ninstall_tree "$1" "$2" skills', "bash",
-                        str(source), str(target)], check=True, capture_output=True, text=True)
+        self.assertNotIn("rsync", functions)
+        return ["bash", "-c", f'set -euo pipefail\n{functions}\ninstall_tree "$1" "$2" skills "$3"', "bash",
+                str(source), str(target), managed]
+
+    def write(self, files: dict[Path, str]) -> None:
+        for path, text in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
 
     def files(self, folder: Path) -> dict[str, str]:
         return {str(path.relative_to(folder)): path.read_text(encoding="utf-8")
                 for path in sorted(folder.rglob("*")) if path.is_file()}
 
     def test_a_copy_holds_no_file_the_source_removed_and_keeps_what_only_the_target_has(self) -> None:
-        temp = temp_folder.make(self, "install-tree-test-")
-        source, target, elsewhere = temp / "repo" / "skills", temp / "home" / "skills", temp / "elsewhere"
-        for path, text in ((source / "develop" / "SKILL.md", "new"), (source / "develop" / "steps" / "contract.md", "new"),
-                           (source / "review" / "SKILL.md", "new"), (source / "rules.md", "new"),
-                           (target / "develop" / "SKILL.md", "old"), (target / "develop" / "steps" / "plan.md", "removed"),
-                           (target / "develop" / "scripts" / "run.py", "removed"), (target / "own" / "SKILL.md", "mine"),
-                           (target / ".system" / "state", "kept"), (target / "retired" / "SKILL.md", "old"),
-                           (target / ".agents-skills-managed", "develop\nretired\n"), (elsewhere / "keep.md", "kept")):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+        source, target, elsewhere = self.temp / "repo" / "skills", self.temp / "home" / "skills", self.temp / "elsewhere"
+        self.write({
+            source / "develop" / "SKILL.md": "new", source / "develop" / "steps" / "contract.md": "new",
+            source / "develop" / ".DS_Store": "finder", source / "develop" / "steps" / ".DS_Store": "finder",
+            source / "review" / "SKILL.md": "new", source / "rules.md": "new", source / "role.toml": "new",
+            source / "added.toml": "new",
+            target / "develop" / "SKILL.md": "an old text", target / "develop" / "steps" / "plan.md": "removed",
+            target / "develop" / "scripts" / "run.py": "removed", target / "role.toml": "an old text",
+            target / "own" / "SKILL.md": "mine", target / ".system" / "state": "kept",
+            target / "retired" / "SKILL.md": "old", target / ".agents-skills-managed": "develop\nretired\n",
+            elsewhere / "keep.md": "kept"})
         # An entry of the target that links into the repository, and one that links elsewhere.
         (target / "review").symlink_to(source / "review")
         (target / "rules.md").symlink_to(elsewhere / "keep.md")
         before = self.files(source)
-        self.install(source, target)
+        subprocess.run(self.command(source, target), check=True, capture_output=True, text=True)
         self.assertEqual(self.files(source), before)
         self.assertEqual(self.files(elsewhere), {"keep.md": "kept"})
-        for name in ("develop", "review"):
-            self.assertFalse((target / name).is_symlink())
-            self.assertEqual(self.files(target / name), self.files(source / name))
-        self.assertEqual((target / "rules.md").read_text(encoding="utf-8"), "new")
+        self.assertEqual(self.files(target / "develop"), {"SKILL.md": "new", "steps/contract.md": "new"})
+        self.assertEqual(sorted(path.name for path in (target / "develop").iterdir()), ["SKILL.md", "steps"])
+        self.assertFalse((target / "review").is_symlink())
+        self.assertEqual(self.files(target / "review"), {"SKILL.md": "new"})
+        self.assertEqual([(target / name).read_text(encoding="utf-8") for name in ("rules.md", "role.toml")], ["new", "new"])
         self.assertEqual(self.files(target / "own"), {"SKILL.md": "mine"})
         self.assertEqual(self.files(target / ".system"), {"state": "kept"})
-        self.assertFalse((target / "retired").exists())
-        self.assertEqual((target / ".agents-skills-managed").read_text(encoding="utf-8").split(), ["develop", "review", "rules.md"])
-        self.assertEqual([path.name for path in target.iterdir() if ".new-" in path.name], [])
+        self.assertEqual((target / ".agents-skills-managed").read_text(encoding="utf-8").split(),
+                         ["added.toml", "develop", "review", "role.toml", "rules.md"])
+        self.assertEqual(sorted(path.name for path in target.iterdir()),
+                         [".agents-skills-managed", ".system", "added.toml", "develop", "own", "review", "role.toml", "rules.md"])
+
+    def test_skills_installed_beside_the_managed_ones_leave_them_and_their_list(self) -> None:
+        source, target = self.temp / "repo" / "skills-personal", self.temp / "home" / "skills"
+        self.write({source / "pdf" / "SKILL.md": "new", target / "pdf" / "old.md": "removed",
+                    target / "develop" / "SKILL.md": "managed", target / ".agents-skills-managed": "develop\n"})
+        subprocess.run(self.command(source, target, "0"), check=True, capture_output=True, text=True)
+        self.assertEqual(self.files(target), {".agents-skills-managed": "develop\n", "develop/SKILL.md": "managed",
+                                              "pdf/SKILL.md": "new"})
+
+    def test_two_installs_at_once_both_end_with_the_copy_of_the_source(self) -> None:
+        for attempt in range(12):
+            with self.subTest(attempt=attempt):
+                source, target = self.temp / f"twice-{attempt}" / "skills", self.temp / f"twice-{attempt}" / "home"
+                self.write({source / f"skill-{skill}" / folder / f"{name}.md": f"new {skill} {name}\n" * 200
+                            for skill in range(6) for folder in (".", "steps", "references") for name in range(8)})
+                self.write({source / f"role-{name}.toml": "new" for name in range(8)})
+                self.write({target / f"skill-{skill}" / folder / f"{name}.md": "an old text"
+                            for skill in range(6) for folder in (".", "steps", "gone") for name in range(4, 12)})
+                started = [subprocess.Popen(self.command(source, target), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            text=True) for _ in range(2)]
+                ended = [(process.communicate()[1], process.returncode) for process in started]
+                self.assertEqual([code for _, code in ended], [0, 0], ended)
+                copied = self.files(target)
+                copied.pop(".agents-skills-managed")
+                self.assertEqual(copied, self.files(source))
+                self.assertFalse(any(path.name == "gone" for path in target.rglob("*")))
 
     def test_a_target_that_is_the_source_itself_is_left_alone(self) -> None:
-        temp = temp_folder.make(self, "install-tree-test-")
-        source, target = temp / "repo" / "skills", temp / "home" / "skills"
-        (source / "develop").mkdir(parents=True)
-        (source / "develop" / "SKILL.md").write_text("new", encoding="utf-8")
+        source, target = self.temp / "repo" / "skills", self.temp / "home" / "skills"
+        self.write({source / "develop" / "SKILL.md": "new"})
         target.parent.mkdir()
         target.symlink_to(source)
-        self.install(source, target)
+        subprocess.run(self.command(source, target), check=True, capture_output=True, text=True)
         self.assertEqual(sorted(path.name for path in source.iterdir()), ["develop"])
         self.assertEqual(self.files(source), {"develop/SKILL.md": "new"})
 

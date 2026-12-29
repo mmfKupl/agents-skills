@@ -596,14 +596,16 @@ def _issues(scope: dict[str, Any], statuses: list[str], me: str) -> list[dict[st
 
 
 def github_get(*arguments: str) -> Any:
-    """One read call of `gh api`, which holds the login: an address of the REST API, or `graphql` with its fields."""
+    """One read call of `gh api`, which holds the login: a REST address that answers with an object, or `graphql`."""
     try:
         done = subprocess.run(["gh", "api", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
         payload = json.loads(done.stdout) if done.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         raise ProjectsError(f"GitHub cannot be reached through `gh`: {error}") from error
-    if done.returncode != 0 or payload.get("errors"):
-        reason = (done.stderr.strip().splitlines() or [str((payload.get("errors") or [{}])[0].get("message"))])[-1]
+    errors = payload.get("errors") if isinstance(payload, dict) else "the answer is not an object"
+    if done.returncode != 0 or errors:
+        first = errors[0] if isinstance(errors, list) and errors else errors
+        reason = (done.stderr.strip().splitlines() or [str(first.get("message") if isinstance(first, dict) else first)])[-1]
         raise ProjectsError(f"GitHub refused the query: {reason}")
     return payload
 
@@ -678,18 +680,27 @@ def _change(issue: dict[str, Any]) -> str:
         # By the head's commit id, which the target's repository holds for a fork's pull request too.
         target, head = pull["base"]["ref"], pull["head"]["sha"]
         files = github_get(f"repos/{owner}/{name}/compare/{quote(target)}...{head}?per_page=1")["files"]
-        rows = sorted(((int(file["additions"]), int(file["deletions"]), str(file["filename"]), "patch" in file)
-                       for file in files), key=lambda row: (-row[0] - row[1], row[2]))
+        if not files:
+            raise ProjectsError("GitHub gives no changed files: the head is already in the target branch, or the diff is empty")
+        # A file with no lines and no `patch` has no size here: GitHub leaves both out of an empty or binary file, of a
+        # file only renamed, and of every file once the diff grows past its limit.
+        rows = sorted(((int(file["additions"]), int(file["deletions"]), str(file["filename"]),
+                        "" if file["additions"] or file["deletions"] or "patch" in file else
+                        "renamed" if file.get("status") == "renamed" else "size not given")
+                       for file in files), key=lambda row: (bool(row[3]), -row[0] - row[1], row[2]))
     except (ProjectsError, KeyError, TypeError, ValueError) as error:
         return f"The pull request {url} could not be read: {error if isinstance(error, ProjectsError) else repr(error)}"
-    lines = f"{sum(row[0] for row in rows)} lines added, {sum(row[1] for row in rows)} lines deleted"
+    sized, unknown = [row for row in rows if not row[3]], sum(1 for row in rows if row[3] == "size not given")
+    lines = f"{sum(row[0] for row in rows)} lines added, {sum(row[1] for row in rows)} lines deleted" + (
+        f" in the files GitHub gave a size for; it gave none for {unknown}, so these totals are partial" if unknown else "")
     count = f"{len(rows)} changed files, {lines}" if len(rows) < COMPARE_FILES else \
         f"at least {len(rows)} changed files; GitHub gives only the first {len(rows)}, which have {lines}"
-    shown = rows[:CHANGE_PATHS]
+    # The files with no size keep up to half of the places, so that the sized ones do not push them all out.
+    kept = min(len(rows) - len(sized), max(CHANGE_PATHS - len(sized), CHANGE_PATHS // 2))
+    shown = sized[:CHANGE_PATHS - kept] + rows[len(sized):len(sized) + kept]
     return "\n".join([f"Pull request #{number} into `{target}`: {count}.",
                       f"Changed paths, the largest first ({len(shown)} of {'those ' * (len(rows) >= COMPARE_FILES)}{len(rows)}):",
-                      *(f"- {path} ({f'+{added}/-{deleted}' if text or added or deleted else 'binary'})"
-                        for added, deleted, path, text in shown)])
+                      *(f"- {path} ({note or f'+{added}/-{deleted}'})" for added, deleted, path, note in shown)])
 
 
 def _asking(text: str, prefix: str) -> str | None:
@@ -2796,7 +2807,7 @@ def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]
                    status=say("status_join").join([*(parts or []), verdict]),
                    questions=questions(verdicts[0]), title=_short(title))
     head = _short(title) if not parts else f"{say('status_join').join(parts)} — {_short(title)}"
-    return say("news_ask_pair", ticket=mark or _code(ticket, url), urgent=urgent_words, title=head,
+    return say("news_ask_pair", ticket=mark or _code(ticket, url), urgent="" if mark else urgent_words, title=head,
                reviews="\n".join(review(part) for part in verdicts))
 
 
@@ -2806,7 +2817,7 @@ def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], tit
     if isinstance(status, str):
         return say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
                    status=status, title=_short(title))
-    return say("news_pair", ticket=mark or _code(ticket, url), urgent=say("news_urgent") if urgent else "",
+    return say("news_pair", ticket=mark or _code(ticket, url), urgent=say("news_urgent") if urgent and not mark else "",
                title=_short(title), runs="\n".join(status))
 
 
@@ -2876,22 +2887,25 @@ def news(project: str) -> str:
                         continue  # the other review of the pair already gave the news of both
                     parts = _round(state, root, project, run, triggers)
                     entry = row(item["ticket"], run)
-                    code, asked = _code(item["ticket"], entry["url"]), sum(part["count"] for part in parts)
+                    asked, entry["plain"] = sum(part["count"] for part in parts), _round_status(parts, link=False)
+                    slots = {"ticket": _code(item["ticket"], entry["url"]), "urgent": say("news_urgent") if entry["urgent"] else ""}
                     # A pair is done once its reviews and their analysis are in; the analysis counts before it is queued.
                     runs, done = len(parts) + (not any(part["event"].get("analysis") for part in parts)), sum(
                         1 for part in parts if part["path"])
                     if done < runs:
+                        # No word of how far a pair is once it cannot finish: a run ended with no report, or with a note.
+                        stuck = any(part["event"]["state"] not in ("held", *MOVING_STATES) and
+                                    (not part["path"] or part["event"].get("note")) for part in parts)
                         entry["pair"] = _round_status(parts)
-                        entry["mark"] = say("news_pair_going", ticket=code, done=done, all=runs)
+                        entry["mark"] = None if stuck else say("news_pair_going", **slots, done=done, all=runs)
                         chat.append(REPORT_AS_IS)
                         continue
                     pairs.add(run["pair"])
                     entry["asks"], entry["pair"] = (parts, None) if asked else (entry["asks"], _round_status(parts))
-                    entry["mark"] = say("news_pair_asks" if asked else "news_pair_done", ticket=code, count=asked)
-                    line = say("notify_ticket", ticket=item["ticket"],
-                               where=say("pair_join").join(_round_status(parts, link=False)))
+                    entry["mark"] = say("news_pair_asks" if asked else "news_pair_done", **slots, count=asked)
+                    line = say("notify_ticket", ticket=item["ticket"], where=say("pair_join").join(entry["plain"]))
                     chat += [f"stop the background command that shows {item['ticket']}, if this chat runs one",
-                             "notify: " + (say("notify_needs", line=line) if entry["asks"] else line), REPORT_AS_IS]
+                             "notify: " + (say("notify_needs", line=line) if asked else line), REPORT_AS_IS]
                     continue
                 path = str(item["report"])
                 text = Path(path).read_text(encoding="utf-8")
@@ -2946,8 +2960,10 @@ def news(project: str) -> str:
             for key in ("new", "closed", "moved") if found.get(key))
         chat.append("notify: " + say("notify_changed", trigger=trigger, counts=words))
 
-    # The urgent first, each group in the order its news came.
+    # The urgent first, each group in the order its news came. A run of a pair that failed has its line among the pair's.
     order = sorted(rows.items(), key=lambda pair: not pair[1]["urgent"])
+    for entry in rows.values():
+        entry["parts"] = [part for part in entry["parts"] if part not in entry.get("plain", ())]
     asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"], entry.get("mark"))
             for ticket, entry in order if entry["asks"] is not None]
     rest = [_rest_line(ticket, entry["url"], entry["urgent"], [*([say("status_join").join(entry["parts"])] if entry["parts"]

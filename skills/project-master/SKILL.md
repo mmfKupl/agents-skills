@@ -279,7 +279,7 @@ analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a 
 starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads what the
 pull request changes, judges what a mistake in it would cost, and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
 (Gemini 4 Neon while above reserve, else Claude Opus) for a small change with no pair; a pair on `T3 high`
-(Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair at `T4` (Gemini 4 Carbon `high` + Claude Fable `xhigh`)
+(Gemini 4 Neon + Claude Opus) for an ordinary one; and a pair at `T4` (Gemini 4 Carbon `high` + Claude Fable `high`)
 for a hard one. Each review of a pair is told in its first message to leave
 the other's report alone, since the later one finds the earlier report on the ticket. Never start
 the second review of a pair after the first: that one would read the first report, and
@@ -418,7 +418,8 @@ ready. Do not read the report for that. The developer asked for the status only;
 ask when they want more. A step of theirs that the news unblocks takes one line of its
 own. While a pair is not done, the news has a line for each of its runs and no
 notification, and its head line says how many of its three runs are in, such as
-«ревью идёт, готово 1 из 3». When both reviews are in, the watching script starts a run
+«ревью идёт, готово 1 из 3»; a pair that cannot finish, because a run of it failed or
+ended without a report, has the plain head, and its lines say what failed. When both reviews are in, the watching script starts a run
 that compares them and files an `analysis` report; the phone hears of the pair once that
 is in. That last news of the pair says so itself: its head line is bold, «ревью готово»,
 with the number of questions in all its reports when they ask any. So add no remark of

@@ -83,10 +83,11 @@ def issue(identifier: str, *, status: str = "In Review", assignee: str | None = 
 HEAD = "a91230b9caa2e1b2b414b49af4a28d49baabc579"
 
 
-def changed(path: str, added: int, deleted: int, binary: bool = False) -> dict:
-    """One file of a diff as GitHub's compare returns it: a binary file has no `patch`."""
-    return {"filename": path, "status": "modified", "additions": added, "deletions": deleted, "changes": added + deleted,
-            **({} if binary else {"patch": "@@"})}
+def changed(path: str, added: int, deleted: int, patch: bool = True, status: str = "modified") -> dict:
+    """One file of a diff as GitHub's compare returns it. It leaves `patch` out of an empty or binary file, of a file
+    only renamed, of a very large file, and, with the lines, of every file once the diff is too large."""
+    return {"filename": path, "status": status, "additions": added, "deletions": deleted, "changes": added + deleted,
+            **({"patch": "@@"} if patch else {})}
 
 
 def diff_of(files: object, **pull: object):
@@ -766,18 +767,70 @@ class ProjectWatchTests(unittest.TestCase):
 
     def test_the_change_lists_the_largest_paths_first_and_says_how_many_it_shows(self) -> None:
         files = [changed(f"src/part{number:02}.py", number, 0) for number in range(1, 70)]
-        files += [changed("src/a.py", 1, 68), changed("logo.png", 0, 0, binary=True), changed("empty.txt", 0, 0)]
+        files += [changed("src/a.py", 1, 68), changed("src/huge.sql", 5000, 0, patch=False)]
 
         with patch.object(project_watch, "github_get", side_effect=diff_of(files)):
             lines = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
 
-        self.assertEqual(lines[:5], ["Pull request #7 into `main`: 72 changed files, 2416 lines added, 68 lines deleted.",
-                                     "Changed paths, the largest first (60 of 72):",
-                                     "- src/a.py (+1/-68)", "- src/part69.py (+69/-0)", "- src/part68.py (+68/-0)"])
-        self.assertEqual((len(lines), lines[-1]), (2 + project_watch.CHANGE_PATHS, "- src/part11.py (+11/-0)"))
-        with patch.object(project_watch, "github_get", side_effect=diff_of(files[-2:])):
-            small = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
-        self.assertEqual(small[2:], ["- empty.txt (+0/-0)", "- logo.png (binary)"])
+        # A file too large for a patch still has its lines, and is the largest.
+        self.assertEqual(lines[:5], ["Pull request #7 into `main`: 71 changed files, 7416 lines added, 68 lines deleted.",
+                                     "Changed paths, the largest first (60 of 71):", "- src/huge.sql (+5000/-0)",
+                                     "- src/a.py (+1/-68)", "- src/part69.py (+69/-0)"])
+        self.assertEqual((len(lines), lines[-1]), (2 + project_watch.CHANGE_PATHS, "- src/part12.py (+12/-0)"))
+
+    def test_a_file_that_github_gives_no_size_for_is_not_counted_as_empty_and_stays_among_the_paths(self) -> None:
+        def text(files: list[dict]) -> list[str]:
+            with patch.object(project_watch, "github_get", side_effect=diff_of(files)):
+                return project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")).splitlines()
+
+        few = [changed("src/a.py", 3, 1), changed("new/b.py", 0, 0, patch=False, status="renamed"),
+               changed("logo.png", 0, 0, patch=False, status="added"), changed("src/moved.py", 2, 2, status="renamed")]
+        self.assertEqual(text(few), [
+            "Pull request #7 into `main`: 4 changed files, 5 lines added, 3 lines deleted in the files GitHub gave a size for; "
+            "it gave none for 1, so these totals are partial.", "Changed paths, the largest first (4 of 4):",
+            "- src/a.py (+3/-1)", "- src/moved.py (+2/-2)", "- logo.png (size not given)", "- new/b.py (renamed)"])
+        # A file only renamed has no lines indeed, so it alone leaves the totals whole.
+        self.assertEqual(text(few[:2])[0], "Pull request #7 into `main`: 2 changed files, 3 lines added, 1 lines deleted.")
+        # Past GitHub's limit of a diff every later file comes with no size: half of the places stay theirs.
+        large = text([changed(f"a/part{number:03}.py", number, 0) for number in range(1, 101)]
+                     + [changed(f"b/late{number:03}.py", 0, 0, patch=False) for number in range(100)])
+        self.assertIn("it gave none for 100, so these totals are partial.", large[0])
+        self.assertEqual((large[1], large[2], large[31], large[32], large[-1]), (
+            "Changed paths, the largest first (60 of 200):", "- a/part100.py (+100/-0)", "- a/part071.py (+71/-0)",
+            "- b/late000.py (size not given)", "- b/late029.py (size not given)"))
+
+    def test_a_pull_request_whose_head_is_already_in_its_target_is_not_a_change_of_no_lines(self) -> None:
+        with patch.object(project_watch, "github_get", side_effect=diff_of([])):
+            text = project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7"))
+
+        self.assertEqual(text, "The pull request https://github.com/acme/app/pull/7 could not be read: GitHub gives no changed "
+                               "files: the head is already in the target branch, or the diff is empty")
+
+    def test_a_call_of_gh_gives_an_object_or_one_error_whatever_gh_answers(self) -> None:
+        def gh(stdout: str, code: int = 0, stderr: str = "") -> Any:
+            return patch.object(project_watch.subprocess, "run",
+                                return_value=SimpleNamespace(stdout=stdout, stderr=stderr, returncode=code))
+
+        with gh('{"files": []}') as run:
+            self.assertEqual(project_watch.github_get("repos/acme/app/compare/main...abc"), {"files": []})
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "repos/acme/app/compare/main...abc"])
+        with gh('{"data": {"viewer": {"login": "me"}}}') as run:
+            self.assertEqual(project_watch.github("query { x }", owner="acme", number=7), {"viewer": {"login": "me"}})
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "graphql", "-f", "query=query { x }", "-f", "owner=acme", "-F", "number=7"])
+        for answer, code, stderr, reason in (
+                ('[{"filename": "a.py"}]', 0, "", "the answer is not an object"), ("null", 0, "", "the answer is not an object"),
+                ('{"message": "Not Found"}', 1, "gh: Not Found (HTTP 404)", "gh: Not Found (HTTP 404)"),
+                ('{"errors": [{"message": "no such field"}]}', 0, "", "no such field"),
+                ('{"errors": ["boom"]}', 0, "", "boom"), ('{"errors": "boom"}', 0, "", "boom")):
+            with self.subTest(answer=answer), gh(answer, code, stderr):
+                with self.assertRaisesRegex(agent_projects.ProjectsError, f"GitHub refused the query: {re.escape(reason)}$"):
+                    project_watch.github_get("repos/acme/app/pulls/7")
+        with gh("not json"), self.assertRaisesRegex(agent_projects.ProjectsError, "GitHub cannot be reached through `gh`"):
+            project_watch.github_get("repos/acme/app/pulls/7")
+        # A wrong answer to the diff is one line for the check, never an error out of the poll.
+        with gh("[]"):
+            self.assertIn("could not be read: GitHub refused the query: the answer is not an object",
+                          project_watch._change(issue("UIB-1", pull="https://github.com/acme/app/pull/7")))
 
     def test_a_diff_that_github_gives_in_part_is_not_counted_as_whole(self) -> None:
         files = [changed(f"src/part{number:03}.py", 1, 1) for number in range(project_watch.COMPARE_FILES)]
@@ -3021,21 +3074,65 @@ run:
         self.ok("ticket", "note", "UIB-7", "decision: fix UTF-16")
         self.assertNotIn("1 question", self.command("board", "billing")[1])
 
-    def test_the_last_news_of_a_pair_with_no_questions_says_in_bold_that_the_review_is_ready(self) -> None:
+    def pair(self, **facts: Any) -> Any:
+        """A pair of reviews of UIB-7 that is queued, and the way one of its runs files a report and ends."""
         self.project()
         project_watch.cycle(read_tracker=False)
         with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
             self.ok("watch", "add", "billing", "UIB-7", "--pair", "--title", "Limits")
+        with project_watch._state() as state:
+            for event in state["events"]:
+                event.update(state="started", started=project_watch._stamp(), **facts)
 
-        def report(event: int, kind: str) -> None:
+        def report(event: int, kind: str, asks: str = "") -> None:
             with project_watch._state() as state:
-                state["events"][event - 1].update(state="started", started=project_watch._stamp())
+                state["events"][event - 1].update(state="started", started=project_watch._stamp(), **facts)
             with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(event)}), \
-                    patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
+                    patch.object(sys, "stdin", io.StringIO(f"### Verdict\nready: nothing found.\n{asks}")):
                 self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", kind)
             with project_watch._state() as state:
                 state["events"][event - 1].update(state="finished", finished=project_watch._stamp())
+        return report
 
+    def test_the_news_of_an_urgent_pair_keeps_the_mark_by_the_ticket_and_counts_the_questions_of_the_analysis(self) -> None:
+        report = self.pair(urgent=True)
+
+        report(1, "review")
+        self.assertEqual(self.news()[0], "`UIB-7` _urgent_ — review running, 1 of 3 in — _Limits_")
+        report(2, "review")
+        # Both reviews are in and their analysis is not queued yet: it is still the run to come, and the phone waits.
+        news = self.news()
+        self.assertEqual(news[0], "`UIB-7` _urgent_ — review running, 2 of 3 in — _Limits_")
+        self.assertFalse([line for line in news if "notify" in line or "**" in line], news)
+        with project_watch._state() as state:
+            project_watch._queue_analyses(state, self.home, {})
+        report(3, "analysis", "\n### Needs from you\n1. Merge as it is?\n")
+
+        news = self.news()
+        self.assertEqual(news[0], "**`UIB-7` _urgent_ — review ready, waits for your answers: 1** — _Limits_")
+        self.assertTrue(news[3].startswith("[analysis (sonnet, medium): can merge](") and news[3].endswith(" — 1 question"), news)
+        self.assertTrue(any(line.startswith("- notify: UIB-7: review") and line.endswith("your answer is needed") for line in news), news)
+
+    def test_a_pair_that_cannot_finish_has_no_word_of_how_far_it_is_and_tells_of_the_failed_run_once(self) -> None:
+        report = self.pair()
+        with project_watch._state() as state:
+            state["events"][0].update(state="failed", note="boom")
+        agent_projects.news_add(self.home, "billing", {"kind": "failed", "event": 1})
+        report(2, "review")
+
+        news = self.news()
+        self.assertEqual(news[0], "`UIB-7` — _Limits_")
+        self.assertEqual([line.split("](")[0] for line in news[1:3]],
+                         ["[review Antigravity (gemini-4-neon, high): nothing found", "review Claude (claude-opus-5-6, high) failed, boom"])
+        self.assertEqual(sum("failed, boom" in line for line in "\n".join(news).split(project_watch.CHAT_PART)[0].splitlines()), 1)
+        # A review that ended with a note gets no analysis either, so the pair is not said to go on.
+        with project_watch._state() as state:
+            state["events"][0].update(state="finished", note="stopped at its limit")
+        report(1, "review")
+        self.assertEqual(self.news()[0], "`UIB-7` — _Limits_")
+
+    def test_the_last_news_of_a_pair_with_no_questions_says_in_bold_that_the_review_is_ready(self) -> None:
+        report = self.pair()
         report(1, "review")
         self.assertEqual(self.news()[0], "`UIB-7` — review running, 1 of 3 in — _Limits_")
         report(2, "review")

@@ -53,10 +53,12 @@ check:
   prompt: |
     Answer with exactly one outcome.
     The ticket was moved to In Review: read "The change" and pick the review.
-    Judge by what a mistake would cost, never by the number of lines.
+    Judge by what a mistake would cost, never by the number of lines, and go
+    by the changed paths: a word in the ticket picks nothing.
     - review_small: a mistake would be seen at once and hurts little;
-    - review_deep: a mistake would be costly or hard to see or undo;
-    - review: everything between, and when the pull request could not be read.
+    - review_deep: the paths show a costly area as the main body of the change;
+    - review: everything else, every doubt, and when "The change" is absent,
+      could not be read, or lists no files.
     A comment came in: read it and the last review report.
     - author_fixed: the author says the points are fixed, or new commits came;
     - author_replied: the author answers the points, and no new commits came;
@@ -146,16 +148,24 @@ them as they are, so write them in the developer's language:
 - The check has no network, so the script reads what it needs and writes it into the
   check's packet. For a status entry that is "The change": the number of the ticket's
   pull request, its target branch, how many files changed, the lines added and deleted,
-  and up to 60 changed paths, the largest first, each with its lines (`path (+a/-d)`,
-  or `binary`). All of it comes from the diff of the pull request's head against the
-  merge base with its target branch as it is now, which GitHub's compare gives, and
-  never from the pull request's own counters: those can count a merge of the target
-  into the branch as the change. GitHub gives at most 300 files of a diff, and then the
-  packet says "at least 300 changed files" and counts the lines of those only. The
-  paths say what the change touches; the prompt should pick by what a mistake there
-  would cost, not by the numbers. When the ticket has no pull request or GitHub cannot
-  be read, the packet says so in one line and the event goes to the check anyway, so
-  the prompt names the outcome for that case. For a comment entry it is "Code since the
+  and up to 60 changed paths, the largest first, each with its lines (`path (+a/-d)`).
+  All of it comes from the diff of the pull request's head against the merge base with
+  its target branch as it is now, which GitHub's compare gives, and never from the pull
+  request's own counters: those can count a merge of the target into the branch as the
+  change. GitHub gives at most 300 files of a diff, and then the packet says "at least
+  300 changed files" and counts the lines of those only. GitHub also gives no lines for
+  an empty or binary file, for a file that was only renamed, and for every file once
+  the diff is too large: such a path reads `(renamed)` or `(size not given)`, those
+  paths keep up to half of the 60 places after the sized ones, and when any size is
+  missing the packet says that the line totals are partial. The paths say what the
+  change touches; the prompt should pick by what a mistake there would cost, not by
+  the numbers, should ask for the costly area to be the main body of the change in the
+  paths and not a word of the ticket, and should send a doubt to the ordinary run, not
+  to the costly one. When the ticket has no pull request, GitHub cannot be read, or the
+  diff has no files (the head is already in the target), the packet says so in one line
+  and the event goes to the check anyway, so the prompt names the outcome for that
+  case. A ticket that the developer sends from the project chat has no "The change" at
+  all, so the prompt names the outcome for that too. For a comment entry it is "Code since the
   last review": the pull request's newest commit and whether it came after the last
   review report.
 - Several runs may call the same skill, as the three reviews above do. Put the

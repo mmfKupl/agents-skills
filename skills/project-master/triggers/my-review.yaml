@@ -49,29 +49,29 @@ check:
     pick. Answer with exactly one outcome.
 
     The ticket was moved to In Review, or created in it: pick the review, one
-    of review_small, review, review_deep, and never another outcome. Read "The
-    change" and the ticket, and judge by what a mistake in this change would
-    cost, never by how many files or lines it has: one changed line can lose
-    data or open access, and three hundred lines can be a harmless move of
-    code. The changed paths and the ticket say what the change touches.
+    of review_small, review, review_deep, and never another outcome. Judge by
+    what a mistake in this change would cost, never by how many files or lines
+    it has. Go by the changed paths in "The change": find the main body of the
+    change, which is where most of its product code is, its tests aside. The
+    ticket only explains the paths, and a word in it, such as "limit", "retry"
+    or "release", picks nothing by itself.
     - review_small: a mistake would be seen at once and hurts little. The
-      change is narrow and touches no stored data, money, access, sign-in,
-      security, shared contracts or background work: a style or layout fix, a
-      text, a local fix of one screen's behaviour, a test, a comment, a
-      renaming inside one module;
-    - review: everything between: new behaviour or a fix with logic of its
-      own, where a mistake stays inside one feature and can be rolled back
-      with the code. Also whenever "The change" says that no pull request was
-      found or that it could not be read;
-    - review_deep: a mistake would be costly or hard to see or undo: access
-      rights, sign-in, secrets, tenant boundaries; billing, credits, limits;
-      stored data, migrations, deletion; work that runs in parallel, queues,
-      retries; a contract others depend on, such as a public API, a stored
-      format, a release or deployment step; a change that reaches into
-      several parts of the product at once.
-    When the ticket and the changed paths disagree about what the change
-    does, judge by the paths. When you hesitate between two reviews, take the
-    deeper one.
+      main body is a style or layout fix, a text, a doc, a test, a script of
+      the CI or of the tooling, a comment, a renaming inside one module, or a
+      local fix of one screen's behaviour, with its test or without, and no
+      path touches stored data, money, access, sign-in, security, a shared
+      contract or background work;
+    - review_deep: a mistake would be costly or hard to see or undo. The main
+      body, and not one touched file among many, is a migration or a change
+      of stored data; an auth, sign-in, permission or secrets module; a
+      boundary between tenants; billing or credits code; a public API
+      contract; a step that releases or deploys the product itself;
+    - review: everything else: new behaviour or a fix with logic of its own,
+      also one that spans the front and the back. A doubt picks review: when
+      you are not sure between review and review_deep, or between
+      review_small and review, pick review. Also pick review when "The
+      change" is absent, says that no pull request was found or that it could
+      not be read, or lists no files.
 
     A comment or a review on the pull request came in: pick one of
     author_fixed, author_replied, noise, and never a review outcome. Read the

@@ -263,6 +263,24 @@ sync_managed_entries() {
   printf '%s\n' "${current_entries}" > "${manifest_file}"
 }
 
+# The target's entry becomes a copy of the source's. The old one goes whole first, whatever it is:
+# a folder with files the repository removed since, a file, or a link, of which only the link
+# itself goes, never what it names.
+replace_entry() {
+  local source="$1"
+  local target="$2"
+
+  if [[ -d "${target}" && ! -L "${target}" ]]; then
+    chmod -R u+w "${target}" || return 1
+  fi
+  rm -rf "${target}" || return 1
+  if [[ -d "${source}" ]]; then
+    mkdir -p "${target}" && cp -Rp "${source}/." "${target}/" && find "${target}" -name .DS_Store -delete || return 1
+  else
+    cp -p "${source}" "${target}" || return 1
+  fi
+}
+
 # After it each entry of the source equals the target's entry of that name, so that a file the
 # repository removed does not stay in the copy. What only the target has stays.
 install_tree() {
@@ -270,7 +288,7 @@ install_tree() {
   local target_dir="$2"
   local label="$3"
   local track_managed="${4:-1}"
-  local name source target path
+  local name
 
   if [[ ! -d "${source_dir}" ]]; then
     echo "${label} source directory not found, skipping: ${source_dir}"
@@ -282,29 +300,21 @@ install_tree() {
     echo "${label} target ${target_dir} is the source itself, skipping"
     return
   fi
+  # Two chats may update the machine at the same moment; one install of a folder goes at a time.
+  # A machine without `flock`, such as a Mac, installs without the lock.
+  exec 9>"${target_dir}/.agents-skills-install.lock"
+  if command -v flock >/dev/null 2>&1; then
+    flock 9
+  fi
   if [[ "${track_managed}" == 1 ]]; then
     sync_managed_entries "${source_dir}" "${target_dir}"
   fi
 
   while IFS= read -r name; do
     [[ -n "${name}" ]] || continue
-    source="${source_dir}/${name}"
-    target="${target_dir}/${name}"
-    # The link itself goes, never what it points to: a copy into it would change the folder it names.
-    [[ ! -L "${target}" ]] || rm -f "${target}"
-    # Another install may run at the same time, so nothing here removes what it copies: `cp` fails
-    # on a file the other one made in the same moment and writes over it the second time, and what
-    # the source does not have is removed after the copy, where the other one may have removed it.
-    if [[ ! -d "${source}" ]]; then
-      cp -p "${source}" "${target}" 2>/dev/null || cp -p "${source}" "${target}"
-    else
-      mkdir -p "${target}"
-      cp -Rp "${source}/." "${target}/" 2>/dev/null || cp -Rp "${source}/." "${target}/"
-      (cd "${target}" && { find . -mindepth 1 2>/dev/null || true; }) | while IFS= read -r path; do
-        [[ "${path}" != */.DS_Store && ( -e "${source}/${path}" || -L "${source}/${path}" ) ]] || rm -rf "${target:?}/${path}"
-      done
-    fi
+    replace_entry "${source_dir}/${name}" "${target_dir}/${name}"
   done < <(ls -1A "${source_dir}" | grep -Ev '^(\.DS_Store|\.system|\.agents-skills-managed)$' || true)
+  exec 9>&-
 
   echo "Installed ${label} from ${source_dir} to ${target_dir}"
 }

@@ -978,6 +978,29 @@ class DevelopChecksTest(DevelopRunCase):
         self.assertIn("## Step closeout", printed)
         self.assertEqual(develop_work.state_of(scheme.open_run(folder))["wait_exits"], 10)
 
+    def test_a_later_stop_takes_a_chat_decision_after_the_look_at_the_limit_of_waits_settled(self) -> None:
+        wait = [sys.executable, "-c", "print('STATUS: pending')"]
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, wait=wait)
+        self.drive(folder)
+        for index in range(1, steps_develop.MAX_WAIT_EXITS + 1):
+            (folder / "checks" / f"decision-{index}.yaml").write_text("decision: wait\nreason: going\n", encoding="utf-8")
+            code, _ = self.drive(folder)
+        self.assertEqual(code, scheme.EXIT_STOP)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(scheme.main("develop-task", ["next", str(folder), "--chat-decision", "look again"]), scheme.EXIT_DONE)
+        look = steps_develop.MAX_WAIT_EXITS + 1
+        (folder / "checks" / f"decision-{look}.yaml").write_text("decision: done\nreason: all green\n", encoding="utf-8")
+        code, printed = self.drive(folder)
+        self.assertIn("## Step closeout", printed)
+        # The closeout stops with a question of its own: the used look at the checks does not close it to the chat.
+        (folder / scheme.QUESTION_FILE).write_text("Which of the two follow-ups is filed?\n", encoding="utf-8")
+        self.assertEqual(self.drive(folder)[0], scheme.EXIT_STOP)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = scheme.main("develop-task", ["next", str(folder), "--chat-decision", "both go under Follow-ups"])
+        self.assertEqual(code, scheme.EXIT_DONE)
+
     def test_the_wait_limit_counts_the_waits_for_one_pushed_head(self) -> None:
         folder = self.create("small")
         self.drive(folder)

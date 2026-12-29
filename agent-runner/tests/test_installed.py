@@ -125,7 +125,7 @@ class InstallTreeTest(unittest.TestCase):
     def command(self, source: Path, target: Path, managed: str = "1") -> list[str]:
         script = (ROOT / "scripts" / "install-skills.sh").read_text(encoding="utf-8")
         functions = "\n".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0)
-                              for name in ("sync_managed_entries", "install_tree"))
+                              for name in ("sync_managed_entries", "replace_entry", "install_tree"))
         self.assertNotIn("rsync", functions)
         return ["bash", "-c", f'set -euo pipefail\n{functions}\ninstall_tree "$1" "$2" skills "$3"', "bash",
                 str(source), str(target), managed]
@@ -168,16 +168,38 @@ class InstallTreeTest(unittest.TestCase):
         self.assertEqual((target / ".agents-skills-managed").read_text(encoding="utf-8").split(),
                          ["added.toml", "develop", "review", "role.toml", "rules.md"])
         self.assertEqual(sorted(path.name for path in target.iterdir()),
-                         [".agents-skills-managed", ".system", "added.toml", "develop", "own", "review", "role.toml", "rules.md"])
+                         [".agents-skills-install.lock", ".agents-skills-managed", ".system", "added.toml", "develop", "own", "review", "role.toml", "rules.md"])
+
+    def test_an_entry_of_another_kind_a_link_inside_and_read_only_files_are_replaced(self) -> None:
+        source, target, elsewhere = self.temp / "repo" / "skills", self.temp / "home" / "skills", self.temp / "elsewhere"
+        self.write({
+            source / "was-file" / "SKILL.md": "new", source / "was-folder.toml": "new",
+            source / "develop" / "steps" / "a.md": "new", source / "develop" / "ref.md": "new", source / "develop" / "locked.md": "new",
+            target / "was-file": "an old file", target / "was-folder.toml" / "nested.md": "old",
+            target / "develop" / "steps": "an old file", target / "develop" / "locked.md": "old",
+            target / "develop" / "closed" / "old.md": "removed", elsewhere / "keep.md": "kept"})
+        (target / "develop" / "ref.md").symlink_to(elsewhere / "keep.md")
+        (target / "develop" / "locked.md").chmod(0o444)
+        (target / "develop" / "closed").chmod(0o555)
+        (source / "develop" / "locked.md").chmod(0o444)
+        for _ in range(2):
+            # The second install writes over the read-only copy the first one made.
+            subprocess.run(self.command(source, target), check=True, capture_output=True, text=True)
+            copied = self.files(target)
+            copied.pop(".agents-skills-managed"), copied.pop(".agents-skills-install.lock")
+            self.assertEqual(copied, self.files(source))
+            self.assertFalse((target / "develop" / "ref.md").is_symlink())
+            self.assertEqual(self.files(elsewhere), {"keep.md": "kept"})
 
     def test_skills_installed_beside_the_managed_ones_leave_them_and_their_list(self) -> None:
         source, target = self.temp / "repo" / "skills-personal", self.temp / "home" / "skills"
         self.write({source / "pdf" / "SKILL.md": "new", target / "pdf" / "old.md": "removed",
                     target / "develop" / "SKILL.md": "managed", target / ".agents-skills-managed": "develop\n"})
         subprocess.run(self.command(source, target, "0"), check=True, capture_output=True, text=True)
-        self.assertEqual(self.files(target), {".agents-skills-managed": "develop\n", "develop/SKILL.md": "managed",
-                                              "pdf/SKILL.md": "new"})
+        self.assertEqual(self.files(target), {".agents-skills-install.lock": "", ".agents-skills-managed": "develop\n",
+                                              "develop/SKILL.md": "managed", "pdf/SKILL.md": "new"})
 
+    @unittest.skipUnless(shutil.which("flock"), "installs take turns only where `flock` is")
     def test_two_installs_at_once_both_end_with_the_copy_of_the_source(self) -> None:
         for attempt in range(12):
             with self.subTest(attempt=attempt):
@@ -192,7 +214,7 @@ class InstallTreeTest(unittest.TestCase):
                 ended = [(process.communicate()[1], process.returncode) for process in started]
                 self.assertEqual([code for _, code in ended], [0, 0], ended)
                 copied = self.files(target)
-                copied.pop(".agents-skills-managed")
+                copied.pop(".agents-skills-managed"), copied.pop(".agents-skills-install.lock")
                 self.assertEqual(copied, self.files(source))
                 self.assertFalse(any(path.name == "gone" for path in target.rglob("*")))
 

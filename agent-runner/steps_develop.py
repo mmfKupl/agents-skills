@@ -471,7 +471,7 @@ def _wait_with_chat(run: scheme.Run, work: Path, look: Callable[[int], Path | No
         # The limit is on the waits for the checks of one pushed head. A state without `wait_head` is an older version's.
         if answers > state.get("wait_answers", 0) or head != state.get("wait_head", head):
             state["real_waits"] = 0
-            for key in ("wait_chat", "wait_again"):
+            for key in ("wait_chat", "wait_again", "wait_closed"):
                 state.pop(key, None)
         state.update(wait_answers=answers, wait_head=head)
         run.save()
@@ -480,7 +480,8 @@ def _wait_with_chat(run: scheme.Run, work: Path, look: Callable[[int], Path | No
             # A chat decision given after the stop buys one more look at the checks, `wait_again`, and no second one.
             decided = len(common.answers_by(run.data, common.ANSWER_BY_CHAT))
             if "wait_again" in state or decided <= state.get("wait_chat", decided):
-                state["wait_chat"] = decided
+                # `wait_closed`: the look a chat decision buys is used, so the next one is refused before it is recorded.
+                state.update(wait_chat=decided, wait_closed="wait_again" in state)
                 run.save()
                 raise common.Stop(f"the run waited {MAX_WAIT_EXITS} times for the pull request's checks without settling")
             state["wait_again"] = index
@@ -666,7 +667,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["pr"]["draft"] = False
     state = state_of(run)
-    for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "wait_head", "wait_chat", "wait_again",
+    for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "wait_head", "wait_chat", "wait_again", "wait_closed",
                 "reviewed_head", "reviews",
                 "seats", "settled", "turns", "report_copy",
                 # The draft's worker never saw the Scope, its push says nothing about the target branch by now, and
@@ -726,9 +727,9 @@ def _push_limit_blocks_chat(run: scheme.Run) -> bool:
 def _wait_limit_blocks_chat(run: scheme.Run) -> bool:
     """The run stopped at the limit of waits again after the one more look a chat decision bought."""
     state = state_of(run)
-    return (state.get("real_waits", 0) >= MAX_WAIT_EXITS and state.get("wait_exits", 0) >= state.get("wait_again", float("inf"))
-            and state.get("pushed") == state.get("wait_head")
-            and common.developer_answer_count(run.data) <= state.get("wait_answers", 0))
+    return bool(state.get("wait_closed")) and run.data.get("status") == "needs_user_input" \
+        and state.get("pushed") == state.get("wait_head") \
+        and common.developer_answer_count(run.data) <= state.get("wait_answers", 0)
 
 
 def check_chat_decision(run: scheme.Run, text: str) -> None:

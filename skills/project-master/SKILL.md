@@ -272,7 +272,8 @@ When the developer asks for a review by both agents, such as `/cross-review UIB-
 reviews start at once, Claude and Antigravity, on the model a review usually gets and its
 peer, each with a report of its own that names its run, so that neither reads the
 other. Once both are in, a third run compares them. The board and the news give the
-ticket and its title, then each review a line with its model and its questions, the
+ticket and its title, in the news with how many of the three runs are in and, once all
+are, in bold that the review is ready; then each review a line with its model and its questions, the
 worse verdict first, then the analysis, and the phone hears of the pair once the
 analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a `second` model, as `my review` does,
 starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads what the
@@ -416,9 +417,13 @@ list of its questions, no comparison when the second of two reviews of a ticket 
 ready. Do not read the report for that. The developer asked for the status only; they
 ask when they want more. A step of theirs that the news unblocks takes one line of its
 own. While a pair is not done, the news has a line for each of its runs and no
-notification. When both reviews are in, the watching script starts a run that compares
-them and files an `analysis` report; the phone hears of the pair once that is in. Do
-not read the reports of a pair either: the analysis did.
+notification, and its head line says how many of its three runs are in, such as
+«ревью идёт, готово 1 из 3». When both reviews are in, the watching script starts a run
+that compares them and files an `analysis` report; the phone hears of the pair once that
+is in. That last news of the pair says so itself: its head line is bold, «ревью готово»,
+with the number of questions in all its reports when they ask any. So add no remark of
+your own that a news is the final one or that more is to come. Do not read the reports of
+a pair either: the analysis did.
 
 - The news of one reading is one message, each ticket once, every ticket in a line of
   the same look: its number, its status with the verdict, which opens the report, and

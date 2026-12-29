@@ -127,6 +127,13 @@ news_questions: "{count} questions"
 pair_join: " · "
 news_ask_pair: "{ticket}{urgent} — _{title}_\n{reviews}"
 news_pair: "{ticket}{urgent} — _{title}_\n{runs}"
+# Что стоит на месте {ticket} в двух строках выше, когда новость о паре: пока пара идёт, сколько её запусков
+# готово (сравнение двух ревью считается третьим), а когда готовы оба ревью и сравнение, жирным, что ревью
+# готово, и сколько вопросов к тебе во всех её отчётах. Разработчик попросил 29.12.2026: последнюю новость о
+# паре было не отличить от предыдущих.
+news_pair_going: "{ticket} — ревью идёт, готово {done} из {all}"
+news_pair_done: "**{ticket} — ревью готово**"
+news_pair_asks: "**{ticket} — ревью готово, ждёт твоих ответов: {count}**"
 news_review: "[{verdict}]({link}) — {questions}"
 news_review_quiet: "[{verdict}]({link})"
 news_review_going: "{verdict}"

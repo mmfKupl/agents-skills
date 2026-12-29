@@ -2775,7 +2775,7 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
 
 
 def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]], title: Any,
-              parts: list[str] | None = None) -> str:
+              parts: list[str] | None = None, mark: str | None = None) -> str:
     """A ticket whose report asks the developer something: one line like any other, with how
     many questions after the verdict. `verdicts` are its reports: the status of each, its
     report, and how many questions it asks. The reviews of a pair take a line each under
@@ -2796,17 +2796,17 @@ def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]
                    status=say("status_join").join([*(parts or []), verdict]),
                    questions=questions(verdicts[0]), title=_short(title))
     head = _short(title) if not parts else f"{say('status_join').join(parts)} — {_short(title)}"
-    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, title=head,
+    return say("news_ask_pair", ticket=mark or _code(ticket, url), urgent=urgent_words, title=head,
                reviews="\n".join(review(part) for part in verdicts))
 
 
-def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any) -> str:
-    """Any other ticket: one line, with the first words of its title. A pair takes the
-    ticket and its title first, then a line for each of its runs."""
+def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any, mark: str | None = None) -> str:
+    """Any other ticket: one line, with the first words of its title. A pair takes the ticket and its title first,
+    then a line for each of its runs; in its news `mark` stands for the number: the number with how far the pair is."""
     if isinstance(status, str):
         return say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
                    status=status, title=_short(title))
-    return say("news_pair", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
+    return say("news_pair", ticket=mark or _code(ticket, url), urgent=say("news_urgent") if urgent else "",
                title=_short(title), runs="\n".join(status))
 
 
@@ -2876,18 +2876,18 @@ def news(project: str) -> str:
                         continue  # the other review of the pair already gave the news of both
                     parts = _round(state, root, project, run, triggers)
                     entry = row(item["ticket"], run)
-                    if any(part["path"] is None for part in parts) or not any(
-                            part["event"].get("analysis") for part in parts):
-                        # A pair not yet done: a line each, and the phone waits for the other
-                        # review and the analysis of the two.
+                    code, asked = _code(item["ticket"], entry["url"]), sum(part["count"] for part in parts)
+                    # A pair is done once its reviews and their analysis are in; the analysis counts before it is queued.
+                    runs, done = len(parts) + (not any(part["event"].get("analysis") for part in parts)), sum(
+                        1 for part in parts if part["path"])
+                    if done < runs:
                         entry["pair"] = _round_status(parts)
+                        entry["mark"] = say("news_pair_going", ticket=code, done=done, all=runs)
                         chat.append(REPORT_AS_IS)
                         continue
                     pairs.add(run["pair"])
-                    if any(part["count"] for part in parts):
-                        entry["asks"], entry["pair"] = parts, None
-                    else:
-                        entry["pair"] = _round_status(parts)
+                    entry["asks"], entry["pair"] = (parts, None) if asked else (entry["asks"], _round_status(parts))
+                    entry["mark"] = say("news_pair_asks" if asked else "news_pair_done", ticket=code, count=asked)
                     line = say("notify_ticket", ticket=item["ticket"],
                                where=say("pair_join").join(_round_status(parts, link=False)))
                     chat += [f"stop the background command that shows {item['ticket']}, if this chat runs one",
@@ -2948,11 +2948,11 @@ def news(project: str) -> str:
 
     # The urgent first, each group in the order its news came.
     order = sorted(rows.items(), key=lambda pair: not pair[1]["urgent"])
-    asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"])
+    asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"], entry.get("mark"))
             for ticket, entry in order if entry["asks"] is not None]
     rest = [_rest_line(ticket, entry["url"], entry["urgent"], [*([say("status_join").join(entry["parts"])] if entry["parts"]
                                                                  else []), *entry["pair"]]
-                       if entry.get("pair") else say("status_join").join(entry["parts"]), entry["title"])
+                       if entry.get("pair") else say("status_join").join(entry["parts"]), entry["title"], entry.get("mark"))
             for ticket, entry in order if entry["asks"] is None and (entry["parts"] or entry.get("pair"))]
     shown = _layout(asks, rest)
     shown = "\n\n".join(part for part in [shown, *extra] if part)

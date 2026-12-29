@@ -125,6 +125,11 @@ DEFAULTS: dict[str, Any] = {
     "pair_join": " · ",
     "news_ask_pair": "{ticket}{urgent} — _{title}_\n{reviews}",
     "news_pair": "{ticket}{urgent} — _{title}_\n{runs}",
+    # What stands for `{ticket}` in the two lines above when the news is about a pair: how far it is while it runs,
+    # and in bold once both reviews and their analysis are in, with the questions of all its reports counted.
+    "news_pair_going": "{ticket} — review running, {done} of {all} in",
+    "news_pair_done": "**{ticket} — review ready**",
+    "news_pair_asks": "**{ticket} — review ready, waits for your answers: {count}**",
     "news_review": "[{verdict}]({link}) — {questions}",
     "news_review_quiet": "[{verdict}]({link})",
     "news_review_going": "{verdict}",

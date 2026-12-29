@@ -2961,12 +2961,13 @@ run:
 
         day = project_watch._stamp()[:10]
         review(2, "### Verdict\nready after fixes: UTF-16.\n\n### Needs from you\n1. Fix it?\n\n### Findings\n#### P2 — UTF-16\n- x\n")
-        # Half a pair: the ticket and its title, then a line for each review, and no notification.
+        # Half a pair: the ticket, how far the pair is, and its title, then a line for each review, and no notification.
         url = "https://linear.app/x/issue/UIB-7"
         first, second, third = (f".agent-reports/{day}-UIB-7-review.md", f".agent-reports/{day}-UIB-7-review-2.md",
                                 f".agent-reports/{day}-UIB-7-analysis.md")
         shown = self.command("news", "billing")[1]
-        self.assertIn(f"[`UIB-7`]({url}) — _Limits_\n[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first})\n"
+        self.assertIn(f"[`UIB-7`]({url}) — review running, 1 of 3 in — _Limits_\n"
+                      f"[review Antigravity (gemini-4-neon, high): 1 P2, fix first]({first})\n"
                       "review Claude (claude-opus-5-6, high) running", shown)
         self.assertNotIn("notify", shown)
         review(1, "### Verdict\nready: nothing found.\n\n### Needs from you\n1. Accept UTF-16?\n2. Docs?\n")
@@ -2987,6 +2988,8 @@ run:
         self.assertEqual(project_watch._access(analysis[0], analysis[0]["asked"]), "no_writes")
         shown = self.command("news", "billing")[1]
         self.assertIn("analysis (sonnet, medium) queued", shown)
+        self.assertIn(f"[`UIB-7`]({url}) — review running, 2 of 3 in — _Limits_\n", shown)
+        self.assertNotIn("**", shown.split(project_watch.CHAT_PART)[0])      # only the last news of a pair is bold
         self.assertNotIn("notify", shown)                               # the phone waits for the analysis
         with project_watch._state() as state:
             state["events"][-1].update(state="started", started=project_watch._stamp())
@@ -3001,7 +3004,8 @@ run:
                 f"[review Claude (claude-opus-5-6, high): nothing found]({second}) — 2 questions",
                 f"[analysis (sonnet, medium): fix first]({third})"]
         news = self.news()
-        self.assertEqual(news[:4], both)
+        # The last news of the pair says so in bold, with the questions of all its reports; the board stays as it was.
+        self.assertEqual(news[:4], [f"**[`UIB-7`]({url}) — review ready, waits for your answers: 3** — _Limits_", *both[1:]])
         self.assertIn("- notify: UIB-7: review Antigravity (gemini-4-neon, high): 1 P2, fix first · review Claude (claude-opus-5-6, "
                       "high): nothing found · analysis (sonnet, medium): fix first, your answer is needed", news)
         self.assertIn("- " + project_watch.REPORT_AS_IS, news)
@@ -3017,6 +3021,35 @@ run:
         self.ok("ticket", "note", "UIB-7", "decision: fix UTF-16")
         self.assertNotIn("1 question", self.command("board", "billing")[1])
 
+    def test_the_last_news_of_a_pair_with_no_questions_says_in_bold_that_the_review_is_ready(self) -> None:
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            self.ok("watch", "add", "billing", "UIB-7", "--pair", "--title", "Limits")
+
+        def report(event: int, kind: str) -> None:
+            with project_watch._state() as state:
+                state["events"][event - 1].update(state="started", started=project_watch._stamp())
+            with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(event)}), \
+                    patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
+                self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", kind)
+            with project_watch._state() as state:
+                state["events"][event - 1].update(state="finished", finished=project_watch._stamp())
+
+        report(1, "review")
+        self.assertEqual(self.news()[0], "`UIB-7` — review running, 1 of 3 in — _Limits_")
+        report(2, "review")
+        with project_watch._state() as state:
+            project_watch._queue_analyses(state, self.home, {})
+        self.assertEqual(self.news()[0], "`UIB-7` — review running, 2 of 3 in — _Limits_")
+        report(3, "analysis")
+
+        news = self.news()
+        self.assertEqual(news[0], "**`UIB-7` — review ready** — _Limits_")
+        self.assertEqual([line.split("]")[0] for line in news[1:4]],
+                         ["[review Claude (claude-opus-5-6, high): nothing found",
+                          "[review Antigravity (gemini-4-neon, high): nothing found", "[analysis (sonnet, medium): can merge"])
+        self.assertTrue(any(line.startswith("- notify: UIB-7: review") and "answer is needed" not in line for line in news), news)
 
     def test_a_pair_is_claude_and_the_peer_model_of_the_other_agent(self) -> None:
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),

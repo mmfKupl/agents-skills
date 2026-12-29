@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shlex
@@ -112,6 +113,12 @@ ANALYSIS_RUN = ("sonnet", "medium")
 # the tickets that are under it. A run's `label` is how its step is called; its `status`
 # is the same in English, for the status lines of the news.
 TRIGGER_WORDS = ("about",)
+# How a trigger with a vendor order spreads its runs over it, and each way in plain words.
+PICKS = {
+    "first": "every run goes to the first vendor of the order that can take it",
+    "alternate": "the runs take the vendors of the order in turn",
+    "random": "each run starts the order from a vendor chosen at random",
+}
 # Text no person wrote for a reviewer: an agent's report, which starts with the name of
 # its skill (`$develop-please:`), or a command for a bot (`/e2e-preview ...`).
 AGENT_COMMENT = re.compile(r"\s*(\$[a-z][a-z0-9-]*:|/[a-z][a-z0-9-]*(\s|$))")
@@ -274,7 +281,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
         if problem:
             raise bad(f"{label}: {problem}")
 
-    unknown = sorted(set(document) - {"name", "on_any", "check", "run", "vendors", *TRIGGER_WORDS})
+    unknown = sorted(set(document) - {"name", "on_any", "check", "run", "vendors", "pick", *TRIGGER_WORDS})
     if unknown:
         raise bad(f"unknown field `{unknown[0]}`")
     for key in TRIGGER_WORDS:
@@ -285,6 +292,11 @@ def _read_trigger(path: Path) -> dict[str, Any]:
     if vendors is not None and (not isinstance(vendors, list) or not vendors or len(set(vendors)) != len(vendors)
                                 or any(vendor not in agent_vendors.NAMES for vendor in vendors)):
         raise bad(f"`vendors` must list each of {', '.join(agent_vendors.NAMES)} at most once, the one to prefer first")
+    pick = document.get("pick", "first")
+    if not isinstance(pick, str) or pick not in PICKS:
+        raise bad(f"`pick` must be {', '.join(PICKS)}")
+    if pick != "first" and len(vendors or []) < 2:
+        raise bad(f"`pick: {pick}` needs `vendors` with at least two names: one vendor leaves nothing to spread the runs over")
     if not isinstance(name, str) or not name.strip():
         raise bad("`name` must be text")
     if not isinstance(runs, dict) or not runs:
@@ -372,6 +384,7 @@ def _read_trigger(path: Path) -> dict[str, Any]:
             raise bad("an entry with no `then` needs a `check` in the trigger")
     return {"name": name.strip(), "on_any": entries, "check": check, "run": runs, "file": str(path),
             **({"vendors": vendors} if vendors else {}),
+            **({"pick": pick} if pick != "first" else {}),
             **{key: document[key].strip() for key in TRIGGER_WORDS if document.get(key)}}
 
 
@@ -421,6 +434,7 @@ def _describe(trigger: dict[str, Any], used: dict[str, list[str]]) -> dict[str, 
         "from": "made on this machine" if made_here else "ready, comes with the skills",
         "on_in_projects": used.get(trigger["name"], []),
         **({"vendors": trigger["vendors"]} if trigger.get("vendors") else {}),
+        **({"pick": PICKS[trigger["pick"]]} if trigger.get("pick") else {}),
         "when": [_when(entry) for entry in trigger["on_any"]],
         # What an entry starts by name, apart from what only the check can pick.
         "starts_directly": {key: text for key, text in described.items() if key in direct},
@@ -2413,6 +2427,33 @@ def _vendors_of(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> l
     return order if order and isinstance(run, dict) and run.get("access") != "notes" else None
 
 
+def _random_start(count: int) -> int:
+    """Which vendor of an order a run under `pick: random` starts from; the tests replace it."""
+    return random.randrange(count)
+
+
+def _turned(state: dict[str, Any], project: str, trigger: dict[str, Any]) -> list[str]:
+    """The trigger's vendor order as its next run in the project goes through it: from the
+    first vendor, from the one after the vendor its last run there went to, or from a
+    vendor chosen at random, as its `pick` says."""
+    order = list(trigger["vendors"])
+    if trigger.get("pick") == "alternate":
+        last = state.get("turns", {}).get(project, {}).get(trigger["name"])
+        start = order.index(last) + 1 if last in order else 0
+    elif trigger.get("pick") == "random":
+        start = _random_start(len(order))
+    else:
+        return order
+    start %= len(order)
+    return order[start:] + order[:start]
+
+
+def _took_turn(state: dict[str, Any], project: str, trigger: dict[str, Any], vendor: str) -> None:
+    """Remember the vendor a run of the trigger went to in the project, for the next turn."""
+    if trigger.get("pick") == "alternate":
+        state.setdefault("turns", {}).setdefault(project, {})[trigger["name"]] = vendor
+
+
 def _falls_back_itself(run: Any) -> bool:
     """A run whose scheme moves the second run of a pair below the reserve to the first
     vendor with a lower model, so that the pair never goes alone."""
@@ -2474,14 +2515,16 @@ def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
 
 def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> list[str]:
     """Give each waiting event whose trigger has a vendor order the first vendor with the
-    reserve left: its run becomes the peer model there. A run with `second: true` gets the
-    next such vendor for its second review, or goes alone with the words about it. An event
-    with no such vendor stays unrouted, and `_low` holds it."""
+    reserve left: its run becomes the peer model there. The order starts where the trigger's
+    `pick` says, and the vendor that took the run uses up the turn. A run with `second: true`
+    gets the next such vendor for its second review, or goes alone with the words about it.
+    An event with no such vendor stays unrouted, and `_low` holds it."""
     lines = []
     for event in state["events"]:
-        order = _vendors_of(event, triggers)
-        if event["state"] != "waiting" or event.get("routed") or not order:
+        if event["state"] != "waiting" or event.get("routed") or not _vendors_of(event, triggers):
             continue
+        trigger = triggers[event["trigger"]]
+        order = _turned(state, event["project"], trigger)
         run = _run(event, triggers)
         routes, notes, _ = _by_order(state, order, run["model"], run["effort"], _by_developer(event),
                                       _chat_access(event, run))
@@ -2489,6 +2532,7 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
             continue
         vendor, model, effort = routes[0]
         event.update(routed=vendor, model=model, effort=effort)
+        _took_turn(state, event["project"], trigger, vendor)
         if run.get("second") is not True:
             continue
         if len(routes) > 1:
@@ -3522,6 +3566,7 @@ def project_remove(name: str) -> dict[str, Any]:
         for key in ("links", "board"):
             state[key].pop(name, None)
         (state["digest"].get("last") or {}).pop(name, None)
+        state.get("turns", {}).pop(name, None)
     tickets_removed, tickets_kept = [], []
     for path in sorted((root / "tickets").glob("*.md")):
         with projects._locked(path):
@@ -3610,7 +3655,8 @@ def reserve(percent: int | None) -> dict[str, Any]:
 def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
     """For each trigger with a vendor order, in the projects that have it on: the order, the
     reserve, what is left on each vendor now (the kept reading, read again when stale, with
-    no model call), and where the next run of each outcome would go."""
+    no model call), and where the next run of each outcome would go. A trigger that spreads its
+    runs says how in `pick`; `goes` follows its turn only for one project and `alternate`."""
     triggers, _ = load_triggers()
     root = projects._require_home()
     on = projects._load_project(root, project)[1].get("triggers") or [] if project else None
@@ -3620,6 +3666,8 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
         for name, trigger in sorted(triggers.items()):
             if not trigger.get("vendors") or on is not None and name not in on:
                 continue
+            # The next turn of `alternate` is known for one project; `random` is not known before the run.
+            order = _turned(state, project, trigger) if project and trigger.get("pick") == "alternate" else trigger["vendors"]
             left = {}
             for vendor in trigger["vendors"]:
                 kept = _usage(state, vendor)
@@ -3632,14 +3680,16 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
                 if run.get("access") == "notes":
                     goes[key] = f"claude {run['model']} {run['effort']}"
                     continue
-                routes = _by_order(state, trigger["vendors"], run["model"], run["effort"], False, _chat_access({}, run))[0]
+                routes = _by_order(state, order, run["model"], run["effort"], False, _chat_access({}, run))[0]
                 text = " + ".join(f"{vendor} {model.split('-')[1] if model.startswith('claude-') else model.rsplit('-', 1)[-1]} {effort}"
                                   for vendor, model, effort in routes[:2 if run.get("second") else 1])
                 one = run.get("second") and len(routes) == 1
                 if one and _falls_back_itself(run):
                     text += ", twice: the second on a lower model"
                 goes[key] = ("alone on " if one and not _falls_back_itself(run) else "") + text if routes else "held"
-            rows.append({"trigger": name, "order": trigger["vendors"], "reserve": f"{reserve}%", "left": left, "goes": goes})
+            rows.append({"trigger": name, "order": trigger["vendors"],
+                         **({"pick": PICKS[trigger["pick"]]} if trigger.get("pick") else {}),
+                         "reserve": f"{reserve}%", "left": left, "goes": goes})
     return rows
 
 
@@ -3664,11 +3714,12 @@ def digest(at: str | None, zone: str | None, off: bool) -> dict[str, Any]:
 
 
 def _queue_asked(project: str, ticket: str, event: dict[str, Any] | list[dict[str, Any]],
-                 packet: Any = None) -> tuple[Any, dict[str, Any]]:
+                 packet: Any = None, turn: tuple[dict[str, Any], str] | None = None) -> tuple[Any, dict[str, Any]]:
     """Record an event that the developer asked for, unless nothing would start it or
     the ticket has one going. Return the event and the answer of the command. A list of
     events is a pair: they are recorded together, each marked with the number of the
-    first, and the answer has a list."""
+    first, and the answer has a list. `turn` is the trigger whose vendor order the event
+    followed and the vendor it took: it is remembered only with an event that was recorded."""
     root = projects._require_home()
     with _state() as state:
         watching = _watching(state)
@@ -3699,6 +3750,8 @@ def _queue_asked(project: str, ticket: str, event: dict[str, Any] | list[dict[st
             (folder / "packet.md").write_text(packet(event), encoding="utf-8")
             event["check_dir"] = str(folder)
         state["events"].append(event)
+        if turn:
+            _took_turn(state, project, *turn)
         return event, {"events": [_public(event)], "queue": _queue(state), "watching": watching}
 
 
@@ -3766,10 +3819,12 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
     on = document.get("triggers") or []
     # A step costs and reads the same whoever started it: what a trigger gives the same
     # skill, a trigger of this project first.
+    def of_skill(name: str) -> list[dict[str, Any]]:
+        return [run for run in (triggers.get(name) or {"run": {}})["run"].values()
+                if isinstance(run, dict) and run.get("command", "").lstrip("/$").split()[:1] == [skill.group(1)]]
+
     usual = next(((run["model"], run["effort"]) for name in [*on, *sorted(set(triggers) - set(on))]
-                  for run in (triggers.get(name) or {"run": {}})["run"].values()
-                  if isinstance(run, dict) and run.get("command", "").lstrip("/$").split()[:1] == [skill.group(1)]),
-                 DEFAULT_RUN)
+                  for run in of_skill(name)), DEFAULT_RUN)
     if pair:
         # What a review usually gets, and its peer: honor an active trigger's `vendors` order when set,
         # but for a vendor whose chat cannot run this step.
@@ -3841,6 +3896,19 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                                                                    step=_step(event, triggers))),
                      model=event["asked"]["model"], effort=event["asked"]["effort"]) for event in events]
         return {**answer, "say": "\n".join(lines)}
+    turn = None
+    # With no model named, the step spreads over the vendors as the trigger that gives its skill
+    # the run does: a trigger of this project with `pick`. The developer's word has no reserve,
+    # so the first vendor of the turned order whose chat can run the step takes it.
+    spreading = next((triggers[name] for name in on if of_skill(name)), None)
+    if model is None and spreading and spreading.get("pick") and effort in (None, *agent_models.EFFORTS):
+        access = _chat_access({"asked": {}}, {"command": text})
+        vendor = next((name for name in _turned(_read_state(root), project, spreading)
+                       if access in agent_vendors.get(name).CHAT_ACCESS), None)
+        if vendor:
+            claude = agent_models.peer(agent_models.model_id(str(usual[0])), "claude")
+            model, effort = _vendor_route(claude, effort or usual[1], vendor)
+            turn = (spreading, vendor)
     model, effort = model or usual[0], effort or usual[1]
     problem = _model_problem(model, effort)
     if problem:
@@ -3851,7 +3919,7 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
         **({"about": " ".join(about.split())[:80]} if about and about.strip() else {}),
         # The chat that asked knows of the run, so its start is not told to it.
         "known": True,
-    })
+    }, turn=turn)
     queue = answer["queue"]
     where = say("where_starting" if queue["running"] < queue["limit"] else "where_waiting", step=_step(event, triggers))
     return {**answer, "say": say("asked", line=_line(ticket, title, url, where), model=model, effort=effort)}

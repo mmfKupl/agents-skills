@@ -1241,6 +1241,209 @@ class ProjectWatchTests(unittest.TestCase):
             file.write_text(text.replace("second: neon", f"second: {value}"))
             self.assertIn(words, self.command("trigger", "check", str(file))[2])
 
+    def pick_triggers(self, pick: str | None) -> dict[str, dict]:
+        """`my review` as it ships, with a `pick` next to its vendor order, as the only trigger."""
+        text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
+        self.assertEqual(text.count("vendors: [gemini, claude]\n"), 1)
+        if pick:
+            text = text.replace("vendors: [gemini, claude]\n", f"vendors: [gemini, claude]\npick: {pick}\n")
+        self.write_trigger(self.root / "mine", text, "my-review.yaml")
+        triggers, problems = project_watch.load_triggers()
+        self.assertEqual(problems, [])
+        return triggers
+
+    def routing_state(self, **left: float) -> dict:
+        """The record with what is left of each vendor's limit just read, and no events."""
+        return {"events": [], "problems": [], "limited": {}, "reserve": 15, "next_id": 0, "usage": {
+            vendor: {"at": project_watch._stamp(), "windows": [{"name": "seven_day", "left": percent, "resets": None}]}
+            for vendor, percent in left.items()}}
+
+    def routed(self, state: dict, triggers: dict, ticket: str, *, run: str = "review_small", project: str = "billing",
+               trigger: str = "my review", **more) -> dict:
+        """A new waiting event of a trigger, after the routing went over the record."""
+        state["next_id"] += 1
+        event = {"id": state["next_id"], "key": f"move|{ticket}", "project": project, "trigger": trigger, "run": run,
+                 "ticket": ticket, "what": "moved", "state": "waiting", **more}
+        state["events"].append(event)
+        project_watch._route_events(state, triggers)
+        return event
+
+    def set_left(self, state: dict, vendor: str, percent: float) -> None:
+        state["usage"][vendor]["windows"][0]["left"] = percent
+
+    def test_pick_is_checked_when_the_file_is_read_and_shown_in_plain_words(self) -> None:
+        text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
+        order = "vendors: [gemini, claude]\n"
+        file = self.root / "pick.yaml"
+        cases = {
+            "`pick` must be first, alternate, random": text.replace(order, order + "pick: sometimes\n"),
+            "`pick` must be first, alternate, random ": text.replace(order, order + "pick: [alternate]\n"),
+            "`pick: alternate` needs `vendors` with at least two names": text.replace(order, "vendors: [gemini]\npick: alternate\n"),
+            "`pick: random` needs `vendors` with at least two names": text.replace(order, "pick: random\n"),
+        }
+        for words, changed in cases.items():
+            file.write_text(changed)
+            self.assertIn(words.strip(), self.command("trigger", "check", str(file))[2])
+
+        shown = {}
+        for pick in ("alternate", "random", "first", None):
+            file.write_text(text.replace(order, order + f"pick: {pick}\n") if pick else text)
+            shown[pick] = self.ok("trigger", "check", str(file))
+        self.assertEqual(shown["alternate"]["pick"], "the runs take the vendors of the order in turn")
+        self.assertEqual(shown["random"]["pick"], "each run starts the order from a vendor chosen at random")
+        # `first` is the trigger with no `pick`: nothing more is said or kept about it.
+        self.assertEqual(shown["first"], shown[None])
+        self.assertNotIn("pick", shown[None])
+        self.assertNotIn("pick", project_watch._trigger(file))
+        self.pick_triggers("alternate")
+        self.project()
+        self.assertEqual(self.ok("trigger", "list", "--project", "billing")["on"][0]["pick"], shown["alternate"]["pick"])
+
+    def test_with_pick_alternate_the_runs_take_the_vendors_in_turn_and_a_skipped_vendor_keeps_its_turn(self) -> None:
+        triggers = self.pick_triggers("alternate")
+        state = self.routing_state(gemini=70.0, claude=70.0)
+
+        went = [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (1, 2)]
+        self.set_left(state, "gemini", 5.0)
+        # It is Antigravity's turn, and it is below the reserve: Claude takes the run, and the turn stays.
+        went += [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (3, 4)]
+        self.set_left(state, "gemini", 70.0)
+        went += [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (5, 6)]
+
+        self.assertEqual(went, ["gemini", "claude", "claude", "claude", "gemini", "claude"])
+        self.assertEqual([(event["model"], event["effort"]) for event in state["events"][:2]],
+                         [("gemini-4-neon", "medium"), ("claude-opus-5-6", "medium")])
+        self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
+        # With no vendor that qualifies the event is held as before, and no turn is used up.
+        self.set_left(state, "gemini", 5.0)
+        self.set_left(state, "claude", 5.0)
+        held = self.routed(state, triggers, "UIB-7")
+        self.assertNotIn("routed", held)
+        self.assertIn("gemini has 5% of its weekly limit left", project_watch._low(state, held, triggers)["note"])
+        self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
+        # The developer's word starts it whatever is left, from the vendor whose turn it is.
+        held["said"] = True
+        project_watch._route_events(state, triggers)
+        self.assertEqual((held["routed"], state["turns"]["billing"]["my review"]), ("gemini", "gemini"))
+        # A run that holds notes stays on Claude and takes no turn.
+        self.assertNotIn("routed", self.routed(state, triggers, "UIB-8", run="own_request"))
+        self.assertEqual(state["turns"]["billing"]["my review"], "gemini")
+
+    def test_two_projects_and_two_triggers_do_not_share_a_turn(self) -> None:
+        triggers = self.pick_triggers("alternate")
+        triggers["second"] = {**triggers["my review"], "name": "second"}
+        state = self.routing_state(gemini=70.0, claude=70.0)
+
+        went = [self.routed(state, triggers, f"UIB-{number}", **where)["routed"] for number, where in enumerate((
+            {}, {"project": "other"}, {"trigger": "second"}, {}, {"project": "other"}, {"trigger": "second"}))]
+
+        self.assertEqual(went, ["gemini", "gemini", "gemini", "claude", "claude", "claude"])
+        self.assertEqual(state["turns"], {"billing": {"my review": "claude", "second": "claude"},
+                                          "other": {"my review": "claude"}})
+
+    def test_with_pick_random_each_run_starts_the_order_from_the_chosen_vendor(self) -> None:
+        triggers = self.pick_triggers("random")
+        state = self.routing_state(gemini=70.0, claude=70.0)
+
+        with patch.object(project_watch, "_random_start", side_effect=[1, 0, 1, 1]) as chosen:
+            went = [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (1, 2, 3)]
+            self.set_left(state, "claude", 5.0)
+            went.append(self.routed(state, triggers, "UIB-4")["routed"])       # the chosen one is skipped
+
+        self.assertEqual(went, ["claude", "gemini", "claude", "gemini"])
+        self.assertEqual([call.args for call in chosen.call_args_list], [(2,)] * 4)
+        self.assertNotIn("turns", state)
+        self.assertIn(project_watch._random_start(2), (0, 1))
+
+    def test_a_pair_under_pick_alternate_starts_from_the_picked_vendor_and_has_its_second_on_the_next(self) -> None:
+        triggers = self.pick_triggers("alternate")
+        state = self.routing_state(gemini=70.0, claude=70.0)
+
+        first = self.routed(state, triggers, "UIB-1", run="review")
+        second = self.routed(state, triggers, "UIB-2", run="review")
+        self.assertEqual([(event["routed"], event["pair_with"]["vendor"]) for event in (first, second)],
+                         [("gemini", "claude"), ("claude", "gemini")])
+        project_watch._pair_up(state, triggers)
+
+        self.assertEqual([(event["ticket"], event["pair"], event["routed"], event["who"]) for event in state["events"]], [
+            ("UIB-1", 1, "gemini", "Antigravity"), ("UIB-2", 2, "claude", "Claude"),
+            ("UIB-1", 1, "claude", "Claude"), ("UIB-2", 2, "gemini", "Antigravity")])
+        self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
+
+    def test_a_step_asked_for_in_the_project_chat_takes_its_turn_unless_a_model_is_named(self) -> None:
+        self.pick_triggers("alternate")
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+
+        def add(ticket: str, *options: str) -> tuple[int, str, str]:
+            with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
+                return self.command("watch", "add", "billing", ticket, *options)
+
+        def asked(ticket: str, *options: str) -> tuple[str, str]:
+            code, stdout, stderr = add(ticket, *options)
+            self.assertEqual(code, 0, stderr)
+            answer = yaml.safe_load(stdout)
+            run = answer["events"][0]["asked"]
+            self.assertIn(f"review-task is starting, on {run['model']}, {run['effort']}.", answer["say"])
+            return run["model"], run["effort"]
+
+        went = [asked("UIB-7"),
+                asked("UIB-8", "--model", "neon"),           # the developer named the model: it decides, and takes no turn
+                asked("UIB-9")]
+        self.assertIn("UIB-9 has event 3 going already", add("UIB-9")[2])       # a step that was refused takes no turn
+        self.assertIn("`effort` must be one of", add("UIB-13", "--effort", "nope")[2])
+        went += [asked("UIB-10"), asked("UIB-11", "--model", "opus"), asked("UIB-12", "--effort", "medium")]
+
+        self.assertEqual(went, [("gemini-4-neon", "high"), ("neon", "high"), ("claude-opus-5-6", "high"),
+                                ("gemini-4-neon", "high"), ("opus", "high"), ("claude-opus-5-6", "medium")])
+        self.assertEqual(yaml.safe_load((self.home / "watch.yaml").read_text())["turns"], {"billing": {"my review": "claude"}})
+        # The trigger's own runs take the same turn, and the status says where the next one goes.
+        row = self.ok("status", "--project", "billing")["vendor_order"][0]
+        self.assertEqual((row["pick"], row["goes"]["review_small"], row["goes"]["review"]),
+                         ("the runs take the vendors of the order in turn", "gemini neon medium",
+                          "gemini neon high + claude opus high"))
+        self.assertEqual({event["state"] for event in self.by_id().values()}, {"waiting"})
+
+    def test_a_trigger_without_pick_sends_every_run_to_the_first_vendor_as_before(self) -> None:
+        triggers = self.pick_triggers(None)
+        state = self.routing_state(gemini=70.0, claude=70.0)
+
+        with patch.object(project_watch, "_random_start", side_effect=AssertionError("nothing is chosen at random")):
+            went = [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (1, 2, 3)]
+            pair = self.routed(state, triggers, "UIB-4", run="review")
+
+        self.assertEqual(went, ["gemini", "gemini", "gemini"])
+        self.assertEqual((pair["routed"], pair["pair_with"]["vendor"]), ("gemini", "claude"))
+        self.assertNotIn("turns", state)
+        # A step asked for in the project chat stays on the model the trigger names, on Claude.
+        self.project()
+        project_watch.cycle(read_tracker=False)
+        for ticket in ("UIB-7", "UIB-8"):
+            with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
+                run = self.ok("watch", "add", "billing", ticket)["events"][0]["asked"]
+            self.assertEqual((run["model"], run["effort"]), ("opus", "high"))
+        kept = yaml.safe_load((self.home / "watch.yaml").read_text())
+        self.assertNotIn("turns", kept)
+        self.assertNotIn("pick", self.ok("status", "--project", "billing")["vendor_order"][0])
+
+    def test_a_record_written_before_pick_is_read_and_gets_its_turns(self) -> None:
+        triggers = self.pick_triggers("alternate")
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "watch.yaml").write_text(yaml.safe_dump({
+            "reserve": 0, "next_id": 4, "limited": {}, "usage": {}, "problems": [],
+            "events": [{"id": 4, "key": "move|UIB-4", "project": "billing", "trigger": "my review", "run": "review_small",
+                        "ticket": "UIB-4", "what": "moved", "state": "started", "routed": "gemini",
+                        "model": "gemini-4-neon", "effort": "medium"}]}))
+        state = project_watch._read_state(self.home)
+        self.assertNotIn("turns", state)
+
+        went = [self.routed(state, triggers, f"UIB-{number}")["routed"] for number in (5, 6)]
+
+        # No turn is on record, so the first run starts the order from its first vendor.
+        self.assertEqual(went, ["gemini", "claude"])
+        self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
+
     def run_with_working_copy(self) -> Path:
         """An ended run whose chat worked in a worktree of the repository."""
         def git(*arguments: str) -> None:

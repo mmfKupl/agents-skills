@@ -186,10 +186,27 @@ them as they are, so write them in the developer's language:
   Fable are Astra at `medium`, `high` and `xhigh`. A vendor whose limits cannot be
   read, or that has reached its limit, is skipped, never taken for full. With no vendor
   that qualifies the event is held, as under the reserve below. The check follows the
-  same order, and is not held. A run the developer sent on (`watch add`, `watch start`)
-  has no reserve but still takes the first vendor of the order. A run with `access:
-  notes` stays on Claude, because only Claude can be held to it. Without `vendors`
+  same order, and is not held. A run the developer sent on (`watch add --trigger`,
+  `watch start`) has no reserve but still takes the first vendor of the order. A run with
+  `access: notes` stays on Claude, because only Claude can be held to it. Without `vendors`
   everything works as before.
+- `pick` at the top of a trigger with `vendors` is optional and says how its runs spread
+  over the order: `first`, the default, is what `vendors` above says; `alternate` gives
+  the runs to the vendors in turn; `random` starts each run from a vendor chosen at
+  random. It needs at least two vendors. Under `alternate` the script remembers, for each
+  project, the vendor the trigger's last run went to, and the next run goes through the
+  order from the vendor after it. The rest is as with `first`, over the order started
+  there: a vendor that cannot hold the chat, has reached its limit, has less than the
+  reserve left or limits that cannot be read is skipped, the next one takes the run, and
+  with none the event is held. The vendor that really took the run uses up the turn, so
+  after a skipped vendor the next run tries that vendor again. A run with `second: true`
+  starts from the picked vendor and has its second review on the next one. The check is
+  not spread: it follows the order from the first vendor. A step the developer asks for in
+  the project chat with a skill call and no model (`watch add`) goes to Claude, on the
+  model the trigger's run names, when the trigger that gives its skill the run has no
+  `pick`; with `pick` it takes its turn with the trigger's own runs, on the vendor's peer
+  of that model, whatever is left of the limit. A model the developer named always decides.
+  Both reviews of `watch add --pair` and the run that compares a pair are not spread.
 - `second: true` in a run of a trigger with `vendors` is a second review on the next
   vendor of the order after the first that has the reserve left, on the same Claude-named
   model mapped to that vendor, as one pair, as `second` below says. When no such vendor

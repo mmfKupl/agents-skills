@@ -236,8 +236,10 @@ of the run. By default they are
 what a trigger on this machine gives the same skill, such as `opus` and `high` for a
 review under `my review`, and `opus` and `high` when no trigger names the skill. When
 a trigger has several runs of the skill, as `my review` has three reviews, it is the
-first of them, the ordinary review. Pass
-`--model` or `--effort` only when the developer named another. The run starts within
+first of them, the ordinary review. When that trigger is on in the project and spreads
+its runs over its vendors (`pick`, see its reference), the step takes its turn there, and
+`asked` and the line name the model of the vendor it goes to. Pass
+`--model` or `--effort` only when the developer named another; a named model decides the agent. The run starts within
 a minute; when three runs go already, it waits in the queue, and then say so.
 
 Pass `--about "<a few words>"` when the ticket has had this step before, or when the
@@ -505,7 +507,8 @@ one-line `say` replies), run `agent-projects status --project <project>` and sho
 `vendor_order` as one short table row per trigger, in the developer's language: the trigger,
 the order, the reserve, what is left on each agent, and where the next run of each outcome
 goes (`goes`: "gemini neon high + claude opus high", "alone on gemini neon high", or
-"held"). It reads the kept usage limits, again when they are stale, and calls no model.
+"held"). A row with `pick` spreads its runs over the order, in turn or at random: say so in
+its words, since `goes` then names only the turn it knows. It reads the kept usage limits, again when they are stale, and calls no model.
 With no `vendor_order` in the output, show nothing.
 
 Once a day each project chat can get a summary: the state of the project, the same

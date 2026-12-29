@@ -201,11 +201,17 @@ them as they are, so write them in the developer's language:
   with none the event is held. The vendor that really took the run uses up the turn, so
   after a skipped vendor the next run tries that vendor again. A run with `second: true`
   starts from the picked vendor and has its second review on the next one. The check is
-  not spread: it follows the order from the first vendor. A step the developer asks for in
-  the project chat with a skill call and no model (`watch add`) goes to Claude, on the
-  model the trigger's run names, when the trigger that gives its skill the run has no
-  `pick`; with `pick` it takes its turn with the trigger's own runs, on the vendor's peer
-  of that model, whatever is left of the limit. A model the developer named always decides.
+  not spread: it follows the order from the first vendor. The turn is used when the run is
+  given its vendor, so a run that was queued and then dismissed, or that failed to start,
+  has used its turn. A run the developer sent on (`watch add --trigger`, `watch start`)
+  follows `pick` too, with no reserve; under `pick` it passes over a vendor that has
+  reached its usage limit while another vendor of the order can take it. A step the
+  developer asks for in the project chat with a skill call (`watch add`) and no model or
+  agent named takes its turn in the first trigger on in the project that runs its skill
+  and has `pick`: it is that trigger's first run of the skill, on the vendor's peer of its
+  model, sent on like the runs above. With no such trigger it goes to Claude, on the model
+  the first trigger that runs the skill names. A model the developer named decides
+  (`--model`), and so does an agent they named (`--vendor`): neither takes a turn.
   Both reviews of `watch add --pair` and the run that compares a pair are not spread.
 - `second: true` in a run of a trigger with `vendors` is a second review on the next
   vendor of the order after the first that has the reserve left, on the same Claude-named

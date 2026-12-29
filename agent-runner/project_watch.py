@@ -2448,6 +2448,12 @@ def _turned(state: dict[str, Any], project: str, trigger: dict[str, Any]) -> lis
     return order[start:] + order[:start]
 
 
+def _past_limited(state: dict[str, Any], order: list[str]) -> list[str]:
+    """The order with the vendors that have reached their usage limit last: a run the developer
+    sent on has no reserve, and still does not wait for a limit while another vendor is free."""
+    return sorted(order, key=lambda vendor: vendor in state["limited"])
+
+
 def _took_turn(state: dict[str, Any], project: str, trigger: dict[str, Any], vendor: str) -> None:
     """Remember the vendor a run of the trigger went to in the project, for the next turn."""
     if trigger.get("pick") == "alternate":
@@ -2515,19 +2521,21 @@ def _by_order(state: dict[str, Any], order: list[str], model: str, effort: str,
 
 def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> list[str]:
     """Give each waiting event whose trigger has a vendor order the first vendor with the
-    reserve left: its run becomes the peer model there. The order starts where the trigger's
-    `pick` says, and the vendor that took the run uses up the turn. A run with `second: true`
-    gets the next such vendor for its second review, or goes alone with the words about it.
-    An event with no such vendor stays unrouted, and `_low` holds it."""
+    reserve left, in the order turned as its `pick` says: its run becomes the peer model there,
+    and that vendor uses up the turn. A run with `second: true` gets the next such vendor for its
+    second review, or goes alone with the words about it. An event with no such vendor stays
+    unrouted, and `_low` holds it."""
     lines = []
     for event in state["events"]:
         if event["state"] != "waiting" or event.get("routed") or not _vendors_of(event, triggers):
             continue
         trigger = triggers[event["trigger"]]
         order = _turned(state, event["project"], trigger)
-        run = _run(event, triggers)
-        routes, notes, _ = _by_order(state, order, run["model"], run["effort"], _by_developer(event),
-                                      _chat_access(event, run))
+        free, run = _by_developer(event), _run(event, triggers)
+        if free and trigger.get("pick"):
+            order = _past_limited(state, order)
+        access = _chat_access(event, run)
+        routes, notes, _ = _by_order(state, order, run["model"], run["effort"], free, access)
         if not routes:
             continue
         vendor, model, effort = routes[0]
@@ -2539,7 +2547,8 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
             event["pair_with"] = dict(zip(("vendor", "model", "effort"), routes[1]))
         elif _falls_back_itself(run):
             # The second run sees the low reserve itself and runs on the first vendor with a lower model.
-            other = next((name for name in order if name != vendor), None) or common.other_vendor(vendor)
+            other = next((name for name in order if name != vendor and access in agent_vendors.get(name).CHAT_ACCESS),
+                         None) or common.other_vendor(vendor)
             claude = agent_models.peer(agent_models.model_id(str(run["model"])), "claude")
             event["pair_with"] = dict(zip(("vendor", "model", "effort"), (other, *_vendor_route(claude, run["effort"], other))))
         else:
@@ -3656,7 +3665,8 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
     """For each trigger with a vendor order, in the projects that have it on: the order, the
     reserve, what is left on each vendor now (the kept reading, read again when stale, with
     no model call), and where the next run of each outcome would go. A trigger that spreads its
-    runs says how in `pick`; `goes` follows its turn only for one project and `alternate`."""
+    runs says how in `pick`; `goes` follows its turn only for one project and `alternate`, and
+    `goes_note` says so when it does not."""
     triggers, _ = load_triggers()
     root = projects._require_home()
     on = projects._load_project(root, project)[1].get("triggers") or [] if project else None
@@ -3667,7 +3677,8 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
             if not trigger.get("vendors") or on is not None and name not in on:
                 continue
             # The next turn of `alternate` is known for one project; `random` is not known before the run.
-            order = _turned(state, project, trigger) if project and trigger.get("pick") == "alternate" else trigger["vendors"]
+            turn_known = bool(project) and trigger.get("pick") == "alternate"
+            order = _turned(state, project, trigger) if turn_known else trigger["vendors"]
             left = {}
             for vendor in trigger["vendors"]:
                 kept = _usage(state, vendor)
@@ -3689,7 +3700,10 @@ def vendor_order(project: str | None = None) -> list[dict[str, Any]]:
                 goes[key] = ("alone on " if one and not _falls_back_itself(run) else "") + text if routes else "held"
             rows.append({"trigger": name, "order": trigger["vendors"],
                          **({"pick": PICKS[trigger["pick"]]} if trigger.get("pick") else {}),
-                         "reserve": f"{reserve}%", "left": left, "goes": goes})
+                         "reserve": f"{reserve}%", "left": left, "goes": goes,
+                         **({"goes_note": "`goes` follows the order as written: where the next run goes is not known "
+                                          + ("before it starts" if trigger["pick"] == "random" else "without a project")}
+                            if trigger.get("pick") and not turn_known else {})})
     return rows
 
 
@@ -3714,12 +3728,13 @@ def digest(at: str | None, zone: str | None, off: bool) -> dict[str, Any]:
 
 
 def _queue_asked(project: str, ticket: str, event: dict[str, Any] | list[dict[str, Any]],
-                 packet: Any = None, turn: tuple[dict[str, Any], str] | None = None) -> tuple[Any, dict[str, Any]]:
+                 packet: Any = None, route: Any = None) -> tuple[Any, dict[str, Any]]:
     """Record an event that the developer asked for, unless nothing would start it or
     the ticket has one going. Return the event and the answer of the command. A list of
     events is a pair: they are recorded together, each marked with the number of the
-    first, and the answer has a list. `turn` is the trigger whose vendor order the event
-    followed and the vendor it took: it is remembered only with an event that was recorded."""
+    first, and the answer has a list. `route` gives the model and effort of an event that
+    takes a turn in a trigger's vendor order: it is called with the record under its lock,
+    once nothing can refuse the event, so no turn is drawn for nothing or twice."""
     root = projects._require_home()
     with _state() as state:
         watching = _watching(state)
@@ -3743,6 +3758,9 @@ def _queue_asked(project: str, ticket: str, event: dict[str, Any] | list[dict[st
         state["next_id"] = state.get("next_id", 0) + 1
         event = {"id": state["next_id"], "key": f"asked|{ticket}|{state['next_id']}", "project": project, "ticket": ticket,
                  "found": _stamp(), **event}
+        routed = route(state) if route else None
+        if routed:
+            event["asked"] = {**event["asked"], "model": routed[0], "effort": routed[1]}
         if packet:
             stem = re.sub(r"[^a-z0-9-]+", "-", f"{ticket}-check-{event['id']}".lower())
             folder = _fresh(projects._project_dir(root, project) / "runs" / f"{_stamp()[:10]}-{stem}")
@@ -3750,8 +3768,6 @@ def _queue_asked(project: str, ticket: str, event: dict[str, Any] | list[dict[st
             (folder / "packet.md").write_text(packet(event), encoding="utf-8")
             event["check_dir"] = str(folder)
         state["events"].append(event)
-        if turn:
-            _took_turn(state, project, *turn)
         return event, {"events": [_public(event)], "queue": _queue(state), "watching": watching}
 
 
@@ -3801,12 +3817,16 @@ def _pair_models(model: str, effort: str, *, vendors: list[str] | None = None) -
 
 
 def add_run(project: str, ticket: str, text: str, model: str | None, effort: str | None, title: str | None,
-            url: str | None, about: str | None = None, pair: bool = False) -> dict[str, Any]:
+            url: str | None, about: str | None = None, pair: bool = False, vendor: str | None = None) -> dict[str, Any]:
     """Queue a step that the developer asked for in the project chat. It runs the way a
     trigger's run does: out of the sidebar, in a worktree of its own, and the line
     about its end goes to the project chat. `text` is the skill call and, on the lines
     below it, the developer's own words. With `pair`, the step runs twice at once, on
-    Claude and on the other agent, as two independent runs whose reports the board shows together."""
+    Claude and on the other agent, as two independent runs whose reports the board shows together.
+    With `vendor`, the agent the developer named runs the step, on its peer of the model."""
+    if vendor and (model or pair or vendor not in agent_vendors.NAMES):
+        raise ProjectsError(f"--vendor is one of {', '.join(agent_vendors.NAMES)}, and does not go with --model, which "
+                            "names the agent by its model, or with --pair, which runs on two agents")
     root = projects._require_home()
     _, document = projects._load_project(root, project)
     ticket = projects._ticket_id(ticket)
@@ -3896,33 +3916,46 @@ def add_run(project: str, ticket: str, text: str, model: str | None, effort: str
                                                                    step=_step(event, triggers))),
                      model=event["asked"]["model"], effort=event["asked"]["effort"]) for event in events]
         return {**answer, "say": "\n".join(lines)}
-    turn = None
-    # With no model named, the step spreads over the vendors as the trigger that gives its skill
-    # the run does: a trigger of this project with `pick`. The developer's word has no reserve,
-    # so the first vendor of the turned order whose chat can run the step takes it.
-    spreading = next((triggers[name] for name in on if of_skill(name)), None)
-    if model is None and spreading and spreading.get("pick") and effort in (None, *agent_models.EFFORTS):
-        access = _chat_access({"asked": {}}, {"command": text})
-        vendor = next((name for name in _turned(_read_state(root), project, spreading)
-                       if access in agent_vendors.get(name).CHAT_ACCESS), None)
-        if vendor:
-            claude = agent_models.peer(agent_models.model_id(str(usual[0])), "claude")
-            model, effort = _vendor_route(claude, effort or usual[1], vendor)
-            turn = (spreading, vendor)
-    model, effort = model or usual[0], effort or usual[1]
+    # The trigger whose turn the step takes: the first one on in the project that runs the skill
+    # and spreads its runs. The step is that trigger's run of the skill, on the vendor it takes.
+    spreading = next((triggers[name] for name in on if name in triggers and triggers[name].get("pick")
+                      and of_skill(name)), None)
+    if spreading and model is None:
+        usual = (of_skill(spreading["name"])[0]["model"], of_skill(spreading["name"])[0]["effort"])
+    named, model, effort = model is not None, model or usual[0], effort or usual[1]
     problem = _model_problem(model, effort)
     if problem:
         raise ProjectsError(problem)
+    access = _chat_access({"asked": {}}, {"command": text})
+    claude = agent_models.peer(agent_models.model_id(model), "claude")
+    route = None
+    if vendor:
+        if access not in agent_vendors.get(vendor).CHAT_ACCESS:
+            raise ProjectsError(f"{vendor} cannot hold a chat to `{access}`, which `{skill.group(1)}` needs")
+        if not agent_models.known(claude):
+            raise ProjectsError(f"the model {model!r} has no peer on another agent; name a Claude model or a peer of one")
+        model, effort = _vendor_route(claude, effort, vendor)
+    elif spreading and not named:
+        def route(state: dict[str, Any], level: str = effort) -> tuple[str, str] | None:
+            # The developer's word has no reserve: the first vendor of the turned order whose chat can
+            # run the step takes it, and one that has reached its limit only when no other can.
+            taker = next((name for name in _past_limited(state, _turned(state, project, spreading))
+                          if access in agent_vendors.get(name).CHAT_ACCESS), None)
+            if taker:
+                _took_turn(state, project, spreading, taker)
+            return _vendor_route(claude, level, taker) if taker else None
+
     event, answer = _queue_asked(project, ticket, {
         "trigger": None, "run": skill.group(1), "title": title, "url": url, "what": "asked for by the developer",
         "state": "waiting", "asked": {"command": text, "model": model, "effort": effort},
         **({"about": " ".join(about.split())[:80]} if about and about.strip() else {}),
         # The chat that asked knows of the run, so its start is not told to it.
         "known": True,
-    }, turn=turn)
+    }, route=route)
     queue = answer["queue"]
     where = say("where_starting" if queue["running"] < queue["limit"] else "where_waiting", step=_step(event, triggers))
-    return {**answer, "say": say("asked", line=_line(ticket, title, url, where), model=model, effort=effort)}
+    return {**answer, "say": say("asked", line=_line(ticket, title, url, where), model=event["asked"]["model"],
+                                 effort=event["asked"]["effort"])}
 
 
 def wait(number: int) -> str:
@@ -4275,6 +4308,8 @@ def add_commands(commands: Any, project: Any) -> None:
                                           "standard input then holds only the developer's words, or nothing")
     adding.add_argument("--model", help="by default what a trigger gives the same skill, otherwise "
                                         f"{DEFAULT_RUN[0]}")
+    adding.add_argument("--vendor", help=f"the agent the developer named, one of {', '.join(agent_vendors.NAMES)}: the step "
+                                         "runs on its peer of the model; not with --model or --pair")
     adding.add_argument("--effort", help=f"by default what a trigger gives the same skill, otherwise {DEFAULT_RUN[1]}")
     adding.add_argument("--about", help="a few words on what this run does, when the ticket has had this step "
                                         "before or the run does a part of the ticket; shown with the step")
@@ -4341,12 +4376,12 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
     if args.action == "add":
         text = "" if sys.stdin.isatty() else sys.stdin.read()
         if args.trigger:
-            if args.model or args.effort or args.pair:
-                raise ProjectsError("--model, --effort, and --pair do not go with --trigger: the trigger names the run "
+            if args.model or args.effort or args.pair or args.vendor:
+                raise ProjectsError("--model, --vendor, --effort, and --pair do not go with --trigger: the trigger names the run "
                                     "for each outcome")
             return add_sorted(args.project, args.ticket, text, args.trigger, args.title, args.url)
         return add_run(args.project, args.ticket, text, args.model, args.effort, args.title, args.url, args.about,
-                       args.pair)
+                       args.pair, args.vendor)
     if args.action in ("start", "dismiss"):
         return decide(args.ids, "waiting" if args.action == "start" else "dismissed")
     if args.action == "wait":

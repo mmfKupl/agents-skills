@@ -1404,20 +1404,25 @@ def _hit_limit(event: dict[str, Any], text: str, vendor: str) -> None:
 
 
 def _check_vendor(state: dict[str, Any], order: list[str], check: dict[str, Any]) -> str:
-    """The vendor of a trigger's order that its check starts on: the first with the reserve left, else
-    the first that has not reached its usage limit. A check is short, so the reserve does not hold it;
-    with every vendor at its limit it is the first of the order, and the check waits for that limit."""
+    """The vendor of a trigger's order that its check starts on: the first with the reserve left, else the first not at
+    its usage limit, since no reserve holds a short check; with all at their limit the first of the order, and it waits."""
     routes = _by_order(state, order, check["model"], check["effort"], False)[0]
     return routes[0][0] if routes else _past_limited(state, order)[0]
 
 
+def _able(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> list[str]:
+    """The vendors of the order of the event's trigger whose chats can hold the access of its run."""
+    access = _chat_access(event, _run(event, triggers))
+    return [name for name in _vendors_of(event, triggers) or [] if access in agent_vendors.get(name).CHAT_ACCESS]
+
+
 def _waits_for(state: dict[str, Any], event: dict[str, Any], vendor: str, triggers: dict[str, dict[str, Any]]) -> bool:
-    """Whether the event's next step waits for the usage limit of `vendor`: it is its vendor, or, for a
-    check that is not going, a vendor of its trigger's order once every vendor of it is at its limit."""
-    order = (triggers.get(event["trigger"]) or {}).get("vendors") or []
-    if event["state"] == "checking" and not event.get("check_pid") and vendor in order:
-        return all(name in state["limited"] for name in order)
-    return _vendor(event, triggers) == vendor
+    """Whether the event's next step waits for the usage limit of `vendor`: it is its vendor. A check that is not
+    going, and a run sent on again with no vendor yet, wait for each vendor that can take them once all of those are limited."""
+    among = _able(event, triggers) if event.get("anew") else None
+    if event["state"] == "checking" and not event.get("check_pid"):
+        among = (triggers.get(event["trigger"]) or {}).get("vendors")
+    return vendor in among and all(name in state["limited"] for name in among) if among else _vendor(event, triggers) == vendor
 
 
 def _vendor(event: dict[str, Any], triggers: dict[str, dict[str, Any]], state: dict[str, Any] | None = None) -> str | None:
@@ -1623,6 +1628,7 @@ def _run_dir(event: dict[str, Any], root: Path) -> Path:
 
 def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]]) -> None:
     """`partners` are the runs of the event's pair, itself included."""
+    event.pop("anew", None)
     try:
         _, project = projects._load_project(root, event["project"])
         run = _run(event, triggers)
@@ -2554,41 +2560,31 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
     reserve left, in the order turned as its `pick` says: its run becomes the peer model there,
     and that vendor uses up the turn. A run with `second: true` gets the next such vendor for its
     second review, or goes alone with the words about it. An event with no such vendor stays
-    unrouted, and `_low` holds it. A run sent on again after it failed (`anew`) passes over a vendor
-    at its limit also without `pick`, and has no route, and so does not start, while every vendor
-    that can take it is at its limit. While another review of its pair goes or is in with its report,
-    it keeps away from that one's vendor as one of the pair; else it is a review of its own, with a
-    second review when its run asks for one."""
+    unrouted, and `_low` holds it. A run sent on again after it failed (`anew`) passes over a vendor at its limit
+    also without `pick`, and gets no route, and so does not start, while every vendor that can take it is at its limit."""
     lines = []
     for event in state["events"]:
         if event["state"] != "waiting" or event.get("routed") or not _vendors_of(event, triggers):
             continue
         trigger = triggers[event["trigger"]]
-        # The run as the trigger names it: an event sent on again still has the model of its old vendor.
-        free, run = _by_developer(event), trigger["run"][event["run"]]
-        access = _chat_access(event, run)
-        family = [other for other in state["events"] if other is not event and other["project"] == event["project"]
-                  and other["key"].split("|second")[0] == event["key"].split("|second")[0]]
-        live = [other for other in family if other["state"] in ("waiting", "started")
-                or other["state"] == "finished" and not other.get("note")]
-        order = [name for name in _turned(state, event["project"], trigger) if name not in {other.get("routed") for other in live}
-                 and access in agent_vendors.get(name).CHAT_ACCESS]
-        if event.get("anew") and all(name in state["limited"] for name in order):
+        order = _turned(state, event["project"], trigger)
+        free, run = _by_developer(event), _run(event, triggers)
+        able = _able(event, triggers) if event.pop("anew", False) else []     # with none, it goes as any run sent on
+        if able and all(name in state["limited"] for name in able):
+            event["anew"] = True
             continue
-        if free and (event.get("anew") or trigger.get("pick")):
+        if free and (able or trigger.get("pick")):
             order = _past_limited(state, order)
+        access = _chat_access(event, run)
         routes, notes, _ = _by_order(state, order, run["model"], run["effort"], free, access)
         if not routes:
             continue
         vendor, model, effort = routes[0]
-        for other in (event, *family) if not live else ():
-            other.pop("pair", None)
-        for key in ("anew",) if live else ("anew", "who", "beside_vendor", "first_vendor"):
-            event.pop(key, None)
-        event.update(routed=vendor, model=model, effort=effort, **({"who": _vendor_name(vendor)} if event.get("who") else {}))
+        event.update(routed=vendor, model=model, effort=effort)
         _took_turn(state, event["project"], trigger, vendor)
-        if run.get("second") is not True or live:
+        if run.get("second") is not True:
             continue
+        event.pop("alone", None)              # the words of an earlier route: this one says anew whether a second review goes
         if len(routes) > 1:
             event["pair_with"] = dict(zip(("vendor", "model", "effort"), routes[1]))
         elif _falls_back_itself(run):
@@ -3537,7 +3533,7 @@ def _stop_event(event: dict[str, Any]) -> bool:
         with contextlib.suppress(ProjectsError, OSError, KeyError):
             _release_run(event, projects.home(), record, "the run was stopped with its project, without a report")
         event["finished"] = _stamp()
-    for key in ("pid", "check_pid", "hold", "known"):
+    for key in ("pid", "check_pid", "hold", "known", "anew"):
         event.pop(key, None)
     event.update(state="dismissed", note="stopped with its project")
     return ran
@@ -4215,12 +4211,14 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             if target == "waiting" and not event.get("run") and not event.get("check_dir"):
                 raise ProjectsError(f"event {number} has neither a run nor a packet for the check; dismiss it")
         for number in ids:
-            # A run that failed or brought no report, or the review a pair gave up, goes through its trigger's
-            # vendor order anew: the vendor it was on may have reached its limit while another one is free.
-            again = target == "waiting" and by_id[number]["state"] != "held" and by_id[number].get("routed")
-            for key in ("routed", "alone") if again and _vendors_of(by_id[number], triggers) else ():
-                by_id[number].pop(key, None)
-                by_id[number]["anew"] = True
+            # A run that failed or brought no report, and is no part of a pair, goes through its trigger's vendor order anew.
+            event = by_id[number]
+            paired = event.get("pair") or "|second" in event["key"] or any(
+                other["key"] == f"{event['key']}|second" and other["project"] == event["project"] for other in state["events"])
+            again = target == "waiting" and event["state"] != "held" and event.get("routed") and not paired and _vendors_of(event, triggers)
+            for key in ("routed", "model", "effort", "alone") if again else ():
+                event.pop(key, None)
+                event["anew"] = True
             # An event whose check never picked an outcome goes back to the check.
             by_id[number]["state"] = "checking" if target == "waiting" and not by_id[number].get("run") else target
             # The developer has decided, so nothing holds the event after its check either.

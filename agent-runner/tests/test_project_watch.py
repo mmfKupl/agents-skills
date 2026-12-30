@@ -1375,6 +1375,34 @@ class ProjectWatchTests(unittest.TestCase):
         event = self.by_id()[1]
         self.assertEqual((self.check_vendors(check), event["check_vendor"], event["state"]), (["gemini"], "gemini", "waiting"))
 
+    def test_a_check_that_a_limit_stopped_starts_again_on_the_other_vendor_and_is_counted_when_none_is_left(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.issues.append(issue("UIB-1", minutes_ago=30))
+        project_watch.poll(NOW)
+        check = FakeCheck("review_small")
+
+        def stopped(vendor: str, text: str) -> list[str]:
+            """The check that goes ends with the usage limit of its vendor; what the project chat is told then."""
+            Path(self.kept(1)["check_dir"], "summary.yaml").write_text(yaml.safe_dump({"vendor": vendor, "error": {"message": text}}))
+            with patch.object(project_watch, "_tell", return_value=None) as tell:
+                project_watch.cycle(read_tracker=False)
+            return [line for call in tell.call_args_list for line in call.args[2] if "usage limit" in line]
+
+        with patch.object(project_watch.subprocess, "Popen", check):
+            project_watch.cycle(read_tracker=False)
+            # Claude is free and takes the check, so no step waits for Antigravity's limit and nothing is told.
+            self.assertEqual(stopped("gemini", "RESOURCE_EXHAUSTED: quota"), [])
+            project_watch.cycle(read_tracker=False)
+            self.assertEqual((self.check_vendors(check), self.kept(1)["check_vendor"]), (["gemini", "claude"], "claude"))
+            # The last vendor of the order has reached its limit: the check waits for it, and that is told.
+            told = stopped("claude", "You've hit your weekly limit")
+            project_watch.cycle(read_tracker=False)
+
+        self.assertEqual(len(told), 1)
+        self.assertRegex(told[0], r"^The usage limit of claude is reached until \S+: 1 steps of billing wait")
+        self.assertEqual((len(check.commands), self.states()), (2, {"UIB-1": "checking"}))
+
     def test_without_a_vendor_order_the_check_waits_for_the_limit_of_its_own_vendor(self) -> None:
         self.shipped_project()
         self.limits_reached("claude")
@@ -1803,6 +1831,11 @@ class ProjectWatchTests(unittest.TestCase):
             project_watch._route_events(state, triggers)
             project_watch._pair_up(state, triggers)
 
+    def kept(self, number: int) -> dict:
+        """One event as the record holds it, with the fields that no command shows."""
+        with project_watch._state() as state:
+            return dict(next(event for event in state["events"] if event["id"] == number))
+
     def test_a_failed_run_sent_on_again_goes_through_the_vendor_order_anew(self) -> None:
         self.vendor_project()
         self.usage.update(gemini=self.LITTLE, claude=self.PLENTY)
@@ -1812,33 +1845,76 @@ class ProjectWatchTests(unittest.TestCase):
         self.limits_reached("claude")
 
         sent = self.ok("watch", "start", "1")["events"][0]
-        self.assertFalse({"routed", "model", "effort", "note"} & set(sent))
+        self.assertFalse({"routed", "note", "anew"} & set(sent))
+        self.assertTrue(self.kept(1)["anew"])
         project_watch.cycle(read_tracker=False)
 
         # Sent on, it has no reserve and takes the first vendor of the order as it is now, not Claude at its limit.
         self.assertEqual(self.vendor_events(), [(1, "started", None, "gemini-4-neon", "medium")])
+        self.assertNotIn("anew", self.kept(1))
+
+    def test_a_run_that_ended_without_a_report_is_sent_on_like_a_failed_one_and_one_with_a_report_is_not(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.LITTLE, claude=self.PLENTY)
+        self.routed_move("review_small")
+        self.change(1, state="finished")
+        self.assertIn("event 1 is finished; only held, failed, skipped can change", self.command("watch", "start", "1")[2])
+        self.change(1, note="the run stopped with a question")                  # its line says: `watch start 1` starts it again
+        self.limits_reached("claude")
+
+        self.ok("watch", "start", "1")
+        self.route()
+
+        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "gemini-4-neon", "medium")])
 
     def test_without_pick_a_failed_run_sent_on_again_passes_over_the_first_vendor_at_its_limit(self) -> None:
-        self.vendor_project()
-        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.pick_triggers(None, "gemini, claude, codex")       # Codex is free all along, and cannot hold a review
+        self.watched_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY, codex=self.PLENTY)
         self.routed_move("review_small")
         self.assertEqual(self.by_id()[1]["routed"], "gemini")
         self.change(1, state="failed", note="boom")
         self.limits_reached("gemini", "claude")
 
         self.ok("watch", "start", "1")
-        with patch.object(project_watch, "_tell", return_value=None):
+        with patch.object(project_watch, "_tell", return_value=None), patch.object(project_watch, "_start") as start:
             project_watch.cycle(read_tracker=False)
 
-        # Every vendor of the order is at its limit: the order decides, and the run waits there.
-        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "gemini-4-neon", "medium")])
-        self.assertNotIn("anew", self.by_id()[1])
-        self.change(1, state="failed", note="boom")
+        # Every vendor of the order that can take it is at its limit: the run has no vendor yet and starts nowhere.
+        event = self.kept(1)
+        self.assertEqual((event["state"], event.get("routed"), event["anew"], start.call_count), ("waiting", None, True, 0))
         self.limits_reached("gemini")
-        self.ok("watch", "start", "1")
         project_watch.cycle(read_tracker=False)
-        # Antigravity, the first of the order, is at its limit and Claude is not: the run does not wait for it.
+        # Claude is free first, and takes it: the run does not wait for Antigravity, the first of the order.
         self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-opus-5-6", "medium")])
+
+    def test_the_mark_of_a_run_sent_on_again_is_not_shown_and_goes_with_a_dismissed_event(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.routed_move("review_small")
+        self.change(1, state="failed", note="boom")
+
+        shown = [self.ok("watch", "start", "1")["events"][0], self.by_id()[1]]
+        self.assertEqual((self.kept(1)["anew"], [item for item in shown if "anew" in item]), (True, []))
+        self.ok("watch", "dismiss", "1")
+
+        self.assertNotIn("anew", self.kept(1))
+
+    def test_an_event_held_for_the_reserve_and_sent_on_takes_the_first_vendor_also_at_its_limit(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.LITTLE, claude=self.LITTLE)
+        self.checked_move("UIB-1", "review_small")
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+        self.assertEqual((self.states(), "routed" in self.kept(1)), ({"UIB-1": "held"}, False))
+        self.limits_reached("gemini")
+
+        self.ok("watch", "start", "1")
+        self.route()
+
+        # It never failed, so it is not a run sent on again: without `pick` the first vendor takes it, as before.
+        event = self.kept(1)
+        self.assertEqual((event["routed"], "anew" in event), ("gemini", False))
 
     def test_under_pick_a_failed_run_sent_on_again_passes_over_its_old_vendor_at_its_limit(self) -> None:
         self.pick_triggers("alternate")
@@ -1858,6 +1934,23 @@ class ProjectWatchTests(unittest.TestCase):
         with project_watch._state() as state:
             self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
 
+    def test_a_failed_run_sent_on_again_is_routed_as_the_trigger_names_it_not_from_the_model_of_its_old_vendor(self) -> None:
+        text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text().replace(
+            "model: opus\n    effort: medium", "model: fable\n    effort: xhigh")
+        self.write_trigger(self.root / "mine", text, "my-review.yaml")
+        self.watched_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.routed_move("review_small")
+        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "gemini-4-carbon", "high")])   # Carbon has no `xhigh`
+        self.change(1, state="failed", note="boom")
+        self.limits_reached("gemini")
+
+        self.ok("watch", "start", "1")
+        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "gemini-4-carbon", "high")])   # shown as it was meanwhile
+        self.route()
+
+        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "claude-fable-5-2", "xhigh")])
+
     def test_a_held_event_that_the_routing_gave_a_vendor_keeps_it_when_sent_on(self) -> None:
         self.vendor_project()
         self.usage.update(gemini=self.LITTLE, claude=self.PLENTY)
@@ -1870,41 +1963,82 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.vendor_events(), [(1, "waiting", None, "claude-opus-5-6", "medium")])
 
-    def test_the_failed_first_review_of_a_pair_sent_on_again_keeps_away_from_the_vendor_of_the_second(self) -> None:
+    def pair_of_reviews(self) -> None:
+        """A pair under `pick: alternate`: the first review on Antigravity (event 1), the second on Claude (event 2)."""
         self.pick_triggers("alternate")
         self.watched_project()
         self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
         self.routed_move("review")
         self.assertEqual([(event["routed"], event["pair"]) for event in self.by_id().values()], [("gemini", 1), ("claude", 1)])
+
+    def test_the_failed_first_review_of_a_pair_sent_on_again_keeps_away_from_the_vendor_of_the_second(self) -> None:
+        self.pair_of_reviews()
         self.change(1, state="failed", note="boom")
         self.change(2, state="finished")
         self.limits_reached("gemini")
 
         self.ok("watch", "start", "1")
-        with patch.object(project_watch, "_tell", return_value=None):
+        with patch.object(project_watch, "_tell", return_value=None), patch.object(project_watch, "_start") as start:
             project_watch.cycle(read_tracker=False)
 
-        # Claude is free, but the second review ran there: the first waits for its own vendor, as one of the pair.
-        first = self.by_id()[1]
-        self.assertEqual((first["state"], first["routed"], first["model"], first["who"], first["pair"], len(self.by_id())),
-                         ("waiting", "gemini", "gemini-4-neon", "Antigravity", 1, 2))
-        self.assertFalse({"pair_with", "alone"} & set(first))
-        # A second review that is over for good keeps the first from nothing.
-        self.change(1, state="failed", note="boom")
-        self.change(2, state="dismissed")
+        # Claude is free, but the second review is in from there: the first waits for Antigravity, as one of the pair.
+        first = self.kept(1)
+        self.assertEqual((first["state"], first.get("routed"), first["anew"], first["who"], first["pair"], start.call_count),
+                         ("waiting", None, True, "Antigravity", 1, 0))
+        self.assertEqual(self.vendor_events()[0], (1, "waiting", "Antigravity", "gemini-4-neon", "high"))
+        self.limits_reached()
+        self.route()
+        first = self.kept(1)
+        self.assertEqual((first["routed"], first["who"], first["pair"], first["beside_vendor"], len(self.by_id())),
+                         ("gemini", "Antigravity", 1, "claude", 2))
+        self.assertFalse({"pair_with", "alone", "anew"} & set(first))
+
+    def sent_on_with_the_other_review_over(self, **over: str) -> None:
+        self.pair_of_reviews()
+        self.change(1, state="failed", note="boom", alone="no second review: Claude failed")
+        self.change(2, **over)
+        self.limits_reached("gemini")
+
         self.ok("watch", "start", "1")
         self.route()
-        first = self.by_id()[1]
-        self.assertEqual((first["routed"], first["model"], first["who"], len(self.by_id())), ("claude", "claude-opus-5-6", "Claude", 2))
+
+        # Nothing keeps it from Claude, and it starts as the trigger's run does now: with a second review,
+        # which goes to the other vendor of the order and moves by itself from a vendor at its limit.
+        events = self.by_id()
+        self.assertEqual([(number, event.get("routed"), event.get("who"), event.get("pair"), event.get("beside_vendor"))
+                          for number, event in events.items()],
+                         [(1, "claude", "Claude", 1, "gemini"), (2, "claude", "Claude", None, "gemini"),
+                          (3, "gemini", "Antigravity", 1, "claude")])
+        self.assertFalse({"alone", "first_vendor"} & set(events[1]))
+
+    def test_a_review_of_a_pair_sent_on_again_alone_keeps_no_mark_of_the_pair(self) -> None:
+        self.pair_of_reviews()
+        self.change(1, state="failed", note="boom", first_vendor="gemini")
+        self.change(2, state="dismissed")
+        text = (self.root / "mine" / "my-review.yaml").read_text()
+        (self.root / "mine" / "my-review.yaml").write_text(text.replace("    second: true\n", ""))   # its run has no second review now
+
+        self.ok("watch", "start", "1")
+        self.route()
+
+        first = self.kept(1)
+        self.assertEqual((first["routed"], len(self.by_id())), ("claude", 2))
+        self.assertFalse({"pair", "who", "beside_vendor", "first_vendor", "pair_with"} & set(first))
+
+    def test_a_review_of_a_pair_sent_on_again_is_a_review_of_its_own_when_the_other_one_was_dismissed(self) -> None:
+        self.sent_on_with_the_other_review_over(state="dismissed")
+
+    def test_a_review_of_a_pair_sent_on_again_is_a_review_of_its_own_when_the_other_one_failed(self) -> None:
+        self.sent_on_with_the_other_review_over(state="failed", note="boom")
+
+    def test_a_review_of_a_pair_sent_on_again_is_a_review_of_its_own_when_the_other_one_brought_no_report(self) -> None:
+        self.sent_on_with_the_other_review_over(state="finished", note="the run ended without filing a report")
 
     def test_the_failed_second_review_of_a_pair_sent_on_again_stays_one_review_away_from_the_vendor_of_the_first(self) -> None:
-        self.pick_triggers("alternate")
-        self.watched_project()
-        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
-        self.routed_move("review")
+        self.pair_of_reviews()
         self.change(1, state="finished")
         self.change(2, state="failed", note="boom")
-        with patch.object(project_watch, "_tell", return_value=None):
+        with patch.object(project_watch, "_tell", return_value=None), patch.object(project_watch, "_start") as start:
             project_watch.cycle(read_tracker=False)                             # the pair gives its second review up
             self.assertEqual([(event["state"], event.get("pair")) for event in self.by_id().values()],
                              [("finished", None), ("skipped", None)])
@@ -1913,19 +2047,34 @@ class ProjectWatchTests(unittest.TestCase):
             self.ok("watch", "start", "2")
             project_watch.cycle(read_tracker=False)
 
-        # Antigravity is free, but the first review ran there: the second waits for Claude, and no pair is made of it.
-        second = self.by_id()[2]
-        self.assertEqual((second["state"], second["routed"], second["model"], len(self.by_id())),
-                         ("waiting", "claude", "claude-opus-5-6", 2))
-        self.assertFalse({"pair", "pair_with"} & set(second))
-        # With the first review failed too, nothing keeps it from Antigravity.
-        self.change(1, state="failed", note="boom")
-        self.change(2, state="skipped")
-        self.ok("watch", "start", "2")
+        # Antigravity is free, but the first review is in from there: the second waits for Claude.
+        second = self.kept(2)
+        self.assertEqual((second["state"], second.get("routed"), second["anew"], start.call_count), ("waiting", None, True, 0))
+        self.limits_reached()
         self.route()
-        second = self.by_id()[2]
-        self.assertEqual((second["routed"], second["model"], second["who"], len(self.by_id())),
-                         ("gemini", "gemini-4-neon", "Antigravity", 2))
+        # And no pair is made of it: the first review stands.
+        second = self.kept(2)
+        self.assertEqual((second["routed"], second["model"], len(self.by_id())), ("claude", "claude-opus-5-6", 2))
+        self.assertFalse({"pair", "pair_with", "anew"} & set(second))
+
+    def test_a_review_sent_on_again_that_no_vendor_of_the_order_can_take_keeps_its_mark_and_does_not_start(self) -> None:
+        self.pick_triggers(None, "claude, codex")
+        self.watched_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY, codex=self.PLENTY)
+        self.routed_move("review")
+        # Codex holds no chat to `no_writes`, so the second review went to the other agent, outside the order.
+        self.assertEqual([(event["routed"], event["pair"]) for event in self.by_id().values()], [("claude", 1), ("gemini", 1)])
+        self.change(1, state="finished")
+        self.change(2, state="failed", note="boom")
+
+        with patch.object(project_watch, "_tell", return_value=None), patch.object(project_watch, "_start") as start:
+            project_watch.cycle(read_tracker=False)                             # the pair gives its second review up
+            self.ok("watch", "start", "2")
+            project_watch.cycle(read_tracker=False)
+
+        # Claude holds the first review and Codex cannot hold this one: it is not started on Claude beside it.
+        second = self.kept(2)
+        self.assertEqual((second["state"], second.get("routed"), second["anew"], start.call_count), ("waiting", None, True, 0))
 
     def test_a_failed_run_that_went_without_its_second_review_is_given_one_when_sent_on_again(self) -> None:
         text = (SHIPPED_TRIGGERS / "my-review.yaml").read_text()
@@ -1941,7 +2090,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.usage.update(claude=self.PLENTY)
         self.limits_reached()
 
-        self.ok("watch", "start", "1")
+        self.assertNotIn("alone", self.ok("watch", "start", "1")["events"][0])
         self.route()
 
         self.assertNotIn("alone", self.by_id()[1])

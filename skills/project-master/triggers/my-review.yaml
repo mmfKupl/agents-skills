@@ -6,7 +6,7 @@ name: my review
 vendors: [gemini, claude]
 # Words for the developer, shown as they are: the trigger in one line. A run's `label` is how its step is called; a
 # run that starts a skill is called by the skill's words in ../messages.yaml.
-about: "Тикет перевели в In Review на тебя, и это сделал не ты: дешёвая проверка смотрит на pull request и выбирает ревью. Куда идут запуски, решает порядок агентов: сначала Antigravity (Gemini 4 Neon, проверка на Helium), потом Claude, если у первого лимита осталось меньше резерва. Небольшое изменение: одно ревью на Neon. Обычное: два ревью сразу, на Neon и на Claude (Opus), и потом их сравнение. Сложное: то же, но на Carbon и Fable. Если лимит второго агента ниже резерва, второе ревью идёт на первом агенте моделью слабее, и об этом сказано в отчёте. Ответ автора: отчёт, если он запушил правки или пишет, что исправил, иначе одна строка. Твоя просьба агенту: комментарий, который начинается с `my-review:`"
+about: "A ticket moved to In Review on you, and not by you: a cheap check looks at the pull request and picks the review. The order of agents decides where runs go: Antigravity first (Gemini 4 Neon, the check on Helium), then Claude when less than the reserve of the first limit is left. A small change: one review on Neon. An ordinary one: two reviews at once, on Neon and on Claude (Opus), then their comparison. A hard one: the same on Carbon and Fable. When the second agent is below the reserve, the second review runs on the first agent on a weaker model, and the report says so. The author's answer: a report when they pushed fixes or say they fixed it, else one line. Your request to an agent: a comment that starts with `my-review:`"
 on_any:
   - source: linear
     event: status_changed
@@ -123,8 +123,8 @@ run:
       When the request needs any of that, write in the report what to do and
       the command that does it. When it asks for a whole new review, report
       the command that starts one.
-    label: твоя просьба из комментария
-    status: твоя просьба
+    label: your request from a comment
+    status: comment request
     model: sonnet
     effort: medium
     access: notes
@@ -149,8 +149,8 @@ run:
       code the new commits drop that the pull request itself added earlier
       means the pull request now adds less, not that something was removed
       from the product. Say it that way, with the base as the reference.
-    label: разбор ответа автора
-    status: разбор ответа автора
+    label: author reply check
+    status: author reply check
     model: sonnet
     effort: medium
     access: no_writes

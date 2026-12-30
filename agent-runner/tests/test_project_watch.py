@@ -3661,15 +3661,15 @@ run:
             else:
                 self.assertIn("review failed: could not start: no disk** — ", line)
 
-    def test_the_words_of_the_repository_say_the_news_in_russian(self) -> None:
+    def test_the_words_of_the_repository_say_the_news_of_a_pair(self) -> None:
         os.environ[project_messages.MESSAGES_VARIABLE] = str(READY_TRIGGERS.parent / "messages.yaml")
         report = self.pair()
         report(1, "review")
         report(2, "review")
         self.analysis(report, "\n### Needs from you\n1. A?\n2. B?\n")
         news = [line for line in self.news() if line and not line.startswith("_")]
-        self.assertEqual(news[0], "**`UIB-7` — ревью готово, ответь на 2 вопроса** — _Limits_")
-        self.assertRegex(news[1], r"^Можно мержить · отчёты: \[разбор\]\(.*\) · \[Claude\]\(.*\) · \[Antigravity\]\(.*\)$")
+        self.assertEqual(news[0], "**`UIB-7` — review ready, answer 2 questions** — _Limits_")
+        self.assertRegex(news[1], r"^Can merge · reports: \[analysis\]\(.*\) · \[Claude\]\(.*\) · \[Antigravity\]\(.*\)$")
 
     def test_a_pair_is_claude_and_the_peer_model_of_the_other_agent(self) -> None:
         self.assertEqual(project_watch._pair_models("sonnet", "xhigh"),
@@ -3840,11 +3840,14 @@ run:
         os.environ[project_messages.MESSAGES_VARIABLE] = str(ready)
         texts, problems = project_messages.load()
         self.assertEqual(problems, [])
-        # The file of the repository gives every text in the developer's language.
+        # The file of the repository gives every text, in English: only the chat itself writes in the developer's language.
+        self.assertFalse(re.findall(r"(?m)^[^#\n]*[А-Яа-яЁё].*$", ready.read_text()))
+        for trigger in READY_TRIGGERS.glob("*.yaml"):
+            self.assertFalse(re.findall(r"(?m)^\s*(?:about|label|status):.*[А-Яа-яЁё].*$", trigger.read_text()), trigger.name)
         self.assertEqual(set(yaml.safe_load(ready.read_text())), set(project_messages.DEFAULTS))
-        self.assertNotEqual(texts["news_none"], project_messages.DEFAULTS["news_none"])
+        self.assertNotEqual(texts["list_head"], project_messages.DEFAULTS["list_head"])
 
-        # In that language a list of tickets is a table, and a ready report opens from its line.
+        # In those words a list of tickets is a table, and a ready report opens from its line.
         self.watched_project()
         self.issues = [issue("UIB-1", minutes_ago=30)]
         with patch.object(project_watch, "_tell", return_value=None):
@@ -3855,7 +3858,7 @@ run:
             project_watch.cycle(read_tracker=False)
         shown = self.command("board", "billing")[1]
         name = f"{project_watch._stamp()[:10]}-UIB-1-pr1-review.md"
-        self.assertIn(f"\n\n[`UIB-1`](https://linear.app/x/UIB-1) — [ревью: замечаний нет, можно мержить](.agent-reports/{name}) — _Title of UIB-1_\n\n", shown)
+        self.assertIn(f"\n\n[`UIB-1`](https://linear.app/x/UIB-1) — [review: nothing found, can merge](.agent-reports/{name}) — _Title of UIB-1_\n\n", shown)
         self.assertNotIn("\n\n\n", shown)
 
         own = self.root / "messages.yaml"
@@ -3863,7 +3866,7 @@ run:
         os.environ[project_messages.MESSAGES_VARIABLE] = os.pathsep.join([str(ready), str(own)])
         texts, problems = project_messages.load()
         self.assertEqual((texts["news_none"], texts["steps"]["review"], texts["steps"]["develop"]),
-                         ("All quiet.", "look", "разработка"))
+                         ("All quiet.", "look", "develop"))
         self.assertEqual(texts["ticket"], yaml.safe_load(ready.read_text())["ticket"])     # the broken one did not replace it
         self.assertEqual(len(problems), 2)
         self.assertIn("nobody", problems[0])

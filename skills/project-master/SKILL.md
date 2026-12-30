@@ -85,7 +85,8 @@ A command that changes something answers with a line for the developer under `sa
 
 Show such text as it is printed: every line, in the same order, with its links and
 its bold and italics, and nothing before, between, or after it. Do not retell it,
-shorten it, reorder it, add advice, or add emphasis of your own. When it is not in the developer's language, translate it line by line.
+shorten it, reorder it, add advice, or add emphasis of your own. The text is in English on
+purpose, whatever language the developer writes in: never translate it. Your own words are in their language.
 Run `board` and `news` in this chat's working directory: they put a copy of a report
 there, because the application opens only files that lie there.
 
@@ -251,7 +252,7 @@ names one, queue a new review with its address in the call,
 `--pair` when a pair had failed.
 
 Pass `--about "<a few words>"` when the ticket has had this step before, or when the
-run does one part of the ticket: say in the developer's language what this run does,
+run does one part of the ticket: say in English, as the script's other words, what this run does,
 such as "analytics of the first call". The words stand next to the step everywhere,
 so that two runs of one step are told apart.
 
@@ -425,7 +426,7 @@ went wrong. Do not read the reports of a pair either: the analysis did.
 
 - News in bold needs the developer: a report is ready, a run failed, ended without a
   report or stopped with a question, an event waits for their word, or the queue is
-  full. The bold words say what to do, such as «ревью готово, ответь на 2 вопроса»; the
+  full. The bold words say what to do, such as `review ready, answer 2 questions`; the
   links to the reports stand under them. Bold news stands first, the Urgent tickets
   before the others, and goes to the phone.
 - A line that is not bold only says what goes on: a trigger took a ticket and which

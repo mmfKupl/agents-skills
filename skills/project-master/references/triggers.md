@@ -94,7 +94,7 @@ run:
 ```
 
 Two fields hold the trigger's own words for the developer. The project chat shows
-them as they are, so write them in the developer's language:
+them as they are, so write them in English, as all the script's words:
 
 - `about`: the trigger in one line, for the list of triggers in the state of a
   project. Without it the script describes the trigger from its conditions, in
@@ -103,8 +103,8 @@ them as they are, so write them in the developer's language:
   "review is going". It stands before words like "is going" and "report is ready".
   A run with a `command` needs none when `messages.yaml` next to the project-master
   skill has words for its skill.
-- `status`, in a run: a shorter name for the state of a project, such as "ответ автора"
-  before "идёт". A run with a `command` needs none: `review-task` is "ревью", and so on.
+- `status`, in a run: a shorter name for the state of a project, such as "author reply check"
+  before "running". A run with a `command` needs none: `review-task` is "review", and so on.
 
 - `on_any` lists events. **Any one** entry fires the trigger. Inside one entry
   **every** field must match. The script checks these fields itself, with no model.

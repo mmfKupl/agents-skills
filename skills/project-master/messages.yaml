@@ -1,6 +1,7 @@
 # Тексты, которые чат проекта показывает разработчику как есть.
 # Скрипт подставляет значения в фигурные скобки и печатает готовый текст; чат его не
-# сочиняет. Английские тексты и список скобок для каждого: agent-runner/project_messages.py.
+# сочиняет. Все тексты по-английски: разработчик попросил 30.12.2026, чтобы по-русски писал только сам чат.
+# Английские тексты и список скобок для каждого: agent-runner/project_messages.py.
 # Свой вариант любого текста на одной машине: ~/agent-projects/messages.yaml.
 # Проверить файл: agent-projects init, строка messages.
 # Оформление пишется здесь же маркдауном, чат показывает его как есть. Что берём:
@@ -11,45 +12,45 @@
 # блок кода для текста, сворачиваемый блок (приложение его не рисует).
 
 # Как называется шаг: по скиллу, который он запускает, или по виду отчёта.
-# Слово стоит перед «идёт», «в очереди», «: отчёт готов», поэтому в именительном падеже.
+# Слово стоит перед «running», «queued», «: report ready».
 steps:
-  review-task: ревью
-  review: ревью
-  brainstorm-task: проработка
-  brainstorm: проработка
-  develop-task: разработка
-  develop-please: разработка
-  develop: разработка
-  develop-draft: прототип
-  draft: прототип
-  cross-review: разбор двух ревью
-  analysis: разбор двух ревью
+  review-task: review
+  review: review
+  brainstorm-task: brainstorm
+  brainstorm: brainstorm
+  develop-task: develop
+  develop-please: develop
+  develop: develop
+  develop-draft: draft
+  draft: draft
+  cross-review: analysis
+  analysis: analysis
   # Исход проверки без запуска: автор ответил, а новых коммитов нет.
-  author_replied: автор ответил, новых коммитов нет
+  author_replied: "author replied, no new commits"
 
 # Как сказать, что шаг готов и что он начался. Для шага, которого здесь нет, и для шага со
 # своим label в триггере — step_ready и step_started ниже.
 ready_steps:
-  review-task: ревью готово
-  review: ревью готово
-  brainstorm-task: проработка готова
-  brainstorm: проработка готова
-  develop-task: разработка готова
-  develop-please: разработка готова
-  develop: разработка готова
-  develop-draft: прототип готов
-  draft: прототип готов
-  cross-review: разбор двух ревью готов
-  analysis: разбор двух ревью готов
+  review-task: review ready
+  review: review ready
+  brainstorm-task: brainstorm ready
+  brainstorm: brainstorm ready
+  develop-task: develop ready
+  develop-please: develop ready
+  develop: develop ready
+  develop-draft: draft ready
+  draft: draft ready
+  cross-review: analysis ready
+  analysis: analysis ready
 started_steps:
-  review-task: началось ревью
-  brainstorm-task: началась проработка
-  develop-task: началась разработка
-  develop-please: началась разработка
-  develop-draft: начался прототип
-  cross-review: начался разбор двух ревью
-step_ready: "{step}: отчёт готов"
-step_started: "запущено: {step}"
+  review-task: review started
+  brainstorm-task: brainstorm started
+  develop-task: develop started
+  develop-please: develop started
+  develop-draft: draft started
+  cross-review: analysis started
+step_ready: "{step}: report ready"
+step_started: "{step} started"
 
 # Раздел отчёта, в котором сказано, чем кончился шаг. Показывается первый найденный.
 outcome_sections:
@@ -60,24 +61,24 @@ ticket: "{ticket} «{title}»: **{where}**"
 ticket_untitled: "{ticket}: **{where}**"
 # Та же строка для уведомления на телефон: там маркдаун не показывается.
 notify_ticket: "{ticket}: {where}"
-step_unknown: "запуск"
+step_unknown: "run"
 # Шаг с парой слов о том, что делает именно этот запуск.
 step_about: "{step} ({about})"
-where_held: "{step} ждёт твоего слова"
-where_waiting: "{step} в очереди"
-where_starting: "{step} запускается"
-where_checking: "комментарий разбирается"
-where_sorting: "проверка решает, что запустить"
-where_started: "{step} идёт"
-where_failed: "{step}: ошибка"
-where_ready: "{step}: отчёт готов"
+where_held: "{step} waits for your word"
+where_waiting: "{step} queued"
+where_starting: "{step} is starting"
+where_checking: "sorting the comment"
+where_sorting: "check decides what to start"
+where_started: "{step} running"
+where_failed: "{step} failed"
+where_ready: "{step}: report ready"
 # То же в списке тикетов: отчёт открывается прямо из строки.
-where_ready_link: "{step}: [отчёт готов]({link})"
-where_question: "{step} ждёт твоего ответа"
-where_no_report: "{step}: закончено без отчёта"
-where_chat: "над ним работает чат: {chats}"
-where_nothing: "ничего не запущено"
-where_open: "{where}, чат открыт: {chat}"
+where_ready_link: "{step}: [report ready]({link})"
+where_question: "{step} waits for your answer"
+where_no_report: "{step} ended without a report"
+where_chat: "a chat works on it: {chats}"
+where_nothing: "nothing started"
+where_open: "{where}, its chat is open: {chat}"
 
 # Дата и время над каждым сообщением: когда случилось то, о чём оно, а для состояния
 # проекта или тикета — сейчас. Время в зоне сводки за день, без неё в зоне машины.
@@ -85,59 +86,59 @@ stamp: "_{day}.{month}.{year}, {time}_"
 
 # Состояние проекта: agent-projects board <проект>.
 # Заголовок маркдауна приложение рисует как обычный жирный текст, поэтому строка одна.
-board_project: "**Проект `{project}`**\n{covers}"
-covers_linear: "Проект Linear {name}"
-covers_tickets: "Тикеты {tickets}"
-covers_assignee: "Все тикеты, назначенные на тебя"
-covers_none: "Тикеты пока не названы"
+board_project: "**Project `{project}`**\n{covers}"
+covers_linear: "Linear project {name}"
+covers_tickets: "Tickets {tickets}"
+covers_assignee: "All tickets assigned to you"
+covers_none: "No tickets named yet"
 covers_and: ". "
 # Показываются только включённые триггеры, по строке на каждый, без шапки.
 board_triggers: ""
 trigger_on: "`{trigger}` — {about}"
 # Список тикетов таблицей: шапка и одна строка. Вместо {ticket}, {title}, {where}
 # можно взять {line}, готовую строку о тикете, и убрать шапку: получится обычный список.
-list_head: "| Тикет | Название | Состояние |\n|---|---|---|"
+list_head: "| Ticket | Title | State |\n|---|---|---|"
 item: "| {ticket} | {title} | {where} |"
-board_unwatched: "Ни один триггер не включён, поэтому за трекером никто не следит."
+board_unwatched: "No trigger is on, so nothing watches the tracker."
 # Тикеты проекта, которые в работе, каждый один раз
 # (news_ask, news_line): сначала те, где последний отчёт спрашивает тебя, а ответ ещё
 # не записан, потом те, что подходят под включённый триггер, потом остальные с
 # запуском, который не закончен.
-work_none: "Тикетов в работе нет."
-where_asks: "**ждёт твоего ответа:** {step}, вопросов {count}, [отчёт]({link})"
-board_read: "---\n\n_Трекер прочитан {time}; слежение {watching}._"
+work_none: "No tickets in work."
+where_asks: "**waits for your answer:** {step}, {count} questions, [report]({link})"
+board_read: "---\n\n_Tracker read at {time}; watching is {watching}._"
 # Тикеты с открытыми вопросами, которые вернулись к авторам: одной строкой.
-board_theirs: "У авторов: {tickets}"
-board_never: "---\n\n_Трекер ещё не читался; слежение {watching}._"
-watching_running: "работает"
-watching_stopped: "не работает"
-watching_paused: "на паузе с {time}"
+board_theirs: "With authors: {tickets}"
+board_never: "---\n\n_The tracker has not been read yet; watching is {watching}._"
+watching_running: "running"
+watching_stopped: "not running"
+watching_paused: "paused since {time}"
 
 # Один тикет целиком: agent-projects board <проект> <тикет>, и новость о готовом отчёте.
 # Первая строка: тикет, что случилось и нужен ли ты. Вторая: название и PR, если он есть.
 card_head: "**{ticket} · {where}**"
-card_head_needs: "**{ticket} · {where} · ждёт твоих ответов: {count}**"
+card_head_needs: "**{ticket} · {where} · waits for your answers: {count}**"
 card_title_pr: "{title} · [PR #{number}]({url})"
 # Чем соединяются части последней строки: отчёт, предложения, как открыть чат агента.
 card_join: " · "
 card_who: "**{who}**"
-card_model: "модель: {model}, {effort}"
-card_outcome: "**Итог:** {text}"
-card_needs: "**Нужно от тебя:**"
-card_no_needs: "От тебя ничего не нужно."
-card_report: "Отчёт: [{name}]({link})"
-card_suggestions: "предложений: {count}"
+card_model: "model: {model}, {effort}"
+card_outcome: "**Verdict:** {text}"
+card_needs: "**Needs from you:**"
+card_no_needs: "Nothing is needed from you."
+card_report: "Report: [{name}]({link})"
+card_suggestions: "suggestions: {count}"
 # Снимки и видео, которые называет отчёт: каждый ссылкой.
-card_files: "**Снимки из отчёта:** {files}"
-card_failed: "**Причина:** {note}"
-card_again: "_Напиши «запусти {ticket} ещё раз», чтобы повторить._"
-card_last: "**Последнее сообщение запуска:** [{name}]({link})"
-card_earlier: "**Предыдущий отчёт:** [{name}]({link})"
-card_open: "«открой {ticket}», чтобы поговорить с агентом"
-card_none: "По {ticket} на этой машине записей нет."
+card_files: "**Files of the report:** {files}"
+card_failed: "**Reason:** {note}"
+card_again: "_Say «start {ticket} again» to run it once more._"
+card_last: "**Last message of the run:** [{name}]({link})"
+card_earlier: "**Earlier report:** [{name}]({link})"
+card_open: "say «open {ticket}» to talk to its agent"
+card_none: "{ticket} has no record on this machine."
 
 # Новости проекта: agent-projects news <проект>.
-news_none: "Ничего нового."
+news_none: "Nothing new."
 # Жирная строка значит, что нужен ты: отчёт готов, ошибка, вопрос, событие ждёт твоего слова.
 # Она же уходит на телефон. Строка без жирного (news_line) только сообщает: началось, автор ответил.
 # Промежуточное (готово 1 из 3, тикет ушёл или закрыт) не приходит совсем, оно видно в `board`.
@@ -145,31 +146,31 @@ news_none: "Ничего нового."
 # начало запуска приходит всегда и одной строкой с триггером. Срочные (Urgent в Linear) идут первыми.
 news_needs: "**{ticket}{urgent} — {status}**"
 news_titled: "{line} — _{title}_"
-news_trigger: "сработал триггер {trigger}, {started}"
+news_trigger: "trigger {trigger}: {started}"
 news_started_by: "{started}: {who}"
-news_and: " и "
-news_asks_one: "ответь на 1 вопрос"
-news_asks_few: "ответь на {count} вопроса"
-news_asks_many: "ответь на {count} вопросов"
-news_failed: "{step}: ошибка, {note}"
-news_question: "{step} ждёт твоего ответа"
-news_held: "Напиши «запусти {ticket}» или «сними {ticket}»."
-news_one_report: "отчёт"
+news_and: " and "
+news_asks_one: "answer 1 question"
+news_asks_few: "answer {count} questions"
+news_asks_many: "answer {count} questions"
+news_failed: "{step} failed: {note}"
+news_question: "{step} waits for your answer"
+news_held: "Say «start {ticket}» or «drop {ticket}»."
+news_one_report: "report"
 news_report: "[{name}]({link})"
-news_reports: "отчёты: {links}"
-news_analysis: "разбор"
+news_reports: "reports: {links}"
+news_analysis: "analysis"
 step_who_only: "{step} ({who})"
 # Причины ошибок, с которыми разработчик может что-то сделать, вместо слов скрипта.
-reason_no_pr: "не найден открытый PR, пришли ссылку на него"
-reason_many_prs: "подходит несколько открытых PR, напиши, какой нужен"
+reason_no_pr: "no open PR found, send its link"
+reason_many_prs: "several open PRs match, say which one"
 # Тикет в состоянии проекта (board): вердикт открывает отчёт, дальше первые слова названия. Тикеты с
 # вопросами к тебе идут первыми, до news_split. {status} — тексты status_* ниже через status_join.
 news_ask: "{ticket}{urgent} — {status} — {questions} — _{title}_"
 news_line: "{ticket}{urgent} — {status} — _{title}_"
 news_split: "---"
 news_urgent: " _urgent_"
-news_questions_one: "1 вопрос"
-news_questions: "вопросов: {count}"
+news_questions_one: "1 question"
+news_questions: "{count} questions"
 # Два ревью одной пары в состоянии проекта: по строке на каждое, его вердикт и вопросы, худший первым.
 pair_join: " · "
 news_ask_pair: "{ticket}{urgent} — _{title}_\n{reviews}"
@@ -181,85 +182,85 @@ step_who: "{step} {who} ({model}, {effort})"
 step_model: "{step} ({model}, {effort})"
 status_join: ", "
 # Как называется шаг в состоянии проекта: по скиллу или по виду отчёта. У шага без скилла — поле
-# status в его триггере. По-русски с 30.12.2026: до этого языки в одной ленте были смешаны.
+# status в его триггере.
 status_steps:
-  review-task: ревью
-  review: ревью
-  brainstorm-task: проработка
-  brainstorm: проработка
-  develop-task: разработка
-  develop-please: разработка
-  develop: разработка
-  develop-draft: прототип
-  draft: прототип
-  note: проверка
-  cross-review: разбор
-  analysis: разбор
-status_step_unknown: "запуск"
-status_held: "{step} ждёт твоего слова"
-status_queued: "{step} в очереди"
-status_running: "{step} идёт"
-status_sorting: "проверка решает, что запустить"
-status_checking: "комментарий разбирается"
-status_failed: "{step}: ошибка, {note}"
-status_skipped: "{step}: пропущено"
-status_dismissed: "{step}: снято"
-status_no_report: "{step}: закончено без отчёта"
-status_asks: "{step} ждёт твоего ответа"
-status_done: "{step}: отчёт готов"
+  review-task: review
+  review: review
+  brainstorm-task: brainstorm
+  brainstorm: brainstorm
+  develop-task: develop
+  develop-please: develop
+  develop: develop
+  develop-draft: draft
+  draft: draft
+  note: check
+  cross-review: analysis
+  analysis: analysis
+status_step_unknown: "run"
+status_held: "{step} waits for your word"
+status_queued: "{step} queued"
+status_running: "{step} running"
+status_sorting: "check decides what to start"
+status_checking: "sorting the comment"
+status_failed: "{step} failed, {note}"
+status_skipped: "{step} skipped"
+status_dismissed: "{step} dismissed"
+status_no_report: "{step} ended without a report"
+status_asks: "{step} waits for your answer"
+status_done: "{step}: report ready"
 # Вердикт обзора: что нашёл, по приоритетам, и что делать с изменением, например
-# «2 P2, сначала исправить».
+# «2 P2, fix first».
 verdict_line: "{step}: {verdict}"
 verdict_count: "{count} {priority}"
 verdict_found: "{found}, {advice}"
-verdict_nothing: "замечаний нет, можно мержить"
-verdict_ready: "можно мержить"
-verdict_ready_after_fixes: "сначала исправить"
-verdict_not_ready: "не мержить"
-verdict_cannot_tell: "без вердикта"
+verdict_nothing: "nothing found, can merge"
+verdict_ready: "can merge"
+verdict_ready_after_fixes: "fix first"
+verdict_not_ready: "do not merge"
+verdict_cannot_tell: "no verdict"
 # Отчёт без вопросов: его вердикт или status_done, ссылкой на отчёт.
 status_report: "[{status}]({link})"
-status_nothing: "запускать нечего ({outcome})"
-status_chat: "над ним работает чат: {chats}"
-status_idle: "ничего не запущено"
-status_open: "{status}, чат открыт: {chat}"
+status_nothing: "nothing to start ({outcome})"
+status_chat: "a chat works on it: {chats}"
+status_idle: "nothing started"
+status_open: "{status}, its chat is open: {chat}"
 # Второе ревью пары не пришло, и первое показано одно: почему.
-second_limit: "второго ревью нет: лимит {vendor} исчерпан до {until}"
-second_failed: "второго ревью нет: {vendor} не отработал, {note}"
+second_limit: "no second review: the {vendor} limit is reached until {until}"
+second_failed: "no second review: {vendor} failed, {note}"
 # Порядок vendors в триггере: на следующем по порядку агенте не осталось резерва лимита или его лимит не читается.
-second_reserve: "второго ревью нет: у {vendors} осталось меньше {reserve}% лимита или лимит не читается"
+second_reserve: "no second review: less than {reserve}% of the limit is left on {vendors}, or it cannot be read"
 # От лимита агента осталось мало, и событие само не запустилось: что было бы запущено и почему
 # нет. {window} — один из трёх текстов ниже, {until} — reserve_until или ничего, если время
 # сброса неизвестно. Под строкой стоит news_held.
-reserve_held: "{step}: не запущено, у {vendor} осталось {left}% {window} лимита{until}"
-reserve_five_hour: "5-часового"
-reserve_seven_day: "недельного"
-reserve_model: "недельного для {model}"
-reserve_until: ", до {until}"
+reserve_held: "{step} not started: {vendor} has {left}% of its {window} limit left{until}"
+reserve_five_hour: "five-hour"
+reserve_seven_day: "weekly"
+reserve_model: "weekly {model}"
+reserve_until: ", until {until}"
 # Ни у одного агента из порядка vendors в триггере лимиты не читаются: положиться не на что.
-reserve_unread: "{step}: не запущено, лимиты {vendors} не читаются"
+reserve_unread: "{step} not started: the limits of {vendors} cannot be read"
 # Лимит использования исчерпан: одна строка вместо ошибки на каждый тикет.
-limited: "Лимит {vendor} исчерпан до {until}. Ждут в очереди: {count}; начнутся сами после сброса."
-burst: "**В очереди {count} новых событий, а одновременно идёт не больше {limit}. Скажи, какие снять, если они не нужны.**"
+limited: "{vendor} limit is reached until {until}. In the queue: {count}; they start by themselves after the reset."
+burst: "**{count} new events are in the queue, and at most {limit} runs go at once. Say which to drop, if any.**"
 # Сводка за день — это доска проекта, как в `board`, и строка о том, сколько стоили запуски.
-summary_cost: "_Запуски за день стоили ${cost}._"
+summary_cost: "_The runs of the day cost ${cost}._"
 
 # Строка, которой команда отвечает в поле say.
-asked: "{line}, на {model}, {effort}. Итог придёт сюда."
-asked_sorting: "{line}. Что она запустит, напишу сюда."
-trigger_now_on: "Триггер «{trigger}» включён."
-trigger_now_off: "Триггер «{trigger}» выключен."
-held_head: "**Под триггер уже подходят эти тикеты, сами они не запустились:**"
-held_ask: "**Какие из них запустить?**"
-paused: "Слежение на паузе. Запусков, которые ещё идут и доработают: {running}."
-resumed: "Слежение снова работает."
-not_paused: "Слежение не было на паузе."
-opened: "Чат в сайдбаре: «{chat}». Его первый ответ стоит дороже обычного: он заново читает всю переписку."
-opened_already: "Чат уже открыт: «{chat}»."
-attached: "Запуск {event} ({vendor}, {model}): отчёт и контекст лежат в {run_dir}."
-queued: "В очередь: {tickets}."
-dismissed: "Снято: {tickets}."
+asked: "{line}, on {model}, {effort}. The outcome will come here."
+asked_sorting: "{line}. What it starts will be said here."
+trigger_now_on: "Trigger «{trigger}» is on."
+trigger_now_off: "Trigger «{trigger}» is off."
+held_head: "**These tickets match the trigger already and did not start by themselves:**"
+held_ask: "**Which of them to start?**"
+paused: "Watching is paused. Runs that are going and will finish: {running}."
+resumed: "Watching is on again."
+not_paused: "Watching was not paused."
+opened: "The chat is in the sidebar: «{chat}». Its first answer costs more than usual: it reads the whole conversation again."
+opened_already: "The chat is open already: «{chat}»."
+attached: "Run {event} ({vendor}, {model}): report and context are in {run_dir}."
+queued: "Queued: {tickets}."
+dismissed: "Dropped: {tickets}."
 
 # Одна строка уведомления на телефон. Про тикет это строка notify_ticket с жирными словами новости.
-notify_burst: "В очереди {count} новых событий: какие снять?"
-notify_summary: "Сводка за день по {project} в чате"
+notify_burst: "{count} new events are in the queue: drop any?"
+notify_summary: "The daily summary for {project} is in the chat"

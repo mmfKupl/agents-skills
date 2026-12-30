@@ -898,7 +898,8 @@ def finish(run: Run, status: str, text: str = "") -> None:
     elif status in ("completed", "failed", "needs_user_input"):
         report = _complete_report(run, status, text)
         run.data["report_path"] = str(report)
-        common.report_add(run.data.get("project"), run.data.get("ticket"), getattr(run.module, "REPORT_KIND", run.scheme.skill), report)
+        common.report_add(run.data.get("project"), run.data.get("ticket"), getattr(run.module, "REPORT_KIND", run.scheme.skill), report,
+                          (run.data.get("review") or {}).get("pr"))
         common.release_stands(list(run.data.get("stand_dirs") or []))
         common.release_taken(str(run.dir))
         hook = getattr(run.module, "finish", None)

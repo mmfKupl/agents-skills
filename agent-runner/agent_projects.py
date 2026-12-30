@@ -538,7 +538,9 @@ def ticket_wait(ticket: str) -> str:
             f"`agent-projects ticket show {ticket}` shows its last report.")
 
 
-def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict[str, Any]:
+def report_add(project: str, ticket: str, kind: str, source: str | None, pr: int | None = None) -> dict[str, Any]:
+    """File a report. One about a pull request has its number in the name, so that the reports on
+    several pull requests of one ticket are told apart."""
     root = _require_home()
     _load_project(root, project)
     ticket = _ticket_id(ticket)
@@ -552,7 +554,7 @@ def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict
     path = _ticket_path(root, ticket)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
-        stem = f"{_now()[:10]}-{ticket}-{kind}"
+        stem = f"{_now()[:10]}-{ticket}-{f'pr{pr}-' if pr else ''}{kind}"
         target = reports / f"{stem}.md"
         number = 2
         while target.exists():
@@ -567,7 +569,8 @@ def report_add(project: str, ticket: str, kind: str, source: str | None) -> dict
             **({"event": int(event)} if event.isdigit() else {}),
             **({"pair": int(pair_env)} if pair_env.isdigit() else {}),
         }
-        meta["reports"].append({"path": str(target), "kind": kind, "project": project, "at": _now(), **mine})
+        meta["reports"].append({"path": str(target), "kind": kind, "project": project, "at": _now(),
+                                **({"pr": pr} if pr else {}), **mine})
         if project not in meta["projects"]:
             meta["projects"].append(project)
         _save_ticket(path, meta, _event(body, f"{kind} report: {target}"))
@@ -846,6 +849,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     add.add_argument("--ticket", required=True)
     add.add_argument("--kind", required=True, help="review, brainstorm, develop, draft, or another word")
     add.add_argument("--file")
+    add.add_argument("--pr", type=int, help="the number of the pull request the report is about")
 
     commands.add_parser("status", help="print every ticket with who holds it and its last event").add_argument(
         "--project")
@@ -1171,7 +1175,7 @@ def run(args: argparse.Namespace) -> dict[str, Any] | str:
         return ticket_show(args.ticket)
     if args.action == "copy":
         return report_copy(args.path, args.cwd)
-    return report_add(args.project, args.ticket, args.kind, args.file)
+    return report_add(args.project, args.ticket, args.kind, args.file, args.pr)
 
 
 def main(argv: list[str] | None = None) -> int:

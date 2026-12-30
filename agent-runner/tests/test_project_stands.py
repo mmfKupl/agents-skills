@@ -35,6 +35,7 @@ class StandTests(unittest.TestCase):
         patches = [
             patch.dict(os.environ, {agent_projects.HOME_VARIABLE: str(self.home)}),
             patch.object(project_stands, "_docker", side_effect=self.docker),
+            patch.object(project_stands, "_docker_lines", return_value=[]),
             patch.object(project_stands, "_running", return_value={}),
             patch.object(project_stands, "POLL_SECONDS", 0.01),
         ]
@@ -121,6 +122,42 @@ class StandTests(unittest.TestCase):
         project_stands.stand_drop(["bakery"], str(second))
         self.assertEqual(self.stands()[1]["services"], ["back", "datasource"])
         self.assertIn(("stop", "c1"), self.docker_calls)
+
+    def builds_once(self, root: Path) -> Path:
+        compose = root / project_stands.SCRIPT.parent.parent / "assets/compose.yaml"
+        compose.parent.mkdir(parents=True)
+        compose.write_text(f"${{{project_stands.WATCH_VARIABLE}:-}}\n")
+        return root
+
+    def test_a_stand_that_builds_its_frontends_once_holds_a_build_only_while_it_starts(self) -> None:
+        first, second, old = self.builds_once(self.worktree("one")), self.builds_once(self.worktree("two")), self.worktree("old")
+        services = ["bakery", "workbench", "back"]
+        project_stands.stand_take(services, "UIB-1: UI", 30, None, 0, str(first))
+        self.assertIn(f"up back bakery workbench heap={project_stands.BUILD_HEAP_MB}", self.calls(first))
+        self.free = 10.5     # 2.2 GB the first will still take; the second needs 2.2 and 6 for its build
+        project_stands.stand_take(services, "UIB-2: UI", 30, None, 0, str(second))
+
+        starting = {**self.stands()[0], "starting": True}
+        project_stands._save(self.home / project_stands.STANDS_FILE, [starting])
+        with self.assertRaises(ProjectsError):     # the first builds now
+            project_stands.stand_take(services, "UIB-2: UI", 30, None, 0, str(second))
+        project_stands._save(self.home / project_stands.STANDS_FILE, [{k: v for k, v in starting.items() if k != "starting"}])
+        with self.assertRaises(ProjectsError) as raised:     # an older branch still runs `ng serve`
+            project_stands.stand_take(services, "UIB-3: UI", 30, None, 0, str(old))
+        self.assertIn("starts once 13.0 GB is free", str(raised.exception))
+        with patch.dict(os.environ, {project_stands.WATCH_VARIABLE: "1"}):
+            self.assertFalse(project_stands._builds_once(second))
+
+    def test_what_a_growing_stand_already_took_is_not_counted_twice(self) -> None:
+        first, second = self.worktree("one"), self.worktree("two")
+        project_stands.stand_take(["bakery", "back"], "UIB-1: UI", 30, None, 0, str(first))     # 6.5 GB by the estimate
+        self.free = 5.0
+        lines = {"ps": ["one-bakery\tuibakery-one\tbakery"], "stats": ["one-bakery\t6GiB / 15.24GiB"]}
+        with self.assertRaises(ProjectsError):
+            project_stands.stand_take(["back"], "UIB-2: API", 30, None, 0, str(second))
+        with patch.object(project_stands, "_docker_lines", side_effect=lambda *words: lines[words[0]]):
+            project_stands.stand_take(["back"], "UIB-2: API", 30, None, 0, str(second))
+        self.assertEqual(len(self.stands()), 2)
 
     def test_the_first_in_line_starts_first_and_a_late_small_stand_waits_behind_it(self) -> None:
         holder, large, small = self.worktree("one"), self.worktree("two"), self.worktree("three")

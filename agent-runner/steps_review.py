@@ -1164,7 +1164,8 @@ def run_pair(args: argparse.Namespace) -> tuple[int, Path]:
     wctx.save_yaml_atomic(parent / PAIR_FILE, {"runs": [str(folder) for folder in folders], "codes": codes,
                                                "report_path": str(report), "analysis": bool(analysis)})
     target = wctx.parse_target(args.target)
-    common.report_add(args.project, target.get("ticket"), "analysis" if analysis else REPORT_KIND, report)
+    common.report_add(args.project, target.get("ticket"), "analysis" if analysis else REPORT_KIND, report,
+                      next((pr for run in runs if (pr := (run.data.get("review") or {}).get("pr"))), None))
     return code, report
 
 

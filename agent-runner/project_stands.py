@@ -57,6 +57,17 @@ ALONE_SHARE = 0.6
 # half of the repository's 8096. The script reads it once uibakery/uibakery#7711 is in.
 HEAP_MB = 4096
 HEAP_VARIABLE = "UI_BAKERY_DEV_NODE_HEAP_MB"
+# Since uibakery UIB-7115 the frontends of a stand are built once and served as files: they
+# take the memory of a build for about a minute at each start or `restart`, and next to
+# nothing after it. The stand's own script lets one build run at a time on the machine. A
+# worktree of an older branch, or one that asks for watch mode, still runs `ng serve`.
+WATCH_VARIABLE = "UI_BAKERY_DEV_WATCH"
+FRONTENDS = {"bakery", "workbench"}
+# Measured on 2026-12-30: 28 MB for the server of the built files; 5.4 GB at the peak of a
+# `bakery` build with type checking, source maps and this heap.
+FRONTEND_GB = 0.1
+BUILD_GB = 6.0
+BUILD_HEAP_MB = 2560
 # A stand that started this recently has not grown to its size yet, so the memory it
 # will take is not counted as taken.
 GROWING = timedelta(minutes=10)
@@ -193,21 +204,34 @@ def _service_gb(name: str, sizes: dict[str, dict[str, Any]] | None = None) -> fl
     return SERVICE_GB.get(name, 1.0)
 
 
-def _need_gb(services: list[str]) -> float:
-    sizes = _sizes()
+def _builds_once(root: Path) -> bool:
+    """Whether the stand of this worktree builds its frontends once instead of running `ng serve`."""
+    compose = root / SCRIPT.parent.parent / "assets/compose.yaml"
+    return (os.environ.get(WATCH_VARIABLE, "") in ("", "0", "false") and compose.is_file()
+            and WATCH_VARIABLE in compose.read_text(encoding="utf-8"))
+
+
+def _held_sizes(built: bool) -> dict[str, dict[str, Any]]:
+    """The measured sizes; the frontends of a stand that builds them once have their own."""
+    return {**_sizes(), **({name: {"gb": FRONTEND_GB / 1.1} for name in FRONTENDS} if built else {})}
+
+
+def _need_gb(services: list[str], built: bool = False) -> float:
+    """What the services hold once they are up, without the memory a build takes meanwhile."""
+    sizes = _held_sizes(built)
     docker_services = [name for name in services if name not in MEMORY_ONLY_SERVICES]
     db_gb = DATABASES_GB if docker_services else 0.0
     return sum(_service_gb(name, sizes) for name in services) + db_gb
 
 
-def _steps(services: list[str]) -> list[list[str]]:
+def _steps(services: list[str], built: bool = False) -> list[list[str]]:
     """The services in the order they start: all at once when the machine has the memory
     for the stand, else the small ones with the largest, then one large service more at
     each step, so that no two large builds run together."""
-    total, sizes = _total_gb(), _sizes()
+    total, sizes = _total_gb(), _held_sizes(built)
     large = sorted((name for name in services if _service_gb(name, sizes) >= LARGE_GB),
                    key=lambda name: (-_service_gb(name, sizes), name))
-    if total is None or _need_gb(services) + RESERVE_GB <= total or len(large) < 2:
+    if total is None or _need_gb(services, built) + RESERVE_GB <= total or len(large) < 2:
         return [services]
     small = [name for name in services if name not in large]
     return [sorted([*small, *large[:count]]) for count in range(1, len(large) + 1)]
@@ -305,7 +329,7 @@ def _worktree(cwd: str | None, *, require_script: bool = True) -> Path:
 
 
 def _script(root: Path, *words: str, capture: bool = False) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, HEAP_VARIABLE: os.environ.get(HEAP_VARIABLE, str(HEAP_MB))}
+    env = {**os.environ, HEAP_VARIABLE: os.environ.get(HEAP_VARIABLE, str(BUILD_HEAP_MB if _builds_once(root) else HEAP_MB))}
     return subprocess.run([str(root / SCRIPT), *words], cwd=root, env=env, text=True,
                           capture_output=capture, stdout=None if capture else sys.stderr)
 
@@ -366,9 +390,43 @@ def _free(stands: list[dict[str, Any]], now: datetime) -> float | None:
     available = _available_gb()
     if available is None:
         return None
-    growing = sum(_need_gb(stand["services"]) for stand in stands
-                  if stand.get("state") == "running" and now - _time(stand["started"]) < GROWING)
-    return available - growing
+    growing = [stand for stand in stands if stand.get("state") == "running"
+               and (stand.get("starting") or now - _time(stand["started"]) < GROWING)]
+    # What such a stand already took is gone from `available`: only the rest is still to come.
+    taken = _taken_gb({stand["name"] for stand in growing})
+    return available - sum(max(0.0, _will_take_gb(stand) - taken.get(stand["name"], 0.0)) for stand in growing)
+
+
+def _will_take_gb(stand: dict[str, Any]) -> float:
+    built = bool(stand.get("built"))
+    building = built and stand.get("starting") and FRONTENDS & set(stand["services"])
+    return _need_gb(stand["services"], built) + (BUILD_GB if building else 0.0)
+
+
+def _containers(names: set[str]) -> dict[str, tuple[str, str]]:
+    """The running containers of these stands: the stand and the service of each."""
+    found = {}
+    for line in _docker_lines("ps", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t'
+                              '{{.Label "com.docker.compose.service"}}') if names else []:
+        container, project, service = (line.split("\t") + ["", ""])[:3]
+        if project in names and service:
+            found[container] = (project, service)
+    return found
+
+
+def _usage(containers: dict[str, tuple[str, str]]) -> dict[str, float]:
+    """What each of these containers takes now, in gigabytes."""
+    lines = _docker_lines("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}", *containers) if containers else []
+    rows = (line.partition("\t") for line in lines)
+    return {name: _gigabytes(usage.split("/")[0]) for name, _, usage in rows if name in containers}
+
+
+def _taken_gb(names: set[str]) -> dict[str, float]:
+    containers, taken = _containers(names), {}
+    for container, gb in _usage(containers).items():
+        stand = containers[container][0]
+        taken[stand] = taken.get(stand, 0.0) + gb
+    return taken
 
 
 def _view(stand: dict[str, Any], now: datetime) -> dict[str, Any]:
@@ -387,6 +445,7 @@ def stand_list() -> dict[str, Any]:
     sizes = _sizes()
     waiting = _load_queue(_queue_path(), now)
     return {"memory_free_gb": round(free, 1) if free is not None else "unknown",
+            "built_frontend_gb": {"each": FRONTEND_GB, "while_one_builds": BUILD_GB},
             "service_gb": {name: _service_gb(name, sizes) for name in sorted(set(SERVICE_GB) | set(sizes))},
             "stands": [_view(stand, now) for stand in stands],
             "queue": [{key: entry[key] for key in ("name", "why", "services", "need_gb", "since") if entry.get(key)}
@@ -395,13 +454,13 @@ def stand_list() -> dict[str, Any]:
 
 
 def _waiting_text(stands: list[dict[str, Any]], need: float, free: float, now: datetime,
-                  services: list[str] | None = None, ahead: list[dict[str, Any]] | None = None) -> str:
+                  services: list[str] | None = None, ahead: list[dict[str, Any]] | None = None, built: bool = False) -> str:
     lines = [f"waiting for memory: the stand starts once {need:.1f} GB is free, {free:.1f} GB is free now"]
     if ahead:
         lines.append(f"place in line: {len(ahead) + 1}; first come the stands of " + "; ".join(
             f"{entry['name']} ({entry.get('why') or 'no reason given'}, {entry.get('need_gb')} GB)" for entry in ahead))
     if services and len(services) > 1:
-        sizes = _sizes()
+        sizes = _held_sizes(built)
         parts = ", ".join(f"{service} {_service_gb(service, sizes):.1f} GB" for service in services)
         lines.append(f"or run the checks in parts: start the services one check needs now ({parts}), then "
                      "`agent-projects stand drop <service>` and `stand take <next service>` for the next check")
@@ -517,13 +576,16 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             adding = [service for service in services if not running_here or service not in mine["services"]]
             had_docker = running_here and any(s not in MEMORY_ONLY_SERVICES for s in (mine or {}).get("services") or [])
             adding_docker = any(s not in MEMORY_ONLY_SERVICES for s in adding)
-            need = _need_gb(adding) - (DATABASES_GB if had_docker and adding_docker else 0)
+            built = not memory_only and _builds_once(root)
+            need = _need_gb(adding, built) - (DATABASES_GB if had_docker and adding_docker else 0)
+            # A build ends within a minute, so its memory also is what is left over after it.
+            spare = BUILD_GB if built and FRONTENDS & set(adding) else RESERVE_GB
             # A stand larger than the memory ever free on the machine ran before, with
             # swap, while it was the only one. So alone it waits only until most of the
             # memory is free, not for all it will take.
             alone = not any(stand.get("state") == "running" for stand in others)
             total = _total_gb()
-            enough = need + RESERVE_GB if not alone or total is None else min(need + RESERVE_GB, total * ALONE_SHARE)
+            enough = need + spare if not alone or total is None else min(need + spare, total * ALONE_SHARE)
             place = next((entry for entry in waiting if entry["name"] == caller_name), None)
             place = {**(place or {"since": _stamp(now), **owner}), "name": caller_name, "why": why, "services": adding,
                      "need_gb": round(enough, 1), "seen": _stamp(now)}
@@ -553,6 +615,7 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
                     "services": sorted(set(services) | set((mine or {}).get("services") or ([] if not running_here else []))),
                     "why": why, **({"ticket": ticket} if ticket else {}), "state": "running",
                     **({"head_sha": head_sha} if head_sha and (not running_here or (mine or {}).get("head_sha") == head_sha) else {}),
+                    **({"built": True} if built else {}),
                     **({"starting": True} if (adding and not memory_only and not wait_for_starting) or wait_for_starting else {}),
                     **({"deferred_ephemeral_worktree": deferred_meta} if deferred_meta else {}),
                     "holders": holders,
@@ -566,12 +629,12 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
             _save_queue(queue_path, waiting)
         if time.monotonic() >= deadline:
             parts = "run the checks in parts as above, " if len(adding) > 1 else ""
-            raise ProjectsError(_waiting_text(others, enough, free, now, adding, ahead) + f"\nstill not enough after {wait} minutes: "
+            raise ProjectsError(_waiting_text(others, enough, free, now, adding, ahead, built) + f"\nstill not enough after {wait} minutes: "
                                 f"run the same command again within {int(QUEUE_KEPT.total_seconds() // 60)} minutes to keep "
                                 f"the place in line, {parts}"
                                 "or `agent-projects stand list` to see who holds the memory")
         if time.monotonic() - told >= 300 or not told:
-            print(_waiting_text(others, enough, free, now, adding, ahead), file=sys.stderr, flush=True)
+            print(_waiting_text(others, enough, free, now, adding, ahead, built), file=sys.stderr, flush=True)
             told = time.monotonic()
         time.sleep(POLL_SECONDS)
 
@@ -591,9 +654,9 @@ def stand_take(services: list[str], why: str, minutes: int, ticket: str | None, 
 
     docker_to_start = [s for s in entry["services"] if s not in MEMORY_ONLY_SERVICES]
     if adding and docker_to_start:
-        steps = _steps(docker_to_start)
+        steps = _steps(docker_to_start, built)
         if len(steps) > 1:
-            print(f"the stand needs about {_need_gb(docker_to_start):.1f} GB and the machine has {_total_gb():.1f} GB, so it "
+            print(f"the stand needs about {_need_gb(docker_to_start, built):.1f} GB and the machine has {_total_gb():.1f} GB, so it "
                   f"starts in {len(steps)} steps, one large service at a time", file=sys.stderr, flush=True)
         done = None
         for step in steps:
@@ -854,20 +917,16 @@ def _measure(stands: list[dict[str, Any]], now: datetime) -> None:
     names = {stand["name"] for stand in stands}
     if not names:
         return
-    services: dict[str, str] = {}
-    for line in _docker_lines("ps", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t'
-                              '{{.Label "com.docker.compose.service"}}'):
-        container, project, service = (line.split("\t") + ["", ""])[:3]
-        if project in names and service:
-            services[container] = service
-    if not services:
-        return
+    built = {stand["name"] for stand in stands if stand.get("built")}
+    containers = _containers(names)
     taken: dict[str, float] = {}
-    for line in _docker_lines("stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}", *services):
-        container, _, usage = line.partition("\t")
-        if container in services:
-            service = services[container]
-            taken[service] = max(taken.get(service, 0.0), _gigabytes(usage.split("/")[0]))
+    for container, gb in _usage(containers).items():
+        stand, service = containers[container]
+        # A build that runs at this moment would be kept as what `ng serve` takes.
+        if not (stand in built and service in FRONTENDS):
+            taken[service] = max(taken.get(service, 0.0), gb)
+    if not taken:
+        return
     path = projects.home() / SIZES_FILE
     with projects._locked(path):
         sizes = _sizes()

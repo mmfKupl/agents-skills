@@ -2992,7 +2992,7 @@ run:
         with patch.object(project_watch, "_tell", return_value=None) as tell:
             project_watch.cycle()
 
-        report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-1-review.md"
+        report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-1-pr1-review.md"
         self.assertEqual((tell.call_args.args[1], "\n".join(tell.call_args.args[2])), (
             "billing", f'UIB-1: review report ready, started by the trigger "my review". {report}'))
         event = project_watch.events(None, True)["events"][0]
@@ -3038,7 +3038,7 @@ run:
             self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-opus-5-6")
             project_watch.cycle(read_tracker=False)
 
-        report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-review.md"
+        report = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-pr7-review.md"
         self.assertEqual("\n".join(tell.call_args.args[2]), f"UIB-7: review report ready, asked for by the developer. {report}")
         self.assertEqual(self.states(), {"UIB-7": "finished"})
 
@@ -3280,7 +3280,7 @@ run:
         self.assertEqual({line for line in "\n".join(left).split(project_watch.CHAT_PART)[0].splitlines() if line}, {
             *(f"**[`UIB-{number}`](https://linear.app/x/UIB-{number}) — review is ready, nothing found** — _Title of UIB-{number}_"
               for number in (1, 2, 3)),
-            *(f"[report](.agent-reports/{day}-UIB-{number}-review.md)" for number in (1, 2, 3))})
+            *(f"[report](.agent-reports/{day}-UIB-{number}-pr{number}-review.md)" for number in (1, 2, 3))})
         self.assertEqual(self.news(), ["Nothing new."])
         history = {item["ticket"]: item["last_event"] for item in self.ok("status")["tickets"]}
         self.assertTrue(history["UIB-1"].endswith("closed in the tracker: Done"))
@@ -3344,6 +3344,26 @@ run:
         self.assertEqual(count("- say it shorter\n- The harness: a warning\n  - not a suggestion\n- one more"), 2)
         self.assertEqual(count("Say it shorter."), 1)
 
+    def test_reports_on_two_pull_requests_of_a_ticket_are_named_and_shown_apart(self) -> None:
+        self.project()
+        project_watch.cycle(read_tracker=False)
+
+        def filed(pr: str, verdict: str, asks: str) -> str:
+            text = f"### Verdict\n{verdict}: x.\n\n### Needs from you\n{asks}\n"
+            with patch.object(sys, "stdin", io.StringIO(text)):
+                report = self.ok("report", "add", "--project", "billing", "--ticket", "UIB-7", "--kind", "review", "--pr", pr)
+            return Path(report["report"]).name
+
+        day = project_watch._stamp()[:10]
+        self.assertEqual([filed("7829", "not ready", "1. Drop it?"), filed("7779", "ready", "none")],
+                         [f"{day}-UIB-7-pr7829-review.md", f"{day}-UIB-7-pr7779-review.md"])
+        board = self.command("board", "billing")[1]
+        self.assertIn("PR #7829", board)                       # its question stays though the other PR came later
+        self.assertIn("1 question", board)
+        time.sleep(1.1)
+        self.ok("ticket", "note", "UIB-7", "decision: drop it")
+        self.assertNotIn("1 question", self.command("board", "billing")[1])
+
     def test_filed_report_is_news_with_its_own_words_and_the_ticket_can_be_shown_again(self) -> None:
         self.project()
         project_watch.cycle(read_tracker=False)
@@ -3355,11 +3375,11 @@ run:
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle(read_tracker=False)
             self.wait_for_runs()
-            filed_path = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-review.md"
+            filed_path = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-7-pr7-review.md"
             filed_path.write_text(report, encoding="utf-8")
             project_watch.cycle(read_tracker=False)
 
-        name = f"{project_watch._stamp()[:10]}-UIB-7-review.md"
+        name = f"{project_watch._stamp()[:10]}-UIB-7-pr7-review.md"
         card = ["[UIB-7](https://linear.app/x/issue/UIB-7) · review-task report is ready · waits for your answers: 1",
                 "Limits",                                                   # the ticket, what happened, who is needed; then the title
                 "",
@@ -3830,11 +3850,11 @@ run:
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle()
             self.wait_for_runs()
-            filed_path = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-1-review.md"
+            filed_path = self.home / "project-billing" / "reports" / f"{project_watch._stamp()[:10]}-UIB-1-pr1-review.md"
             filed_path.write_text("### Verdict\nready\n", encoding="utf-8")
             project_watch.cycle(read_tracker=False)
         shown = self.command("board", "billing")[1]
-        name = f"{project_watch._stamp()[:10]}-UIB-1-review.md"
+        name = f"{project_watch._stamp()[:10]}-UIB-1-pr1-review.md"
         self.assertIn(f"\n\n[`UIB-1`](https://linear.app/x/UIB-1) — [ревью: замечаний нет, можно мержить](.agent-reports/{name}) — _Title of UIB-1_\n\n", shown)
         self.assertNotIn("\n\n\n", shown)
 

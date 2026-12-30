@@ -52,7 +52,9 @@ In Antigravity (`ANTIGRAVITY_AGENT=1`), read [`../develop-task/references/antigr
    - if a scheme CLI did not already file the report and release the ticket via
      `--project <project>`, file the report (with the same text the developer gets, on
      standard input):
-     `agent-projects report add --project <project> --ticket <ticket> --kind <review|brainstorm|develop|draft>`;
+     `agent-projects report add --project <project> --ticket <ticket> --kind <review|brainstorm|develop|draft>`,
+     with `--pr <number>` when it is about one pull request, so that the reports on several
+     pull requests of a ticket are told apart;
    - release the ticket (if not already released by the scheme CLI): `agent-projects ticket release <ticket> --result "<one line: the outcome>"`.
      Write the line in the language of the report: the project chat shows it to the
      developer as it is, as the outcome of the step;

@@ -2220,17 +2220,21 @@ def _asks(state: dict[str, Any], root: Path, project: str, copy: bool = True) ->
         if not filed or not Path(str(filed[-1].get("path"))).is_file():
             continue
         last = filed[-1]
-        later = [line for line in history.splitlines() if line[2:22] > str(last.get("at", "")) and line.startswith("- ")]
-        if any("decision:" in line or "closed in the tracker" in line for line in later):
+        answered = max((line[2:22] for line in history.splitlines() if line.startswith("- ")
+                        and ("decision:" in line or "closed in the tracker" in line)), default="")
+        if answered > str(last.get("at", "")):
             continue
         # The reviews of a pair ask together: the second does not answer the questions of the first.
         run = by_id.get(last.get("event"))
         if run is not None and run.get("pair"):
             parts = [part for part in _round(state, root, project, run, {}) if part["path"]]
         else:
-            needs = _section(Path(str(last["path"])).read_text(encoding="utf-8", errors="replace"), "Needs from you")
-            parts = [{"event": run, "path": str(last["path"]), "kind": str(last.get("kind") or ""),
-                      "count": _question_count(needs)}]
+            open_reports = [item for item in _newest_by_pull(filed)
+                            if str(item.get("at", "")) >= answered and Path(str(item.get("path"))).is_file()]
+            parts = [{"event": run, "path": str(item["path"]), "kind": str(item.get("kind") or ""),
+                      "count": _question_count(_section(
+                          Path(str(item["path"])).read_text(encoding="utf-8", errors="replace"), "Needs from you"))}
+                     for item in open_reports]
         if not any(part["count"] for part in parts):
             continue
         ticket = str(meta.get("ticket") or path.stem).upper()
@@ -2293,7 +2297,7 @@ def _project_board(state: dict[str, Any], root: Path, project: str,
             # Both reviews of a pair, also the one still going, as the news gave them.
             parts = _round(state, root, project, parts[0]["event"], triggers)
         else:
-            parts = [{**parts[0], "status": _verdict(path, kind, None, triggers)}]
+            parts = [{**part, "status": _verdict(part["path"], part["kind"], None, triggers, len(parts) > 1)} for part in parts]
         asked.append((bool(known.get("urgent")), _ask_line(ticket, url, bool(known.get("urgent")), parts, title)))
     shown = {row[0] for row in asks}
     for item in [*under.values(), *(event for event in newest.values() if event["state"] in OPEN_STATES)]:
@@ -2327,6 +2331,8 @@ REPORT_AS_IS = ("show the news above as it is and add nothing from the report: n
 VERDICTS = ("ready after fixes", "not ready", "cannot tell", "ready")
 # The same, the worst first: the two reviews of a pair stand in this order.
 VERDICT_ORDER = ("not ready", "ready after fixes", "cannot tell", "ready")
+# The pull request in the name of a report, as `agent_projects.report_add` writes it.
+REPORT_PR = re.compile(r"-pr([0-9]+)-")
 # How many words of a title stand in a line of the news that needs nothing from the developer.
 SHORT_WORDS = 5
 
@@ -2387,9 +2393,19 @@ def _verdict_word(text: str) -> str | None:
     return next((word for word in VERDICTS if re.match(rf"[\s*_`<]*{word}\b", outcome, re.IGNORECASE)), None)
 
 
-def _verdict(path: str, kind: str, run: dict[str, Any] | None, triggers: dict[str, dict[str, Any]]) -> str:
-    """How a report ended, in a status line: its verdict, else that its step is done."""
+def _newest_by_pull(filed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The last report, and before it the last one on each other pull request of the ticket."""
+    newest = {item.get("pr"): item for item in filed if item.get("pr")}
+    return [*(item for item in newest.values() if item is not filed[-1] and item["pr"] != filed[-1].get("pr")), filed[-1]]
+
+
+def _verdict(path: str, kind: str, run: dict[str, Any] | None, triggers: dict[str, dict[str, Any]],
+             several: bool = False) -> str:
+    """How a report ended, in a status line: its verdict, else that its step is done. With `several`
+    reports in view it names the pull request."""
     step, verdict = _status_step(run, triggers, kind), _verdict_found(path, kind)
+    pull = REPORT_PR.search(Path(path).name) if several else None
+    step = f"{step} PR #{pull.group(1)}" if pull else step
     return say("verdict_line", step=step, verdict=verdict) if verdict else say("status_done", step=step)
 
 
@@ -2812,10 +2828,12 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
             filed = _filed_by(projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]["reports"], event, name)
         except (ProjectsError, KeyError):
             filed = []
-        if filed and Path(str(filed[-1].get("path"))).is_file():
-            path = str(filed[-1]["path"])
-            status = say("status_report", status=_verdict(path, str(filed[-1].get("kind") or ""), event, triggers),
-                         link=_copy(path))
+        ready = [item for item in _newest_by_pull(filed) if Path(str(item.get("path"))).is_file()] if filed else []
+        lines = [say("status_report", status=_verdict(str(item["path"]), str(item.get("kind") or ""), event, triggers,
+                                                 len(ready) > 1), link=_copy(str(item["path"]))) for item in ready]
+        if len(lines) > 1:
+            return lines, event
+        status = lines[0] if lines else status
     return (say("status_open", status=status, chat=event["chat"]) if event.get("chat") else status), event
 
 

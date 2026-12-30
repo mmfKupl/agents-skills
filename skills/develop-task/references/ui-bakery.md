@@ -234,6 +234,13 @@ agent-projects stand take bakery workbench back datasource \
   once 60% of all the memory is free, and swap takes the rest. So it still waits while
   something else, such as a full Maven run, holds gigabytes. What each service takes is measured on the running stands and
   shown by `stand list` under `service_gb`.
+- On a branch with UIB-7115 a stand builds `bakery` and `workbench` once and serves the
+  files: between builds a frontend takes next to nothing, and a build takes about 6 GB
+  for about a minute. After an edit of frontend code run the stand script's `restart
+  bakery` (or `workbench`), which builds again and fails on a type error, and reload the
+  page; there is no hot reload. The registry reads from the worktree's stand script which
+  kind it is, and counts `ng serve` in full on an older branch or with
+  `UI_BAKERY_DEV_WATCH=1`. Ask for that variable only when a person edits by hand.
 - Run `stand take` again only when it ends with "still not enough after N minutes".
   Any other failure, such as "the stand's script failed to start", is not a wait: read
   the output, fix the cause, and only then take the stand again. Never put `stand take`

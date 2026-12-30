@@ -163,11 +163,11 @@ def ticket_release(ticket: str | None, result: str, chat_id: str) -> None:
             projects.ticket_release(ticket, result, None, chat_id)
 
 
-def report_add(project: str | None, ticket: str | None, kind: str, path: Path) -> None:
+def report_add(project: str | None, ticket: str | None, kind: str, path: Path, pr: int | None = None) -> None:
     project = project or os.environ.get("AGENT_PROJECTS_PROJECT")
     if project and ticket and path.is_file() and projects.home().is_dir():
         with contextlib.suppress(Exception):
-            projects.report_add(project, ticket, kind, str(path))
+            projects.report_add(project, ticket, kind, str(path), pr)
 
 
 def unique_path(directory: Path, stem: str, suffix: str = ".md") -> Path:

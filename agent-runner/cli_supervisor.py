@@ -1,8 +1,8 @@
 """Run one agent CLI in stream-json and watch its context.
 
 What a vendor's stream looks like is in that vendor's module: this file reads it only
-through the module's `stream_message`, `stream_step`, `step_usage`, `stream_actions`, and
-`TEXT_JOIN`.
+through the module's `stream_message`, `stream_step`, `step_usage`, `stream_actions`,
+`compacted`, and `TEXT_JOIN`.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
+
+import compaction
 
 STOP_GRACE_SECONDS = 5.0
 POLL_SECONDS = 0.1
@@ -43,6 +45,8 @@ class CliRun:
     text: str
     steered: bool
     usage: dict[str, int] | None = None
+    # How often the CLI compacted its history.
+    compactions: int = 0
 
 
 def _sum_step_usage(steps: dict[str, dict[str, int]]) -> dict[str, int] | None:
@@ -80,18 +84,22 @@ def supervise_cli(
     command: list[str], *, vendor: ModuleType, cwd: str, env: dict[str, str] | None, prompt: str,
     limits: tuple[int, int, float], steer: str | None,
     signal_name: Any = lambda: None, heartbeat: Any = lambda: None, deadline: float | None = None,
+    finish: int | None = None,
 ) -> CliRun:
     """Run a vendor's CLI in stream-json and watch its context. At the soft limit it sends
     `steer`, when the CLI takes a message while it runs; at the hard limit, or the grace
     after the steer, it stops the process. A CLI that reads further messages while it runs
     keeps its input open until the result; one that runs one turn per message gets only
-    the prompt and no steer."""
+    the prompt and no steer. `finish` is set for a job that compacts and goes on: once it
+    was compacted as often as `compaction` allows, it is steered, or stopped when it takes
+    no steer, at that context already."""
     soft, hard, grace = limits
     keep_open = steer is not None
     lines: queue.Queue[str | None] = queue.Queue()
     output: list[str] = []
     text: list[str] = []
     step_usages: dict[str, dict[str, int]] = {}
+    compactions: set[str] = set()
     session: str | None = None
     peak, steered_at, stopped, stopped_at, finished = 0, None, None, None, False
     # A steer counts only once the model took a step after it: one sent on the last step
@@ -164,12 +172,19 @@ def supervise_cli(
                                     stop("done")
                                 elif keep_open:
                                     send("", True)
-                            if context is not None and not finished:
-                                peak = max(peak, context)
-                                if context >= soft and steered_at is None and steer is not None:
+                            compacted = vendor.compacted(event)
+                            if compacted is not None:
+                                compactions.add(compacted)
+                                # Antigravity's event carries the context from before the compaction.
+                                context = None
+                            if not finished:
+                                size = context or 0
+                                peak = max(peak, size)
+                                full = compaction.full(finish, len(compactions), size)
+                                if (full or size >= soft) and steered_at is None and steer is not None:
                                     steered_at, steered_on = time.monotonic(), step
                                     send(vendor.stream_message(steer), False)
-                                if context >= hard:
+                                if size >= hard or (full and steer is None):
                                     stop("context")
                 now = time.monotonic()
                 if signal_name():
@@ -198,7 +213,7 @@ def supervise_cli(
         stdout="".join(output), stderr=stderr, returncode=process.returncode,
         stopped=None if stopped == "done" else stopped, session=session, context_peak=peak,
         text=vendor.TEXT_JOIN.join(text), steered=steered_at is not None and (stepped_after_steer or not finished),
-        usage=_sum_step_usage(step_usages),
+        usage=_sum_step_usage(step_usages), compactions=len(compactions),
     )
 
 
@@ -231,6 +246,16 @@ def handoff(vendor: ModuleType, stdout: str, text: str) -> dict[str, Any]:
         "files_edited": edits,
         "text": text.strip(),
     }
+
+
+def git_status(cwd: str) -> str:
+    """The changed files of a stopped session's worktree, for its handoff."""
+    try:
+        return subprocess.run(
+            ["git", "-C", cwd, "status", "--short"], capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git status failed: {exc}"
 
 
 def merge_handoffs(earlier: dict[str, Any] | None, later: dict[str, Any]) -> dict[str, Any]:

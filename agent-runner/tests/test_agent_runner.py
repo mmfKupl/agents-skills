@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_runner as runner
 import cli_supervisor
+import compaction
 import vendor_claude
 import vendor_gemini
 
@@ -813,7 +814,8 @@ import json, os, sys, time
 calls = os.environ["FAKE_CALLS"]
 number = sum(1 for _ in open(calls)) if os.path.exists(calls) else 0
 record = {{"argv": sys.argv[1:], "cwd": os.getcwd(), "message": json.loads(sys.stdin.readline()),
-          "compact_window": os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), "later": []}}
+          "compact_window": os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+          "agy_window": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "later": []}}
 with open(calls, "a") as handle:
     handle.write(json.dumps(record) + "\\n")
 for step in json.load(open(os.environ["FAKE_SCRIPT"]))[number]:
@@ -844,12 +846,29 @@ def agy_step(context: int, text: str = "") -> dict[str, object]:
         "usage": {"input_tokens": 1, "cache_read_tokens": context - 1}}}
 
 
+def claude_compaction(name: str) -> dict[str, object]:
+    return {"type": "system", "subtype": "compact_boundary", "uuid": name, "session_id": "session-1",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 55}}
+
+
+def agy_compaction(index: int) -> dict[str, object]:
+    """Its usage is the context from before the compaction."""
+    return {"event": "step_update", "step_update": {
+        "conversation_id": "conversation-1", "step_index": index, "state": "DONE", "step_type": "checkpoint",
+        "usage": {"input_tokens": 1, "cache_read_tokens": 54}}}
+
+
+# A compacting job of the scripted tests finishes at 40 after two compactions; its safety stop stays at 60 and 70.
+COMPACTING = {"window_tokens": 50, "finish_tokens": 40}
+
+
 class CliSupervisionTests(RunnerTestCase):
     """The task's budget is soft 60, hard 70, grace 1 second, two attempts."""
 
     def run_script(self, model: str, script: list[list[object]], grace: int = 1,
                    output_schema: dict[str, object] | None = None, tracker_access: str = "none",
-                   sandbox_mode: str = "read_only", job_extra: dict[str, object] | None = None):
+                   sandbox_mode: str = "read_only", job_extra: dict[str, object] | None = None,
+                   compaction: dict[str, int] | None = None):
         cli = self.cli_dir / "scripted"
         cli.write_text(SCRIPTED_CLI.format(python=sys.executable), encoding="utf-8")
         cli.chmod(0o755)
@@ -866,7 +885,7 @@ class CliSupervisionTests(RunnerTestCase):
             permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never", "network_access": False,
                          "tracker_access": tracker_access},
             supervision={"context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": grace},
-                         "max_attempts": 2}))
+                         "max_attempts": 2, **({"compaction": compaction} if compaction else {})}))
         with mock.patch.dict(os.environ, {
             "AGENT_RUNNER_CLAUDE_BIN": str(cli), "AGENT_RUNNER_ANTIGRAVITY_BIN": str(cli),
             "FAKE_CALLS": str(calls), "FAKE_SCRIPT": str(self.root / "script.json"),
@@ -878,6 +897,75 @@ class CliSupervisionTests(RunnerTestCase):
             later = Path(f"{calls}.later-{number}")
             call["later"] = [json.loads(line) for line in later.read_text().splitlines()] if later.exists() else []
         return invocation, result, calls_made
+
+    def test_a_job_that_compacts_goes_on_to_its_end_and_counts_each_compaction_once(self) -> None:
+        claims = self.root / "claims"
+        claims.mkdir()
+        for model, script, count in (
+            ("claude-opus-5-6", [claude_compaction("a"), claude_step(45), claude_response()], 1),
+            ("claude-opus-5-6", [claude_step(55), claude_compaction("a"), claude_step(55), claude_compaction("b"),
+                                 claude_step(39), claude_response()], 2),
+            ("gemini-4-carbon", [agy_compaction(1), agy_step(45), agy_result(worker_output())], 1),
+            # Reported twice, and both times with the context from before it, past the finishing point.
+            ("gemini-4-carbon", [agy_compaction(1), agy_step(30), agy_compaction(3), agy_compaction(3), agy_step(39),
+                                 agy_result(worker_output())], 2),
+        ):
+            with self.subTest(model=model, count=count):
+                invocation, result, calls = self.run_script(
+                    model, [script], compaction=COMPACTING, job_extra={"claims_dir": str(claims)})
+                self.assertEqual((invocation.status, result["compactions"]), ("completed", count))
+                self.assertEqual([call["later"] for call in calls], [[]])
+                self.assertNotIn("steered", result["attempts"][0])
+                self.assertNotIn("wrapup", result["attempts"][0])
+                # The window the CLI compacts at, not one past the hard limit.
+                self.assertEqual(calls[0]["compact_window" if "claude" in model else "agy_window"], "50")
+                self.assertIn(f"{claims}/progress.md", calls[0]["message"]["message"]["content"])
+                saved = (claims / "task.md").read_text(encoding="utf-8")
+                for part in ("Do one focused thing.", "Do not create subagents", f"{claims}/progress.md"):
+                    self.assertIn(part, saved)
+
+    def test_a_compacted_claude_job_counts_what_its_compactions_spent(self) -> None:
+        # Measured on a real run with compactions: the result's `usage` leaves them out.
+        response = claude_response(
+            usage={"input_tokens": 32, "cache_read_input_tokens": 469275, "cache_creation_input_tokens": 314913,
+                   "output_tokens": 4270},
+            modelUsage={"claude-opus-5-6": {
+                "contextWindow": 1000000, "inputTokens": 123518, "cacheReadInputTokens": 754409,
+                "cacheCreationInputTokens": 315675, "outputTokens": 13188}})
+        for case, before, total in (("compacted", [claude_compaction("a")], 123518 + 754409 + 315675 + 13188),
+                                    ("not compacted", [], 32 + 469275 + 314913 + 4270)):
+            with self.subTest(case):
+                _, result, _ = self.run_script("claude-opus-5-6", [[*before, response]], compaction=COMPACTING)
+                self.assertEqual(result["usage"]["total_tokens"], total)
+
+    def test_claude_is_asked_to_finish_once_its_context_fills_after_two_compactions(self) -> None:
+        claims = self.root / "claims"
+        claims.mkdir()
+        two = [claude_compaction("a"), claude_step(30), claude_compaction("b"), claude_step(30), claude_step(45)]
+        third = [claude_compaction("a"), claude_compaction("b"), claude_compaction("c")]
+        for case, before, count in (("context full", two, 2), ("a third compaction in one step", third, 3)):
+            with self.subTest(case):
+                invocation, result, calls = self.run_script("claude-opus-5-6", [
+                    [*before, "read", claude_step(46), claude_response()],
+                ], grace=60, compaction=COMPACTING, job_extra={"claims_dir": str(claims)})
+                self.assertEqual((invocation.status, result["compactions"]), ("completed", count))
+                self.assertEqual([line["message"]["content"] for line in calls[0]["later"]],
+                                 [runner.READER_STOP_STEER + compaction.STOP_NOTE])
+                self.assertTrue(result["attempts"][0]["steered"])
+
+    def test_antigravity_is_stopped_after_two_compactions_and_answers_without_compacting(self) -> None:
+        two = [agy_compaction(1), agy_step(30), agy_compaction(3), agy_step(45)]
+        third = [agy_compaction(1), agy_compaction(2), agy_compaction(3)]
+        never = [agy_step(65)]
+        for case, before, count in (("context full", two, 2), ("a third compaction in one step", third, 3),
+                                    ("no compaction: the safety stop", never, 0)):
+            with self.subTest(case):
+                invocation, result, calls = self.run_script(
+                    "gemini-4-carbon", [[*before, "wait"], [agy_result(worker_output())]], compaction=COMPACTING)
+                self.assertEqual((invocation.status, result["compactions"]), ("completed", count))
+                self.assertTrue(result["attempts"][0]["wrapup"])
+                room = max(70, result["attempts"][0]["context_peak_tokens"] + runner.WRAPUP_EXTRA_TOKENS)
+                self.assertEqual(calls[1]["agy_window"], str(room + compaction.ANSWER_MARGIN_TOKENS))
 
     def test_claude_past_soft_is_asked_for_a_checkpoint_that_starts_the_next_attempt(self) -> None:
         checkpoint = worker_output("checkpoint", summary="checkpoint summary", remaining=["finish it"])

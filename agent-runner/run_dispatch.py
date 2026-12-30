@@ -21,6 +21,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import compaction
 import installed
 import review_access
 import run_manifest as manifest
@@ -226,12 +227,9 @@ def build_task(
             **review_access.permissions(read_hosts, role),
         },
         "supervision": {
-            "context": {
-                "soft_limit_tokens": soft,
-                "hard_limit_tokens": hard,
-                "checkpoint_grace_seconds": grace,
-            },
+            "context": {"soft_limit_tokens": soft, "hard_limit_tokens": hard, "checkpoint_grace_seconds": grace},
             "max_attempts": attempts,
+            **compaction.block(role, agent_vendors.get(agent_models.vendor_of(model))),
         },
     }
 
@@ -1095,6 +1093,7 @@ def dispatch(
             **({"output": outcome["result"]} if "result" in outcome else {}),
             **({"checkpoint_outputs": checkpoint_outputs} if checkpoint_outputs else {}),
             **({"warnings": outcome["warnings"]} if outcome.get("warnings") else {}),
+            **({"compactions": result["compactions"]} if "compactions" in result else {}),  # None: not known
             # Only the last attempt says whether the job ended stopped at its limit: an
             # earlier one may have been steered and a later one finished the reading.
             **({"stopped_at_limit": True, "stopped_how": "wrapup" if last_attempt.get("wrapup") else "steered"}

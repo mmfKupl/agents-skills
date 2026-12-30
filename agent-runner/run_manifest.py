@@ -264,6 +264,7 @@ def _validate_result(
             "approval",
             "error",
         },
+        {"compactions"},
     )
     if root["kind"] != "agent-result" or root["schema_version"] != 1:
         raise RunnerError(f"result {result_path} is not agent-result schema v1")

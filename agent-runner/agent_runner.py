@@ -28,6 +28,7 @@ import yaml
 import agent_models
 import agent_vendors
 import cli_supervisor
+import compaction
 import safe_files
 
 
@@ -369,11 +370,13 @@ def parse_task(raw: bytes, task_path: Path) -> dict[str, Any]:
             "danger_full_access cannot enforce network_access=false; set it to true explicitly"
         )
 
-    supervision = _require_mapping(
-        root["supervision"],
-        "supervision",
-        {"context", "max_attempts"},
+    supervision = _require_optional_mapping(
+        root["supervision"], "supervision", {"context", "max_attempts"}, {"compaction"},
     )
+    if "compaction" in supervision:
+        block = _require_mapping(supervision["compaction"], "supervision.compaction", {"window_tokens", "finish_tokens"})
+        for key, value in block.items():
+            _strict_positive_int(value, f"supervision.compaction.{key}")
     context = _require_mapping(
         supervision["context"],
         "supervision.context",
@@ -694,6 +697,7 @@ def _run_cli(
     writer: AtomicResultWriter,
     signals: SignalState,
     deadline: float | None = None,
+    finish: int | None = None,
 ) -> cli_supervisor.CliRun:
     """Run one session of an attempt of a headless CLI under the given context limits."""
     last_heartbeat = time.monotonic()
@@ -709,7 +713,10 @@ def _run_cli(
     run = cli_supervisor.supervise_cli(
         command, vendor=vendor, cwd=task["workspace"]["cwd"], env=environment, prompt=prompt,
         limits=limits, steer=steer, signal_name=lambda: signals.triggered, heartbeat=heartbeat, deadline=deadline,
+        finish=finish,
     )
+    if result.get("compactions") is not None:
+        result["compactions"] += run.compactions
     attempt.update(
         finished_at=_utc_now(), thread_id=run.session or attempt["thread_id"],
         context_peak_tokens=max(attempt["context_peak_tokens"], run.context_peak),
@@ -768,15 +775,6 @@ def _salvaged_output(candidates: list[Any], text: str, output_schema: dict[str, 
         if _valid_output(value, output_schema):
             return {**value, "warnings": [*value["warnings"], SALVAGED_WARNING]}
     return None
-
-
-def _git_status(cwd: str) -> str:
-    try:
-        return subprocess.run(
-            ["git", "-C", cwd, "status", "--short"], capture_output=True, text=True, timeout=30,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        return f"git status failed: {exc}"
 
 
 def _execute_cli_attempts(
@@ -849,13 +847,17 @@ def _execute(
         return AttemptResult("failed", error=_error("FileNotFoundError", vendor.MISSING_BINARY))
     binary = str(Path(binary).resolve())
     result["runner"][vendor.RUNNER_KEY] = binary
+    compacting = task["supervision"].get("compaction")
+    if compacting:
+        result["compactions"] = 0 if vendor.SHOWS_COMPACTIONS else None
     # AGENT_RUNNER_JOB tells user hooks, such as the chat-title reminder, that this
     # is a worker, not a chat with the user.
     environment = {
         **agent_vendors.scrub_env(os.environ),
         "AGENT_RUNNER_JOB": "1",
         **vendor.run_environment(
-            task["supervision"]["context"]["hard_limit_tokens"], job_model=task["agent"]["model"]
+            task["supervision"]["context"]["hard_limit_tokens"], job_model=task["agent"]["model"],
+            window=compacting["window_tokens"] if compacting else None,
         ),
     }
     chrome_bin = agent_vendors.default_chrome_bin(environment)
@@ -868,7 +870,7 @@ def _execute(
     model = task["agent"]["model"]
     reader = _reader(task)
     cumulative = getattr(vendor, "CUMULATIVE_USAGE", False)
-    steer = (READER_STOP_STEER if reader else CHECKPOINT_STEER) if vendor.STEERS else None
+    steer = compaction.stop_steer(task, (READER_STOP_STEER if reader else CHECKPOINT_STEER) if vendor.STEERS else None)
 
     def outcome(attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any) -> AttemptResult:
         return _cli_outcome(attempt, run, structured, result, writer, signals, output_schema, reader)
@@ -891,7 +893,7 @@ def _execute(
             )
 
         command, prompt = launch(
-            _worker_prompt(task, attempt_number, carry),
+            compaction.keep_task(task, _developer_instructions(task), _worker_prompt(task, attempt_number, carry)),
             task["job"].get("resume_session") if attempt_number == 1 else None, False,
         )
         # A CLI that takes no message while it runs is stopped at the soft limit, so that
@@ -900,6 +902,7 @@ def _execute(
         try:
             run = _run_cli(
                 command, task, environment, vendor, prompt, steer, limits, attempt, result, writer, signals,
+                finish=compacting["finish_tokens"] if compacting else None,
             )
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
@@ -922,10 +925,11 @@ def _execute(
             last = reader or attempt_number == task["supervision"]["max_attempts"]
             command, prompt = launch(WRAPUP_LAST_STEER if last else WRAPUP_STEER, session, True)
             room = max(hard, run.context_peak + WRAPUP_EXTRA_TOKENS)
+            window = room + compaction.ANSWER_MARGIN_TOKENS if compacting else None
             try:
                 wrap = _run_cli(
-                    command, task, {**environment, **vendor.run_environment(room, job_model=model)}, vendor, prompt,
-                    None, (room, room, grace), attempt, result, writer, signals,
+                    command, task, {**environment, **vendor.run_environment(room, job_model=model, window=window)},
+                    vendor, prompt, None, (room, room, grace), attempt, result, writer, signals,
                     deadline=time.monotonic() + WRAPUP_SECONDS,
                 )
             except OSError as exc:
@@ -945,7 +949,7 @@ def _execute(
 
         handoff = cli_supervisor.handoff(vendor, run.stdout, "\n\n".join(text for text in texts if text.strip()))
         if task["permissions"]["sandbox_mode"] != "read_only":
-            handoff["git_status"] = _git_status(task["workspace"]["cwd"])
+            handoff["git_status"] = cli_supervisor.git_status(task["workspace"]["cwd"])
         attempt["status"] = "interrupted_for_context"
         if reader:
             attempt["checkpoint"] = handoff

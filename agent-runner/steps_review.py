@@ -22,6 +22,7 @@ from typing import Any
 import yaml
 
 import agent_vendors
+import compaction
 import findings as F
 import review_access
 import run_chat
@@ -531,7 +532,7 @@ replaces it. A problem is older than the change, `on_base`, only when {before} h
 
 
 def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: list[str] = (),
-            inputs: Path | None = None, reader: bool = True) -> str:
+            inputs: Path | None = None, reader: bool = True, search_ticket: bool = True) -> str:
     request = (run.dir / "ticket.md").read_text(encoding="utf-8").strip()
     parts = [text.read_text(encoding="utf-8").strip(), request if reader else wctx.without_tracker(request)]
     if common.answers_text(run):
@@ -550,8 +551,8 @@ def _prompt(run: scheme.Run, text: Path, *, diff: bool, criteria: bool, extra: l
         tested = f"; the test output is {where / 'tests.md'}" if (where / "tests.md").is_file() else ""
         parts.append(f"The diff is {where / 'diff.patch'}; the launch, with the changed files, is {where / 'launch.md'}{tested}.")
         if (where / TICKET_TEXT_FILE).is_file():
-            parts.append(f"The saved ticket text (description and comments) is {where / TICKET_TEXT_FILE}; "
-                         "search it for a named comment or detail rather than reading it through.")
+            how = "; search it for a named comment or detail rather than reading it through" if search_ticket else ""
+            parts.append(f"The saved ticket text (description and comments) is {where / TICKET_TEXT_FILE}{how}.")
     return "\n\n".join([*parts, *extra]) + "\n"
 
 
@@ -600,7 +601,8 @@ def _claims(run: scheme.Run, step: str, summary: dict[str, Any], file: str, fold
         kept_steps.discard(step)
     if sorted(kept_steps) != (run.data.get("kept_replaced_claims") or []):
         run.update(kept_replaced_claims=sorted(kept_steps))
-    can_keep = (problem or limited) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+    can_keep = (problem or limited or compaction.may_forget(summary)) and summary.get("execution_status") != "interrupted" and not run_dispatch.is_stopping()
+    run.warn(compaction.report(summary))
     last_saved = _kept_claims(folders[-1]) if can_keep else []
     kept = F.add_saved(last_saved, replaced) if can_keep else []
     if problem and kept:
@@ -675,7 +677,7 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     folders: list[Path] = []
     attempts: list[str] = []
     note, place = _reachable(run)
-    prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker)
+    prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker, search_ticket=False)
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:
         summary = common.dispatch(

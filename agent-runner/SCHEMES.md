@@ -269,13 +269,25 @@ Commands: `agent-dev`, `agent-review`,
   `partial review: not read <what>`. A multi-claim verifier that stops at its context limit is
   split and retried one claim at a time; a single-claim verifier keeps its verdict and adds a
   `Partial verification:` mark.
-- A reviewer has a context budget of its own (`REVIEWER_BUDGETS`): on `small` (`fast`) 225k
-  tokens on Claude and Gemini, and on `hard` (`deep`) 480k tokens on Claude (with 180 seconds to
-  write its last answer) and 650k on Gemini (which takes no mid-run message and is stopped at the
-  soft limit), where a reader has 420k. The budget holds the context, not the sum of tokens a job
-  spends.
-- The verifier gets the claims of a stopped review's last answer and the claims it saved while it
-  worked. A saved claim is one with a final claim when both have the same kind and title, name a common
+- A reviewer (role `reviewer`) does not end where its context fills: its CLI compacts its history
+  and it goes on with the same review (`compaction.py`). The point is one for every size of review
+  (`REVIEWER_COMPACTION`): a window of 500k tokens on Claude, which compacts near 467k, 650k on
+  Gemini and 210k on Codex; a window set in the CLI's own settings does not change it. The task
+  keeps it in `supervision.compaction`. A compaction alone changes nothing about the review. After
+  two of them, when the context fills again (430k on Claude, 600k on Gemini), Claude is asked to
+  finish (with 180 seconds to write its answer) and Gemini, which takes no mid-run message, is
+  stopped and answers in one more turn; a third compaction in one step ends it the same way. That
+  is the context limit the lines above speak of. The turn that only answers gets a window above its
+  room, so it does not compact instead. The soft and hard limits of `REVIEWER_BUDGETS` (600k/680k
+  on Claude, 760k/860k on Gemini) only stop a CLI that does not compact; no context is reported for
+  Codex. The budget holds the context, not the sum of tokens a job spends.
+- Next to its claims a reviewer finds `task.md`, its whole task, and keeps `progress.md`: what it
+  has checked, what is left and what it suspects. After a compaction it reads both and its claim
+  files again.
+- The report says under Details how often the reviewer's history was compacted, 0 too; for Codex,
+  whose CLI does not say, that it is not known.
+- The verifier gets the claims of the last answer of a review that was stopped or compacted (or ran
+  on Codex) and the claims it saved while it worked. A saved claim is one with a final claim when both have the same kind and title, name a common
   file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.
   The final wording wins, and what only the saved one says was run or seen on the base is added to it.
   Any other saved claim stays a claim of its own.

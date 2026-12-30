@@ -59,6 +59,8 @@ if os.environ.get("FAKE_FABLE_LIMIT") and task["agent"]["model"].startswith("cla
         execution={{"id": "exec-1", "status": "failed"}}, outcome=None,
         error={{"type": "worker_turn", "message": "You've hit your Fable limit · resets Nov 29, 6am (UTC)."}},
     )
+if "FAKE_COMPACTIONS" in os.environ:
+    value["compactions"] = json.loads(os.environ["FAKE_COMPACTIONS"])
 result.write_text(yaml.safe_dump(value))
 print(result)
 """
@@ -719,33 +721,40 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
-    def test_a_hard_review_has_room_past_where_the_first_real_ones_stopped(self) -> None:
-        # UIB-6709 (Claude) reached 427,415 tokens and UIB-7044 (Gemini) 420,388 at a soft limit of 420,000. The last
-        # answer of UIB-6709 took 115 s, and its 45 s of grace ended while it was being written.
-        self.assertEqual(run_dispatch.budget_for("deep", "claude-opus-5-6", "reviewer"), (480000, 550000, 180, 4))
-        self.assertEqual(run_dispatch.budget_for("deep", "gemini-4-neon", "reviewer"), (650000, 750000, 45, 4))
-        self.assertEqual(run_dispatch.budget_for("critical", "gemini-4-neon", "reviewer"), (650000, 750000, 60, 5))
-        self.assertEqual(run_dispatch.budget_for("exceptional", "gemini-4-neon", "reviewer"), (650000, 750000, 60, 5))
-        prev_gemini = (0, 0)
-        for profile in run_dispatch.PROFILES:
-            soft, hard = run_dispatch.budget_for(profile, "gemini-4-neon", "reviewer")[:2]
-            self.assertGreaterEqual(soft, prev_gemini[0], profile)
-            self.assertGreaterEqual(hard, prev_gemini[1], profile)
-            prev_gemini = (soft, hard)
-        for model in ("claude-opus-5-6", "gemini-4-neon"):
-            self.assertEqual(run_dispatch.budget_for("deep", model, "reader")[:2], (420000, 480000), model)
-            self.assertEqual(run_dispatch.budget_for("standard", model, "reviewer")[:2],
-                             run_dispatch.budget_for("standard", model, "reader")[:2], model)
-        self.assertEqual(run_dispatch.budget_for("fast", "claude-opus-5-6", "reviewer"), (225000, 260000, 180, 2))
-        self.assertEqual(run_dispatch.budget_for("fast", "claude-opus-5-6", "reader")[:2], (155000, 180000))
-        self.assertEqual(run_dispatch.budget_for("fast", "gemini-4-neon", "reviewer")[:2], (225000, 260000))
+    def test_a_review_of_any_size_compacts_at_one_point_and_no_other_job_does(self) -> None:
+        import agent_runner
+
+        def supervision(vendor_name: str, role: str, profile: str) -> dict:
+            _, summary = self.dispatch(role=role, profile=profile, workspace=str(self.workspace), vendor=vendor_name)
+            path = Path(str(summary["task"]))
+            return agent_runner.parse_task(path.read_bytes(), path)["supervision"]
+
+        for vendor_name, window, finish, limits in (
+            ("claude", 500000, 430000, (600000, 680000)),
+            ("gemini", 650000, 600000, (760000, 860000)),
+            ("codex", 210000, 210000, (210000, 240000)),
+        ):
+            for profile in run_dispatch.PROFILES:
+                with self.subTest(vendor=vendor_name, profile=profile):
+                    given = supervision(vendor_name, "reviewer", profile)
+                    self.assertEqual(given["compaction"], {"window_tokens": window, "finish_tokens": finish})
+                    context = given["context"]
+                    self.assertEqual((context["soft_limit_tokens"], context["hard_limit_tokens"]), limits)
+            for role in ("reader", "finding-verifier", "implementation-worker"):
+                with self.subTest(vendor=vendor_name, role=role):
+                    self.assertNotIn("compaction", supervision(vendor_name, role, "deep"))
+        # A last answer with many claims takes Claude two minutes.
         for profile in run_dispatch.PROFILES:
             self.assertGreaterEqual(run_dispatch.budget_for(profile, "claude-opus-5-6", "reviewer")[2], 120, profile)
         # A verifier answers for a group of claims, so its context is a reader's.
         self.assertEqual(run_dispatch.budget_for("standard", "claude-opus-5-6", "finding-verifier"),
                          run_dispatch.budget_for("standard", "claude-opus-5-6", "reader"))
-        self.assertEqual(run_dispatch.budget_for("deep", "gpt-6.3-astra", "reviewer"),
-                         run_dispatch.budget_for("deep", "gpt-6.3-astra"))
+
+        # The count, or that it is not known, comes back with the job.
+        for count in (3, None):
+            with patch.dict(os.environ, {"FAKE_COMPACTIONS": json.dumps(count)}):
+                code, summary = self.dispatch(role="reviewer", profile="fast", workspace=str(self.workspace))
+            self.assertEqual((code, summary["compactions"]), (0, count))
 
     def test_claude_readers_get_wider_budgets_while_workers_keep_their_window(self) -> None:
         import agent_runner

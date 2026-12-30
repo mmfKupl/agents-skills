@@ -251,7 +251,7 @@ field is missing.
 - **Checks:** <one line: what was run in this review and what passed in CI on this head, with the job, each with its result>
 - **Dropped claims:** <each rejected claim by its id and what rejected it: a verifier and its reason, or your own check with the command and its output; one item each>
 - **Older problems:** <each confirmed problem that was there before this PR, by its id and where, one line each; follow-ups only>
-- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback; a job that stopped at its limit; warnings of the environment and the tools, including the run's `The harness:` lines>
+- **How the review ran:** <this chat and each agent used, formatted as `<tier> <effort> (<exact model id>)` for the vendor that ran, or the manual fallback; a job that stopped at its limit; how often the reviewer's history was compacted, also when 0, or that it is not known; warnings of the environment and the tools, including the run's `The harness:` lines>
 
 ### Suggestions
 <each thing this review showed could be better in this skill, the repository's instructions, or its checks: what happened, what to change, and where; or none>
@@ -275,6 +275,11 @@ what it skipped), forbids verdict `ready` (use `cannot tell`, `ready after fixes
 When a stopped job finished with status `completed` and an empty `not_read`, the review is
 whole: no partial mark, ordinary verdict rules, warnings stay warnings, and Details notes
 that it was asked to finish or cut off at its context limit.
+
+A reviewer whose context fills up goes on after its CLI compacts its history, and that
+alone changes nothing above. Only after two compactions, when the context has filled again,
+is it asked to finish or stopped, which is the context limit of the paragraph before this
+one.
 
 The reply in the chat has the same sections in the same order, except that `Details`
 and `Suggestions` give way to one line with the path of `report.md`.

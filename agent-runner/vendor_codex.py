@@ -242,6 +242,15 @@ def step_usage(event: dict[str, Any], steps: dict[str, dict[str, int]]) -> None:
         steps[str(len(steps))] = usage(event["usage"])
 
 
+# `codex exec --json` reports no compaction.
+SHOWS_COMPACTIONS = False
+
+
+def compacted(event: dict[str, Any]) -> str | None:
+    """No event of Codex names a compaction."""
+    return None
+
+
 def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     """The commands a finished step ran and the files it changed: kind, target, and line range."""
     command = _item(event, "command_execution")
@@ -538,7 +547,7 @@ def job_launch(
     return [*command, *_overrides(settings), *([resume_session] if resume_session else []), "-"], worker_prompt
 
 
-def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
+def run_environment(hard_limit: int, *, job_model: str | None = None, window: int | None = None) -> dict[str, str]:
     """What a run under the runner's context budget gets in its environment: nothing of the CLI's own."""
     return {}
 
@@ -595,6 +604,9 @@ BUDGETS = {
     "exceptional": (210000, 240000, 60, 5),
 }
 CHAT_BUDGETS = BUDGETS
+# A reviewer compacts at one point for every size; no context is reported, so nothing asks it to finish.
+REVIEWER_COMPACTION = {"window_tokens": 210000, "finish_tokens": 210000}
+REVIEWER_BUDGETS = {profile: (210000, 240000, grace, attempts) for profile, (_, _, grace, attempts) in BUDGETS.items()}
 UPGRADES: dict[tuple[str, str], tuple[str, str]] = {}
 
 

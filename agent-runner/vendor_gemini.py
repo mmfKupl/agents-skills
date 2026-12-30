@@ -283,6 +283,18 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     return []
 
 
+SHOWS_COMPACTIONS = True
+
+
+def compacted(event: dict[str, Any]) -> str | None:
+    """The name of the compaction of its history that this event reports: a finished step of
+    its own, whose usage is the context from before it."""
+    step = event.get("step_update") if isinstance(event.get("step_update"), dict) else {}
+    if step.get("step_type") != "checkpoint" or step.get("state") != "DONE":
+        return None
+    return str(step.get("step_index"))
+
+
 def stream_outputs(stdout: str) -> list[Any]:
     """The outputs a session tried to return, oldest first: the stream does not show what the
     CLI's final-output tool got, so these are the whole JSON objects of each result's reply."""
@@ -577,9 +589,10 @@ def job_launch(
     return command, prompt
 
 
-def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
-    """What a run under the runner's context budget gets in its environment: nothing of the CLI's own."""
-    return {}
+def run_environment(hard_limit: int, *, job_model: str | None = None, window: int | None = None) -> dict[str, str]:
+    """What a run under the runner's context budget gets in its environment: only, for a job whose history is
+    compacted as it goes, the context at which the CLI compacts it."""
+    return {"AGY_CLI_AUTO_COMPACT_OVERRIDE": str(window)} if window else {}
 
 
 def job_result(run: Any, model: str) -> dict[str, Any]:
@@ -687,13 +700,11 @@ BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A `deep` reviewer also reads the ticket and the pull request and runs probes, and Gemini takes no message mid-run
-# so hitting the soft limit kills in-flight probes immediately.
+# A reviewer's history is compacted as it goes, at 650k for every size, and after the last compaction it is stopped
+# near 600k and answers in one more turn. Its soft and hard limits only stop a CLI that does not compact.
+REVIEWER_COMPACTION = {"window_tokens": 650000, "finish_tokens": 600000}
 REVIEWER_BUDGETS = {
-    **BUDGETS,
-    "deep": (650000, 750000, 45, 4),
-    "critical": (650000, 750000, 60, 5),
-    "exceptional": (650000, 750000, 60, 5),
+    profile: (760000, 860000, grace, attempts) for profile, (_, _, grace, attempts) in BUDGETS.items()
 }
 # Full orchestrator chats on Gemini (`agent-run-manifest chat`, e.g. a `review-task` chat)
 # coordinate Linear + PR diffs + several job reports in one 1M-window session; 450k caused

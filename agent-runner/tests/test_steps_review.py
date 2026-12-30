@@ -19,6 +19,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent_vendors
+import compaction
 import findings
 import pr_preview
 import replacing
@@ -245,6 +246,35 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual([item["title"] for item in result["claims"]],
                          ["Second save is lost", "The first value leaks into later saves", "Second save is lost"])
         self.assertEqual(result["claims"][2]["what_happens"], "Only with an empty value")
+
+    def test_a_compacted_reader_keeps_a_saved_claim_and_the_report_says_how_often_it_compacted(self) -> None:
+        self.kept["review"] = [claim("The first value leaks into later saves")]
+        self.answers["verify-F3"] = self.answers["verify-F1"]
+
+        def with_its_own_files(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            # The task copy and the checked/left file lie beside the claims and are never claims.
+            if name == "review":
+                for file in (compaction.TASK_FILE, compaction.PROGRESS_FILE):
+                    (kwargs["claims_dir"] / file).write_text(json.dumps(claim("Only a note")), encoding="utf-8")
+            return self.dispatch(jobs_dir, job, name, prompt, **kwargs)
+
+        common.dispatch.side_effect = with_its_own_files
+        # A ticket each, so that no run reuses the review of another.
+        for count, ticket, line, kept in (
+            (0, "ABC-1", "compacted 0 times", False),
+            (2, "ABC-2", "compacted 2 times", True),
+            (None, "ABC-3", "compacted is not known", True),
+        ):
+            with self.subTest(count=count):
+                self.answers["review"] = {**done("review", {"claims": [claim("Second save is lost")], "visible_change": False}),
+                                          "compactions": count}
+                folder = self.create(f"compacted-{count}", for_develop=True, ticket=ticket)
+                self.drive(folder)
+                titles = [item["title"] for item in findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+                          if item["source"] == "review"]
+                self.assertEqual(titles, ["Second save is lost", *(["The first value leaks into later saves"] if kept else [])])
+                self.assertIn(line, (folder / scheme.REPORT_FILE).read_text())
+                self.assertFalse(scheme.open_run(folder).data.get("partial_review"))
 
     def test_a_claim_saved_and_then_repeated_in_other_words_goes_to_one_verifier(self) -> None:
         # UIB-6709: F1 and F10 of the run were this one finding, and two verifiers checked it.
@@ -851,7 +881,7 @@ class ReviewFlowTest(ReviewRunCase):
                 self.assertNotIn("comment-marker-42", self.prompts["review"])
                 self.assertNotIn("local-history-entry", self.prompts["review"])
                 self.assertIn(str(copied), self.prompts["review"])
-                self.assertIn("search it", self.prompts["review"].lower())
+                self.assertNotIn("search it", self.prompts["review"].lower())
                 verifier_copy = folder / steps_review.VERIFIER_INPUTS_DIR / "verify-1" / steps_review.TICKET_TEXT_FILE
                 self.assertTrue(verifier_copy.is_file())
                 self.assertEqual(verifier_copy.read_text(encoding="utf-8"), body)
@@ -868,9 +898,7 @@ class ReviewFlowTest(ReviewRunCase):
         flags = [flag for flag, _opts in steps_review.OPTIONS]
         self.assertIn("--ticket-file", flags)
 
-    def test_fix_review_packet_from_large_ticket_and_large_fix_fits_fast_budget(self) -> None:
-        import run_dispatch
-
+    def test_fix_review_packet_from_large_ticket_and_large_fix_stays_small(self) -> None:
         ticket_src = self.temp / "large-ticket.md"
         large_ticket = "# ABC-7\n\n" + "".join(f"Comment {i}: " + ("ticket-comment-detail " * 25) + "\n" for i in range(900))
         ticket_src.write_text(large_ticket, encoding="utf-8")
@@ -886,13 +914,9 @@ class ReviewFlowTest(ReviewRunCase):
                                  request_file=str(fix_request), scope_file=str(scope_src), ticket_file=str(ticket_src))
             self.drive(folder)
 
-        reviewer_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "reviewer")[0]
-        verifier_soft = run_dispatch.budget_for("fast", "claude-opus-5-6", "finding-verifier")[0]
-        self.assertEqual(reviewer_soft, 225000)
-        self.assertEqual(verifier_soft, 155000)
-        # Even at a conservative 3 chars per token, the packet stays well under half the fast budget.
-        self.assertLess(len(self.prompts["review"]) / 3, reviewer_soft / 2)
-        self.assertLess(len(self.prompts["verify-F1"]) / 3, verifier_soft / 2)
+        # Even at a conservative 3 chars per token, each packet stays small next to what its job may read.
+        self.assertLess(len(self.prompts["review"]) / 3, 112_500)
+        self.assertLess(len(self.prompts["verify-F1"]) / 3, 77_500)
         self.assertNotIn("ticket-comment-detail", self.prompts["review"])
         self.assertNotIn("ticket-comment-detail", self.prompts["verify-F1"])
         self.assertNotIn("not ready (P1 x1)", self.prompts["review"])

@@ -17,7 +17,8 @@ DEFAULT_SIZE_CAP = 1200
 LAYERS = {
     "safe_files": set(),
     "installed": set(),
-    "cli_supervisor": set(),
+    "compaction": set(),
+    "cli_supervisor": {"compaction"},
     "agent_models": set(),
     "vendor_claude": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
     "vendor_gemini": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
@@ -42,7 +43,7 @@ LAYERS = {
     "verification": {"findings", "replacing", "scheme", "steps_common"},
     "pr_preview": {"review_access", "scheme", "workflow_context"},
     "verified_checks": {"scheme", "stand_place", "steps_common", "workflow_context"},
-    "steps_review": {"agent_vendors", "findings", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
+    "steps_review": {"agent_vendors", "compaction", "findings", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
                      "stand_place", "steps_common", "task_context", "vendor_routing", "verification", "verified_checks",
                      "workflow_context"},
     "develop_work": {"contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",

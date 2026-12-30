@@ -24,9 +24,9 @@ INTERFACE = {
     "transcript": ("transcript", "entries", "user_text", "main_model", "human_messages", "main_usage"),
     "limits": ("limits", "parse_limits"),
     "stream": ("TEXT_JOIN", "STEERS", "stream_message", "stream_step", "step_usage", "stream_actions", "stream_outputs",
-               "usage", "result"),
-    "jobs": ("MISSING_BINARY", "RUNNER_KEY", "BUDGETS", "UPGRADES", "job_configuration", "run_environment",
-             "job_launch", "job_result", "job_rerun"),
+               "usage", "result", "SHOWS_COMPACTIONS", "compacted"),
+    "jobs": ("MISSING_BINARY", "RUNNER_KEY", "BUDGETS", "UPGRADES", "REVIEWER_COMPACTION", "job_configuration",
+             "run_environment", "job_launch", "job_result", "job_rerun"),
     "messages": ("running_chats", "message_command"),
     "chats": ("CHAT_ACCESS", "MAKES_WORKTREE", "CHAT_BUDGETS", "chat_command", "parse_chat", "chat_answer", "limit_fallback"),
 }

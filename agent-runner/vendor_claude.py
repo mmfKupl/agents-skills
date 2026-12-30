@@ -305,6 +305,16 @@ def stream_actions(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     return actions
 
 
+SHOWS_COMPACTIONS = True
+
+
+def compacted(event: dict[str, Any]) -> str | None:
+    """The name of the compaction of its history that this event reports."""
+    if event.get("type") != "system" or event.get("subtype") != "compact_boundary":
+        return None
+    return str(event.get("uuid"))
+
+
 def stream_outputs(stdout: str) -> list[Any]:
     """The outputs a session tried to return through the CLI's final-output tool, oldest first."""
     outputs: list[Any] = []
@@ -665,6 +675,17 @@ def _run_usage(stdout: str) -> dict[str, int]:
     return {key: sum(turn[key] for turn in turns) for key in usage(None)}
 
 
+def _with_compactions(tokens: dict[str, int], entry: dict[str, Any]) -> dict[str, int]:
+    """`tokens` with the counts of the job model's `modelUsage` entry, which also has what the run's
+    compactions spent; no result's `usage` does."""
+    counted = usage({
+        "input_tokens": entry.get("inputTokens"), "cache_read_input_tokens": entry.get("cacheReadInputTokens"),
+        "cache_creation_input_tokens": entry.get("cacheCreationInputTokens"), "output_tokens": entry.get("outputTokens"),
+    })
+    # The entry has no thinking tokens of its own.
+    return {**counted, "reasoning_output_tokens": tokens["reasoning_output_tokens"]}
+
+
 def _refused(stdout: str) -> bool:
     """Tell whether a safety refusal stopped the run, in any message or Claude Code event."""
     for line in stdout.splitlines():
@@ -683,10 +704,11 @@ def _fable(model: str) -> bool:
     return model.startswith("claude-fable-")
 
 
-def run_environment(hard_limit: int, *, job_model: str | None = None) -> dict[str, str]:
-    """What a run under the runner's context budget gets in its environment; `job_model` is set for a job."""
-    # Claude's own compaction waits until past the hard limit, so the runner's rotation comes first.
-    environment = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(hard_limit + 20000), **MCP_TIMEOUTS}
+def run_environment(hard_limit: int, *, job_model: str | None = None, window: int | None = None) -> dict[str, str]:
+    """What a run under the runner's context budget gets in its environment; `job_model` is set for a job,
+    `window` for one whose history is compacted as it goes."""
+    # Else Claude's own compaction waits until past the hard limit, so the runner's rotation comes first.
+    environment = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(window or hard_limit + 20000), **MCP_TIMEOUTS}
     if job_model and _fable(job_model):
         # Dispatch reruns a refused Fable job on its Opus route; Claude Code's own
         # fallback would quietly finish it on a model and effort no route chose.
@@ -708,9 +730,12 @@ def job_result(run: Any, model: str) -> dict[str, Any]:
         model_usage = response.get("modelUsage")
         entry = model_usage.get(model) if isinstance(model_usage, dict) else None
         window = entry.get("contextWindow") if isinstance(entry, dict) else None
+        tokens = _run_usage(run.stdout)
+        if run.compactions and isinstance(entry, dict):
+            tokens = _with_compactions(tokens, entry)
         report.update(
             session=response.get("session_id"),
-            usage=_run_usage(run.stdout),
+            usage=tokens,
             context_window=window if isinstance(window, int) and window > 0 else None,
             structured_output=response.get("structured_output"),
         )
@@ -773,15 +798,17 @@ READER_BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A reviewer also reads the ticket and the pull request and runs probes, which a `fast` one did not finish in 155k
-# and a `deep` one did not finish in a reader's 420k. Its grace covers its last answer: one with nine claims took two
+# A reviewer's history is compacted as it goes, at one window for every size: a window of 500k compacts near 467k,
+# and after the last compaction it is asked to finish near 430k, which leaves room to answer. Its soft and hard
+# limits only stop a CLI that does not compact. Its grace covers its last answer: one with nine claims took two
 # minutes, and a job stopped while it writes that answer sends its whole context again, uncached, for the wrap-up turn.
+REVIEWER_COMPACTION = {"window_tokens": 500000, "finish_tokens": 430000}
 REVIEWER_BUDGETS = {
-    "fast": (225000, 260000, 180, 2),
-    "standard": (340000, 400000, 180, 3),
-    "deep": (480000, 550000, 180, 4),
-    "critical": (480000, 550000, 180, 5),
-    "exceptional": (480000, 550000, 180, 5),
+    "fast": (600000, 680000, 180, 2),
+    "standard": (600000, 680000, 180, 3),
+    "deep": (600000, 680000, 180, 4),
+    "critical": (600000, 680000, 180, 5),
+    "exceptional": (600000, 680000, 180, 5),
 }
 CHAT_BUDGETS = BUDGETS
 # Fable high replaces Opus xhigh: it scores higher at about the same cost per task. Its

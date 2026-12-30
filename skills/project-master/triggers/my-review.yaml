@@ -124,7 +124,7 @@ run:
       the command that does it. When it asks for a whole new review, report
       the command that starts one.
     label: твоя просьба из комментария
-    status: comment request
+    status: твоя просьба
     model: sonnet
     effort: medium
     access: notes
@@ -150,7 +150,7 @@ run:
       means the pull request now adds less, not that something was removed
       from the product. Say it that way, with the base as the reference.
     label: разбор ответа автора
-    status: author reply check
+    status: разбор ответа автора
     model: sonnet
     effort: medium
     access: no_writes

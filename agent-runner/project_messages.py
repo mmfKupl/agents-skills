@@ -22,6 +22,9 @@ MESSAGES_VARIABLE = "AGENT_PROJECTS_MESSAGES"
 DEFAULTS: dict[str, Any] = {
     # How a step is called in a message: by the skill it runs, or by the kind of its report.
     "steps": {},
+    # That a step is ready, and that it has started, by the same names, where `step_ready` and `step_started` do not fit.
+    "ready_steps": {},
+    "started_steps": {},
     # How a step is called in a status line of the news, by its skill or the kind of its report.
     "status_steps": {"review-task": "review", "review": "review", "brainstorm-task": "brainstorm",
                      "brainstorm": "brainstorm", "develop-task": "develop", "develop-please": "develop",
@@ -48,6 +51,7 @@ DEFAULTS: dict[str, Any] = {
     "where_ready": "{step} report is ready",
     # The same in a list of tickets, where the report can be opened from the line.
     "where_ready_link": "{step} [report]({link}) is ready",
+    "where_question": "{step} stopped with a question",
     "where_no_report": "{step} ended without a report",
     "where_chat": "a chat works on it: {chats}",
     "where_nothing": "nothing started here",
@@ -111,10 +115,32 @@ DEFAULTS: dict[str, Any] = {
 
     # News of a project: `agent-projects news <project>`.
     "news_none": "Nothing new.",
-    # One message for each reading. Every ticket takes one line of one look: the verdict
-    # opens the report, then the first words of the title. A ticket with questions for the
-    # developer says how many after its verdict, `news_ask`, and its group stands first,
-    # over `news_split`. `{status}` is the status texts below, joined by `status_join`.
+    # News that needs the developer is bold: the ticket and what they do about it, then the first words of the title,
+    # and under it the reports. Any other news is `news_line`, with no bold.
+    "news_needs": "**{ticket}{urgent} — {status}**",
+    "news_titled": "{line} — _{title}_",
+    "news_trigger": 'trigger "{trigger}": {started}',
+    "news_started_by": "{started}: {who}",
+    "news_and": " and ",
+    "news_asks_one": "answer 1 question",
+    "news_asks_few": "answer {count} questions",
+    "news_asks_many": "answer {count} questions",
+    "news_failed": "{step} failed: {note}",
+    "news_question": "{step} waits for your answer",
+    "news_held": 'Say "start {ticket}" or "drop {ticket}".',
+    "news_one_report": "report",
+    "news_report": "[{name}]({link})",
+    "news_reports": "reports: {links}",
+    "news_analysis": "analysis",
+    "step_who_only": "{step} ({who})",
+    # That a step is ready or has started, for a step with no words of its own in `ready_steps` and `started_steps`.
+    "step_ready": "{step} is ready",
+    "step_started": "{step} has started",
+    # Reasons of a failed run that the developer can act on, in place of the script's own words.
+    "reason_no_pr": "no open pull request found, send its link",
+    "reason_many_prs": "several open pull requests match, say which one",
+    # A ticket in the state of a project: its verdict, which opens the report, how many questions it asks, and the first
+    # words of its title. Those with questions stand first, over `news_split`. `{status}` is the status texts below.
     "news_ask": "{ticket}{urgent} — {status} — {questions} — _{title}_",
     "news_line": "{ticket}{urgent} — {status} — _{title}_",
     "news_split": "---",
@@ -125,12 +151,6 @@ DEFAULTS: dict[str, Any] = {
     "pair_join": " · ",
     "news_ask_pair": "{ticket}{urgent} — _{title}_\n{reviews}",
     "news_pair": "{ticket}{urgent} — _{title}_\n{runs}",
-    # What stands for `{ticket}{urgent}` in the two lines above when the news is about a pair that can still finish:
-    # how far it is while it runs, and in bold once both reviews and their analysis are in, with the questions of all
-    # its reports counted.
-    "news_pair_going": "{ticket}{urgent} — review running, {done} of {all} in",
-    "news_pair_done": "**{ticket}{urgent} — review ready**",
-    "news_pair_asks": "**{ticket}{urgent} — review ready, waits for your answers: {count}**",
     "news_review": "[{verdict}]({link}) — {questions}",
     "news_review_quiet": "[{verdict}]({link})",
     "news_review_going": "{verdict}",
@@ -147,6 +167,7 @@ DEFAULTS: dict[str, Any] = {
     "status_skipped": "{step} skipped",
     "status_dismissed": "{step} dismissed",
     "status_no_report": "{step} ended without a report",
+    "status_asks": "{step} waits for your answer",
     "status_done": "{step} done",
     # A review's verdict: what it found, by priority, and what to do with the change.
     "verdict_line": "{step}: {verdict}",
@@ -160,9 +181,6 @@ DEFAULTS: dict[str, Any] = {
     # A report that asks nothing: its verdict, or `status_done`, as a link to it.
     "status_report": "[{status}]({link})",
     "status_nothing": "nothing to start ({outcome})",
-    "status_new": "new",
-    "status_closed": "closed, {status}",
-    "status_moved": "moved to {status}, {assignee}",
     "status_chat": "a chat works on it: {chats}",
     "status_idle": "nothing started here",
     "status_open": "{status}, its chat is open: {chat}",
@@ -171,30 +189,18 @@ DEFAULTS: dict[str, Any] = {
     "second_failed": "no second review: {vendor} failed, {note}",
     # A trigger's vendor order has no next vendor with the reserve left, or its limit cannot be read.
     "second_reserve": "no second review: less than {reserve}% of the limit is left on {vendors}, or it cannot be read",
-    # Little is left of an agent's limit, so an event did not start by itself: what came,
-    # what would have started, and why not. `{window}` is one of the three texts below,
-    # and `{until}` is `reserve_until`, or nothing when the time is not known.
-    "reserve_held": "{line}\nNot started: {step} on {models}, {effort}. {vendor} has {left}% of its {window} limit "
-                    "left{until}. The event waits for your word.",
+    # Little is left of an agent's limit, so an event did not start by itself: what would have started, and why not.
+    # `{window}` is one of the three texts below, and `{until}` is `reserve_until`, or nothing when the time is not known.
+    "reserve_held": "{step} not started: {vendor} has {left}% of its {window} limit left{until}",
     "reserve_five_hour": "five-hour",
     "reserve_seven_day": "weekly",
     "reserve_model": "weekly {model}",
     "reserve_until": ", until {until}",
     # No vendor of a trigger's order has its limit readable.
-    "reserve_unread": "{line}\nNot started: {step} on {models}, {effort}. The limits of {vendors} cannot be read. "
-                      "The event waits for your word.",
+    "reserve_unread": "{step} not started: the limits of {vendors} cannot be read",
     # A usage limit stopped the runs of a vendor: one line, not a failure per ticket.
     "limited": "The {vendor} usage limit is reached until {until}. Steps waiting: {count}; they start by themselves then.",
-    "burst": "{count} new events are in the queue, and at most {limit} runs go at once. Say which to drop, if any.",
-    # How many tickets came or left, for the notification on the phone: the texts below,
-    # joined by `changed_join`; each has a text of its own for one ticket.
-    "changed_join": ", ",
-    "changed_new_one": "1 new",
-    "changed_new": "{count} new",
-    "changed_closed_one": "1 closed",
-    "changed_closed": "{count} closed",
-    "changed_moved_one": "1 left",
-    "changed_moved": "{count} left",
+    "burst": "**{count} new events are in the queue, and at most {limit} runs go at once. Say which to drop, if any.**",
     # The daily summary starts with what it is and whether the developer is needed.
     "summary_cost": "_The runs of the day cost ${cost}._",
 
@@ -215,14 +221,9 @@ DEFAULTS: dict[str, Any] = {
     "queued": "Queued: {tickets}.",
     "dismissed": "Dropped: {tickets}.",
 
-    # The one line of a notification to the developer's phone. For a ticket it is the
-    # line `notify_ticket`; `{line}` here is that line.
-    "notify_needs": "{line}, your answer is needed",
-    "notify_changed": "Trigger {trigger}: {counts}",
+    # The one line of a notification to the developer's phone. For a ticket it is the line `notify_ticket`.
+    "notify_burst": "{count} new events are in the queue: drop any?",
     "notify_summary": "The daily summary for {project} is in the chat",
-    "notify_limited": "{vendor} limit until {until}: runs wait",
-    "notify_reserve": "{ticket}: {step} not started, {vendor} has {left}% of its {window} limit left",
-    "notify_unread": "{ticket}: {step} not started, the limits of {vendors} cannot be read",
 }
 
 # Slots that a text may use although the English one does not.
@@ -253,7 +254,7 @@ def _slots(text: str) -> set[str]:
 def load() -> tuple[dict[str, Any], list[str]]:
     """The texts in use, and what was wrong with the files. A text that names a slot the
     script does not fill is left out, so that a typo never breaks a message."""
-    texts: dict[str, Any] = {**DEFAULTS, "steps": {}, "status_steps": dict(DEFAULTS["status_steps"]),
+    texts: dict[str, Any] = {**DEFAULTS, "steps": {}, "ready_steps": {}, "started_steps": {}, "status_steps": dict(DEFAULTS["status_steps"]),
                              "outcome_sections": list(DEFAULTS["outcome_sections"])}
     problems = []
     for path in files():
@@ -266,7 +267,7 @@ def load() -> tuple[dict[str, Any], list[str]]:
             continue
         for key, value in document.items():
             default = DEFAULTS.get(key)
-            if key in ("steps", "status_steps") and isinstance(value, dict):
+            if key in ("steps", "ready_steps", "started_steps", "status_steps") and isinstance(value, dict):
                 texts[key].update({str(name): str(words) for name, words in value.items()})
             elif key == "outcome_sections" and isinstance(value, list) and all(isinstance(item, str) for item in value):
                 texts[key] = value

@@ -24,6 +24,32 @@ steps:
   draft: прототип
   cross-review: разбор двух ревью
   analysis: разбор двух ревью
+  # Исход проверки без запуска: автор ответил, а новых коммитов нет.
+  author_replied: автор ответил, новых коммитов нет
+
+# Как сказать, что шаг готов и что он начался. Для шага, которого здесь нет, и для шага со
+# своим label в триггере — step_ready и step_started ниже.
+ready_steps:
+  review-task: ревью готово
+  review: ревью готово
+  brainstorm-task: проработка готова
+  brainstorm: проработка готова
+  develop-task: разработка готова
+  develop-please: разработка готова
+  develop: разработка готова
+  develop-draft: прототип готов
+  draft: прототип готов
+  cross-review: разбор двух ревью готов
+  analysis: разбор двух ревью готов
+started_steps:
+  review-task: началось ревью
+  brainstorm-task: началась проработка
+  develop-task: началась разработка
+  develop-please: началась разработка
+  develop-draft: начался прототип
+  cross-review: начался разбор двух ревью
+step_ready: "{step}: отчёт готов"
+step_started: "запущено: {step}"
 
 # Раздел отчёта, в котором сказано, чем кончился шаг. Показывается первый найденный.
 outcome_sections:
@@ -47,6 +73,7 @@ where_failed: "{step}: ошибка"
 where_ready: "{step}: отчёт готов"
 # То же в списке тикетов: отчёт открывается прямо из строки.
 where_ready_link: "{step}: [отчёт готов]({link})"
+where_question: "{step} ждёт твоего ответа"
 where_no_report: "{step}: закончено без отчёта"
 where_chat: "над ним работает чат: {chats}"
 where_nothing: "ничего не запущено"
@@ -72,7 +99,7 @@ trigger_on: "`{trigger}` — {about}"
 list_head: "| Тикет | Название | Состояние |\n|---|---|---|"
 item: "| {ticket} | {title} | {where} |"
 board_unwatched: "Ни один триггер не включён, поэтому за трекером никто не следит."
-# Тикеты проекта, которые в работе, каждый один раз, в том же виде, что и новости
+# Тикеты проекта, которые в работе, каждый один раз
 # (news_ask, news_line): сначала те, где последний отчёт спрашивает тебя, а ответ ещё
 # не записан, потом те, что подходят под включённый триггер, потом остальные с
 # запуском, который не закончен.
@@ -80,8 +107,7 @@ work_none: "Тикетов в работе нет."
 where_asks: "**ждёт твоего ответа:** {step}, вопросов {count}, [отчёт]({link})"
 board_read: "---\n\n_Трекер прочитан {time}; слежение {watching}._"
 # Тикеты с открытыми вопросами, которые вернулись к авторам: одной строкой.
-# Как статусы, не переводится.
-board_theirs: "With authors: {tickets}"
+board_theirs: "У авторов: {tickets}"
 board_never: "---\n\n_Трекер ещё не читался; слежение {watching}._"
 watching_running: "работает"
 watching_stopped: "не работает"
@@ -112,106 +138,109 @@ card_none: "По {ticket} на этой машине записей нет."
 
 # Новости проекта: agent-projects news <проект>.
 news_none: "Ничего нового."
-# Одно сообщение на каждое чтение трекера. Каждый тикет — одна строка одного вида:
-# вердикт открывает отчёт, дальше первые пять слов названия. У тикета с вопросами к тебе
-# после вердикта сказано, сколько их: news_ask; эти тикеты идут первыми, до news_split.
-# Разработчик попросил одинаковый вид строк 05.12.2026. Статусы по-английски: так решил разработчик 27.11.2026.
-# {status} — тексты status_* ниже через status_join. Срочные (Urgent в Linear) идут первыми.
+# Жирная строка значит, что нужен ты: отчёт готов, ошибка, вопрос, событие ждёт твоего слова.
+# Она же уходит на телефон. Строка без жирного (news_line) только сообщает: началось, автор ответил.
+# Промежуточное (готово 1 из 3, тикет ушёл или закрыт) не приходит совсем, оно видно в `board`.
+# Без цветных значков: разработчик попросил 30.12.2026, они слишком яркие. Тогда же решено, что
+# начало запуска приходит всегда и одной строкой с триггером. Срочные (Urgent в Linear) идут первыми.
+news_needs: "**{ticket}{urgent} — {status}**"
+news_titled: "{line} — _{title}_"
+news_trigger: "сработал триггер {trigger}, {started}"
+news_started_by: "{started}: {who}"
+news_and: " и "
+news_asks_one: "ответь на 1 вопрос"
+news_asks_few: "ответь на {count} вопроса"
+news_asks_many: "ответь на {count} вопросов"
+news_failed: "{step}: ошибка, {note}"
+news_question: "{step} ждёт твоего ответа"
+news_held: "Напиши «запусти {ticket}» или «сними {ticket}»."
+news_one_report: "отчёт"
+news_report: "[{name}]({link})"
+news_reports: "отчёты: {links}"
+news_analysis: "разбор"
+step_who_only: "{step} ({who})"
+# Причины ошибок, с которыми разработчик может что-то сделать, вместо слов скрипта.
+reason_no_pr: "не найден открытый PR, пришли ссылку на него"
+reason_many_prs: "подходит несколько открытых PR, напиши, какой нужен"
+# Тикет в состоянии проекта (board): вердикт открывает отчёт, дальше первые слова названия. Тикеты с
+# вопросами к тебе идут первыми, до news_split. {status} — тексты status_* ниже через status_join.
 news_ask: "{ticket}{urgent} — {status} — {questions} — _{title}_"
 news_line: "{ticket}{urgent} — {status} — _{title}_"
 news_split: "---"
 news_urgent: " _urgent_"
-news_questions_one: "1 question"
-news_questions: "{count} questions"
-# Два ревью одной пары: по строке на каждое, его вердикт и его вопросы, худший первым.
+news_questions_one: "1 вопрос"
+news_questions: "вопросов: {count}"
+# Два ревью одной пары в состоянии проекта: по строке на каждое, его вердикт и вопросы, худший первым.
 pair_join: " · "
 news_ask_pair: "{ticket}{urgent} — _{title}_\n{reviews}"
 news_pair: "{ticket}{urgent} — _{title}_\n{runs}"
-# Что стоит на месте {ticket}{urgent} в двух строках выше, когда новость о паре: пока пара идёт, сколько её запусков
-# готово (сравнение двух ревью считается третьим), а когда готовы оба ревью и сравнение, жирным, что ревью
-# готово, и сколько вопросов к тебе во всех её отчётах. Разработчик попросил 29.12.2026: последнюю новость о
-# паре было не отличить от предыдущих.
-news_pair_going: "{ticket}{urgent} — ревью идёт, готово {done} из {all}"
-news_pair_done: "**{ticket}{urgent} — ревью готово**"
-news_pair_asks: "**{ticket}{urgent} — ревью готово, ждёт твоих ответов: {count}**"
 news_review: "[{verdict}]({link}) — {questions}"
 news_review_quiet: "[{verdict}]({link})"
 news_review_going: "{verdict}"
 step_who: "{step} {who} ({model}, {effort})"
 step_model: "{step} ({model}, {effort})"
 status_join: ", "
-# Как называется шаг в статусе: по скиллу или по виду отчёта. У шага без скилла — поле
-# status в его триггере.
+# Как называется шаг в состоянии проекта: по скиллу или по виду отчёта. У шага без скилла — поле
+# status в его триггере. По-русски с 30.12.2026: до этого языки в одной ленте были смешаны.
 status_steps:
-  review-task: review
-  review: review
-  brainstorm-task: brainstorm
-  brainstorm: brainstorm
-  develop-task: develop
-  develop-please: develop
-  develop: develop
-  develop-draft: draft
-  draft: draft
-  note: check
-  cross-review: analysis
-  analysis: analysis
-status_step_unknown: "step"
-status_held: "{step} waits for your word"
-status_queued: "{step} queued"
-status_running: "{step} running"
-status_sorting: "check running"
-status_checking: "comment check running"
-status_failed: "{step} failed, {note}"
-status_skipped: "{step} skipped"
-status_dismissed: "{step} dismissed"
-status_no_report: "{step} ended without a report"
-status_done: "{step} done"
-# Вердикт обзора: что нашёл, по приоритетам, и что делать с изменением,
-# например "review: 2 P2, fix first". Не переводится, как и статусы.
+  review-task: ревью
+  review: ревью
+  brainstorm-task: проработка
+  brainstorm: проработка
+  develop-task: разработка
+  develop-please: разработка
+  develop: разработка
+  develop-draft: прототип
+  draft: прототип
+  note: проверка
+  cross-review: разбор
+  analysis: разбор
+status_step_unknown: "запуск"
+status_held: "{step} ждёт твоего слова"
+status_queued: "{step} в очереди"
+status_running: "{step} идёт"
+status_sorting: "проверка решает, что запустить"
+status_checking: "комментарий разбирается"
+status_failed: "{step}: ошибка, {note}"
+status_skipped: "{step}: пропущено"
+status_dismissed: "{step}: снято"
+status_no_report: "{step}: закончено без отчёта"
+status_asks: "{step} ждёт твоего ответа"
+status_done: "{step}: отчёт готов"
+# Вердикт обзора: что нашёл, по приоритетам, и что делать с изменением, например
+# «2 P2, сначала исправить».
 verdict_line: "{step}: {verdict}"
 verdict_count: "{count} {priority}"
 verdict_found: "{found}, {advice}"
-verdict_nothing: "nothing found"
-verdict_ready: "can merge"
-verdict_ready_after_fixes: "fix first"
-verdict_not_ready: "do not merge"
-verdict_cannot_tell: "no verdict"
+verdict_nothing: "замечаний нет, можно мержить"
+verdict_ready: "можно мержить"
+verdict_ready_after_fixes: "сначала исправить"
+verdict_not_ready: "не мержить"
+verdict_cannot_tell: "без вердикта"
 # Отчёт без вопросов: его вердикт или status_done, ссылкой на отчёт.
 status_report: "[{status}]({link})"
-status_nothing: "nothing to start ({outcome})"
-status_new: "new"
-status_closed: "closed, {status}"
-status_moved: "moved to {status}, {assignee}"
-status_chat: "a chat works on it: {chats}"
-status_idle: "nothing started here"
-status_open: "{status}, its chat is open: {chat}"
+status_nothing: "запускать нечего ({outcome})"
+status_chat: "над ним работает чат: {chats}"
+status_idle: "ничего не запущено"
+status_open: "{status}, чат открыт: {chat}"
 # Второе ревью пары не пришло, и первое показано одно: почему.
 second_limit: "второго ревью нет: лимит {vendor} исчерпан до {until}"
 second_failed: "второго ревью нет: {vendor} не отработал, {note}"
 # Порядок vendors в триггере: на следующем по порядку агенте не осталось резерва лимита или его лимит не читается.
 second_reserve: "второго ревью нет: у {vendors} осталось меньше {reserve}% лимита или лимит не читается"
-# От лимита агента осталось мало, и событие само не запустилось: что пришло, что было
-# бы запущено и почему нет. {window} — один из трёх текстов ниже, {until} — reserve_until
-# или ничего, если время сброса неизвестно.
-reserve_held: "{line}\nНе запущено: {step} на {models}, {effort}. У {vendor} осталось {left}% {window} лимита{until}. Событие ждёт твоего слова."
+# От лимита агента осталось мало, и событие само не запустилось: что было бы запущено и почему
+# нет. {window} — один из трёх текстов ниже, {until} — reserve_until или ничего, если время
+# сброса неизвестно. Под строкой стоит news_held.
+reserve_held: "{step}: не запущено, у {vendor} осталось {left}% {window} лимита{until}"
 reserve_five_hour: "5-часового"
 reserve_seven_day: "недельного"
 reserve_model: "недельного для {model}"
 reserve_until: ", до {until}"
 # Ни у одного агента из порядка vendors в триггере лимиты не читаются: положиться не на что.
-reserve_unread: "{line}\nНе запущено: {step} на {models}, {effort}. Лимиты {vendors} не читаются. Событие ждёт твоего слова."
+reserve_unread: "{step}: не запущено, лимиты {vendors} не читаются"
 # Лимит использования исчерпан: одна строка вместо ошибки на каждый тикет.
-limited: "**Лимит {vendor} исчерпан до {until}.** Ждут в очереди: {count}; начнутся сами после сброса."
-burst: "В очереди {count} новых событий, а одновременно идёт не больше {limit}. Скажи, какие снять, если они не нужны."
-# Сколько тикетов пришло или ушло: для уведомления на телефон. Числа собираются из
-# текстов ниже через changed_join; для одного тикета у каждого свой текст.
-changed_join: ", "
-changed_new_one: "1 новый"
-changed_new: "{count} новых"
-changed_closed_one: "1 закрыт"
-changed_closed: "{count} закрыто"
-changed_moved_one: "1 ушёл"
-changed_moved: "{count} ушло"
+limited: "Лимит {vendor} исчерпан до {until}. Ждут в очереди: {count}; начнутся сами после сброса."
+burst: "**В очереди {count} новых событий, а одновременно идёт не больше {limit}. Скажи, какие снять, если они не нужны.**"
 # Сводка за день — это доска проекта, как в `board`, и строка о том, сколько стоили запуски.
 summary_cost: "_Запуски за день стоили ${cost}._"
 
@@ -231,10 +260,6 @@ attached: "Запуск {event} ({vendor}, {model}): отчёт и контек�
 queued: "В очередь: {tickets}."
 dismissed: "Снято: {tickets}."
 
-# Одна строка уведомления на телефон. Про тикет это строка notify_ticket; {line} здесь она же.
-notify_needs: "{line}, нужен твой ответ"
-notify_changed: "Триггер {trigger}: {counts}"
+# Одна строка уведомления на телефон. Про тикет это строка notify_ticket с жирными словами новости.
+notify_burst: "В очереди {count} новых событий: какие снять?"
 notify_summary: "Сводка за день по {project} в чате"
-notify_limited: "Лимит {vendor} до {until}: запуски ждут"
-notify_reserve: "{ticket}: {step} не запущено, у {vendor} осталось {left}% {window} лимита"
-notify_unread: "{ticket}: {step} не запущено, лимиты {vendors} не читаются"

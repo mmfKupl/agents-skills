@@ -1552,6 +1552,10 @@ def _parse_scheme_command(run: dict[str, Any], event: dict[str, Any]) -> tuple[s
         if modes:
             options["mode"] = modes[-1]
 
+    pull = re.search(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+", lines[0]) if lines else None
+    if skill == "review-task" and pull:
+        options["pr"] = pull.group(0)                                  # the one the run could not find by itself
+
     extra_lines = "\n".join(lines[1:]).strip()
     if extra_lines:
         note_parts.append(extra_lines)
@@ -1597,6 +1601,8 @@ def _spawn_scheme(
             cli_args += ["--beside-run", beside_run]
     if options.get("mode"):
         cli_args += ["--mode", options["mode"]]
+    if options.get("pr"):
+        cli_args += ["--pr", options["pr"]]
     if notes_path is not None:
         cli_args += ["--notes-file", str(notes_path)]
 
@@ -1758,6 +1764,7 @@ def _finish(event: dict[str, Any], root: Path, quiet: bool) -> str | None:
         marks = "".join(f" {mark}" for mark in record.get("marks") or [])
         if asking:
             event["note"] = "the run stopped with a question"
+            event["question"] = " ".join(str(record.get("question") or "").split())[:400] or "?"
             where = f" {reports[-1].get('path')}" if reports else ""
             return (f"{label} asks: {' '.join(str(record.get('question')).split())}{marks}{where} "
                     f"`agent-projects watch start {event['id']}` starts it again once it is answered.")
@@ -1871,9 +1878,11 @@ def _for_chat(lines: list[str]) -> str:
 
 
 def _showing(events: list[dict[str, Any]]) -> list[str]:
+    """The background commands that show runs in the project chat: only runs the developer asked for there. The
+    start of a trigger's run is a line of the news instead."""
     return [f"show {event['ticket']} while it goes, unless this chat does already: run "
             f"`agent-projects watch wait {event['id']}` in the background"
-            for event in events if event["state"] in MOVING_STATES]
+            for event in events if event["state"] in MOVING_STATES and _by_developer(event)]
 
 
 def _clock(stamp: str) -> str:
@@ -1952,7 +1961,7 @@ def _where(state: dict[str, Any], root: Path, name: str, ticket: str, triggers: 
         event = max(events, key=lambda item: item["id"])
         sorting = "where_sorting" if event.get("entry") in (STATUS, HAND) else "where_checking"
         key = {"held": "where_held", "waiting": "where_waiting", "checking": sorting, "started": "where_started",
-               "failed": "where_failed", "finished": "where_no_report" if event.get("note") else "where_ready"}[event["state"]]
+               "failed": "where_failed", "finished": "where_question" if event.get("question") else "where_no_report" if event.get("note") else "where_ready"}[event["state"]]
         words = say(key, step=_step(event, triggers))
         if link and key == "where_ready":
             try:
@@ -1970,15 +1979,6 @@ def _where(state: dict[str, Any], root: Path, name: str, ticket: str, triggers: 
     except (ProjectsError, KeyError):
         holders = []
     return (say("where_chat", chats=", ".join(holders)) if holders else say("where_nothing")), None
-
-
-def _board(state: dict[str, Any], name: str, arrived: set[int], left: list[dict[str, Any]]) -> str:
-    """The line that ends a project chat's wait when a ticket came under one of its triggers
-    or left it. What the developer reads about it is in the news."""
-    came = [event["ticket"] for event in state["events"] if event["id"] in arrived and event["project"] == name]
-    return " ".join([f"Tickets changed in {name}.",
-                     *([f"Left: {', '.join(item['ticket'] for item in left)}."] if left else []),
-                     *([f"New: {', '.join(came)}."] if came else [])])
 
 
 def _brief(trigger: dict[str, Any]) -> str:
@@ -2175,9 +2175,7 @@ def _card(state: dict[str, Any], root: Path, project: str, ticket: str, triggers
                 pass
         body = [line for line in body if line is not None]
         if report:
-            line = say("notify_ticket", ticket=ticket, where=words)
-            chat += [f"stop the background command that shows {ticket}, if this chat runs one",
-                     "notify: " + (say("notify_needs", line=line) if asked else line)]
+            chat.append(f"stop the background command that shows {ticket}, if this chat runs one")
     else:
         # While a later step goes, an earlier report is only named: its verdict would
         # read as the outcome of that step.
@@ -2359,6 +2357,8 @@ def _status(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str:
     if event["state"] == "failed":
         note = " ".join(str(event.get("note") or "").split())
         return say("status_failed", step=step, note=note if len(note) <= 80 else note[:79].rstrip() + "…")
+    if event["state"] == "finished" and event.get("question"):
+        return say("status_asks", step=step)
     if event["state"] == "finished":
         return say("status_no_report" if event.get("note") else "status_done", step=step)
     # Every other state by its own name: one that is over must never read as queued.
@@ -2389,24 +2389,26 @@ def _verdict_word(text: str) -> str | None:
 
 def _verdict(path: str, kind: str, run: dict[str, Any] | None, triggers: dict[str, dict[str, Any]]) -> str:
     """How a report ended, in a status line: its verdict, else that its step is done."""
-    step = _status_step(run, triggers, kind)
+    step, verdict = _status_step(run, triggers, kind), _verdict_found(path, kind)
+    return say("verdict_line", step=step, verdict=verdict) if verdict else say("status_done", step=step)
+
+
+def _verdict_found(path: str, kind: str) -> str | None:
+    """The verdict of a review report in words: what it found and what to do with the change, such as "2 P2, fix first";
+    of a comparison of two reviews only what to do. None for a report that gives no verdict."""
     if kind and kind not in ("review", "analysis"):
-        return say("status_done", step=step)
+        return None
     text = Path(path).read_text(encoding="utf-8", errors="replace")
     verdict = _verdict_word(text)
     if not verdict:
-        return say("status_done", step=step)
-    # The bare verdict read as "the review is ready", so the line says what was found
-    # and what to do with the change: "review: 2 P2, fix first".
+        return None
+    advice = say(f"verdict_{verdict.replace(' ', '_')}")
     found = re.findall(r"^#{2,6}\s*[*_`\[\(]*(P[0-3])\b", _section(text, "Findings"), re.MULTILINE)
     counts = say("status_join").join(say("verdict_count", count=found.count(priority), priority=priority)
                                      for priority in ("P0", "P1", "P2", "P3") if priority in found)
-    advice = say(f"verdict_{verdict.replace(' ', '_')}")
     if verdict == "ready" and not found:
-        advice = say("verdict_nothing")
-    elif counts and verdict != "cannot tell":
-        advice = say("verdict_found", found=counts, advice=advice)
-    return say("verdict_line", step=step, verdict=advice)
+        return say("verdict_nothing")
+    return say("verdict_found", found=counts, advice=advice) if counts and verdict != "cannot tell" else advice
 
 
 def _filed_by(reports: list[dict[str, Any]], event: dict[str, Any], project: str | None = None) -> list[dict[str, Any]]:
@@ -2666,22 +2668,15 @@ def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[st
 
 
 def _held_low(state: dict[str, Any], event: dict[str, Any], low: dict[str, Any],
-              triggers: dict[str, dict[str, Any]]) -> dict[str, str]:
-    """What the developer reads about an event that did not start because little is left
-    of a limit: what came, what would have started, and why it did not; and the same in
-    a line for the phone."""
-    run = _run(event, triggers)
-    models = " + ".join(str(run[key]) for key in ("model", "second") if run.get(key) and run[key] is not True)
-    line = _line(event["ticket"], event.get("title"), event.get("url"), event["what"])
+              triggers: dict[str, dict[str, Any]]) -> str:
+    """The words of the news about an event that did not start because little is left of a limit: what would have
+    started, and why it did not."""
+    step = _step({key: value for key, value in event.items() if key != "who"}, triggers)
     if low.get("unreadable"):
-        slots = {"step": _step(event, triggers), "vendors": ", ".join(_vendor_name(vendor) for vendor in low["vendors"])}
-        return {"text": say("reserve_unread", line=line, models=models, effort=run["effort"], **slots),
-                "notify": say("notify_unread", ticket=event["ticket"], **slots)}
-    window = say(f"reserve_{low['name']}", model=low.get("model"))
-    slots = {"step": _step(event, triggers), "vendor": _vendor_name(low["vendor"]), "left": f"{low['left']:.0f}", "window": window}
+        return say("reserve_unread", step=step, vendors=", ".join(_vendor_name(vendor) for vendor in low["vendors"]))
     until = say("reserve_until", until=_clock_local(state, _stamp(_time(low["resets"])))) if low.get("resets") else ""
-    return {"text": say("reserve_held", line=line, models=models, effort=run["effort"], until=until, **slots),
-            "notify": say("notify_reserve", ticket=event["ticket"], **slots)}
+    return say("reserve_held", step=step, vendor=_vendor_name(low["vendor"]), left=f"{low['left']:.0f}",
+               window=say(f"reserve_{low['name']}", model=low.get("model")), until=until)
 
 
 def _review_alone(state: dict[str, Any], root: Path, event: dict[str, Any], lost: dict[str, Any]) -> str | None:
@@ -2777,6 +2772,15 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
             "pair": pair, "analysis": True, "known": True, **({"urgent": True} if reviews[0].get("urgent") else {})})
 
 
+def _pair_place(parts: list[dict[str, Any]]) -> str:
+    """How a pair stands: `done` with both reviews and their analysis in, `stuck` when a run of it ended with no report
+    or waits for the developer, so that no analysis will come, else `going`. The analysis counts before it is queued."""
+    if all(part["path"] for part in parts) and any(part["event"].get("analysis") for part in parts):
+        return "done"
+    return "stuck" if any(part["event"]["state"] not in MOVING_STATES and (not part["path"] or part["event"].get("note"))
+                          for part in parts) else "going"
+
+
 def _round_status(parts: list[dict[str, Any]], link: bool = True) -> list[str]:
     """The runs of a pair, a status line each: its verdict, as a link to its report."""
     return [say("status_report", status=part["status"], link=_copy(part["path"])) if link and part["path"]
@@ -2816,7 +2820,7 @@ def _standing(state: dict[str, Any], root: Path, name: str, ticket: str,
 
 
 def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]], title: Any,
-              parts: list[str] | None = None, mark: str | None = None) -> str:
+              parts: list[str] | None = None) -> str:
     """A ticket whose report asks the developer something: one line like any other, with how
     many questions after the verdict. `verdicts` are its reports: the status of each, its
     report, and how many questions it asks. The reviews of a pair take a line each under
@@ -2837,17 +2841,17 @@ def _ask_line(ticket: str, url: Any, urgent: bool, verdicts: list[dict[str, Any]
                    status=say("status_join").join([*(parts or []), verdict]),
                    questions=questions(verdicts[0]), title=_short(title))
     head = _short(title) if not parts else f"{say('status_join').join(parts)} — {_short(title)}"
-    return say("news_ask_pair", ticket=mark or _code(ticket, url), urgent="" if mark else urgent_words, title=head,
+    return say("news_ask_pair", ticket=_code(ticket, url), urgent=urgent_words, title=head,
                reviews="\n".join(review(part) for part in verdicts))
 
 
-def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any, mark: str | None = None) -> str:
+def _rest_line(ticket: str, url: Any, urgent: bool, status: str | list[str], title: Any) -> str:
     """Any other ticket: one line, with the first words of its title. A pair takes the ticket and its title first,
-    then a line for each of its runs; in its news `mark` stands for the number: the number with how far the pair is."""
+    then a line for each of its runs."""
     if isinstance(status, str):
         return say("news_line", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
                    status=status, title=_short(title))
-    return say("news_pair", ticket=mark or _code(ticket, url), urgent=say("news_urgent") if urgent and not mark else "",
+    return say("news_pair", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "",
                title=_short(title), runs="\n".join(status))
 
 
@@ -2856,156 +2860,238 @@ def _layout(asks: list[str], rest: list[str]) -> str:
     return f"\n\n{say('news_split')}\n\n".join(part for part in ("\n\n".join(asks), "\n".join(rest)) if part)
 
 
+def _plain(text: Any) -> str:
+    """Words from a run or a script on one line, with nothing that would end the bold they stand in."""
+    return " ".join(str(text or "").replace("*", "").split())
+
+
+def _reason(note: Any) -> str:
+    """Why a run failed, in the developer's words where the script knows the reason, else as it was recorded."""
+    text = _plain(note)
+    for pattern, key in ((r"^no open PR found for ", "reason_no_pr"), (r"^several open PRs match ", "reason_many_prs")):
+        if re.search(pattern, text):
+            return say(key)
+    return text if len(text) <= 160 else text[:159].rstrip() + "…"
+
+
+def _step_words(which: str, event: dict[str, Any] | None, triggers: dict[str, dict[str, Any]], kind: str = "") -> str:
+    """That a step is ready or has started: the words `messages.yaml` has under `<which>_steps` for its skill or for the
+    kind of its report, else the usual text around its name. Who runs it is not said here."""
+    run = _run(event, triggers) if event else None
+    skill = (str(run.get("command") or "").lstrip("/$").split()[:1] or [""])[0] if isinstance(run, dict) else ""
+    own = isinstance(run, dict) and run.get("label")
+    known = messages.texts()[f"{which}_steps"]
+    words = None if own else known.get(skill) or known.get(kind)
+    if words:
+        return words
+    alone = {key: value for key, value in event.items() if key not in ("who", "about")} if event else None
+    step = _step(alone, triggers) if alone else messages.texts()["steps"].get(kind, kind or say("step_unknown"))
+    return say(f"step_{which}", step=step)
+
+
+def _started_words(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> str:
+    """That a run has started: by which trigger, which step, and on which agents. A pair is told once, with both."""
+    started = _step_words("started", event, triggers)
+    if event.get("pair") and not event.get("analysis"):
+        who = [str(part["who"]) for part in _partners(state, event) if part.get("who") and not part.get("analysis")
+               and part["state"] in MOVING_STATES]
+    else:
+        vendor = _vendor(event, triggers)
+        who = [_vendor_name(vendor)] if vendor else []
+    if who:
+        started = say("news_started_by", started=started, who=say("news_and").join(who))
+    # A ticket the developer sent, or a run they sent on, was not brought by the trigger.
+    return say("news_trigger", trigger=event["trigger"], started=started) if event.get("trigger") and not _by_developer(event) else started
+
+
+def _asked_words(count: int) -> str:
+    return say("news_asks_one" if count == 1 else "news_asks_few" if count < 5 else "news_asks_many", count=count)
+
+
+def _report_block(reports: list[dict[str, Any]], ready: str, verdict: str | None, notes: list[str]) -> tuple[str, list[str]]:
+    """The news of reports that are in: the bold words, and the parts of the line under them. `reports` has the path, the
+    name and the number of questions of each. The verdict stands in the bold words unless they ask for answers."""
+    asked = sum(report["count"] for report in reports)
+    words = say("status_join").join(part for part in (ready, _asked_words(asked) if asked else verdict) if part)
+    links = [say("news_report", name=report["name"], link=_copy(report["path"])) for report in reports]
+    detail = [verdict[:1].upper() + verdict[1:]] if asked and verdict else []
+    return words, [*detail, *notes, links[0] if len(links) == 1 else say("news_reports", links=say("pair_join").join(links))]
+
+
+def _failure_words(event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> tuple[str, list[str]]:
+    """The news of a run that ended with no report, or stopped with a question: the bold words, and what stands under them."""
+    step = _step(event, triggers)
+    if event.get("question"):
+        return say("news_question", step=step), [_plain(event["question"])]
+    if event["state"] == "failed":
+        return say("news_failed", step=step, note=_reason(event.get("note") or "?")), []
+    return say("where_no_report", step=step), []
+
+
+def _pair_block(parts: list[dict[str, Any]], place: str, triggers: dict[str, dict[str, Any]],
+                held: str | None = None) -> tuple[str, list[str]]:
+    """The news of a pair that is done, or that will get no analysis: what is in, and what went wrong with the rest.
+    `held` says why a run of it waits for the developer, when that is the news."""
+    filed = [part for part in parts if part["path"]]
+    lost = [part["event"] for part in parts if part["event"]["state"] not in MOVING_STATES
+            and (not part["path"] or part["event"].get("question"))]
+    if not filed:
+        return _failure_words(lost[0], triggers)
+    analysis = [part for part in filed if part["event"].get("analysis")]
+    reviews = [part for part in filed if part not in analysis]
+    main = (analysis or reviews)[0]                                    # with no analysis, the worse verdict
+    ready = _step_words("ready", reviews[0]["event"], triggers, "review")
+    if place != "done":
+        ready = say("step_who_only", step=ready, who=say("news_and").join(str(part["event"].get("who")) for part in reviews))
+    notes = []
+    for event in lost:
+        if event["state"] in ("failed", "finished"):
+            words, more = _failure_words(event, triggers)
+            notes.append(": ".join([words, *more]))
+        elif event["state"] == "held":
+            notes.append(held or say("where_held", step=_step(event, triggers)))
+        else:
+            notes.append(say(f"status_{event['state']}", step=_step(event, triggers)))
+    reports = [{"path": part["path"], "count": part["count"],
+                "name": say("news_analysis") if part in analysis else str(part["event"].get("who"))} for part in [*analysis, *reviews]]
+    return _report_block(reports, ready, _verdict_advice(main), notes)
+
+
+def _verdict_advice(part: dict[str, Any]) -> str | None:
+    """The verdict of one report of a pair; of the analysis what it would do with the change, not what it found."""
+    if not part["event"].get("analysis"):
+        return _verdict_found(part["path"], "review")
+    word = _verdict_word(Path(part["path"]).read_text(encoding="utf-8", errors="replace"))
+    return say(f"verdict_{word.replace(' ', '_')}") if word else None
+
+
+def _news_block(ticket: str, url: Any, title: Any, urgent: bool, words: str, detail: list[str]) -> str:
+    """News that needs the developer: the ticket and what they do about it in bold, then the title, then the rest."""
+    head = say("news_needs", ticket=_code(ticket, url), urgent=say("news_urgent") if urgent else "", status=words)
+    return "\n".join([say("news_titled", line=head, title=_short(title)) if title else head,
+                      *([say("pair_join").join(detail)] if detail else [])])
+
+
 def news(project: str) -> str:
-    """What happened in a project since its chat last asked, as one message that the chat
-    shows as it is, and then what the chat does about it. Each ticket has one entry. Those
-    with questions for the developer stand first, two lines each: the number, the status
-    and the questions, then the title. A line under them parts the rest, one line each with
-    the first words of the title. Reading empties the list: one ticket is shown in full
-    with `agent-projects board <project> <ticket>`."""
+    """What happened in a project since its chat last asked, as one message that the chat shows as it is, and then what
+    the chat does about it. News that needs the developer is bold, stands first and goes to their phone too; a line
+    that is not bold only says what goes on. A pair of reviews is told when it starts and when it is over. Reading
+    empties the list: one ticket is shown in full with `agent-projects board <project> <ticket>`."""
     root = projects._require_home()
     projects._load_project(root, project)
     items = projects.news_take(root, project)
     triggers, _ = load_triggers()
     state = _read_state(root)
     by_id = {event["id"]: event for event in state["events"]}
-    rows: dict[str, dict[str, Any]] = {}
-    extra: list[str] = []
+    needs: list[tuple[bool, str]] = []
+    plain: list[tuple[bool, str]] = []
+    starts: dict[str, dict[str, Any]] = {}
+    texts: list[str] = []
     chat: list[str] = []
-    counts: dict[str, dict[str, int]] = {}
+    held = {item["event"]: item["text"] for item in items if item.get("kind") == "held"}
+    told: set[str] = set()
     pairs: set[int] = set()
 
-    def row(ticket: str, *known: dict[str, Any] | None) -> dict[str, Any]:
-        entry = rows.setdefault(ticket, {"parts": [], "asks": None, "title": None, "url": None, "urgent": False})
-        # What the tracker said last is the truth: the ticket's place under a trigger, then its events.
+    def facts(ticket: str, known: dict[str, Any] | None) -> tuple[Any, Any, bool]:
+        """The address, the title and whether it is urgent. What the tracker said last is the truth."""
         board = next((item for item in state["board"].get(project, []) if item["ticket"] == ticket), None)
         latest = max((event for event in state["events"] if event["project"] == project and event["ticket"] == ticket),
                      key=lambda event: event["id"], default=None)
-        for source in (*known, board, latest):
-            if source:
-                entry["title"] = entry["title"] or source.get("title")
-                entry["url"] = entry["url"] or source.get("url")
-        first = next((source for source in (board, *known, latest) if source), {})
-        entry["urgent"] = entry["urgent"] or bool(first.get("urgent"))
-        return entry
+        sources = [source for source in (board, known, latest) if source]
+        return (next((source["url"] for source in sources if source.get("url")), None),
+                next((source["title"] for source in sources if source.get("title")), None),
+                bool(sources and sources[0].get("urgent")))
 
-    def add(entry: dict[str, Any], part: str) -> None:
-        if part not in entry["parts"]:
-            entry["parts"].append(part)
+    def need(ticket: str, known: dict[str, Any] | None, words: str, detail: list[str]) -> None:
+        url, title, urgent = facts(ticket, known)
+        needs.append((urgent, _news_block(ticket, url, title, urgent, words, detail)))
+        told.add(ticket)
+        chat.extend([f"stop the background command that shows {ticket}, if this chat runs one",
+                     "notify: " + say("notify_ticket", ticket=ticket, where=words)])
+
+    def note(ticket: str, known: dict[str, Any] | None, words: str) -> None:
+        url, title, urgent = facts(ticket, known)
+        plain.append((urgent, _rest_line(ticket, url, urgent, words, title)))
 
     for item in items:
         kind = item.get("kind")
         event = by_id.get(item.get("event"))
         try:
             if kind == "started" and event is not None and event["state"] in MOVING_STATES:
-                add(row(event["ticket"], event), _status(event, triggers))
-                chat += _showing([event])
+                starts[event["ticket"]] = event
             elif kind == "line" and event is not None:
-                add(row(event["ticket"], event), _status_step(event, triggers))
+                note(event["ticket"], event, _step(event, triggers))
             elif kind == "nothing" and event is not None:
-                add(row(event["ticket"], event), say("status_nothing", outcome=_status_step(event, triggers)))
-                chat.append(f"stop the background command that shows {event['ticket']}, if this chat runs one")
-            elif kind == "ready":
-                run = by_id.get(item.get("event")) or next(
+                words = say("status_nothing", outcome=_step(event, triggers))
+                if _by_developer(event):
+                    need(event["ticket"], event, words, [])
+                else:
+                    note(event["ticket"], event, say("news_trigger", trigger=event["trigger"], started=words))
+            elif kind == "held" and event is not None and not event.get("pair"):
+                need(event["ticket"], event, item["text"], [say("news_held", ticket=event["ticket"])])
+            elif kind in ("ready", "failed", "no_report", "held"):
+                run = event or (next(
                     (other for other in reversed(state["events"])
                      if other["project"] == project and other["ticket"] == item["ticket"]
-                     and other.get("started", "~") <= item["at"] <= other.get("finished", "~")), None)
-                if run is not None and _quiet(run, triggers):
-                    continue  # a run that only keeps a record is no news
+                     and other.get("started", "~") <= item["at"] <= other.get("finished", "~")), None) if kind == "ready" else None)
+                if run is None and kind != "ready" or run is not None and kind == "ready" and _quiet(run, triggers):
+                    continue  # a run that is forgotten, or only keeps a record, is no news
+                ticket = item.get("ticket") or run["ticket"]
                 if run is not None and run.get("pair"):
                     if run["pair"] in pairs:
-                        continue  # the other review of the pair already gave the news of both
+                        continue  # another run of the pair already gave the news of all
                     parts = _round(state, root, project, run, triggers)
-                    entry = row(item["ticket"], run)
-                    asked, entry["plain"] = sum(part["count"] for part in parts), _round_status(parts, link=False)
-                    slots = {"ticket": _code(item["ticket"], entry["url"]), "urgent": say("news_urgent") if entry["urgent"] else ""}
-                    # A pair is done once its reviews and their analysis are in; the analysis counts before it is queued.
-                    runs, done = len(parts) + (not any(part["event"].get("analysis") for part in parts)), sum(
-                        1 for part in parts if part["path"])
-                    if done < runs:
-                        # No word of how far a pair is once it cannot finish: a run ended with no report, or with a note.
-                        stuck = any(part["event"]["state"] not in MOVING_STATES and
-                                    (not part["path"] or part["event"].get("note")) for part in parts)
-                        entry["pair"] = _round_status(parts)
-                        entry["mark"] = None if stuck else say("news_pair_going", **slots, done=done, all=runs)
-                        chat.append(REPORT_AS_IS)
-                        continue
+                    place = _pair_place(parts)
+                    if place == "going":
+                        continue  # told once the analysis is in
                     pairs.add(run["pair"])
-                    entry["asks"], entry["pair"] = (parts, None) if asked else (entry["asks"], _round_status(parts))
-                    entry["mark"] = say("news_pair_asks" if asked else "news_pair_done", **slots, count=asked)
-                    line = say("notify_ticket", ticket=item["ticket"], where=say("pair_join").join(entry["plain"]))
-                    chat += [f"stop the background command that shows {item['ticket']}, if this chat runs one",
-                             "notify: " + (say("notify_needs", line=line) if asked else line), REPORT_AS_IS]
-                    continue
-                path = str(item["report"])
-                text = Path(path).read_text(encoding="utf-8")
-                filed = projects._load_ticket(projects._ticket_path(root, item["ticket"]), item["ticket"])[0]
-                report_kind = next((str(entry.get("kind")) for entry in filed.get("reports") or []
-                                    if str(entry.get("path")) == path), "")
-                status = _verdict(path, report_kind, run, triggers)
-                needs = _section(text, "Needs from you")
-                asked = _question_count(needs)
-                entry = row(item["ticket"], run)
-                if run is not None and run.get("alone"):
-                    add(entry, run["alone"])                      # why this review has no second one
-                if asked:
-                    entry["asks"] = [{"event": run, "status": status, "path": path, "count": asked}]
+                    if any(part["path"] for part in parts):
+                        chat.append(REPORT_AS_IS)
+                    bad = next((part["event"] for part in parts if part["event"]["state"] in ("failed", "finished")
+                                and (not part["path"] or part["event"].get("note"))), None)
+                    if bad is not None:
+                        chat.append(f"to run {ticket} again when the developer says so: agent-projects watch start {bad['id']}")
+                    # Its comparison may be held while both reviews are in: why, and what the developer may say.
+                    why = next((held[part["event"]["id"]] for part in parts if part["event"]["id"] in held), None)
+                    words, detail = _pair_block(parts, place, triggers, held=why)
+                    need(ticket, run, words, [*detail, *([say("news_held", ticket=ticket)] if why else [])])
+                elif kind == "ready":
+                    path = str(item["report"])
+                    filed = projects._load_ticket(projects._ticket_path(root, ticket), ticket)[0]
+                    report_kind = next((str(entry.get("kind")) for entry in filed.get("reports") or []
+                                        if str(entry.get("path")) == path), "")
+                    asked = _question_count(_section(Path(path).read_text(encoding="utf-8"), "Needs from you"))
+                    chat += [*_card(state, root, project, ticket, triggers, report=path)[1], REPORT_AS_IS]
+                    need(ticket, run, *_report_block(
+                        [{"path": path, "name": say("news_one_report"), "count": asked}],
+                        _step_words("ready", run, triggers, report_kind), _verdict_found(path, report_kind),
+                        [run["alone"]] if run is not None and run.get("alone") else []))   # why it has no second one
                 else:
-                    add(entry, say("status_report", status=status, link=_copy(path)))
-                _, todo = _card(state, root, project, item["ticket"], triggers, report=path)
-                chat += todo + [REPORT_AS_IS]
-            elif kind in ("failed", "no_report") and event is not None:
-                add(row(event["ticket"], event), _status(event, triggers))
-                _, todo = _card(state, root, project, event["ticket"], triggers)
-                where = _where(state, root, project, event["ticket"], triggers)[0]
-                chat += [*todo, f"stop the background command that shows {event['ticket']}, if this chat runs one",
-                         "notify: " + say("notify_ticket", ticket=event["ticket"], where=where)]
-            elif kind == "changed":
-                for number in item.get("arrived") or []:
-                    new = by_id.get(number)
-                    if new is None:
-                        continue
-                    entry = row(new["ticket"], new)
-                    add(entry, say("status_new"))
-                    add(entry, _status(new, triggers))
-                    chat += _showing([new])
-                    counts.setdefault(new.get("trigger") or project, {}).setdefault("new", 0)
-                    counts[new.get("trigger") or project]["new"] += 1
-                for left in item.get("left") or []:
-                    add(row(left["ticket"], left), say("status_closed", status=left["status"]) if left["closed"]
-                        else say("status_moved", status=left["status"], assignee=left["assignee"]))
-                    key = "closed" if left["closed"] else "moved"
-                    counts.setdefault(left.get("trigger") or project, {}).setdefault(key, 0)
-                    counts[left.get("trigger") or project][key] += 1
-            elif kind == "burst":
-                extra.append(say("burst", count=item["count"], limit=item["limit"]))
+                    chat += _card(state, root, project, ticket, triggers)[1]
+                    if re.match(r"(no open PR found for|several open PRs match) ", str(run.get("note") or "")):
+                        chat.append(f"once the developer names the pull request, queue a new review with its address in the "
+                                    f"call, not the failed one again: $review-task {ticket} <address>")
+                    need(ticket, run, *_failure_words(run, triggers))
             elif kind == "text":
-                extra.append(str(item["text"]))
+                texts.append(str(item["text"]))
                 chat += [f"notify: {item['notify']}"] if item.get("notify") else []
         except Exception as error:  # noqa: BLE001 - one broken piece must not hide the rest
-            extra.append(f"{kind} {item.get('ticket') or ''}: {type(error).__name__}: {error}")
-    for trigger, found in counts.items():
-        words = say("changed_join").join(
-            say(f"changed_{key}_one" if found[key] == 1 else f"changed_{key}", count=found[key])
-            for key in ("new", "closed", "moved") if found.get(key))
-        chat.append("notify: " + say("notify_changed", trigger=trigger, counts=words))
+            texts.append(f"{kind} {item.get('ticket') or ''}: {type(error).__name__}: {error}")
+    for ticket, event in starts.items():
+        if ticket not in told:                                         # how it ended says that it started
+            note(ticket, event, _started_words(state, event, triggers))
 
-    # The urgent first, each group in the order its news came. A run of a pair that failed has its line among the pair's.
-    order = sorted(rows.items(), key=lambda pair: not pair[1]["urgent"])
-    for entry in rows.values():
-        entry["parts"] = [part for part in entry["parts"] if part not in entry.get("plain", ())]
-    asks = [_ask_line(ticket, entry["url"], entry["urgent"], entry["asks"], entry["title"], entry["parts"], entry.get("mark"))
-            for ticket, entry in order if entry["asks"] is not None]
-    rest = [_rest_line(ticket, entry["url"], entry["urgent"], [*([say("status_join").join(entry["parts"])] if entry["parts"]
-                                                                 else []), *entry["pair"]]
-                       if entry.get("pair") else say("status_join").join(entry["parts"]), entry["title"], entry.get("mark"))
-            for ticket, entry in order if entry["asks"] is None and (entry["parts"] or entry.get("pair"))]
-    shown = _layout(asks, rest)
-    shown = "\n\n".join(part for part in [shown, *extra] if part)
+    # What needs the developer first, the urgent before the others, each group in the order its news came.
+    shown = "\n\n".join([*(text for group in (needs, plain) for _, text in sorted(group, key=lambda pair: not pair[0])), *texts])
     if not shown:
         return say("news_none") + _for_chat(chat)
     stamp = max((str(item.get("at") or "") for item in items), default="") or None
     return _dated(shown, state, stamp) + _for_chat(chat)
+
+
+def _pair_goes_on(state: dict[str, Any], root: Path, event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> bool:
+    """Whether the event is a run of a pair that has more to come, so that its end is not told."""
+    return bool(event.get("pair")) and _pair_place(_round(state, root, event["project"], event, triggers)) == "going"
 
 
 def _digests(state: dict[str, Any], now: datetime, triggers: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
@@ -3164,15 +3250,6 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 state["problems"].append(f"dev stands were not cleaned: {error}")
         # The events that wait are the queue: the oldest starts first, while fewer
         # than the limit run. Checks have a queue of their own with the same limit.
-        # A ticket that came under a trigger is told to its project chat in one message
-        # with the tickets that left, and the start of its run needs no line of its own.
-        # A move that a check sorts first has come in as well; one held for the developer has not.
-        new_moves = {event["id"] for event in found.get("new", []) if event.get("entry") == STATUS}
-        arrived = {event["id"] for event in state["events"] if event["id"] in new_moves
-                   and (event["state"] == "waiting" or event["state"] == "checking" and not event.get("hold"))}
-        for event in state["events"]:
-            if event["id"] in arrived:
-                event["known"] = True
         running = sum(event["state"] == "started" for event in state["events"])
         # A usage limit of a vendor holds every step on it until the limit ends.
         stamp_now = _stamp(now)
@@ -3214,13 +3291,12 @@ def cycle(read_tracker: bool = True) -> list[str]:
                         to_tell.append((event["project"], f"{event['ticket']} was {event['what']}; {low['note']}. It is "
                                                           f"held as event {event['id']}: `agent-projects watch start "
                                                           f"{event['id']}` starts it."))
-                        fresh_news.append((event["project"], {"kind": "text", "text": text["text"], "notify": text["notify"]}))
+                        fresh_news.append((event["project"], {"kind": "held", "event": event["id"], "text": text}))
                 elif before == "waiting" and running < limit and not paused():
                     _start(event, root, triggers, _partners(state, event))
                     running += event["state"] == "started"
                     # A run that started by itself is news to the project chat, which shows
-                    # it to the developer. One that a chat asked for, or that the chat was
-                    # told of when its ticket came in, is known there already.
+                    # it to the developer. One that a chat asked for is known there already.
                     if event["state"] == "started" and not event.pop("known", False) and not _quiet(event, triggers):
                         to_tell.append((event["project"], f"{event['ticket']}: the {event['run']} run of the trigger "
                                                           f"\"{event['trigger']}\" has started, as event {event['id']}."))
@@ -3228,7 +3304,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 elif before == "started":
                     line = _finish(event, root, _quiet(event, triggers))
                     running -= event["state"] != "started"
-                    if line and not _second_lost(state, event, triggers):
+                    if line and not _second_lost(state, event, triggers) and not _pair_goes_on(state, root, event, triggers):
                         to_tell.append((event["project"], line))
                         # A report that was filed is news already, from the moment it was filed.
                         ended = "failed" if event["state"] == "failed" else "no_report" if event.get("note") else None
@@ -3263,6 +3339,12 @@ def cycle(read_tracker: bool = True) -> list[str]:
                                    else f"failed: {event.get('note')}")))
                 fresh_news.append((event["project"], {"kind": "nothing" if event["state"] == "skipped" else "failed",
                                                       "event": event["id"]}))
+            elif before == "checking" and event.get("entry") == STATUS and event["state"] in ("skipped", "failed") or (
+                    before == "waiting" and event["state"] == "failed" and not lost):
+                # The trigger took the ticket and nothing goes for it, which the developer would not learn otherwise.
+                to_tell.append((event["project"], f"{event['ticket']}: nothing started: {event.get('note')}."))
+                fresh_news.append((event["project"], {"kind": "nothing" if event["state"] == "skipped" else "failed",
+                                                      "event": event["id"]}))
             if event["state"] != before:
                 did = f"check picked {event.get('run')}, now" if before == "checking" else f"{event['run']} run"
                 lines.append(f"{event['ticket']}: {did} {event['state']}" + (f" ({event['note']})" if event.get("note") else ""))
@@ -3280,14 +3362,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                 text = say("limited", vendor=_vendor_name(vendor), until=_clock_local(state, held["until"]), count=count)
                 to_tell.append((name, f"The usage limit of {vendor} is reached until {held['until']}: {count} steps of "
                                       f"{name} wait and start by themselves then."))
-                fresh_news.append((name, {"kind": "text", "text": text,
-                                          "notify": say("notify_limited", vendor=_vendor_name(vendor),
-                                                        until=_clock_local(state, held["until"]))}))
-        gone = found.get("left", {})
-        for name in sorted(set(gone) | {event["project"] for event in state["events"] if event["id"] in arrived}):
-            to_tell.append((name, _board(state, name, arrived, gone.get(name, []))))
-            fresh_news.append((name, {"kind": "changed", "left": gone.get(name, []), "arrived": sorted(
-                event["id"] for event in state["events"] if event["id"] in arrived and event["project"] == name)}))
+                fresh_news.append((name, {"kind": "text", "text": text}))
         # A burst is worth a word at once: the developer may want to drop part of it.
         fresh: dict[str, int] = {}
         for event in found.get("new", []):
@@ -3295,7 +3370,8 @@ def cycle(read_tracker: bool = True) -> list[str]:
         to_tell += [(name, f"{count} new events are in the queue for {name}; at most {limit} runs go at once. "
                            f"`agent-projects watch list --project {name}` shows them, and `watch dismiss` drops any.")
                     for name, count in fresh.items() if count > limit]
-        fresh_news += [(name, {"kind": "burst", "count": count, "limit": limit}) for name, count in fresh.items() if count > limit]
+        fresh_news += [(name, {"kind": "text", "text": say("burst", count=count, limit=limit),
+                               "notify": say("notify_burst", count=count)}) for name, count in fresh.items() if count > limit]
         summaries = _digests(state, now, triggers)
         to_tell += summaries
         fresh_news += [(name, {"kind": "text", "text": text, "notify": say("notify_summary", project=name)})
@@ -4222,7 +4298,8 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             # An event whose check never picked an outcome goes back to the check.
             by_id[number]["state"] = "checking" if target == "waiting" and not by_id[number].get("run") else target
             # The developer has decided, so nothing holds the event after its check either.
-            for key in ("note", "hold", "check_pid", "pid", "anew") if target == "dismissed" else ("note", "hold"):
+            for key in (("note", "hold", "question", "check_pid", "pid", "anew") if target == "dismissed"
+                        else ("note", "hold", "question")):
                 by_id[number].pop(key, None)
             if target == "waiting":
                 # Whoever asked knows of the run, so its start is not told to the project chat.

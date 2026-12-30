@@ -85,8 +85,7 @@ A command that changes something answers with a line for the developer under `sa
 
 Show such text as it is printed: every line, in the same order, with its links and
 its bold and italics, and nothing before, between, or after it. Do not retell it,
-shorten it, reorder it, add advice, or add emphasis of your own. When it is not in the developer's language, translate it line by line,
-except the status lines of `news`: the developer chose them in English.
+shorten it, reorder it, add advice, or add emphasis of your own. When it is not in the developer's language, translate it line by line.
 Run `board` and `news` in this chat's working directory: they put a copy of a report
 there, because the application opens only files that lie there.
 
@@ -246,6 +245,11 @@ usual model. When they named a model, pass `--model`, which decides the agent to
 do not go together. The run starts within
 a minute; when three runs go already, it waits in the queue, and then say so.
 
+When a review failed because it found no pull request or several, and the developer
+names one, queue a new review with its address in the call,
+`$review-task UIB-123 https://github.com/<owner>/<repository>/pull/<number>`, with
+`--pair` when a pair had failed.
+
 Pass `--about "<a few words>"` when the ticket has had this step before, or when the
 run does one part of the ticket: say in the developer's language what this run does,
 such as "analytics of the first call". The words stand next to the step everywhere,
@@ -271,11 +275,9 @@ When the developer asks for a review by both agents, such as `/cross-review UIB-
 `$review-task`, as [`../cross-review/SKILL.md`](../cross-review/SKILL.md) says. Both
 reviews start at once, Claude and Antigravity, on the model a review usually gets and its
 peer, each with a report of its own that names its run, so that neither reads the
-other. Once both are in, a third run compares them. The board and the news give the
-ticket and its title, in the news with how many of the three runs are in and, once all
-are, in bold that the review is ready; then each review a line with its model and its questions, the
-worse verdict first, then the analysis, and the phone hears of the pair once the
-analysis is in. A trigger whose run names `second: true` (with `vendors:`) or a `second` model, as `my review` does,
+other. Once both are in, a third run compares them. The news tells of the pair when it starts and once
+the analysis is in, with a link to each report; the board gives each review a line with its model
+and its questions, the worse verdict first, then the analysis. A trigger whose run names `second: true` (with `vendors:`) or a `second` model, as `my review` does,
 starts the same kind of pair by itself. Under `my review` (`vendors: [gemini, claude]`), a cheap check reads what the
 pull request changes, judges what a mistake in it would cost, and picks the review in `vendors` order: one `T3 medium` review on the primary vendor
 (Gemini 4 Neon while above reserve, else Claude Opus) for a small change with no pair; a pair on `T3 high`
@@ -332,15 +334,13 @@ moving another chat asks the developer for approval.
 
 ## Showing work that is going
 
-The developer wants to see in this chat what is going. So each piece of work gets one
+The developer wants to see in this chat the work they asked for here. So each piece of it gets one
 background command that lasts as long as the work does. It only shows the work:
 results still arrive as lines, as Results says.
 
-- A run, whether this chat queued it or a trigger started it:
-  `agent-projects watch wait <id>`. Start it right after `agent-projects watch add`
-  and `agent-projects watch start`, when a line says that a run has started, and when
-  a turn of yours finds an event that is `checking`, `waiting`, or `started` and has
-  no such command in this chat yet.
+- A run that this chat queued: `agent-projects watch wait <id>`. Start it right after
+  `agent-projects watch add` and `agent-projects watch start`. A run that a trigger
+  started gets no such command: the line of the news about its start is enough.
 - A step in a chat in the sidebar: `agent-projects ticket wait <ticket>`, right after
   starting the chat.
 
@@ -349,7 +349,8 @@ to start the command and how to stop it. The part for the chat in what `board` a
 `news` print names each command to start and each to stop. Stop a command before
 anything else in that turn, so that its end does not wake this chat a second time. A
 command that ends by itself means that the work is over and no line came for five
-minutes: Results applies.
+minutes: Results applies. When the application stops such a command at its time limit,
+say nothing about it and do not start it again: the news still tells how the run ended.
 
 ## Opening the chat that did the work
 
@@ -416,30 +417,27 @@ Show the news as it is and add nothing of your own to it: no summary of a report
 list of its questions, no comparison when the second of two reviews of a ticket is
 ready. Do not read the report for that. The developer asked for the status only; they
 ask when they want more. A step of theirs that the news unblocks takes one line of its
-own. While a pair is not done, the news has a line for each of its runs and no
-notification, and its head line says how many of its three runs are in, such as
-«ревью идёт, готово 1 из 3»; a pair that cannot finish, because a run of it failed or
-ended without a report, has the plain head, and its lines say what failed. When both reviews are in, the watching script starts a run
-that compares them and files an `analysis` report; the phone hears of the pair once that
-is in. That last news of the pair says so itself: its head line is bold, «ревью готово»,
-with the number of questions in all its reports when they ask any. So add no remark of
-your own that a news is the final one or that more is to come. Do not read the reports of
-a pair either: the analysis did.
+own. A pair of reviews is told twice: when it starts, and when it is over. When both
+reviews are in, the watching script starts a run that compares them and files an
+`analysis` report; a report that comes before that is no news. A pair that cannot finish,
+because a run of it failed or ended without a report, is told with what is in and what
+went wrong. Do not read the reports of a pair either: the analysis did.
 
-- The news of one reading is one message, each ticket once, every ticket in a line of
-  the same look: its number, its status with the verdict, which opens the report, and
-  the first words of its title. A ticket whose report asks the developer something says
-  how many questions after the verdict and stands first, above a line. A verdict says
-  what the review found by priority and what to do with the change, such as `review: 2
-  P2, fix first`, `review: 1 P3, can merge`, or `review: nothing found`. Tickets that are Urgent in the tracker come first in each group, marked
-  `urgent`. The questions themselves are in the report; when the developer asks for
-  them, run `agent-projects board <project> <ticket>`. The questions are the
-  developer's to answer. Send their answer to a run as the end of Triggers says, or to
-  the step's chat in the sidebar.
-- A run that started by itself, a run that failed or ended without a report, tickets
-  that came under a trigger or left it, a full queue, and the daily summary are news
-  too. To run a failed run again, the developer says so; the part for the chat gives
-  the command.
+- News in bold needs the developer: a report is ready, a run failed, ended without a
+  report or stopped with a question, an event waits for their word, or the queue is
+  full. The bold words say what to do, such as «ревью готово, ответь на 2 вопроса»; the
+  links to the reports stand under them. Bold news stands first, the Urgent tickets
+  before the others, and goes to the phone.
+- A line that is not bold only says what goes on: a trigger took a ticket and which
+  run started on which agents, a trigger took it and there was nothing to start, the
+  author answered with no new commits, or a usage limit holds the queue until it resets.
+- A ticket that left a trigger or closed is no news, and neither is a review of a pair
+  that still goes. When the developer asks what goes on now, show `board`.
+- The questions themselves are in the report; when the developer asks for them, run
+  `agent-projects board <project> <ticket>`. The questions are the developer's to
+  answer. Send their answer to a run as the end of Triggers says, or to the step's chat
+  in the sidebar. To run a failed run again, the developer says so; the part for the
+  chat gives the command.
 - The part for the chat names the notification, when one is due. Send it as
   [`references/hosts.md`](references/hosts.md) says when the turn was started by such
   a line: the developer did not write, so they are not here. Skip it when the
@@ -498,9 +496,8 @@ events to drop: `agent-projects watch dismiss <id>...` drops them.
 
 With less than 15 percent of an agent's usage limit left, nothing starts on that agent
 by itself: what is left is the developer's to spend. The check still sorts the event,
-and then the event is held instead of started. The news says what came, which step
-would have started, on which models, and how much of which limit is left and until
-when; show it as it is. The event stays held when the limit comes back:
+and then the event is held instead of started. The news says which step would have
+started, and how much of which limit is left and until when; show it as it is. The event stays held when the limit comes back:
 `agent-projects watch start <id>` starts it when the developer says so, and
 `agent-projects watch dismiss <id>` drops it. What the developer asks for, a
 `watch add` or a start of a held event, starts whatever is left. Under a pair, a
@@ -577,11 +574,11 @@ open, which shows as `chat` in the event: the developer answers in that chat.
 ## The board
 
 `agent-projects board <project>` prints what the project covers, the triggers that are
-on, and the tickets in work, each once, in the layout of the news: those whose last
+on, and the tickets in work, each once: those whose last
 report waits for the developer's answer, those under a trigger that is on, and any other
 with a run that is not over. A ticket with questions that is closed in the tracker is
 left out: its questions are over. One that is no longer the developer's, such as a
-review that went back to its author, takes one word in the last line, `With authors:`.
+review that went back to its author, stands in the last line, with the others that are back with their authors.
 The triggers that are off are not on it: `agent-projects trigger list --project
 <project>` shows them when the developer asks which there are. Show it in the first
 answer of this chat and whenever the developer asks where things stand.

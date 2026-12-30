@@ -44,14 +44,19 @@ def _folder(task: dict[str, Any]) -> str | None:
     return task["job"].get("claims_dir") if "compaction" in task["supervision"] else None
 
 
-def keep_task(task: dict[str, Any], instructions: str, prompt: str) -> str:
-    """Save the whole task where the job can open it again, and return the prompt that says so."""
+def with_note(task: dict[str, Any], instructions: str) -> str:
+    """The instructions of a job, which outlive a compaction where the vendor keeps them apart."""
     folder = _folder(task)
-    if not folder:
-        return prompt
-    prompt = f"{prompt}\n\n{NOTE.format(folder=folder).rstrip()}"
-    (Path(folder) / TASK_FILE).write_text(f"{instructions.rstrip()}\n\n{prompt}\n", encoding="utf-8")
-    return prompt
+    return f"{instructions.rstrip()}\n\n{NOTE.format(folder=folder)}" if folder else instructions
+
+
+def keep_task(task: dict[str, Any], instructions: str, message: str) -> None:
+    """Save the whole task where the job can open it again: its first message, as sent, led by
+    the instructions when the vendor passes them apart from it."""
+    folder = _folder(task)
+    if folder:
+        text = message if instructions in message else f"{instructions.rstrip()}\n\n{message}"
+        (Path(folder) / TASK_FILE).write_text(f"{text}\n", encoding="utf-8")
 
 
 def stop_steer(task: dict[str, Any], steer: str | None) -> str | None:

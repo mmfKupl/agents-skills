@@ -1058,7 +1058,8 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     if status == "completed" and run.option("for_develop") and findings_path.is_file():
         findings = F.load(findings_path)
         partial = bool(run.data.get("partial_review"))
-        return f"{F.render(findings, partial=partial)}\n---\n\n### Verdict\n\n{F.ready_word(findings, partial=partial)}\n"
+        # The run's warnings go under Details.
+        return f"{F.render(findings, partial=partial)}\n### Details\n\nnone\n\n---\n\n### Verdict\n\n{F.ready_word(findings, partial=partial)}\n"
     question = text if status == "needs_user_input" else "none"
     reason = "" if status == "needs_user_input" else text
     return "\n".join([

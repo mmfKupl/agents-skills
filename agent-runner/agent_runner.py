@@ -623,9 +623,7 @@ def _reader(task: dict[str, Any]) -> bool:
 def _developer_instructions(task: dict[str, Any]) -> str:
     fixed = READER_INSTRUCTIONS if _reader(task) else FIXED_DEVELOPER_INSTRUCTIONS
     custom = task["agent"].get("developer_instructions", "")
-    if custom:
-        return f"{custom.rstrip()}\n\n{fixed}"
-    return fixed
+    return compaction.with_note(task, f"{custom.rstrip()}\n\n{fixed}" if custom else fixed)
 
 
 @dataclass
@@ -893,9 +891,10 @@ def _execute(
             )
 
         command, prompt = launch(
-            compaction.keep_task(task, _developer_instructions(task), _worker_prompt(task, attempt_number, carry)),
+            _worker_prompt(task, attempt_number, carry),
             task["job"].get("resume_session") if attempt_number == 1 else None, False,
         )
+        compaction.keep_task(task, _developer_instructions(task), prompt)
         # A CLI that takes no message while it runs is stopped at the soft limit, so that
         # its wrap-up turn has room.
         limits = (soft, hard, grace) if vendor.STEERS else (soft, soft, grace)

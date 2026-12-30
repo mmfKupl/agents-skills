@@ -919,10 +919,14 @@ class CliSupervisionTests(RunnerTestCase):
                 self.assertNotIn("wrapup", result["attempts"][0])
                 # The window the CLI compacts at, not one past the hard limit.
                 self.assertEqual(calls[0]["compact_window" if "claude" in model else "agy_window"], "50")
-                self.assertIn(f"{claims}/progress.md", calls[0]["message"]["message"]["content"])
+                message, argv = calls[0]["message"]["message"]["content"], calls[0]["argv"]
+                # Claude's system prompt outlives a compaction; Antigravity has only the message.
+                lasting = argv[argv.index("--append-system-prompt") + 1] if "claude" in model else message
+                for part in (f"{claims}/task.md", f"{claims}/progress.md"):
+                    self.assertIn(part, lasting)
                 saved = (claims / "task.md").read_text(encoding="utf-8")
-                for part in ("Do one focused thing.", "Do not create subagents", f"{claims}/progress.md"):
-                    self.assertIn(part, saved)
+                self.assertIn(message, saved)
+                self.assertEqual(saved.count("Do not create subagents"), 1)
 
     def test_a_compacted_claude_job_counts_what_its_compactions_spent(self) -> None:
         # Measured on a real run with compactions: the result's `usage` leaves them out.

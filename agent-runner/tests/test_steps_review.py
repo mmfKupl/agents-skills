@@ -273,7 +273,9 @@ class ReviewFlowTest(ReviewRunCase):
                 titles = [item["title"] for item in findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
                           if item["source"] == "review"]
                 self.assertEqual(titles, ["Second save is lost", *(["The first value leaks into later saves"] if kept else [])])
-                self.assertIn(line, (folder / scheme.REPORT_FILE).read_text())
+                report = (folder / scheme.REPORT_FILE).read_text()
+                self.assertIn(line, report.partition("### Details")[2].partition("\n### ")[0])
+                self.assertNotIn("### Suggestions", report)
                 self.assertFalse(scheme.open_run(folder).data.get("partial_review"))
 
     def test_a_claim_saved_and_then_repeated_in_other_words_goes_to_one_verifier(self) -> None:

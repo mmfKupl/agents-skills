@@ -205,7 +205,9 @@ them as they are, so write them in the developer's language:
   read, or that has reached its limit, is skipped, never taken for full. With no vendor
   that qualifies the event is held, as under the reserve below. The check follows the
   same order, and is not held. A run the developer sent on (`watch add --trigger`,
-  `watch start`) has no reserve but still takes the first vendor of the order. A run with
+  `watch start`) has no reserve but still takes the first vendor of the order. A run that
+  failed and is sent on again (`watch start`) goes through the order anew and passes over a
+  vendor that has reached its usage limit while another one can take it. A run with
   `access: notes` stays on Claude, because only Claude can be held to it. Without `vendors`
   everything works as before.
 - `pick` at the top of a trigger with `vendors` is optional and says how its runs spread

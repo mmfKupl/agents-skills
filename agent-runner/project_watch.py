@@ -2546,7 +2546,8 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
     and that vendor uses up the turn. A run with `second: true` gets the next such vendor for its
     second review, or goes alone with the words about it. An event with no such vendor stays
     unrouted, and `_low` holds it. One review of a pair that the developer sent on again keeps
-    away from the vendor of the other one, and gets no second review of its own."""
+    away from the vendor of the other one, and gets no second review of its own. A run sent on
+    again after it failed (`anew`) passes over a vendor at its limit also without `pick`."""
     lines = []
     for event in state["events"]:
         if event["state"] != "waiting" or event.get("routed") or not _vendors_of(event, triggers):
@@ -2554,7 +2555,7 @@ def _route_events(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) ->
         trigger = triggers[event["trigger"]]
         order = _turned(state, event["project"], trigger)
         free, run = _by_developer(event), _run(event, triggers)
-        if free and trigger.get("pick"):
+        if free and (event.pop("anew", False) or trigger.get("pick")):
             order = _past_limited(state, order)
         access = _chat_access(event, run)
         pair = [other for other in state["events"] if other is not event and other["project"] == event["project"]
@@ -4200,6 +4201,7 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
             again = target == "waiting" and by_id[number]["state"] != "held" and by_id[number].get("routed")
             for key in ("routed", "model", "effort") if again and _vendors_of(by_id[number], triggers) else ():
                 by_id[number].pop(key, None)
+                by_id[number]["anew"] = True
             # An event whose check never picked an outcome goes back to the check.
             by_id[number]["state"] = "checking" if target == "waiting" and not by_id[number].get("run") else target
             # The developer has decided, so nothing holds the event after its check either.

@@ -1818,6 +1818,28 @@ class ProjectWatchTests(unittest.TestCase):
         # Sent on, it has no reserve and takes the first vendor of the order as it is now, not Claude at its limit.
         self.assertEqual(self.vendor_events(), [(1, "started", None, "gemini-4-neon", "medium")])
 
+    def test_without_pick_a_failed_run_sent_on_again_passes_over_the_first_vendor_at_its_limit(self) -> None:
+        self.vendor_project()
+        self.usage.update(gemini=self.PLENTY, claude=self.PLENTY)
+        self.routed_move("review_small")
+        self.assertEqual(self.by_id()[1]["routed"], "gemini")
+        self.change(1, state="failed", note="boom")
+        self.limits_reached("gemini", "claude")
+
+        self.ok("watch", "start", "1")
+        with patch.object(project_watch, "_tell", return_value=None):
+            project_watch.cycle(read_tracker=False)
+
+        # Every vendor of the order is at its limit: the order decides, and the run waits there.
+        self.assertEqual(self.vendor_events(), [(1, "waiting", None, "gemini-4-neon", "medium")])
+        self.assertNotIn("anew", self.by_id()[1])
+        self.change(1, state="failed", note="boom")
+        self.limits_reached("gemini")
+        self.ok("watch", "start", "1")
+        project_watch.cycle(read_tracker=False)
+        # Antigravity, the first of the order, is at its limit and Claude is not: the run does not wait for it.
+        self.assertEqual(self.vendor_events(), [(1, "started", None, "claude-opus-5-6", "medium")])
+
     def test_under_pick_a_failed_run_sent_on_again_passes_over_its_old_vendor_at_its_limit(self) -> None:
         self.pick_triggers("alternate")
         self.watched_project()

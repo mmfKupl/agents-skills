@@ -22,8 +22,10 @@ NAME = "gemini"
 LABEL = "Antigravity"
 PROGRAM = "agy"
 BINARY_ENV = "AGENT_RUNNER_ANTIGRAVITY_BIN"
-# What marks a process as started from this vendor's chat; a child run must not inherit it.
+# What marks a process as started from this vendor's chat, or was set for that one session;
+# a child run must not inherit it.
 SESSION_VARS = (
+    "AGY_CLI_AUTO_COMPACT_OVERRIDE",
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
     "ANTIGRAVITY_APP_DATA_DIR",

@@ -218,10 +218,12 @@ class RunChatTests(unittest.TestCase):
         self.assertEqual(self.calls()[1]["cwd"], str(copy))
 
     def test_gemini_chat_starts_and_continues(self) -> None:
-        code, summary = self.start(model="carbon", effort="xhigh", name="W review: UIB-1")
+        # The setting of a parent that compacts is not passed on.
+        with patch.dict(os.environ, {"AGY_CLI_AUTO_COMPACT_OVERRIDE": "650000"}):
+            code, summary = self.start(model="carbon", effort="xhigh", name="W review: UIB-1")
         self.assertEqual(code, 0)
         self.assertEqual((summary["vendor"], summary["model"], summary["effort"], summary["session"], summary["status"]),
-                         ("gemini", "gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
+                         ("gemini","gemini-4-carbon", "xhigh", "agy-conversation-1", "completed"))
         self.assertEqual(summary["report"], "answer to: /review-task UIB-1")
         self.assertEqual(summary["usage"], {"input_tokens": 500, "cached_input_tokens": 100,
                                             "cache_write_input_tokens": 0, "output_tokens": 30})

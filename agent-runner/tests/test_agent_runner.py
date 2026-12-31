@@ -979,7 +979,9 @@ class CliSupervisionTests(RunnerTestCase):
             (None, [[over, "wait"], [agy_result(worker_output())]], True),
             (COMPACTING, [[over, agy_result(worker_output())]], False),
         ):
-            with self.subTest(compacting=bool(compacting)):
+            # The setting of a parent that compacts is not passed on.
+            with self.subTest(compacting=bool(compacting)), mock.patch.dict(
+                    os.environ, {"AGY_CLI_AUTO_COMPACT_OVERRIDE": "650000"}):
                 invocation, result, calls = self.run_script("gemini-4-carbon", script, compaction=compacting)
                 self.assertEqual(invocation.status, "completed")
                 self.assertEqual("wrapup" in result["attempts"][0], stopped)

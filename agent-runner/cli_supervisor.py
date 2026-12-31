@@ -175,8 +175,10 @@ def supervise_cli(
                             compacted = vendor.compacted(event)
                             if compacted is not None:
                                 compactions.add(compacted)
-                                # Antigravity's event carries the context from before the compaction.
-                                context = None
+                                # Antigravity's event carries the context from before the compaction,
+                                # which only a job that compacts by design may pass its limit with.
+                                if finish is not None:
+                                    context = None
                             if not finished:
                                 size = context or 0
                                 peak = max(peak, size)

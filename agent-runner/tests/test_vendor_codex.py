@@ -155,8 +155,9 @@ class CodexJobTests(base.RunnerTestCase):
         self.addCleanup(jail_patch.stop)
 
     def run_codex(self, response: str | None = None, sandbox_mode: str = "read_only", tracker_access: str = "none",
-                  reach: dict[str, object] | None = None, **job: object):
+                  reach: dict[str, object] | None = None, supervision: dict[str, object] | None = None, **job: object):
         path = self.write_task(self.task_value(
+            **({"supervision": supervision} if supervision else {}),
             job={"id": "job-1", "prompt": "Do one focused thing.", **job},
             agent={"model": ASTRA, "reasoning_effort": "medium", "developer_instructions": "You \"review\"."},
             permissions={"sandbox_mode": sandbox_mode, "approval_policy": "never",
@@ -203,6 +204,13 @@ class CodexJobTests(base.RunnerTestCase):
         self.assertEqual(result["usage"], {
             "input_tokens": 500, "cached_input_tokens": 100, "cache_write_input_tokens": 0,
             "output_tokens": 20, "reasoning_output_tokens": 5, "total_tokens": 520})
+
+    def test_a_compacting_job_does_not_know_how_often_it_compacted(self) -> None:
+        # No event of Codex names a compaction, so the count is not known rather than 0.
+        _, result, _ = self.run_codex(supervision={
+            "context": {"soft_limit_tokens": 60, "hard_limit_tokens": 70, "checkpoint_grace_seconds": 1},
+            "max_attempts": 2, "compaction": {"window_tokens": 50, "finish_tokens": 50}})
+        self.assertIsNone(result["compactions"])
 
     def test_a_writer_writes_its_worktree_but_not_the_run_and_no_socket_that_leads_out(self) -> None:
         socket = self.root / "runtime"

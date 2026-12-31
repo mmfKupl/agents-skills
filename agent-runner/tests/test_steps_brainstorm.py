@@ -346,16 +346,17 @@ class BrainstormStopReportTest(BrainstormRunCase):
         run = scheme.open_run(self.create())
         run.warn(["the approaches job ran on a fallback model", "the setup failed:\nnpm ERR! missing script"])
         with contextlib.redirect_stdout(io.StringIO()):
-            scheme.finish(run, "failed", "git fetch failed\nfatal: could not read from remote\nmore output")
+            # The text quotes the heading of a section this report does not have.
+            scheme.finish(run, "failed", "git fetch of `### Details` failed\nfatal: could not read from remote\nmore output")
         report = (run.dir / scheme.REPORT_FILE).read_text(encoding="utf-8")
         verdict = report.partition("### Verdict")[2].partition("\n### ")[0]
-        self.assertIn("ended as failed before its report: git fetch failed.", verdict)
+        self.assertIn("ended as failed before its report: git fetch of `### Details` failed.", verdict)
         self.assertNotIn("fatal", verdict)
         suggestions = report.partition("### Suggestions")[2]
         self.assertIn("- The harness: the approaches job ran on a fallback model", suggestions)
         self.assertIn("- The harness: the setup failed:\n  npm ERR! missing script", suggestions)
         self.assertEqual(project_watch._suggestion_count(suggestions.partition("\n### ")[0]), 0)
-        self.assertNotIn("### Details", report)
+        self.assertNotIn("\n### Details\n", report)
 
     def test_a_stopped_run_does_not_file_an_unchallenged_scope(self) -> None:
         folder = self.to_scope()

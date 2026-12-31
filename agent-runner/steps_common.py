@@ -503,17 +503,26 @@ def chat_decisions_text(run: Any) -> str:
     return format_answers(run.data, who=ANSWER_BY_CHAT)
 
 
+def split_section(report: str, name: str) -> tuple[str, str | None, str]:
+    """The report before the heading line `### name`, the text of that section, and the headings after it;
+    the text is None without such a line. A line that only quotes the heading is not one."""
+    found = re.search(rf"^### {re.escape(name)}[ \t]*$", report, re.MULTILINE)
+    if not found:
+        return report, None, ""
+    body, separator, tail = report[found.end():].partition("\n### ")
+    return report[:found.start()], body, separator + tail
+
+
 def add_to_section(report: str, name: str, lines: list[str]) -> str:
     heading = f"### {name}"
-    if heading not in report:
+    head, body, after = split_section(report, name)
+    if body is None:
         return report.rstrip() + f"\n\n{heading}\n\n" + "\n".join(lines) + "\n"
-    head, _, rest = report.partition(heading)
-    body, separator, tail = rest.partition("\n### ")
     kept = [line for line in body.strip().splitlines() if line.strip().lower() != "none"]
     # A rule that closes the section stays below the added lines.
     rule = bool(kept) and kept[-1].strip() == "---"
     merged = "\n".join(part for part in ("\n".join(kept[:-1] if rule else kept).strip(), *lines) if part)
-    return f"{head}{heading}\n\n{merged}\n" + ("\n---\n" if rule else "") + (f"\n### {tail}" if separator else "")
+    return f"{head}{heading}\n\n{merged}\n" + ("\n---\n" if rule else "") + after
 
 
 def video_frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:

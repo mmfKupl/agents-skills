@@ -26,6 +26,8 @@ still suspect. After a compaction read {folder}/task.md, which holds your whole 
 progress.md and your claim files again.
 """
 STOP_NOTE = "You may still read your claim files, progress.md and task.md.\n"
+# What every line of `report` says, so that a report's chat can be told where such a line goes.
+COUNT = "the reviewer's history was compacted"
 
 
 def block(role: str, vendor: ModuleType) -> dict[str, Any]:
@@ -77,5 +79,5 @@ def report(summary: dict[str, Any]) -> list[str]:
         return []
     count = summary["compactions"]
     if count is None:
-        return ["how often the reviewer's history was compacted is not known"]
-    return [f"the reviewer's history was compacted {count} time{'' if count == 1 else 's'}"]
+        return [f"how often {COUNT} is not known"]
+    return [f"{COUNT} {count} time{'' if count == 1 else 's'}"]

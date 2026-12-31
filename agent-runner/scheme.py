@@ -30,6 +30,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import compaction
 import installed
 import run_chat
 import run_dispatch
@@ -546,7 +547,8 @@ def packet(run: Run, steps: list[Step], errors: dict[str, str], headless: bool) 
         if step.spec.get("artifact") == REPORT_FILE and run.data.get("warnings"):
             parts.append("The run recorded these warnings (put unverified risks in `### Not checked` "
                          "and tooling friction in `### Suggestions`):\n"
-                         + "\n".join(f"- {line}" for line in run.data["warnings"]))
+                         + "\n".join(f"- {line}" + (" (under `### Details` only)" if compaction.COUNT in line else "")
+                                     for line in run.data["warnings"]))
         readable = [str(path) for path in files.get(step.name, lambda _run: [])(run) if path.exists()]
         if readable:
             parts.append("Read:\n" + "\n".join(f"- {path}" for path in readable))
@@ -792,18 +794,18 @@ def _complete_report(run: Run, status: str, text: str) -> Path:
         body = writer(run, status, text) if writer else f"## {run.scheme.skill}: {status}\n\n{text}\n"
         path.write_text(body, encoding="utf-8")
     report = path.read_text(encoding="utf-8")
-    needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+    needs = common.split_section(report, "Needs from you")[1] or ""
     if run.data.get("question") and run.data["question"] not in needs:
         report = common.add_to_section(report, "Needs from you", [run.data["question"]])
     if status != "completed" and common.answers_by(run.data, common.ANSWER_BY_CHAT):
-        needs = report.partition("### Needs from you")[2].partition("\n### ")[0]
+        needs = common.split_section(report, "Needs from you")[1] or ""
         missing_marks = [f"- {mark}" for mark in common.chat_decision_marks(run.data) if mark not in needs]
         if missing_marks and "### decided without you" not in report.lower():
             report = common.add_to_section(report, "Needs from you", missing_marks)
     warnings = [line for line in run.data.get("warnings") or [] if line not in report]
     if warnings:
         # A report with no Details section, such as brainstorm's, keeps them under Suggestions.
-        home = "Details" if "### Details" in report else "Suggestions"
+        home = "Details" if common.split_section(report, "Details")[1] is not None else "Suggestions"
         report = common.add_to_section(report, home, ["- The harness: " + line.replace("\n", "\n  ") for line in warnings])
     marks = [f"> {mark}" for mark in run.data.get("marks") or [] if f"> {mark}" not in report]
     if marks:

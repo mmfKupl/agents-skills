@@ -71,7 +71,8 @@ FAKE_AGY = """#!{python}
 import json, os, sys
 prompt = sys.stdin.read()
 with open(os.environ["FAKE_LOG"], "a") as handle:
-    handle.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}}) + "\\n")
+    handle.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt,
+                             "agy_window": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")}}) + "\\n")
 result = {{"conversation_id": "agy-conversation-1", "status": "SUCCESS",
           "response": "answer to: " + json.loads(prompt)["message"]["content"], "num_turns": 1,
           "usage": {{"input_tokens": 400, "output_tokens": 30, "thinking_tokens": 5, "cache_read_tokens": 100,
@@ -233,6 +234,8 @@ class RunChatTests(unittest.TestCase):
         ])
         self.assertEqual(first["prompt"], '{"event": "user", "message": {"content": "/review-task UIB-1"}}\n')
         self.assertEqual(first["cwd"], str(self.workspace))
+        # A chat does not compact by design, so the CLI is not told where to do it.
+        self.assertIsNone(first["agy_window"])
         code, output = run_chat.resume(run_dir=str(self.run_dir), prompt_file=self.prompt("go on", "answer.md"))
         self.assertEqual((code, yaml.safe_load(output)["report"]), (0, "answer to: go on"))
         self.assertEqual(self.calls()[1]["argv"], [

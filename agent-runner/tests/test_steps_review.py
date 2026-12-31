@@ -259,6 +259,8 @@ class ReviewFlowTest(ReviewRunCase):
             return self.dispatch(jobs_dir, job, name, prompt, **kwargs)
 
         common.dispatch.side_effect = with_its_own_files
+        # A finding that quotes the heading of the section the count goes to.
+        quoting = "The line lands after the quoted `### Details` heading."
         # A ticket each, so that no run reuses the review of another.
         for count, ticket, line, kept in (
             (0, "ABC-1", "compacted 0 times", False),
@@ -266,7 +268,8 @@ class ReviewFlowTest(ReviewRunCase):
             (None, "ABC-3", "compacted is not known", True),
         ):
             with self.subTest(count=count):
-                self.answers["review"] = {**done("review", {"claims": [claim("Second save is lost")], "visible_change": False}),
+                found = {**claim("Second save is lost"), "what_happens": quoting}
+                self.answers["review"] = {**done("review", {"claims": [found], "visible_change": False}),
                                           "compactions": count}
                 folder = self.create(f"compacted-{count}", for_develop=True, ticket=ticket)
                 self.drive(folder)
@@ -274,9 +277,17 @@ class ReviewFlowTest(ReviewRunCase):
                           if item["source"] == "review"]
                 self.assertEqual(titles, ["Second save is lost", *(["The first value leaks into later saves"] if kept else [])])
                 report = (folder / scheme.REPORT_FILE).read_text()
-                self.assertIn(line, report.partition("### Details")[2].partition("\n### ")[0])
+                self.assertIn(quoting, report)
+                self.assertEqual(report.count(line), 1)
+                self.assertIn(line, report.partition("\n### Details\n")[2].partition("\n### ")[0])
                 self.assertNotIn("### Suggestions", report)
                 self.assertFalse(scheme.open_run(folder).data.get("partial_review"))
+
+    def test_the_report_chat_is_told_to_put_the_compaction_count_under_details(self) -> None:
+        self.answers["review"] = {**self.answers["review"], "compactions": 2, "warnings": ["the stand has no workbench"]}
+        _, printed = self.drive(self.create("told"))
+        self.assertIn("- the reviewer's history was compacted 2 times (under `### Details` only)\n", printed)
+        self.assertIn(": the stand has no workbench\n", printed)
 
     def test_a_claim_saved_and_then_repeated_in_other_words_goes_to_one_verifier(self) -> None:
         # UIB-6709: F1 and F10 of the run were this one finding, and two verifiers checked it.

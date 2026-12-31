@@ -151,13 +151,16 @@ start (for example on Linux without bubblewrap). A Claude writer may use Unix so
 `/tmp`, so Karma and JVM tests with Mockito run, but it cannot reach Docker, its own run
 directory, or the network, including services on the machine's own ports. The sandbox denies
 shell expansions such as `$?` and `VAR=value` prefixes, so the runner tells Claude jobs to run
-plain commands and gives a writer a scratch directory for scripts. Claude and Antigravity jobs
-keep the profile's context budget: past the soft limit the runner asks a Claude
-job for a checkpoint (Antigravity cannot take a message mid-run, so it gets none), past the hard
-limit or the grace it stops the session, and a fresh one continues from the checkpoint or the
-last progress, up to the attempt limit, then `context_exhausted`; Claude's own compaction is set
-above the hard limit. A chat (`agent-run-manifest chat`) gets the same per turn with the `deep`
-budget, or `--profile`, and keeps the newest session for `chat-resume`. Both engines need network access.
+plain commands and gives a writer a scratch directory for scripts. A `reviewer` does not stop
+when its context fills up: its CLI compacts its history and it goes on, and only after two
+compactions, when the context has filled again, is it asked to finish or stopped. Every other
+Claude and Antigravity job keeps the profile's context budget: past the soft limit the runner
+asks a Claude job for a checkpoint (Antigravity cannot take a message mid-run, so it gets none),
+past the hard limit or the grace it stops the session, and a fresh one continues from the
+checkpoint or the last progress, up to the attempt limit, then `context_exhausted`; Claude's own
+compaction is set above the hard limit. A chat (`agent-run-manifest chat`) gets the same per turn
+with the `deep` budget, or `--profile`, and keeps the newest session for `chat-resume`. Both
+engines need network access.
 
 ## Wait And Interpret
 

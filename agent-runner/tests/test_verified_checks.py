@@ -1268,10 +1268,10 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             self.assertIn("DEV_OUTPUT", log.read_text(encoding="utf-8"))
             kwargs, prompt = seen[name]
             reviewed = scheme.open_run(folder / name).data["review"]
-            # The copy comes from the repository, not from the folder the tests run in. The runner refuses a job
-            # that names a folder which is not there, and this repository has no front/dist.
+            # The copy comes from the repository, not from the folder the tests run in. The repository is open to it:
+            # the packages the copy links to may link back into it.
             self.assertEqual((kwargs["workspace"], kwargs["ref"], kwargs["open_dirs"]),
-                             (reviewed["repo"], reviewed["head"], None))
+                             (reviewed["repo"], reviewed["head"], [reviewed["repo"]]))
             self.assertIn("beside your review", prompt)
             self.assertIn(shlex.join([sys.executable, "-c", script]), prompt)
             self.assertNotIn("; the test output is", prompt)
@@ -1331,6 +1331,9 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         # with the command that the check of the fix runs again.
         self.assertIn("First failure: needs-untracked", turns["fix"])
         self.assertIn("On a clean copy of the commit run: `", turns["fix"])
+        # Named whatever a verifier says of the claim.
+        self.assertIn("a check did not pass on the clean copy of the change (First failure: needs-untracked)",
+                      (folder / "review-warnings.md").read_text(encoding="utf-8"))
         # The long output is cut in the claim, and one verifier takes the claims of both reviews.
         self.assertLess(len(turns["fix"]), 50_000)
         self.assertNotIn("word for word", "\n".join(scheme.open_run(folder).data.get("marks") or []))

@@ -485,6 +485,9 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             parts.append(failure)
             # The reviewer did not wait for the tests, so the run claims a red check itself, for develop-task to fix.
             if _tests_beside(run):
+                # A verifier may be unable to run the check; the warning names it to develop-task whatever the verdict.
+                run.warn([f"a check did not pass on the clean copy of the change ({failure.splitlines()[0].lstrip('# ')}): "
+                          f"{run.dir / 'tests.md'}"])
                 excerpt = failure.lstrip("# ")
                 if len(excerpt) > 2 * CLAIM_EXCERPT_CHARS:
                     excerpt = f"{excerpt[:CLAIM_EXCERPT_CHARS]}\n[...]\n{excerpt[-CLAIM_EXCERPT_CHARS:]}"
@@ -675,18 +678,18 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     attempts: list[str] = []
     note, place = _reachable(run)
     beside, repo = _tests_beside(run), run.data["review"]["repo"]
-    dist = Path(repo) / "front" / "dist"
     if beside and not (run.dir / "tests.md").is_file():
         note = [*note, TESTS_RUNNING.format(commands=_commands(_given_checks(run)))]
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker, search_ticket=False)
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:
         # A copy made from the checkout links its packages and built libraries, which the tests may be rewriting.
+        # develop-task's worktree lies in its closed run, and a linked package may lead back anywhere into it.
         summary = common.dispatch(
             run.dir / JOBS_DIR, job, name, prompt, workspace=repo if beside else str(run.dir / CHECKOUT_DIR),
             ref=run.data["review"]["head"] if beside else None, ephemeral_copy=True, output_schema=REVIEW_SCHEMA,
             read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place),
-            open_dirs=[str(dist)] if beside and dist.is_dir() else None)
+            open_dirs=[repo] if beside else None)
         attempts.append(verification.save_attempt_probes(run, summary.get("probes_dir"), name))
         return summary
 

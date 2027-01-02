@@ -92,23 +92,25 @@ the developer or an agent wrote is fitted without asking.
 
 ## Delivery slices
 
-When the posted scope has delivery slices and the developer approved it, make one ticket
-per slice under its ticket, as the repository's own rules for tickets say (parent, labels,
-owner, status). Each holds its slice, posted as above, as a whole scope that develop-task
-can start from: its header lines, with `Owning-modules` naming only what the slice owns,
-Goal and Requirements (what it must reach), what it depends on, Validation, and the parts
-of the whole scope that apply to it. List the slice tickets in the parent ticket as those
-rules say, in its description when they say nothing. Before the developer's ok, make none
-and say that they wait for it.
+When the posted scope has delivery slices, make one ticket per slice under its ticket, as
+the repository's own rules for tickets say (parent, labels, owner, status). Each holds its
+slice, posted as above, as a whole scope that develop-task can start from: its header
+lines, with `Owning-modules` naming only what the slice owns, Goal and Requirements (what it
+must reach), what it depends on, Validation, and the parts of the whole scope that apply to
+it. List the slice tickets in the parent ticket as those
+rules say, in its description when they say nothing. Running this command on the scope is
+the developer's ok, for slice tickets and slice files alike, unless the developer says they
+have not approved it or the scope still has Open questions: then make or change none and
+say that they wait for the ok.
 
 With no ticket at all, write such a scope of each slice to a file beside the whole scope,
 named as it is with `-slice-<number>` before `-scope.md`, and say where.
 
 First look for the slices that already exist, among the ticket's child tickets or the files
 beside the scope, and match them by their outcome: such a slice gets no second ticket or
-file. Change its own only where its part of the posted scope changed, after reading it as
-any ticket above, a file too: a newer decision of the developer there that the scope lacks
-is a conflict, and it stays as it is. An existing one that matches no slice, also when the
+file. Change its own only where it differs from its part of the posted scope, after reading
+it as any ticket above, a file too: a newer decision of the developer there that the scope
+lacks is a conflict, and it stays as it is. An existing one that matches no slice, also when the
 scope has none left, is named in the answer for the developer to decide, and no new one is
 made for a slice that may be its changed form. A new slice file takes a free number.
 
@@ -126,7 +128,7 @@ Report in the developer's language, in two lines and nothing else:
 1. What was posted and where: the ticket as a link, the document as a link, what
    changed from the previous version of the scope in a few words or that it is the
    first, and whether the description was fitted; with delivery slices, also their
-   tickets as links or their files, or that the tickets wait for the ok, and the
+   tickets as links or their files, or that they wait for the ok, and the
    existing ones left to the developer.
 2. `Suggestions:` what this run showed could be better in this skill, the
    repository's instructions, or its checks, as

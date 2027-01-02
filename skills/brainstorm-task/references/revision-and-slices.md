@@ -42,8 +42,7 @@ different places of a file they share, as ones that can be built at the same tim
 
 Describe contracts with exact approved names, values, formats, and
 relationships, not 2-5 minute coding steps, files, helpers, or code shape
-unless the user approved them as a real constraint. Omit slices for one small
-coherent implementation.
+unless the user approved them as a real constraint.
 
 ## Revision summary
 

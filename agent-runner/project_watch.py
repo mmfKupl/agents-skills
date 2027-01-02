@@ -1512,8 +1512,9 @@ def _run_dir(event: dict[str, Any], root: Path) -> Path:
     return _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
 
 
-def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]]) -> None:
-    """`partners` are the runs of the event's pair, itself included."""
+def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]],
+           events: list[dict[str, Any]]) -> None:
+    """`partners` are the runs of the event's pair, itself included; `events` are all on record."""
     event.pop("anew", None)
     try:
         _, project = projects._load_project(root, event["project"])
@@ -1539,10 +1540,16 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                 # What the developer wrote when they sent the ticket to the project chat.
                 text += f"\n{event['words']}"
             copy = event.get("copy")
-            if text.startswith("/cross-review analyze"):
-                # Queued by hand, it names the reports itself; the run folder of each says what its review read.
-                named = dict.fromkeys(map(Path, re.findall(r"/[^\s()\[\]]+/report\.md", text)))
-                if named and (told := steps_review.reviewed([(path.parent, str(path)) for path in named])):
+            if text.startswith("/cross-review analyze") and not event.get("analysis"):
+                # Queued by hand, it names the reports itself, in the run folders or as the project filed them.
+                folders = {other["id"]: other.get("run_dir") for other in events}
+                ticket = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]
+                filed = {item["path"]: Path(folders[item["event"]]) for item in ticket["reports"]
+                         if item["kind"] == "review" and folders.get(item.get("event"))}
+                named = [(filed.get(str(path), path.parent), str(path))
+                         for path in dict.fromkeys(map(Path, re.findall(r"/[^\s()\[\]]+\.md", text)))
+                         if path.is_file() and (path.name == "report.md" or str(path) in filed)]
+                if named and (told := steps_review.reviewed(named)):
                     lines, copy = told
                     text = "\n".join([text, "The reviews:", *lines])
             origin = ("Started from the project chat, where the developer asked for it.\n" if "asked" in event else
@@ -3164,7 +3171,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                                                           f"{event['id']}` starts it."))
                         fresh_news.append((event["project"], {"kind": "held", "event": event["id"], "text": text}))
                 elif before == "waiting" and running < limit and not paused():
-                    _start(event, root, triggers, _partners(state, event))
+                    _start(event, root, triggers, _partners(state, event), state["events"])
                     running += event["state"] == "started"
                     # A run that started by itself is news to the project chat, which shows
                     # it to the developer. One that a chat asked for is known there already.

@@ -122,6 +122,10 @@ class ReviewRunCase(unittest.TestCase):
         self.read_dirs[name] = kwargs.get("read_dirs")
         self.claims_dirs[name] = kwargs.get("claims_dir")
         self.jobs[name], self.sent[name] = job, kwargs
+        # As the real dispatch does: what ran a job is kept beside it.
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        (jobs_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump({"vendor": job.vendor, "model": job.model, "effort": job.effort}), encoding="utf-8")
         if job.role == "finding-verifier":
             return self.verdicts(name, prompt, kwargs)
         for number, value in enumerate(self.kept.get(name, []), 1):
@@ -1309,7 +1313,6 @@ class ReviewFlowTest(ReviewRunCase):
             self.assertIn("git show deadbeef1234:<path>", prompt)
 
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
-        self.answers["review"].update(vendor="claude", model="claude-opus-5-6", effort="high")
         first = self.create("a")
         self.drive(first)
         blocks = (first / steps_review.BLOCKS_FILE).read_text()
@@ -2175,6 +2178,16 @@ class PairTest(ReviewRunCase):
             "decisions_file": None, "scope_file": None, "pair_role": None, "cross": True, "no_analysis": False,
             "for_develop": False, "base": None, "pr": None, **changes})
 
+    def test_a_report_is_told_as_the_work_of_the_job_whose_claims_it_holds(self) -> None:
+        # The first job gives nothing, its replacement saves a claim and fails, and the last one fails with nothing.
+        failed = {**done("review", None, "failed"), "error": {"message": "process exited 1"}}
+        self.answers.update({"review": failed, "review-codex": failed, "review-claude": failed})
+        self.kept["review-codex"] = [claim("Saved before crash")]
+        folder = self.create("moved-twice", vendor="gemini")
+        self.drive(folder)
+        self.assertEqual([name for name in self.jobs if name.startswith("review")], ["review", "review-codex", "review-claude"])
+        self.assertRegex(steps_review.reviewed([(folder, "report.md")])[0][0], r"^- Codex, T3 high \(.+\): report\.md$")
+
     def test_the_comparing_run_works_in_a_copy_of_the_reviewed_commit_and_is_told_what_reviewed(self) -> None:
         main, head = (git(self.repo, "rev-parse", name).strip() for name in ("main", "feature"))
         _, folders = steps_review._pair(self.pair_args(vendor="claude"))
@@ -2186,14 +2199,10 @@ class PairTest(ReviewRunCase):
             run.save()
             return run
 
-        # The first: a replacement could not start and says nothing about itself, so the first job of the step tells.
         # The second took the report of an earlier review, which is gone; what reviewed came with the report.
         runs = [reviewed_by(folders[0], main),
                 reviewed_by(folders[1], head, reused=str(self.temp / "gone"),
                             reviewer={"vendor": "gemini", "model": "gemini-4-neon", "effort": "high"})]
-        step = steps_review._review_step(runs[0])
-        scheme._write_record(runs[0], runs[0].scheme.steps.index(step), step, {
-            "status": "done", "jobs": [{"job": "review-codex", "role": "reviewer"}]})
         (folders[0] / steps_review.JOBS_DIR).mkdir(exist_ok=True)
         (folders[0] / steps_review.JOBS_DIR / "review.yaml").write_text(
             yaml.safe_dump({"job": "review", "vendor": "claude", "model": "claude-opus-5-6", "effort": "high"}),

@@ -1037,17 +1037,14 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
 
 
 def _reviewer(run: scheme.Run) -> dict[str, Any]:
-    """The job whose review the report of this run is; empty when no record says."""
+    """The job whose claims the report of this run holds; empty when no record says."""
     # A reused report keeps it: the run that made it may be removed by now.
     if run.data.get("reused"):
         return run.data.get("reviewer") or {}
-    step = _review_step(run)
-    job = (scheme.record_of(run, run.scheme.steps.index(step), step).get("jobs") or [{}])[-1]
-    first = run.dir / JOBS_DIR / "review.yaml"
-    # A replacement that could not start says nothing about itself: the claims are those of the first job.
-    if "model" not in job and first.is_file():
-        return common.job_record(wctx.load_yaml_mapping(first))
-    return job
+    # The run records the attempts that gave its claims; a repeated attempt has a number that its job has not.
+    attempt = ((run.data.get("probes") or {}).get("attempts") or ["review"])[-1]
+    summary = run.dir / JOBS_DIR / f"{re.sub(r'-[0-9]+$', '', attempt)}.yaml"
+    return common.job_record(wctx.load_yaml_mapping(summary)) if summary.is_file() else {}
 
 
 def reviewed(reviews: list[tuple[Path, str]]) -> tuple[list[str], dict[str, str] | None] | None:

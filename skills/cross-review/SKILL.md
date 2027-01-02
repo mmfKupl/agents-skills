@@ -89,7 +89,9 @@ When invoked with `analyze` (by `agent-review --cross`, or by a project, once bo
 `$cross-review analyze <ticket>` (or `/cross-review analyze <ticket>`) with the reports of the reviews. The runner
 starts that run in a disposable copy of the repository the reviews read, at the commit they read, and the prompt
 names both; a pair that reviewed uncommitted local changes has no copy, and the run reads the checkout as it is.
-Never run `git checkout` inside a shared repository checkout. The run writes the answer by the template under
+Never run `git checkout` inside a shared repository checkout. The copy is deleted when the run ends: name a file of
+the repository by its path from the repository root, or link it on its host at that commit, never into the folder the
+run works in. The run writes the answer by the template under
 "Output" and, when running under `$project-scope`, files it with the kind `analysis`.
 
 The two reports may also come from two models of one agent, when a trigger gave its

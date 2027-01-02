@@ -3542,18 +3542,22 @@ run:
                 headless=True, run_dir=str(self.root / name), project=None, options={}))
             run.data["review"] = {"repo": str(repo), "head": head, "local": False}
             run.save()
-            step = next(step for step in run.scheme.steps if step.name == "review")
-            scheme._write_record(run, run.scheme.steps.index(step), step, {
-                "status": "done", "jobs": [{"vendor": vendor, "model": model, "effort": "high"}]})
+            (run.dir / "jobs").mkdir()
+            (run.dir / "jobs" / "review.yaml").write_text(
+                yaml.safe_dump({"vendor": vendor, "model": model, "effort": "high"}), encoding="utf-8")
+            (run.dir / scheme.REPORT_FILE).write_text("### Verdict\nready\n", encoding="utf-8")
             return run.dir
+
+        def ask_by_hand(ticket: str, reports: list[str]) -> None:
+            with patch.object(sys, "stdin", io.StringIO("\n".join([f"/cross-review analyze {ticket}", *reports]) + "\n")):
+                self.ok("watch", "add", "billing", ticket)
 
         def analysed(ticket: str, repo: Path, head: str, by_hand: bool = False) -> None:
             folders = [review_run(f"{ticket}-{vendor}", repo, head, vendor, model) for vendor, model in (
                 ("claude", "claude-opus-5-6"), ("gemini", "gemini-4-neon"))]
             if by_hand:
-                asked = "\n".join([f"/cross-review analyze {ticket}", *(f"Review: {folder}/report.md" for folder in folders)])
-                with patch.object(sys, "stdin", io.StringIO(asked + "\n")):
-                    self.ok("watch", "add", "billing", ticket)
+                # A link's label may look like a path too: only a file that is there counts.
+                ask_by_hand(ticket, [f"[pair/{folder.name}/report.md](file://{folder}/report.md)" for folder in folders])
             else:
                 with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
                     events = self.ok("watch", "add", "billing", ticket, "--pair")["events"]
@@ -3564,20 +3568,29 @@ run:
                     with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(event["id"])}), \
                             patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
                         self.ok("report", "add", "--project", "billing", "--ticket", ticket, "--kind", "review")
+            check(ticket, repo, head)
+
+        def check(ticket: str, repo: Path, head: str) -> None:
             project_watch.cycle(read_tracker=False)
             self.wait_for_runs()
-            run_dir = Path(next(event for event in self.by_id().values()
-                                if event["ticket"] == ticket and event["run"] == "cross-review")["run_dir"])
+            run_dir = Path(max((event for event in self.by_id().values()
+                                if event["ticket"] == ticket and event["run"] == "cross-review"),
+                               key=lambda event: event["id"])["run_dir"])
             record = project_watch._load_run_record(run_dir)
             self.assertEqual((record["workspace"], record["ref"], record["status"], Path(record["cwd"]).exists()),
                              (str(repo), head, "completed", False))
             self.assertNotEqual(record["cwd"], str(repo))
             prompt = (run_dir / "prompt-1.md").read_text()
-            self.assertIn("- Claude, T3 high (claude-opus-5-6): ", prompt)
-            self.assertIn("- Antigravity, T3 high (gemini-4-neon): ", prompt)
+            self.assertEqual((prompt.count("- Claude, T3 high (claude-opus-5-6): "),
+                              prompt.count("- Antigravity, T3 high (gemini-4-neon): ")), (1, 1))
             self.assertIn(f"You work in a disposable copy of {repo} at commit {head}.", prompt)
 
         analysed("UIB-7", other, git(other, "rev-parse", "HEAD"))
+        # Asked again by hand, over the reports the project filed, as its news and its board name them.
+        project_watch.cycle(read_tracker=False)
+        reports = agent_projects._load_ticket(agent_projects._ticket_path(self.home, "UIB-7"), "UIB-7")[0]["reports"]
+        ask_by_hand("UIB-7", [item["path"] for item in reports if item["kind"] == "review"])
+        check("UIB-7", other, git(other, "rev-parse", "HEAD"))
         # The project's own repository, whose checkout is on a later commit than the reviewed one.
         analysed("UIB-8", self.repo, git(self.repo, "rev-parse", "main"))
         # The copy went with its branch; the chat, opened later, gets it back at the commit it read.

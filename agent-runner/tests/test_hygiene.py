@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Raise a cap only on purpose, in the same commit as the code that needs it.
 SIZE_CAPS = {
-    "project_watch.py": 4463,
+    "project_watch.py": 4472,
     "steps_review.py": 1209,
 }
 DEFAULT_SIZE_CAP = 1200

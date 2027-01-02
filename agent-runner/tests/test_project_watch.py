@@ -2417,7 +2417,9 @@ class ProjectWatchTests(unittest.TestCase):
         # Named only in the description, after a merged one: the reviews of the open one are read.
         self.commented = [{**commented("UIB-1", []), "description": "After https://github.com/acme/app/pull/6, see "
                                                                     "[#7](<https://github.com/acme/app/pull/7>)."}]
+        merged = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {"state": "MERGED"}}}
         answer = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
+            "state": "OPEN",
             "reviews": {"nodes": [
                 {"id": "r1", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": at(5), "url": "https://github.com/acme/app/pull/7#r1",
                  "authorAssociation": "MEMBER", "author": {"login": "adam", "__typename": "User"},
@@ -2433,14 +2435,35 @@ class ProjectWatchTests(unittest.TestCase):
             ]},
         }}}
 
-        with patch.object(project_watch, "github", return_value=answer) as github, \
-                patch.object(project_watch, "github_get", side_effect=pulls_github("6")):
+        with patch.object(project_watch, "github", side_effect=lambda query, **pull: merged if pull["number"] == 6 else answer) \
+                as github:
             found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
 
         self.assertEqual(github.call_args.kwargs, {"owner": "acme", "name": "app", "number": 7})
         self.assertEqual(len(found), 1)
         self.assertIn("reviewed on its pull request (changes requested) by adam", found[0]["what"])
         self.assertIn("src/a.ts: this leaks", Path(found[0]["check_dir"], "packet.md").read_text())
+
+    def test_a_poll_follows_no_closed_mention_and_asks_nothing_for_a_ticket_no_trigger_reads(self) -> None:
+        self.watched_project()
+        self.reviewed("UIB-1")
+        self.ok("ticket", "take", "UIB-3", "--workflow", "review")       # reviewed outside any project
+        self.commented = [
+            {**commented("UIB-1", [comment("c1", 5, "Fixed both points")]),
+             "description": "After https://github.com/acme/app/pull/5."},
+            {**commented("UIB-3", [], project="Another project"),
+             "description": "https://github.com/acme/app/pull/8 https://github.com/acme/app/pull/9"}]
+        merged = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
+            "state": "MERGED", "commits": {"nodes": [{"commit": {"oid": "5" * 40, "committedDate": at(-60)}}]},
+            "comments": {"nodes": [{"id": "i1", "body": "thanks", "createdAt": at(5), "url": "https://github.com/acme/app/pull/5#i1",
+                                    "authorAssociation": "MEMBER", "author": {"login": "adam", "__typename": "User"}}]}}}}
+
+        with patch.object(project_watch, "github", return_value=merged) as github:
+            found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
+
+        self.assertEqual([call.kwargs["number"] for call in github.call_args_list], [5])
+        self.assertEqual([event["entry"] for event in found], ["comment_added"])
+        self.assertNotIn("## Code since the last review", Path(found[0]["check_dir"], "packet.md").read_text())
 
     def test_comments_count_only_for_open_tickets_this_machine_reviewed(self) -> None:
         self.watched_project()

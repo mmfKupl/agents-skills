@@ -159,6 +159,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      state
       reviews(last: 30) {
         nodes {
           id state body submittedAt url authorAssociation author { login __typename }
@@ -584,9 +585,9 @@ def _comment_items(issue: dict[str, Any], me: str) -> list[dict[str, Any]]:
     return items
 
 
-def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """The reviews and comments of a pull request, from people of the repository only, and
-    its newest commit. A review carries its line comments."""
+def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str], str]:
+    """The reviews and comments of a pull request, from people of the repository only, its
+    newest commit, and its state. A review carries its line comments."""
     owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
     data = github(PULL_QUERY, owner=owner, name=name, number=int(number))
     me = (data.get("viewer") or {}).get("login")
@@ -613,35 +614,55 @@ def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     newest = ([node.get("commit") or {} for node in (pull.get("commits") or {}).get("nodes") or []] or [{}])[-1]
     head = {"oid": str(newest.get("oid") or "")[:10], "time": _stamp(_time(newest["committedDate"]))} \
         if newest.get("committedDate") else {}
-    return items, head
+    return items, head, str(pull.get("state") or "")
+
+
+def _attached_pulls(issue: dict[str, Any]) -> list[str]:
+    """The ticket's attachments in Linear that are pull requests."""
+    return [node["url"] for node in issue["attachments"]["nodes"] if PULL_URL.fullmatch(node.get("url") or "")]
 
 
 def _pull_urls(issue: dict[str, Any]) -> list[str]:
     """The pull requests the ticket names: its attachments that are one, and with none, the links in its description."""
-    urls = [node["url"] for node in issue["attachments"]["nodes"] if PULL_URL.fullmatch(node.get("url") or "")]
-    urls = urls or [found[0] for found in PULL_URL.finditer(issue.get("description") or "")]
+    urls = _attached_pulls(issue) or [found[0] for found in PULL_URL.finditer(issue.get("description") or "")]
     return list(dict.fromkeys(url.rstrip("/") for url in urls))
-
-
-def _open_pulls(urls: list[str]) -> Iterator[tuple[str, dict[str, Any]]]:
-    """The open ones of these pull requests, in their order, each with GitHub's answer about it; asked as they are taken."""
-    for url in urls:
-        owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
-        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
-        if pull["state"] == "open":
-            yield url, pull
 
 
 def _ticket_pull(issue: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """The open pull request among those the ticket names, with GitHub's answer about it; None when it names none, or
     only links closed ones in its description: those are mentions of earlier work, and the run searches by itself."""
     urls = _pull_urls(issue)
-    opened = list(_open_pulls(urls))
+    opened = []
+    for url in urls:
+        owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
+        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        if pull["state"] == "open":
+            opened.append((url, pull))
     if len(opened) > 1:
         raise ProjectsError(f"several open PRs match the ticket: {', '.join(url for url, _ in opened)}")
-    if not opened and any(PULL_URL.fullmatch(node.get("url") or "") for node in issue["attachments"]["nodes"]):
+    if not opened and _attached_pulls(issue):
         raise ProjectsError(f"the pull request the ticket names is closed or merged: {', '.join(urls)}")
     return opened[0] if opened else None
+
+
+def _followed_pull(issue: dict[str, Any], read: dict[str, tuple[list[dict[str, Any]], dict[str, str], str]],
+                   problems: list[str]) -> tuple[list[dict[str, Any]], dict[str, str]] | None:
+    """The reviews, comments and newest commit of the pull request a poll follows for the ticket: the open one it names,
+    as for a review; with none open its first attached one, and none that only the description links. `read` keeps what
+    this poll has read."""
+    urls = _pull_urls(issue)
+    for url in urls:
+        if url not in read:
+            try:
+                read[url] = _pull_items(url)
+            except ProjectsError as error:
+                # One unreadable pull request must not stop the other tickets.
+                read[url] = ([], {}, "")
+                problems.append(f"{issue['identifier'].upper()}: {error}")
+        items, head, state = read[url]
+        if state == "OPEN":
+            return items, head
+    return read[urls[0]][:2] if _attached_pulls(issue) else None
 
 
 def _clone_of(url: str, repository: str) -> str:
@@ -1039,20 +1060,13 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                         and (facts["reviewed_in_current_env"] or facts["worked_on_in_current_env"]))
         try:
             me = _current_user(state) if wanted else ""
-            pulls: dict[str, list[dict[str, Any]]] = {}
+            pulls: dict[str, tuple[list[dict[str, Any]], dict[str, str], str]] = {}
             for issue in [node for ticket_filter in _ticket_filters(wanted) for node in _pages(COMMENTS_QUERY, ticket_filter)]:
                 ticket = issue["identifier"].upper()
                 if issue["state"]["type"] in CLOSED_TYPES:
                     state["closed_tickets"][ticket] = _stamp(now)
                     continue
                 state["closed_tickets"].pop(ticket, None)
-                # Comments are read on the pull request a review takes, the open one; a lone address is read as it is.
-                urls = _pull_urls(issue)
-                try:
-                    url = next((found for found, _ in _open_pulls(urls)), urls[0]) if len(urls) > 1 else next(iter(urls), None)
-                except ProjectsError as error:
-                    url = None
-                    problems.append(f"{ticket}: {error}")
                 for trigger in commented.values():
                     name = _owner(ticket, issue, local[ticket], trigger["name"], {key: watched[key] for key in plans}, me)
                     if name is None:
@@ -1068,17 +1082,12 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                             continue
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
-                        if url and url not in pulls and (entry["event"] == PULL or "then" not in entry):
-                            try:
-                                pulls[url] = _pull_items(url)
-                            except ProjectsError as error:
-                                # One unreadable pull request must not stop the other tickets.
-                                pulls[url] = ([], {})
-                                problems.append(f"{ticket}: {error}")
-                        items, head = pulls.get(url, ([], {})) if url else ([], {})
+                        followed = _followed_pull(issue, pulls, problems) \
+                            if entry["event"] == PULL or "then" not in entry else None
+                        items, head = followed or ([], {})
                         if entry["event"] == COMMENT:
                             items = _comment_items(issue, me)
-                        elif url is None:
+                        elif followed is None:
                             continue
                         if "author" in entry:
                             items = [item for item in items if item["mine"] == (entry["author"] == WHO[0])]

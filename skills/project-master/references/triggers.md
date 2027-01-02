@@ -118,6 +118,7 @@ them as they are, so write them in English, as all the script's words:
   - `source: github`, `event: pr_review_or_comment`: a review or a comment on the
     ticket's pull request. The ticket names it by an attachment in Linear that is one, and
     with none, by a link to one in its description; of several, the first open one is read.
+    With none open, the first attached one is read, and none that only the description links.
 
   The two comment kinds need `ticket`: `reviewed_in_current_env` (a review of the
   ticket is on record on this machine) or `worked_on_in_current_env` (a chat here

@@ -492,9 +492,9 @@ final-check → closeout`
   fresh.
 - In a review nested in `develop-task`, `tests` runs beside `review` and `approach`, so no reviewer waits
   for it, nor for a sibling's run under the lock. The tests write into `checkout/`, so the reviewer's copy
-  is made from the head commit; a checkout that holds an uncommitted change keeps `tests` before `review`.
-  The reviewer's packet then has no `tests.md`: a check that does not pass is a warning of the run, which
-  the nested report and develop-task's `review-warnings.md` show, and verifiers still get `tests.md`.
+  is made from the repository at the head commit and links no package or built library of `checkout/`.
+  The reviewer's packet then has no `tests.md`: the run itself claims a check that does not pass
+  (`claims-tests.yaml`), and verifiers, who get `tests.md`, check that claim like any other.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself
   (HTML-comment-delimited bot blocks `<!-- NAME:start -->` … `<!-- NAME:end -->` in the PR
   description are replaced in the packet by a one-line note pointing to the pull request), and

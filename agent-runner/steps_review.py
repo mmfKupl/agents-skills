@@ -55,7 +55,8 @@ BLOCKS_FILE = "findings-blocks.md"
 APPROACH_FILE = "approach.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md", "cost.md")
-CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"), ("watch", "claims-watch.yaml"))
+CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"), ("watch", "claims-watch.yaml"),
+               ("tests", "claims-tests.yaml"))
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", re.I)
 CHECK_TIMEOUT_SECONDS = 1800
 TESTS_OUTPUT_DIR = "tests-output"
@@ -103,9 +104,9 @@ def names_scenario(warnings: list[str]) -> bool:
 
 
 def _tests_beside(run: scheme.Run) -> bool:
-    """In a review inside develop-task the reviewers do not wait for the tests. The tests write into the checkout, so the
-    reviewer's copy is then made from the commit, and a change that is not committed would not be in it."""
-    return bool(run.option("for_develop")) and not run.data["review"].get("uncommitted")
+    """In a review inside develop-task the reviewers do not wait for the tests. Only develop-task names a file of shared
+    check results, and it commits before it starts a review."""
+    return bool(run.option("checks_results_file"))
 
 
 CONDITIONS = {
@@ -389,7 +390,6 @@ def checkout(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         if review["local"]:
             patch = subprocess.run(["git", "-C", review["repo"], "diff", "HEAD", "--binary"], capture_output=True, check=False)
             if patch.stdout:
-                review["uncommitted"] = True
                 applied = subprocess.run(["git", "-C", str(folder), "apply", "--binary"], input=patch.stdout,
                                          capture_output=True, check=False)
                 if applied.returncode != 0:
@@ -473,10 +473,17 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         parts.append(section)
         if failure:
             parts.append(failure)
-            # A nested review's report lists findings alone, and its reviewer may have started without tests.md.
-            if run.option("for_develop"):
-                run.warn([f"a check did not pass on the clean copy of the change ({failure.splitlines()[0].lstrip('# ')}): "
-                          f"{run.dir / 'tests.md'}"])
+            # The reviewer did not wait for the tests, so the run claims a red check itself, for develop-task to fix.
+            if _tests_beside(run):
+                # The check of a fix gets the claim without tests.md, so the claim names the commands itself.
+                commands = "; ".join(f"`{shlex.join(map(str, item['argv']))}` in `{item.get('cwd') or '.'}`"
+                                     for item in checks)
+                F.save(run.dir / CLAIM_FILES[3][1], {"claims": [{
+                    "kind": "defect", "severity": "P1", "title": "A check does not pass on a clean copy of the commit",
+                    "where": "", "what_happens": failure.lstrip("# "),
+                    "why_it_matters": "The commit does not pass its checks without what is only in the worktree.",
+                    "how_to_check": f"On a clean copy of the commit run: {commands}.",
+                    "fix_direction": "Make the check pass on the commit alone."}]})
     else:
         parts.append("No commands were given to the run, and the stand step named no test that needs Docker. A test of the change that did not pass in CI on the reviewed "
                      "head still needs a run.")
@@ -645,7 +652,7 @@ def _beside(run: scheme.Run) -> list[str]:
 
 
 TESTS_RUNNING = ("## The tests of the change\n\nThey run on a clean copy of this commit beside your review, and the run "
-                 "reports a check that does not pass. Do not wait for them, and do not run the change's tests only to see "
+                 "itself claims a check that does not pass. Do not wait for them, and do not run the change's tests only to see "
                  "them pass; run one when a claim needs it.")
 
 
@@ -653,16 +660,19 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     folders: list[Path] = []
     attempts: list[str] = []
     note, place = _reachable(run)
-    beside = _tests_beside(run)
+    beside, repo = _tests_beside(run), run.data["review"]["repo"]
+    dist = Path(repo) / "front" / "dist"
     if beside and not (run.dir / "tests.md").is_file():
         note = [*note, TESTS_RUNNING]
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker, search_ticket=False)
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:
+        # A copy made from the checkout links its packages and built libraries, which the tests may be rewriting.
         summary = common.dispatch(
-            run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
-            ref=run.data["review"]["head"] if beside else None, output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
-            claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place))
+            run.dir / JOBS_DIR, job, name, prompt, workspace=repo if beside else str(run.dir / CHECKOUT_DIR),
+            ref=run.data["review"]["head"] if beside else None, ephemeral_copy=True, output_schema=REVIEW_SCHEMA,
+            read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place),
+            open_dirs=[str(dist)] if beside and dist.is_dir() else None)
         attempts.append(verification.save_attempt_probes(run, summary.get("probes_dir"), name))
         return summary
 

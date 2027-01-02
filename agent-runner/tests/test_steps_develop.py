@@ -3367,9 +3367,17 @@ class DevelopFinalCheckTest(DevelopRunCase):
             ("code", 1, "the mail server works now", ["dispatch:fix-round-1-review-F1"], None, []),
             # The fixed head is walked clean, so nothing of the walk before it stays listed.
             ("code+label", 1, "fix the code\nnext: skip walk\nnext: fix", ["worker:fix-2"], "final-2", []),
-            # Left stays left after the next push: no check of the code finding, and the walk shows the scenario again.
+            # Left stays left after the next push: no check of the code finding, the walk shows the scenario again, and
+            # the review of the fix reports the code finding anew.
             ("red+failed+code", 1, "fix only the check\nnext: leave review/F1\nnext: leave final-1/S1\nnext: fix",
              ["worker:fix-2"], "final-2", []),
+            # Another check of the left scenario fails on the next head: that one was never left.
+            ("red+failed+other", 1, "fix only the check\nnext: leave final-1/S1\nnext: fix", ["worker:fix-2"], "final-2",
+             ["final-2/S1"]),
+            # The line asks for a walk, though the other line leaves nothing open; it shows the left scenario again.
+            ("again+failed", 1, "leave it, but record it again\nnext: leave final-1/S1\nnext: record", [], answered, []),
+            # A walk that was not needed is not walked again for an answer about the code.
+            ("unneeded+code", 1, "the mail server works now", ["dispatch:fix-round-1-review-F1"], None, []),
         ]
         root, red = self.temp, [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
         for number, (at, limit, answer, jobs, walked, open_ids) in enumerate(rows):
@@ -3381,7 +3389,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
                          *([label] if at in ("unwalked", "gap+claim", "code+label") else [])]
                 # The walk after the answer shows the label again.
                 self.review_claims = {"final-1-recording": shown, f"{answered}-recording": [label] if at == "gap+claim" else [],
-                                      "review": [confirmed("F1", "The old value wins")] if "code" in at else []}
+                                      "review": [confirmed("F1", "The old value wins")] if "code" in at else [],
+                                      "fix-round-2-review-1": [confirmed("F1", "The old value wins")] if "failed+code" in at else []}
                 self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed", "fix-round-2-final-1-recording-F2": "confirmed"}
                 folder = self.create("small")
                 self.drive(folder)
@@ -3391,7 +3400,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     self.place(folder, "final-1")
                     self.go(folder, scheme.EXIT_STOP)
                 else:
-                    self.record_row(folder, "failed" if "failed" in at else "done")
+                    self.record_row(folder, "not_needed" if "unneeded" in at else "failed" if "failed" in at else "done")
                 if at == "unwalked":
                     self.record_row(folder, "skipped")
                     # A5: the walk before the fix is not given to the verifier that is asked about the code after it.
@@ -3412,8 +3421,9 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 if walked:
                     self.assertIn("Find where the pushed change runs", printed)
                     self.assertEqual(self.walk_folder(folder), walked)
-                    printed = self.record_row(folder, "failed" if at == "red+failed+code" else "done")
-                self.assertIn("## Step closeout", printed)
+                    other = {"assertions": [{"check": "saving keeps the other fields", "result": "failed"}]}
+                    printed = self.record_row(folder, "failed" if "+failed" in at else "done", **(other if "other" in at else {}))
+                self.assertEqual("## Step closeout" in printed, "final-2/S1" not in open_ids)
                 # Only a fix of the code finding has it checked on the new head.
                 self.assertEqual("dispatch:fix-round-2-review-F1" in self.events, at == "code+label")
                 self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], open_ids)
@@ -3524,7 +3534,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
         rounds = develop_work.state_of(scheme.open_run(folder))["final"]["rounds"]
         return rounds[-1].get("folder", f"final-{len(rounds)}")
 
-    def record_row(self, folder: Path, kind: str) -> str:
+    def record_row(self, folder: Path, kind: str, **changes: Any) -> str:
         """Gives each place that is asked for, then records the walk that is asked for as `kind` says."""
         code, printed = self.drive(folder)
         while "Find where the pushed change runs" in printed:
@@ -3539,7 +3549,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
         if kind in ("skipped", "not_needed"):
             (folder / name / evidence.EVIDENCE_FILE).write_text(f"status: {kind}\nreason: a row\n", encoding="utf-8")
         else:
-            self.walk(folder, name, "failed" if kind == "failed" else "passed")
+            self.walk(folder, name, "failed" if kind == "failed" else "passed", **changes)
         return self.drive(folder)[1]
 
     def test_the_address_of_the_pushed_head_reaches_the_checks_and_the_reviews_of_the_fix(self) -> None:

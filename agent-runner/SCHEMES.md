@@ -420,13 +420,14 @@ final-check → closeout`
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open
   then, a walk that was skipped, or a check nobody could decide stops the run with a question. The `next:` lines the chat
   writes under the developer's answer say what follows:
-  - `record`, also an answer without such a line: a walk that was not made, lacks a case or showed something is made
-    again before any check, and what it shows replaces what the walks of this head showed; claims about the code are
-    checked again on the round's place while it answers. A walk that is still `skipped` buys no push.
+  - `record`: the walk is made again before any check, and what it shows replaces what the walks of this head showed;
+    claims about the code are checked again on the round's place while it answers. A walk that is still `skipped` buys
+    no push. An answer without a `next:` line does the same, but walks again only when the walk was `skipped`, lacks a
+    case or showed something.
   - `skip walk`: `not_needed` with the answer, and what the walk showed is listed as not checked on this head.
   - `fix`: the fix at once, with no walk before it.
-  - `leave <id>`: the finding stays closed for the rest of the run: after a later push too, and when a later walk shows
-    it again.
+  - `leave <id>`: the finding stays closed for the rest of the run: after a later push too, when a later review reports
+    it anew, and when a later walk shows it again. A failed scenario stays left only while the same checks of it fail.
   An answer with a line the run would not follow is refused before it counts: any other `next:` line or a directive in
   the middle of a line, an id that is not open, `fix` with no finding and no red check left after the other lines, and
   `skip walk` with `record` or with no open walk. Only `fix` and `record` allow one

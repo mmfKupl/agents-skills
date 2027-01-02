@@ -33,9 +33,8 @@ RECORDING_REPEATS = 2
 WARNINGS_FILE = "review-warnings.md"
 FIXES = ("The final check of this change found what its author was then asked to fix. The first fix, when there was one, "
          "answers the reviews of the change; the later ones answer what was open on the pushed head.")
-# A line the chat writes under the developer's answer (SKILL.md), and the verdict of what such an answer closes.
+# A line the chat writes under the developer's answer (SKILL.md).
 NEXT_LINE = r"(?m)^next: *(.+?)\s*$"
-CLOSED = {"verdict": "did_not_hold_up", "evidence": "closed by the developer's answer"}
 
 
 def _later_fixes(run: scheme.Run) -> int:
@@ -130,7 +129,12 @@ def _check_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any],
 
     common.dispatch_many([again, *([reviewed] if review else [])])
     for claim in confirmed(run, current["reviews"])[0]:
-        verdicts.setdefault(claim["id"], {"verdict": "confirmed", "evidence": "new in the review of the fix"})
+        verdict = {"verdict": "confirmed", "evidence": "new in the review of the fix"}
+        # A later review may report what the developer left under a new id: it stays closed under that one too.
+        if claim["id"] not in verdicts and any(F.likeness(closed, claim) for closed in record.get("left") or []):
+            record["left"].append(claim)
+            verdict = {"verdict": "did_not_hold_up", "evidence": "the developer answered to leave it"}
+        verdicts.setdefault(claim["id"], verdict)
     run.save()
     return jobs
 
@@ -302,7 +306,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             # The `next:` lines the chat adds under the developer's answer (SKILL.md) say what follows.
             said = next(item["answer"] for item in reversed(common.answers_by(run.data, common.ANSWER_BY_DEVELOPER))
                         if not item.get("scope_question"))
-            then = set(re.findall(NEXT_LINE, said)) or {"record"}
+            then = set(re.findall(NEXT_LINE, said))
             current.update(told=told, chat_told=chat_told, open=False)
             if current.get("red"):
                 current.pop("waited", None)
@@ -316,7 +320,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                         "commits": len(state.get("commits") or [])}
                 else:
                     continue
-                current["verdicts"][claim["id"]] = dict(CLOSED)
+                current["verdicts"][claim["id"]] = {"verdict": "did_not_hold_up", "evidence": "closed by the developer's answer"}
             answered = f"final-{number}-answered-{told}"
             if "skip walk" in then:
                 wctx.save_yaml_atomic(run.dir / answered / evidence.EVIDENCE_FILE, {"status": "not_needed", "reason": said})
@@ -328,9 +332,9 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 may_push(run)
                 _ask_fix(run, record, current, left)
                 continue
-            if "record" in then:
+            if "record" in then or not then:
                 current["checked"] = all(claim["id"].startswith("final-") for claim in left)
-                if walk and (evidence.recording(run.dir / walk).get("status") != "done" or record.get("missing")
+                if walk and ("record" in then or evidence.skipped_reason(run.dir / walk) or record.get("missing")
                              or any(claim["id"].startswith("final-") for claim in left)):
                     _walk_again(current, answered)
                     current.update(rewalk=True, repeats=0)
@@ -426,7 +430,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             lines.append(f"- The pull request's checks are red:\n{current['red']}")
         fix = "`next: fix` (the run makes one more fix and pushes it), " if left or current["red"] else ""
         skip = "`next: skip walk`, " if skipped or gaps or any(claim["id"].startswith("final-") for claim in left) else ""
-        lines.append(f"What follows the answer is said by lines under it: {fix}{skip}`next: leave <id>`, `next: record` (the default).")
+        lines.append(f"What follows the answer is said by lines under it: {fix}{skip}`next: leave <id>`, `next: record` (walk again).")
         raise common.Stop(f"the pushed change was not handed over. Open after {state.get('pushes', 0)} "
                           f"push{'es' if state.get('pushes', 0) != 1 else ''} of code and {_later_fixes(run)} "
                           f"fix{'es' if _later_fixes(run) != 1 else ''} after the first push:\n" + "\n".join(lines))

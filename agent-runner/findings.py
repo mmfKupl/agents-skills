@@ -176,8 +176,8 @@ def _files(claim: dict[str, str]) -> set[str]:
     return {match.group(1).removeprefix("./") for match in PLACE.finditer(claim["where"])}
 
 
-def _likeness(saved: dict[str, str], final: dict[str, str]) -> float:
-    """How alike two claims of one job tell what happens, or 0 when they are not the same claim. Of 37 claims that
+def likeness(saved: dict[str, str], final: dict[str, str]) -> float:
+    """How alike two claims tell what happens, or 0 when they are not the same claim. Of 37 claims that
     real jobs saved and then repeated in other words, 31 kept their title, all of these a file too, and 9 of them named
     other lines, so the lines do not count. A claim with a new title stays apart: a second check costs less than a
     lost failure."""
@@ -207,11 +207,11 @@ def add_saved(claims: list[dict[str, str]], saved: list[dict[str, str]]) -> list
     with it; each final claim takes at most one, so two failures that share a title and a place both stay."""
     left = [claim for number, claim in enumerate(saved) if claim not in claims and claim not in saved[:number]]
     free = {number for number, claim in enumerate(claims) if claim not in saved}
-    pairs = sorted(((_likeness(claim, claims[number]), -number, -place) for place, claim in enumerate(left)
+    pairs = sorted(((likeness(claim, claims[number]), -number, -place) for place, claim in enumerate(left)
                     for number in free), reverse=True)
     merged, taken = list(claims), set()
-    for likeness, number, place in pairs:
-        if likeness and -number in free and -place not in taken:
+    for alike, number, place in pairs:
+        if alike and -number in free and -place not in taken:
             free.remove(-number)
             taken.add(-place)
             merged[-number] = _with_saved_proof(claims[-number], left[-place])

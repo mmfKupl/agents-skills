@@ -14,7 +14,7 @@ Then classify the task: a question answered with evidence and a recommendation a
 Scope, one coherent change to an existing flow, or a new subsystem or several
 consequential interfaces. Say why. When it holds several independently valuable tasks,
 name them and their order: the Scope takes them all as delivery slices, tasks that change
-the same code sharing one, also in autopilot.
+the same code or depend on each other sharing one, also in autopilot.
 
 Write `research.md`: what you found, each fact with the file it comes from; what the
 repository does and what strong general practice would do, where they agree or differ;

@@ -21,6 +21,7 @@ import yaml
 
 import agent_models
 import agent_vendors
+import closed_folders
 import compaction
 import installed
 import review_access
@@ -612,7 +613,9 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
             if copied.returncode == 0 and dst_nm.exists():
                 continue
         with contextlib.suppress(OSError):
-            dst_nm.symlink_to(donor_src)
+            root = donor_src.parents[len(Path(nm_rel).parts) - 1]
+            if hardlink or not closed_folders.link_entries(donor_src, dst_nm, root):
+                dst_nm.symlink_to(donor_src)
     version_dst = target_root / "front" / "version.json"
     if not version_dst.exists() and version_dst.parent.is_dir():
         for donor in donors:

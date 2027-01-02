@@ -684,12 +684,11 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:
         # A copy made from the checkout links its packages and built libraries, which the tests may be rewriting.
-        # develop-task's worktree lies in its closed run, and a linked package may lead back anywhere into it.
+        # develop-task's worktree lies in its closed run: the job reads of it only what its copy links to.
         summary = common.dispatch(
             run.dir / JOBS_DIR, job, name, prompt, workspace=repo if beside else str(run.dir / CHECKOUT_DIR),
             ref=run.data["review"]["head"] if beside else None, ephemeral_copy=True, output_schema=REVIEW_SCHEMA,
-            read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place),
-            open_dirs=[repo] if beside else None)
+            read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place))
         attempts.append(verification.save_attempt_probes(run, summary.get("probes_dir"), name))
         return summary
 

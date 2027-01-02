@@ -4,6 +4,7 @@ A job that writes may also get a temporary folder of its own in the place of the
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -13,7 +14,30 @@ from typing import Any, Iterable
 BWRAP = "bwrap"
 RUN_FILE = "run.yaml"
 PAIR = ("first", "second")
-LINKED_PACKAGES = ("node_modules", "front/node_modules", "front/projects/*/node_modules")
+# What a copy links of another checkout: a dependency folder, whole or through DONOR_LINK, and each built library.
+DONOR_LINK = ".donor"
+LINKED_PACKAGES = (*(f"{folder}{end}" for folder in ("node_modules", "front/node_modules", "front/projects/*/node_modules")
+                     for end in ("", f"/{DONOR_LINK}")), "front/dist/*")
+
+
+def link_entries(donor: Path, folder: Path, root: Path) -> bool:
+    """Makes `folder` of links to the entries of the dependency folder `donor`, when that one links a package of its
+    repository `root` itself: through a link to the whole folder such a package leads into `root`, while the same
+    relative link in `folder` leads into the copy. False, with nothing made, for a donor without such a package."""
+    # npm puts its links at the top, in a scope and in `.bin`.
+    entries = [entry for child in donor.iterdir()
+               for entry in (child.iterdir() if child.name == ".bin" or child.name.startswith("@") else (child,))]
+    inside = {entry: entry.resolve().relative_to(root) for entry in entries
+              if entry.is_symlink() and not os.path.isabs(os.readlink(entry)) and entry.resolve().is_relative_to(root)}
+    if all("node_modules" in target.parts for target in inside.values()):
+        return False
+    folder.mkdir()
+    (folder / DONOR_LINK).symlink_to(donor)
+    for entry in entries:
+        link = folder / entry.relative_to(donor)
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(os.readlink(entry) if entry in inside else entry)
+    return True
 
 
 def around(run_dir: Path) -> list[str]:

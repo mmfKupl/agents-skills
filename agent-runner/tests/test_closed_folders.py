@@ -39,6 +39,7 @@ MODES = ("review_copy", "read_only", "workspace_write")
 # What lies in the parent run: the author's reports, and another review of the same change.
 STEERING = ("fix.md", "not-fixed.yaml", "review/claims-review.yaml", "review/jobs/agent-job-1/review/results/r.yaml")
 DISPATCH = common.dispatch
+POPULATE = run_dispatch.populate_worktree_dependencies
 
 
 def scripted_api(calls: list[tuple[str, dict[str, Any]]], results: list[str]) -> ThreadingHTTPServer:
@@ -283,6 +284,37 @@ class ReviewJobsTest(base.ReviewRunCase):
                 kept = closed_folders.reopened({"workspace": workspace, "job": {"claims_dir": call["claims_dir"]}})
                 self.assertTrue(all(Path(item).is_relative_to(folder.resolve()) for item in kept), kept)
                 self.assertEqual(bool(kept), name != "approach")
+
+    def test_the_reviewer_beside_the_tests_reads_only_its_copy_s_packages_of_the_develop_worktree(self) -> None:
+        develop = (self.temp / "runs/develop").resolve()
+        develop.mkdir(parents=True)
+        (develop / "run.yaml").write_text("skill: develop-task\n", encoding="utf-8")
+        repo = self.repo = self.repo.rename(develop / "worktree")
+        # An npm workspace with a dependency and a built library, and env files that git ignores.
+        files = {".gitignore": "node_modules\nfront/dist\n.env.local\n", "packages/lib/index.js": "", "front/app.js": "",
+                 ".env.local": "KEY=made-up\n", "packages/lib/.env.local": "KEY=made-up\n", "node_modules/dep/index.js": "",
+                 "front/dist/ui/index.js": "", "front/dist/test-out/index.js": ""}
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text, encoding="utf-8")
+        for name, target in (("@w/lib", "../../packages/lib"), (".bin/lib", "../@w/lib/index.js")):
+            (repo / "node_modules" / name).parent.mkdir(exist_ok=True)
+            (repo / "node_modules" / name).symlink_to(target)
+        base.git(repo, "add", ".")
+        base.git(repo, "commit", "-qm", "workspaces")
+
+        folder = self.create("develop/review", checks_results_file=str(develop / "verified-checks.yaml"))
+        self.answers["verify-F2"] = self.answers["verify-F1"]
+        call = self.drive_real_dispatch(folder)["review"]
+        with mock.patch.object(run_dispatch, "populate_worktree_dependencies", POPULATE), \
+                run_dispatch._ephemeral_worktree_copy(Path(call["workspace"]), self.temp / "probes", ref=call["ref"]) as copy:
+            workspace = {"cwd": str(copy), "read_dirs": call["read_dirs"], **call["closed"]}
+            kept = closed_folders.reopened({"workspace": workspace, "job": {"claims_dir": call["claims_dir"]}})
+            self.assertEqual({item for item in kept if Path(item).is_relative_to(repo)},
+                             {str(repo / "node_modules"), str(repo / "front/dist/ui")})
+            for name in ("node_modules/@w/lib/index.js", "node_modules/.bin/lib"):
+                self.assertEqual((copy / name).resolve(), copy / "packages/lib/index.js", name)
+            self.assertEqual((copy / "node_modules/dep/index.js").resolve(), repo / "node_modules/dep/index.js")
 
     def test_the_two_runs_of_a_pair_are_closed_to_each_other(self) -> None:
         first, _second = self.create("pair/first"), self.create("pair/second")

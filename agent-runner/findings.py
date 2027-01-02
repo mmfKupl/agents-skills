@@ -39,6 +39,8 @@ GROUP_SIZE, MAX_GROUPS = 4, 4
 SAME_AS = "same_as"
 # Where a watch claim shows in the recording: `<video file> @ mm:ss`.
 MEDIA = "media"
+# What a watch claim is about: the change, or the recording itself, which then lacks something or shows something else.
+ABOUT = "about"
 # What a reader job did not read or run because it ran out of context room.
 NOT_READ = "not_read"
 READY_WORDS = ("ready", "ready after fixes", "not ready", "cannot tell")
@@ -62,10 +64,11 @@ def claims_schema(kinds: tuple[str, ...] = KINDS, media: bool = False) -> dict[s
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": [*CLAIM_FIELDS, *PROOF_FIELDS],
+                    "required": [*CLAIM_FIELDS, *PROOF_FIELDS, *([ABOUT] if media else [])],
                     "properties": {
                         **{name: _TEXT for name in (*CLAIM_FIELDS, *PROOF_FIELDS)},
-                        **({SAME_AS: _TEXT, MEDIA: _TEXT} if media else {}),
+                        **({SAME_AS: _TEXT, MEDIA: _TEXT,
+                            ABOUT: {"type": "string", "enum": ["change", "recording"]}} if media else {}),
                         "kind": {"type": "string", "enum": list(kinds)},
                         "severity": {"type": "string", "enum": list(SEVERITIES)},
                     },
@@ -136,7 +139,7 @@ def validate_claims(value: Any) -> list[dict[str, str]]:
             raise FindingsError(f"claim {number} has kind {claim['kind']!r}")
         if claim["severity"] not in SEVERITIES:
             raise FindingsError(f"claim {number} has severity {claim['severity']!r}")
-        optional = {key: claim[key].strip() for key in (SAME_AS, MEDIA)
+        optional = {key: claim[key].strip() for key in (SAME_AS, MEDIA, ABOUT)
                     if isinstance(claim.get(key), str) and claim[key].strip()}
         proof = {key: str(claim.get(key) or "").strip() or (UNSTATED if claim["kind"] == "defect" else "")
                  for key in PROOF_FIELDS}
@@ -224,6 +227,15 @@ def add_claims(findings: dict[str, Any], claims: list[dict[str, str]], source: s
     return added
 
 
+def of_recording(claim: dict[str, Any]) -> bool:
+    """A claim that the recording is incomplete: nothing in the code is wrong by it."""
+    return claim.get(ABOUT) == "recording"
+
+
+def recording_gaps(findings: dict[str, Any]) -> list[dict[str, Any]]:
+    return [claim for claim in findings["claims"] if of_recording(claim) and _verdict(claim) == "confirmed"]
+
+
 def verifier_packet(claim: dict[str, Any], seen: list[dict[str, Any]] | None = None) -> str:
     """The claim as the verifier sees it: no severity and no fix, only what to check. `seen` are the claims
     of the recording that repeat it."""
@@ -236,6 +248,10 @@ def verifier_packet(claim: dict[str, Any], seen: list[dict[str, Any]] | None = N
         *(["- Kind: a test is missing or weak; when How to check names a change that would break the code, make it "
            "in your copy and run the tests, and set `regression_missed` to true only when they all still pass"]
           if shown["kind"] == "test" else []),
+        *(["- Kind: about the recording, not the code: a case it lacks, a reason that does not hold, or a file that shows "
+           "something else than it is named for. Check it against the request or the Scope, evidence.yaml and the media, "
+           "and answer `confirmed` when the recording does fall short so, whatever the code does"]
+          if of_recording(claim) else []),
         f"- Where: {shown['where'] or 'no line named'}",
         *([f"- Seen in the recording: {claim[MEDIA]}"] if claim.get(MEDIA) else []),
         f"- What happens: {shown['what_happens']}",
@@ -358,7 +374,7 @@ def repeats(findings: dict[str, Any]) -> dict[str, str]:
     is not checked alone: the verifier of the claim it repeats gets it, and one verdict holds for both."""
     kinds = {claim["id"]: claim["kind"] for claim in findings["claims"]}
     return {claim["id"]: claim[SAME_AS] for claim in findings["claims"]
-            if claim.get("source") == "watch" and kinds.get(claim.get(SAME_AS)) == claim["kind"]}
+            if claim.get("source") == "watch" and not of_recording(claim) and kinds.get(claim.get(SAME_AS)) == claim["kind"]}
 
 
 def share_verdicts(findings: dict[str, Any]) -> None:
@@ -381,7 +397,7 @@ def _verdict(claim: dict[str, Any]) -> str:
 
 
 def _new_defects(findings: dict[str, Any]) -> list[dict[str, Any]]:
-    return [claim for claim in findings["claims"] if claim["kind"] == "defect"
+    return [claim for claim in findings["claims"] if claim["kind"] == "defect" and not of_recording(claim)
             and _verdict(claim) == "confirmed" and not claim["result"]["on_base"]]
 
 
@@ -510,7 +526,7 @@ def render(findings: dict[str, Any], *, partial: bool = False) -> str:
 
     def where(verdict: str, *, on_base: bool | None = None) -> list[dict[str, Any]]:
         return [claim for claim in claims if _verdict(claim) == verdict
-                and not (claim["kind"] != "defect" and verdict == "confirmed")
+                and not ((claim["kind"] != "defect" or of_recording(claim)) and verdict == "confirmed")
                 and (on_base is None or claim["result"]["on_base"] == on_base)]
 
     blocks = [
@@ -523,12 +539,12 @@ def render(findings: dict[str, Any], *, partial: bool = False) -> str:
         "### For Needs from you (needs_a_decision)",
         "\n".join(_line(claim) for claim in where("needs_a_decision")) or "none",
         "### For Not checked (could_not_check)",
-        "\n".join(_line(claim) for claim in where("could_not_check")) or "none",
+        "\n".join(_line(claim) for claim in [*where("could_not_check"), *recording_gaps(findings)]) or "none",
         "### For Details, Older problems (confirmed, already on the base)",
         "\n".join(_line(claim) for claim in where("confirmed", on_base=True)) or "none",
         "### For Details, Dropped claims (did_not_hold_up)",
         "\n".join(_line(claim) for claim in where("did_not_hold_up")) or "none",
-        f"Verdict from the verified claims: {ready_word(findings, partial=partial)}",
+        f"Verdict from the verified claims: {ready_word(findings, partial=partial or bool(recording_gaps(findings)))}",
     ]
     return "\n\n".join(blocks) + "\n"
 
@@ -552,6 +568,8 @@ def _names(text: str, claim_id: str) -> bool:
 
 
 def _home(claim: dict[str, Any]) -> str:
+    if of_recording(claim) and _verdict(claim) == "confirmed":
+        return "Not checked"
     if claim["kind"] != "defect" and _verdict(claim) == "confirmed":
         return "Simpler code and tests"
     if _verdict(claim) == "confirmed":
@@ -597,5 +615,8 @@ def check_report(findings: dict[str, Any], report: str, *, partial: bool = False
         problems.append(f"### Verdict says `{written}`, milder than `{expected}` that the verified claims give")
     elif partial and written == "ready":
         problems.append("### Verdict cannot be `ready` on a partial review; use `cannot tell`, `ready after fixes`, or `not ready`")
+    elif written == "ready" and recording_gaps(findings):
+        problems.append("### Verdict cannot be `ready` while the recording lacks a case; use `cannot tell`, `ready after "
+                        "fixes`, or `not ready`")
     if problems:
         raise FindingsError("; ".join(problems))

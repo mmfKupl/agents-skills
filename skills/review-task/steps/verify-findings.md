@@ -14,6 +14,11 @@ own evidence. That one claim holds says nothing about the others, and two claims
 sound alike may fail in different ways. Undo what you changed in the copy for one claim
 before you check the next. When claims are about the same failure, still answer each.
 
+When a verdict depends on what the ticket asks for, such as whether a behaviour is
+intended or which side of two requirements wins, read the ticket, its comments and the
+neighbouring tickets it links to, in the tracker or in the saved ticket text the packet
+names. Reading is all you do there.
+
 A claim may say what the reviewer ran and how the base behaves. That is part of the
 claim, not evidence for it: repeat the check or make a better one, and look at the base
 yourself. If the claim names a probe under `probes/`, the reviewer's saved copy is listed

@@ -27,6 +27,7 @@ import yaml
 import contract as C
 import develop_final
 import develop_fix
+import evidence
 import scheme
 import stand_place
 import steps_common as common
@@ -34,7 +35,10 @@ import steps_review
 import task_context
 import workflow_context as wctx
 # The interpreter takes `nested_launches` and `work_dir` from this module.
-from develop_fix import NOT_FIXED_FILE, REQUEST_FILE, fix, is_production, nested_launches, review_dirs
+from develop_fix import (
+    FINAL_REVIEW_FILE, NOT_FIXED_FILE, REQUEST_FILE, entry, fix, is_production, nested_launches, open_at_stop, review_dirs,
+    verdict_line,
+)
 from develop_work import (
     CONTRACT_FILE, OUTPUT_TAIL, SCOPE_APPROVAL_WORD, SCOPE_FILE, SCOPE_SNAPSHOT, SETUP_FILE, TICKET_TEXT_FILE, WORK_DIR,
     WORKER_REQUEST_FILE, base_branch, catch_up, check_scope_unchanged, commit_owned, contract_of, criteria_files,
@@ -548,8 +552,15 @@ def _check_report(run: scheme.Run) -> None:
                          "rules ask for, add a line `- **Tracker:** <what the ticket shows now>` to State")
     unnamed = _missing_not_fixed(run, report)
     if unnamed:
-        raise ValueError(f"the report leaves out findings that were not fixed: {', '.join(unnamed)}; list each one of "
-                         f"{NOT_FIXED_FILE} with its id, severity, title and place under `Not fixed` in Final review")
+        raise ValueError(f"the report leaves out findings that were not fixed: {', '.join(unnamed)}; under `Not fixed` in "
+                         "Final review each row of "
+                         f"{NOT_FIXED_FILE} is an entry of its own with its full id, its severity and its title as the "
+                         f"review wrote it: take them from {FINAL_REVIEW_FILE}")
+    # A run without a review, such as a draft, says why in its own words.
+    line = verdict_line(_not_fixed_rows(run))
+    if review_dirs(run) and _plain(_verdict(report)) != _plain(line):
+        raise ValueError(f"the Verdict of Final review is the run's own line and nothing else: `- **Verdict:** {line}`; "
+                         "explanations stand in the entries below it")
     common.check_no_disposable_links(
         report, run.dir, (WORK_DIR, *(f"{folder}/{steps_review.CHECKOUT_DIR}" for folder in review_dirs(run)))
     )
@@ -566,12 +577,31 @@ def _not_fixed_rows(run: scheme.Run) -> list[dict[str, Any]]:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.is_file() else []
 
 
-def _missing_not_fixed(run: scheme.Run, report: str) -> list[str]:
+def _plain(text: str) -> str:
+    """`text` without markdown marks, letter case and line breaks."""
+    return " ".join(re.sub(r"[*_`]", "", text).split()).casefold()
+
+
+def _point(report: str, label: str) -> str:
+    """The labelled point `label` of Final review, up to the next labelled one."""
     review = report.partition("### Final review")[2].partition("\n### ")[0]
-    # From the `Not fixed` point to the next labelled one.
-    found = re.search(r"^(?:[-*] +)?\**Not fixed\b.*?(?=^[-*] +\*\*[^*/\n]+:\*\*|\Z)", review, re.M | re.S | re.I)
-    listed = found.group(0) if found else ""
-    return [row["id"] for row in _not_fixed_rows(run) if not re.search(rf"(?<![\w-]){re.escape(row['id'])}(?!\d)", listed)]
+    found = re.search(rf"^(?:[-*] +)?\**{label}\b.*?(?=^[-*] +\*\*[^*/\n]+:\*\*|\Z)", review, re.M | re.S | re.I)
+    return found.group(0) if found else ""
+
+
+def _verdict(report: str) -> str:
+    return re.sub(r"^[-* ]*Verdict[* ]*:", "", _point(report, "Verdict").strip(), flags=re.I)
+
+
+def _missing_not_fixed(run: scheme.Run, report: str) -> list[str]:
+    entries = [_plain(part) for part in re.split(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+", _point(report, "Not fixed"), flags=re.M)]
+
+    def listed(row: dict[str, Any]) -> bool:
+        cid = re.compile(rf"(?<![\w-]){re.escape(_plain(row['id']))}(?!\d)")
+        return any(cid.search(item) and re.search(rf"\b{row['severity'].lower()}\b", item) and _plain(row["title"]) in item
+                   for item in entries)
+
+    return [row["id"] for row in _not_fixed_rows(run) if not listed(row)]
 
 
 def _review_files(run: scheme.Run) -> list[Path]:
@@ -593,9 +623,10 @@ CHAT_FILES = {
     "contract": lambda run: [run.dir / "ticket.md", run.dir / SCOPE_FILE, *criteria_files()],
     "closeout": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / SCOPE_FILE,
                              *sorted({*run.dir.glob("*verify.md"), *run.dir.glob("fix*.md"), *run.dir.glob("*-fix-*.md")}),
-                             *(path for path in sorted(run.dir.glob(f"final-*/{steps_review.EVIDENCE_FILE}"))
+                             *(path for path in sorted(run.dir.glob(f"final-*/{evidence.EVIDENCE_FILE}"))
                                if not path.parent.name.endswith(develop_final.RECORDING)),
                              *sorted(run.dir.glob(f"final-*/{stand_place.STAND_FILE}")), run.dir / develop_final.WARNINGS_FILE, run.dir / SETUP_FILE, run.dir / NOT_FIXED_FILE,
+                             run.dir / FINAL_REVIEW_FILE,
                              *_review_files(run), run.dir / CHECKS_DIR, run.dir / scheme.RUN_FILE,
                              run.scheme.root / "SKILL.md"],
 }
@@ -607,13 +638,18 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     if state.get("work") and Path(state["work"]).is_dir():
         stat = git(state["work"], "diff", "--stat", f"{state['base']}...HEAD", check=False).strip()
     question = text if status == "needs_user_input" else "none"
-    left = [f"`{row['id']}` {row['severity']} {row['title']} ({row['where']}): {row['why']}" for row in _not_fixed_rows(run)]
+    rows = open_at_stop(run)
+    left = [entry(row) for row in rows]
+    reviewed = any((run.dir / name / scheme.RUN_FILE).is_file()
+                   and wctx.load_yaml_mapping(run.dir / name / scheme.RUN_FILE).get("status") == "completed"
+                   for name in review_dirs(run))
+    verdict = verdict_line(rows) if reviewed else "there was no review yet"
     sections = {
         "What changed": f"```\n{stat}\n```" if stat else "nothing was committed",
         "How to see it": "none",
         "Needs from you": question,
         "Follow-ups": "none",
-        "Final review": "- **Verdict:** the run ended before its report.\n- **Fixed after the first review:** none\n"
+        "Final review": f"- **Verdict:** {verdict}\n- **Fixed after the first review:** none\n"
                         "- **Not fixed:** " + ("".join(f"\n  - {line}" for line in left) or "none"),
         "Not checked": "none",
         "Accepted risks": "none",
@@ -668,7 +704,7 @@ def promoted(run: scheme.Run, draft: str) -> None:
     data["pr"]["draft"] = False
     state = state_of(run)
     for key in ("final", "pushes", "push_limit", "limit_told", "superseded", "wait_exits", "real_waits", "wait_answers", "wait_head", "wait_chat", "wait_again", "wait_closed",
-                "reviewed_head", "reviews",
+                "reviewed_head", "reviews", "review_commits", "left_open", "left_checked",
                 "seats", "settled", "turns", "report_copy",
                 # The draft's worker never saw the Scope, its push says nothing about the target branch by now, and
                 # its worktree, with what `setup` installed there, is gone.

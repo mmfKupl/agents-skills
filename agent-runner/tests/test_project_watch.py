@@ -253,6 +253,8 @@ class ProjectWatchTests(unittest.TestCase):
             "PATH": f"{fake_gh}{os.pathsep}{os.environ.get('PATH', '')}",
             # No file with other words, so the texts are the English ones.
             project_messages.MESSAGES_VARIABLE: "",
+            # A spawned review reads its ticket from the tracker itself: nothing here may reach the network.
+            "https_proxy": "http://127.0.0.1:9",
             # Never the settings of the Claude Code that runs these tests.
             "CLAUDE_CONFIG_DIR": str(self.root / "claude"),
             "CODEX_HOME": str(self.root / "codex"),
@@ -380,7 +382,7 @@ class ProjectWatchTests(unittest.TestCase):
         """A review of a ticket reads the ticket's pull request: origin holds one per test ticket, `gh` lists them."""
         origin = self.root / "github.com" / "acme" / "repo.git"
         origin.parent.mkdir(parents=True)
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(origin)], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(origin)], check=True, capture_output=True)
         refs = [f"change:refs/pull/{number}/head" for number in FAKE_PR_NUMBERS.values()]
         subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin", "main", *refs], check=True, capture_output=True)
@@ -2154,6 +2156,19 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertEqual(went, ["gemini", "claude"])
         self.assertEqual(state["turns"], {"billing": {"my review": "claude"}})
 
+    def test_closed_ticket_keeps_the_worktrees_of_its_run_and_chat(self) -> None:
+        copy = self.run_with_working_copy()
+        chat_copy = self.repo / ".claude" / "worktrees" / "uib-1-review"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "worktree-uib-1-review", str(chat_copy)],
+                       check=True, capture_output=True)
+        self.ok("ticket", "take", "UIB-1", "--workflow", "review", "--cwd", str(chat_copy), "--chat", "gone")
+        self.ok("ticket", "release", "UIB-1", "--chat", "gone")
+        self.closed = {"UIB-1"}
+
+        self.assertEqual(project_watch.cycle(), [])
+
+        self.assertTrue(copy.is_dir() and chat_copy.is_dir())
+
     def run_with_working_copy(self) -> Path:
         """An ended run whose chat worked in a worktree of the repository."""
         def git(*arguments: str) -> None:
@@ -2173,34 +2188,6 @@ class ProjectWatchTests(unittest.TestCase):
         with project_watch._state() as state:
             state["events"][0].update(state="finished", run_dir=str(run_dir))
         return copy
-
-    def test_working_copy_is_removed_once_the_ticket_is_closed(self) -> None:
-        copy = self.run_with_working_copy()
-
-        self.assertEqual(project_watch.cycle(), [])
-        self.assertTrue(copy.is_dir())                       # the ticket is still open
-
-        self.closed = {"UIB-1"}
-        self.assertEqual(project_watch.cycle(), ["UIB-1: closed in the tracker, worktree removed"])
-
-        self.assertFalse(copy.exists())
-        branches = subprocess.run(["git", "-C", str(self.repo), "branch", "--list", "worktree-*"],
-                                  capture_output=True, text=True).stdout
-        self.assertEqual(branches, "")
-        self.assertIn("copy_removed", project_watch.events(None, True)["events"][0])
-        self.assertEqual(project_watch.cycle(), [])
-
-    def test_working_copy_with_changes_is_kept(self) -> None:
-        copy = self.run_with_working_copy()
-        (copy / "notes.txt").write_text("not committed")
-        self.closed = {"UIB-1"}
-
-        lines = project_watch.cycle()
-
-        self.assertTrue(copy.is_dir())
-        self.assertIn("UIB-1: worktree kept", lines[0])
-        self.assertIn(str(copy), project_watch.events(None, True)["events"][0]["copy_kept"])
-        self.assertEqual(project_watch.cycle(), [])
 
     def test_comment_on_a_reviewed_ticket_goes_through_the_check_to_a_run(self) -> None:
         self.watched_project()
@@ -2234,7 +2221,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         project_watch.cycle(read_tracker=False)
         self.wait_for_runs()
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
+        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "/.claude/worktrees/" in item["cwd"])
         self.assertTrue(call["prompt"].startswith("/project-scope billing Report which review points the author closed"))
         # No ticket came under the trigger, so the project chat hears of this run by a line of its own.
         self.assertIn('UIB-1: the author_fixed run of the trigger "my review" has started, as event 1.',
@@ -2262,7 +2249,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertNotIn("check_dir", found[0])
         project_watch.cycle(read_tracker=False)
         self.wait_for_runs()
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
+        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "/.claude/worktrees/" in item["cwd"])
         self.assertIn("The developer's request, from their comment:\ncheck the migration too", call["prompt"])
         self.assertEqual(call["argv"][call["argv"].index("--tools") + 1], "Read,Grep,Glob,Bash,ToolSearch,Skill")
         settings = json.loads(call["argv"][call["argv"].index("--settings") + 1])
@@ -2816,6 +2803,24 @@ run:
         self.assertEqual(self.ok("watch", "digest", "--off"), {"daily_summary": "off"})
         self.assertIn("must look like 09:00", self.command("watch", "digest", "--at", "9")[2])
 
+    def test_old_event_whose_folder_holds_a_worktree_is_kept(self) -> None:
+        for name in ("beside", "inside"):
+            with self.subTest(name):
+                copy = self.run_with_working_copy() if name == "beside" else None
+                run_dir = Path(self.by_id()[1]["run_dir"])
+                if copy is None:    # an unfinished run keeps its worktree in its own folder
+                    (run_dir / "chat.yaml").unlink()
+                    subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "inside",
+                                    str(run_dir / "worktree")], check=True, capture_output=True)
+                long_ago = project_watch._stamp(NOW - timedelta(days=31))
+                with project_watch._state() as state:
+                    state["events"][0].update(found=long_ago, finished=long_ago)
+
+                project_watch.cycle()
+
+                self.assertIn(1, self.by_id())
+                self.assertTrue(run_dir.exists())
+
     def test_old_events_are_forgotten_with_their_folders_but_do_not_come_back(self) -> None:
         self.watched_project()
         self.issues = [issue("UIB-1", minutes_ago=30)]
@@ -2824,8 +2829,7 @@ run:
         with patch.object(project_watch, "_tell", return_value=None):
             project_watch.cycle(read_tracker=False)
         run_dir = Path(self.by_id()[1]["run_dir"])
-        long_ago = project_watch._stamp(NOW - timedelta(days=40))
-        self.closed = {"UIB-1"}
+        long_ago = project_watch._stamp(NOW - timedelta(days=31))
         with project_watch._state() as state:
             state["events"][0].update(found=long_ago, finished=long_ago)
 
@@ -2835,28 +2839,15 @@ run:
         self.assertFalse(run_dir.exists())
         self.assertEqual(project_watch.poll(NOW)["new"], [])   # the same move is still known
 
-    def test_working_copy_of_a_chat_goes_when_its_ticket_is_closed_and_the_chat_is_gone(self) -> None:
-        def git(*arguments: str) -> None:
-            subprocess.run(["git", "-C", str(self.repo), *arguments], check=True, capture_output=True)
-        git("init", "-q")
-        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
-        copies = {name: self.repo / ".claude" / "worktrees" / name for name in ("uib-1-review", "bridge-cse_1", "uib-3-dev")}
-        for name, folder in copies.items():
-            git("worktree", "add", "-q", "-b", f"worktree-{name}", str(folder))
+    def test_watching_names_a_listed_repository_it_cannot_refresh(self) -> None:
         self.watched_project()
-        for ticket, name, chat in (("UIB-1", "uib-1-review", "gone"), ("UIB-2", "bridge-cse_1", "gone"), ("UIB-3", "uib-3-dev", "alive")):
-            self.ok("ticket", "take", ticket, "--workflow", "review", "--cwd", str(copies[name]), "--chat", chat)
-            self.ok("ticket", "release", ticket, "--chat", chat)
-        self.live = {"project-chat": "project: Billing", "alive": "review: UIB-2"}
-        self.closed = {"UIB-1", "UIB-2", "UIB-3"}
+        (self.home / "repositories.yaml").write_text(f"- {self.home / 'gone'}\n")
+        project_watch.cycle()
+        project_watch.repository_sync.wait()
 
         lines = project_watch.cycle()
 
-        self.assertEqual(lines, [f"UIB-1: closed in the tracker, {copies['uib-1-review']} removed"])
-        self.assertEqual([folder.is_dir() for folder in copies.values()], [False, True, True])
-        record = (self.home / "tickets" / "UIB-2.md").read_text()
-        self.assertIn("the application that made this copy removes it", record)
-        self.assertEqual(project_watch.cycle(), [])
+        self.assertIn(f"problem: {self.home / 'gone'} could not be refreshed: the folder is not there", lines)
 
     def test_pause_stops_polling_and_resume_holds_what_came_in(self) -> None:
         self.watched_project()
@@ -3072,12 +3063,6 @@ run:
         del self.live["claude-session-1"]                                 # it was stopped: it wakes with what it had
         self.assertEqual(self.ok("watch", "open", "1", "--title", "another")["chat"], title)
         self.assertEqual(calls()[-1]["argv"], ["--bg", "--resume", "claude-session-1"])
-
-        self.closed = {"UIB-1"}                                           # the ticket is over: the chat goes with the copy
-        with patch.object(project_watch, "_tell", return_value=None):
-            lines = project_watch.cycle()
-        self.assertIn(["stop", "claude-s"], [call["argv"] for call in calls()])
-        self.assertEqual((lines, copy.is_dir()), (["UIB-1: closed in the tracker, worktree removed"], False))
 
     def test_run_that_fails_is_recorded_and_the_project_chat_is_told(self) -> None:
         self.watched_project()
@@ -3705,7 +3690,7 @@ run:
         self.project()
         for model, effort, top in (("gpt-6.3-astra", "xhigh", True), ("gpt-6.3-astra", "high", False),
                                    ("fable", "high", True), ("gemini-4-carbon", "high", True), ("opus", "xhigh", False)):
-            with self.subTest(model=model, effort=effort), patch.object(project_watch, "_sync_project_repo"), \
+            with self.subTest(model=model, effort=effort), patch.object(project_watch.repository_sync, "sync", return_value=None), \
                     patch.object(project_watch.subprocess, "Popen", return_value=Mock(pid=1)) as popen:
                 run = {"command": "/develop-task {ticket}", "model": model, "effort": effort}
                 project_watch._spawn_scheme("billing", str(self.root), run, {"id": 1, "ticket": "UIB-7"},
@@ -4017,35 +4002,6 @@ run:
         )
         self.assertEqual(project_watch._question_count("1. Keep old format?\n\n- Decided without you: Repaired tooling.\n"), 1)
         self.assertEqual(project_watch._question_count("Should we keep the old API?\n- Decided without you: Repaired tooling.\n"), 1)
-
-    def test_sync_project_repo_fast_forwards_local_default_branch_to_origin_default(self) -> None:
-        import subprocess
-        upstream = self.root / "upstream.git"
-        clone = self.root / "clone-uib"
-        subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=dev", str(upstream)], check=True)
-        work_up = self.root / "work-up"
-        subprocess.run(["git", "clone", "-q", str(upstream), str(work_up)], check=True)
-        git_up = ["git", "-C", str(work_up), "-c", "user.email=t@example.com", "-c", "user.name=t"]
-        (work_up / "f.txt").write_text("v1\n", encoding="utf-8")
-        subprocess.run([*git_up, "add", "f.txt"], check=True)
-        subprocess.run([*git_up, "commit", "-q", "-m", "c1"], check=True)
-        subprocess.run([*git_up, "push", "-q", "origin", "HEAD:dev"], check=True)
-
-        subprocess.run(["git", "clone", "-q", "--branch", "dev", str(upstream), str(clone)], check=True)
-        subprocess.run(["git", "-C", str(clone), "remote", "set-head", "origin", "dev"], check=True)
-
-        # Upstream advances to c2 while local clone sits on c1 (or another branch).
-        (work_up / "f.txt").write_text("v2\n", encoding="utf-8")
-        subprocess.run([*git_up, "add", "f.txt"], check=True)
-        subprocess.run([*git_up, "commit", "-q", "-m", "c2"], check=True)
-        subprocess.run([*git_up, "push", "-q", "origin", "HEAD:dev"], check=True)
-        c2 = subprocess.run([*git_up, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-
-        ref = project_watch._sync_project_repo(clone, force=True)
-        self.assertEqual(ref, "origin/dev")
-        local_dev = subprocess.run(["git", "-C", str(clone), "rev-parse", "dev"],
-                                   capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(local_dev, c2)
 
 
 if __name__ == "__main__":

@@ -405,7 +405,9 @@ def job_configuration(task: dict[str, Any], task_path: Path, worktree_root: Path
     if mode == "danger_full_access":
         return configuration
     writes = mode in ("workspace_write", "review_copy")
-    github = task["permissions"].get("tracker_access") == "read_only" or task["permissions"].get("host_commands")
+    # A job that checks findings reads the tracker in `review_copy` and gets no GitHub with it.
+    github = task["permissions"].get("host_commands") or (task["permissions"].get("tracker_access") == "read_only"
+                                                         and mode == "read_only")
     configuration["hosts"] = list(dict.fromkeys(
         (*(GITHUB_HOSTS if github else ()), *task["permissions"].get("read_hosts", []))))
     filesystem = {path: "deny" for path in _escape_sockets()}

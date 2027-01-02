@@ -51,6 +51,10 @@ question, not as a bug.
 
 ## Write down what to expect first
 
+First list the cases: for every page or surface the change touches, its main successful and
+its main failing cases. Each one ends with the file that shows it, or with the reason it
+cannot be recorded; none is left out in silence.
+
 Before the walkthrough, list what the developer should see at each key state of each
 scenario: which elements are there, their text and state, and what must stay as it was.
 Take the list from the requirements, the design, and the same screen on the base build,

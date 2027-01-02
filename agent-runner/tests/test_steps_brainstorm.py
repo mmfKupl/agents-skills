@@ -386,7 +386,7 @@ class BrainstormLaunchTest(unittest.TestCase):
         run = {"command": "/brainstorm-task {ticket} --depth architectural interactive", "model": "sonnet",
                "effort": "high"}
         with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), \
-                mock.patch.object(project_watch, "_sync_project_repo"), \
+                mock.patch.object(project_watch.repository_sync, "sync", return_value=None), \
                 mock.patch("subprocess.Popen", side_effect=fake_popen):
             project_watch._spawn_scheme("demo", str(repo), run, event, temp / "run", pair_id=None)
         project_watch._children.pop(43212, None)

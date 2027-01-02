@@ -8,6 +8,7 @@ of the target branch that the worker took part in, which is checked before its p
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,8 @@ CHECKS_FILE = "checks.yaml"
 NOTES_FILE = "author-notes.md"
 DECISIONS_FILE = "decisions.md"
 NOT_FIXED_FILE = "not-fixed.yaml"
+FINAL_REVIEW_FILE = "final-review.md"
+KIND_WORDS = (("defect", "defect"), ("simpler", "cut"), ("test", "test"))
 REVIEW_DIRS = ("review", "review-2", "review-3")
 FIX_ROUNDS = 2
 # A small run whose diff has this many added and removed lines is reviewed as a standard one.
@@ -130,8 +133,12 @@ def _beside(run: scheme.Run, folders: dict[int, str], seats: list[dict[str, Any]
 
 def _started(run: scheme.Run, launches: list[dict[str, Any]]) -> list[dict[str, Any]]:
     with run.lock:
-        reviews = state_of(run).setdefault("reviews", [])
+        state = state_of(run)
+        reviews = state.setdefault("reviews", [])
         reviews.extend(launch["folder"] for launch in launches if launch["folder"] not in reviews)
+        # How many commits each review saw: a later one may have closed what it left.
+        for launch in launches:
+            state.setdefault("review_commits", {}).setdefault(launch["folder"], len(state.get("commits") or []))
         run.save()
     return launches
 
@@ -190,8 +197,6 @@ def _why_not_fixed(claim: dict[str, Any]) -> str | None:
         return "a remark about tests is not fixed without the developer's word"
     if claim["kind"] == "defect" and claim["severity"] not in FIXED_SEVERITIES:
         return f"{claim['severity']} is not fixed without the developer's word"
-    if claim["kind"] != "defect" and not of_the_change:
-        return "a cut found in the review of a fix starts no new round of fixes"
     return None
 
 
@@ -204,7 +209,8 @@ def confirmed(run: scheme.Run, folders: list[str]) -> tuple[list[dict[str, Any]]
         groups: dict[str, list[dict[str, Any]]] = {}
         path = run.dir / folder / steps_review.FINDINGS_FILE
         for claim in (F.load(path)["claims"] if path.is_file() else []):
-            if (claim.get("result") or {}).get("verdict") == "confirmed":
+            # What the recording lacks is recorded again, never given to the code's author.
+            if (claim.get("result") or {}).get("verdict") == "confirmed" and not F.of_recording(claim):
                 groups.setdefault(claim.get(F.SAME_AS) or claim["id"], []).append({**claim, "id": f"{folder}/{claim['id']}"})
         for group in groups.values():
             fixable = [claim for claim in group if _why_not_fixed(claim) is None]
@@ -217,13 +223,87 @@ def confirmed(run: scheme.Run, folders: list[str]) -> tuple[list[dict[str, Any]]
     return to_fix, left
 
 
+def _current(run: scheme.Run) -> list[str]:
+    return [name for name in review_dirs(run) if name not in (state_of(run).get("superseded") or [])]
+
+
+def _left(run: scheme.Run) -> list[dict[str, Any]]:
+    """The confirmed findings that stay for the developer, each with why: those no worker is asked to fix and the cuts
+    still open at a limit, without those a later fix turned out to have closed."""
+    state = state_of(run)
+    closed = {cid for cid, value in (state.get("left_checked") or {}).items() if value["verdict"] == "did_not_hold_up"}
+    claims = [*({**claim, "why": _why_not_fixed(claim)} for claim in confirmed(run, _current(run))[1]),
+              *(state.get("left_open") or {}).values()]
+    return [claim for claim in claims if claim["id"] not in closed]
+
+
+def _rows(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"id": claim["id"], "kind": claim["kind"], "severity": claim["severity"], "title": claim["title"],
+             "where": claim.get("where", ""), "why": claim["why"]} for claim in claims]
+
+
+def entry(row: dict[str, Any]) -> str:
+    return f"`{row['id']}` {row['severity']} {row['title']} ({row['where']}): {row['why']}"
+
+
+def verdict_line(rows: list[dict[str, Any]]) -> str:
+    """The verdict of the report: how many findings of each severity and kind are open."""
+    parts = []
+    for severity in F.SEVERITIES:
+        kinds = [row["kind"] for row in rows if row["severity"] == severity]
+        if kinds:
+            named = ", ".join(f"{kinds.count(kind)} {word}{'s' if kinds.count(kind) > 1 else ''}"
+                              for kind, word in KIND_WORDS if kind in kinds)
+            parts.append(f"{len(kinds)} {severity} ({named})")
+    if not parts:
+        return "nothing open"
+    serious = any(row["severity"] in FIXED_SEVERITIES for row in rows)
+    return f"{'' if serious else 'no open P0-P2; '}open: {', '.join(parts)}"
+
+
 def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
-    """The confirmed findings no worker was asked to fix, for the report; kept in `not-fixed.yaml`."""
-    rows = [{"id": claim["id"], "kind": claim["kind"], "severity": claim["severity"], "title": claim["title"],
-             "where": claim.get("where", ""), "why": _why_not_fixed(claim)}
-            for claim in confirmed(run, [name for name in review_dirs(run) if name not in (state_of(run).get("superseded") or [])])[1]]
+    """The findings that stay for the developer: in `not-fixed.yaml`, and with the verdict line in `final-review.md`,
+    ready for the report."""
+    rows = _rows(_left(run))
     (run.dir / NOT_FIXED_FILE).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    listed = "".join(f"\n  - {entry(row)}" for row in rows) or " none"
+    (run.dir / FINAL_REVIEW_FILE).write_text(f"- **Verdict:** {verdict_line(rows)}\n- **Not fixed:**{listed}\n",
+                                             encoding="utf-8")
     return rows
+
+
+def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
+    """What is open when a run stops: what stays for the developer, and what was to be fixed and no check has closed."""
+    state = state_of(run)
+    rounds = [*((state.get("final") or {}).get("rounds") or []),
+              *(past for merge in (state.get("settled") or {}).values() for past in merge["rounds"])]
+    closed = {cid for past in rounds for cid, value in past["verdicts"].items() if value["verdict"] == "did_not_hold_up"}
+    pending = [{**claim, "why": "it was to be fixed when the run stopped"}
+               for claim in confirmed(run, _current(run))[0] if claim["id"] not in closed]
+    return _rows([*_left(run), *pending])
+
+
+def leave_open(run: scheme.Run, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]], limit: str) -> bool:
+    """Whether only cuts are open. No run stops for those: they stay for the developer, each with why."""
+    if any(claim["kind"] != "simpler" for claim in claims):
+        return False
+    for claim in claims:
+        verdict = verdicts[claim["id"]]["verdict"]
+        why = (f"a cut that its check could not decide ({verdict})" if verdict in UNDECIDED
+               else f"a cut still open at the limit of {limit}")
+        state = state_of(run)
+        state.setdefault("left_open", {})[claim["id"]] = {**claim, "why": why, "commits": len(state.get("commits") or [])}
+    run.save()
+    return True
+
+
+def recheck_left(run: scheme.Run) -> list[dict[str, Any]]:
+    """Each finding left unfixed before a later fix is asked once more, so that one the fix closed is not listed."""
+    state = state_of(run)
+    seen, now = state.get("review_commits") or {}, len(state.get("commits") or [])
+    # A cut left at a limit was checked then; any other finding was last looked at by its review.
+    stale = [claim for claim in _left(run) if claim.get("commits", seen.get(claim["id"].split("/")[0], now)) < now]
+    return check_again(run, "left", stale, state.setdefault("left_checked", {}), state.get("turns") or [], left=True)
 
 
 def _card(claim: dict[str, Any], verdict: dict[str, Any] | None = None) -> str:
@@ -308,8 +388,9 @@ def _answers(run: scheme.Run, turns: list[str]) -> str:
 
 
 def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]],
-                turns: list[str], place_file: Path | None = None) -> list[dict[str, Any]]:
-    """Each claim's own check on the change as it is now, into `verdicts`; one that passed is not asked again."""
+                turns: list[str], place_file: Path | None = None, *, left: bool = False) -> list[dict[str, Any]]:
+    """Each claim's own check on the change as it is now, into `verdicts`; one that passed is not asked again.
+    With `left`, the claims no worker was asked to fix, where a check that does not finish stops nothing."""
     pending = [claim for claim in claims if (verdicts.get(claim["id"]) or {}).get("verdict") != "did_not_hold_up"]
     if not pending:
         return []
@@ -318,10 +399,11 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
     job = common.Job("finding-verifier", vendor, model, effort, common.SIZE_PROFILES[run.size], text)
     dev_answers, chat_notes = common.developer_answers_text(run), common.chat_decisions_text(run)
     said, work = _answers(run, turns), worktree(run)
-    note = ("The change now holds a fix for each claim, or its author answered that it does not reproduce. Run each check "
-            "again on the change as it is now and judge by what you see, not by the author's answer. Answer `confirmed` "
-            "only when the problem is still there. Wrap multi-step or env-setting checks in a scratch script rather than "
-            "raw `&&`/`env`.")
+    asked_for = ("Nobody was asked to fix these claims, but the change was fixed for other findings since they were made."
+                 if left else "The change now holds a fix for each claim, or its author answered that it does not reproduce.")
+    note = (f"{asked_for} Run each check again on the change as it is now and judge by what you see, not by the author's "
+            "answer. Answer `confirmed` only when the problem is still there. Wrap multi-step or env-setting checks in a "
+            "scratch script rather than raw `&&`/`env`.")
     if dev_answers:
         note += (" If the developer's answer resolves or dismisses a claim, return `did_not_hold_up` for it citing that "
                  "answer.")
@@ -348,6 +430,14 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
             probe_notes, has_copied = verification.stage_fix_probes(run, folders, inputs)
             if has_copied:
                 extra_dirs = {"read_dirs": [str(inputs)]}
+        if ticket := run.data.get("ticket"):
+            probe_notes.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
+        if (saved := run.dir / TICKET_TEXT_FILE).is_file():
+            inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
+            inputs.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(saved, inputs / TICKET_TEXT_FILE)
+            extra_dirs = {"read_dirs": [str(inputs)]}
+            probe_notes.append(f"The saved ticket text (description and comments) is {inputs / TICKET_TEXT_FILE}.")
         parts = [read(text), *packets, *probe_notes, *stand_place.note(place), dev_answers, chat_notes, said, note]
         return {"prompt": "\n\n".join(filter(None, parts)) + "\n", "workspace": str(work), "ref": "HEAD",
                 "read_hosts": stand_place.hosts(place), **extra_dirs}
@@ -359,7 +449,7 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
             if value := asked.verdicts.get(claim["id"]):
                 verdicts[claim["id"]] = {key: value[key] for key in ("verdict", "evidence")}
         run.save()
-    if asked.stopped:
+    if asked.stopped and not left:
         raise common.Stop("the check of the fix did not finish: " + "; ".join(asked.stopped))
     return asked.jobs
 
@@ -411,7 +501,8 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
     a review of the fix. With `before_merge`, the head before a merge the author resolved by hand, there is always a
     review, and it compares with that head too. A review of the fix starts from the head that was reviewed, so a
     finding left unfixed looks older to it and drops out: the claims are therefore followed by their own checks.
-    Every round asks everything anew. What is open after the last round stops the run, and nothing is pushed.
+    Every round asks everything anew. What is open after the last round stops the run, and nothing is pushed, unless
+    only cuts are open.
     """
     state, work, jobs = state_of(run), worktree(run), []
     record = state.setdefault("settled", {}).setdefault(label, {"fixes": 1, "limit": FIX_ROUNDS, "turns": list(turns),
@@ -480,6 +571,9 @@ def settle(run: scheme.Run, label: str, since: str, about: str, turns: list[str]
             return {"jobs": jobs, "rounds": len(rounds)}
         undecided = not answered and all(verdicts[claim["id"]]["verdict"] in UNDECIDED for claim in left)
         if undecided or record["fixes"] >= record["limit"]:
+            if leave_open(run, left, verdicts, f"{record['fixes']} rounds of fix and check before the push of a merge"):
+                not_fixed(run)
+                return {"jobs": jobs, "rounds": len(rounds)}
             raise common.Stop(f"open after {record['fixes']} round{'s' if record['fixes'] > 1 else ''} of fix and check, "
                               "so nothing was pushed:\n" + "\n".join(
                                   f"- {claim['id']} [{claim['severity']}] {claim['title']}: "

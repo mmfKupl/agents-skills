@@ -12,20 +12,24 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+import evidence
+import findings as F
 import scheme
 import stand_place
 import steps_common as common
 import steps_review
 import workflow_context as wctx
 from develop_fix import (
-    FIXED_SEVERITIES, REVIEW_DIRS, UNDECIDED, change_base, check_again, confirmed, fix_text, fix_turn, needs_review,
-    not_fixed, review_dirs, review_fix, start_review,
+    FIXED_SEVERITIES, REVIEW_DIRS, UNDECIDED, change_base, check_again, confirmed, fix_text, fix_turn, leave_open,
+    needs_review, not_fixed, recheck_left, review_dirs, review_fix, start_review,
 )
 from develop_work import CONTRACT_FILE, SCOPE_FILE, git, head_of, is_ancestor, read, state_of, target_ref, worktree
 
 # The first push and two rounds of fixes.
 MAX_PUSHES = 3
 RECORDING = "-recording"
+# How often a walk is made again because its recording lacks a case, before the developer is asked.
+RECORDING_REPEATS = 2
 WARNINGS_FILE = "review-warnings.md"
 FIXES = ("The final check of this change found what its author was then asked to fix. The first fix, when there was one, "
          "answers the reviews of the change; the later ones answer what was open on the pushed head.")
@@ -139,51 +143,58 @@ def _named_scenarios(run: scheme.Run) -> bool:
     return steps_review.names_scenario(lines)
 
 
-def _names(folder: Path) -> list[str]:
-    return [str(item["name"]) for item in steps_review.scenarios(folder)]
-
-
-def _check_walk(folder: Path, walked: list[str]) -> None:
-    steps_review.check_recording(folder, may_be_needless=True)
-    left = [name for name in walked if name not in _names(folder)] if steps_review.recording(folder).get("status") == "done" else []
-    if left:
-        raise ValueError(f"{steps_review.EVIDENCE_FILE}: the last walk also had {'; '.join(left)}: walk every scenario again, "
-                         "under the same names")
+def _check_walk(folder: Path, walked: list[str], current: dict[str, Any]) -> None:
+    # A walk made again for what its recording lacks cannot turn out to be needless.
+    evidence.check_recording(folder, may_be_needless=not current.get("repeats"))
+    if evidence.recording(folder).get("status") == "done":
+        evidence.check_keeps(folder, walked)
 
 
 def _walk_answered(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], folder: Path) -> bool:
     """Whether the chat already wrote a walk that holds, or a question of the walk. Neither needs the place any more."""
     if current.get("asked") == "walk" and (run.dir / scheme.QUESTION_FILE).is_file():
         return True
-    return scheme._artifact_problem(folder / steps_review.EVIDENCE_FILE, lambda _path: _check_walk(folder, _walked(run, record))) is None
+    return scheme._artifact_problem(folder / evidence.EVIDENCE_FILE,
+                                    lambda _path: _check_walk(folder, _walked(run, record), current)) is None
 
 
 def _walked(run: scheme.Run, record: dict[str, Any]) -> list[str]:
-    walks = [past["walk"] for past in record["rounds"] if past.get("walk")]
-    return _names(run.dir / walks[-1]) if walks else []
+    return evidence.names(run.dir / record["walk"]) if record.get("walk") else []
+
+
+def _drop_walk(current: dict[str, Any]) -> None:
+    """The round walks again: what judged the walk it had no longer counts."""
+    if name := current.pop("recording", None):
+        current.setdefault("replaced", []).append(name)
+    for key in ("walk", "judged", "gaps"):
+        current.pop(key, None)
 
 
 def _walk(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], folder: Path) -> list[dict[str, Any]]:
     """The chat walks the scenarios on the place and records them; a job judges the recording."""
-    walks = [past["walk"] for past in record["rounds"] if past.get("walk")]
     walked = _walked(run, record)
+    if record.get("missing"):
+        evidence.write_missing(folder, record["missing"])
     current["asked"] = "walk"
     run.save()
     skill = run.scheme.root.parent / "visual-evidence" / "SKILL.md"
-    earlier = [run.dir / name / steps_review.EVIDENCE_FILE for name in walks[-1:]]
+    earlier = [run.dir / record["walk"] / evidence.EVIDENCE_FILE] if record.get("walk") else []
     turns = scheme.ask_chat(
-        run, run.scheme.root / "steps" / "evidence.md", folder / steps_review.EVIDENCE_FILE,
+        run, run.scheme.root / "steps" / "evidence.md", folder / evidence.EVIDENCE_FILE,
         [folder / stand_place.STAND_FILE, run.scheme.root / "steps" / "stand.md", run.dir / "ticket.md", run.dir / SCOPE_FILE,
-         run.dir / CONTRACT_FILE, run.dir / WARNINGS_FILE, *earlier, run.dir / scheme.RUN_FILE, skill],
-        lambda path: _check_walk(path.parent, walked))
+         run.dir / CONTRACT_FILE, run.dir / WARNINGS_FILE, folder / evidence.MISSING_FILE, *earlier, run.dir / scheme.RUN_FILE, skill],
+        lambda path: _check_walk(path.parent, walked, current))
     current["walk"] = folder.name
+    # A walk nobody made leaves the earlier one as what the next walk keeps.
+    if evidence.recording(folder).get("status") == "done":
+        record["walk"] = folder.name
     run.save()
     return turns
 
 
-def _judge_recording(run: scheme.Run, current: dict[str, Any]) -> None:
+def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str, Any]) -> None:
     folder = run.dir / current["walk"]
-    if steps_review.has_media(folder):
+    if evidence.has_media(folder):
         work, name = worktree(run), f"{current['walk']}{RECORDING}"
         base, request = change_base(run, work)
         result = start_review(run, work, name, "the recording", base, request, exact_base=True, recording=str(folder),
@@ -191,6 +202,13 @@ def _judge_recording(run: scheme.Run, current: dict[str, Any]) -> None:
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the recording was not judged: {result['question'] or result['error']}")
         current["recording"] = name
+        claims = [claim for claim in F.load(run.dir / name / steps_review.FINDINGS_FILE)["claims"] if F.of_recording(claim)]
+        current["gaps"] = evidence.gap_lines([claim for claim in claims if claim["result"]["verdict"] == "confirmed"])
+        record["missing"] = current["gaps"]
+        for claim in claims:
+            if claim["result"]["verdict"] != "confirmed":
+                run.mark(f"The watcher of {current['walk']} says its recording lacks something, and the check did not "
+                         f"confirm it ({claim['result']['verdict']}): {claim['title']}")
         unwatched = wctx.load_yaml_mapping(run.dir / name / scheme.RUN_FILE).get("unwatched")
         if unwatched:
             run.mark(f"Nobody judged the recording in {current['walk']}: {unwatched}.")
@@ -201,14 +219,14 @@ def _judge_recording(run: scheme.Run, current: dict[str, Any]) -> None:
 def _failed_scenarios(run: scheme.Run, walk: str) -> list[dict[str, Any]]:
     """The scenarios of a walk whose assertions failed because of the change, in the form of a confirmed defect."""
     found = []
-    for number, item in enumerate(steps_review.scenarios(run.dir / walk), 1):
+    for number, item in enumerate(evidence.scenarios(run.dir / walk), 1):
         failed = [str(one["check"]) for one in item["assertions"] if one["result"] == "failed"]
         if failed and not str(item.get("not_this_change") or "").strip():
             found.append({
                 "id": f"{walk}/S{number}", "kind": "defect", "severity": "P1", "title": f"The scenario fails: {item['name']}",
                 "where": "", "what_happens": "This did not hold on the running change: " + "; ".join(failed),
                 "why_it_matters": "It is a scenario of the request.", "how_to_check": "Expected: " + "; ".join(item["expected"]),
-                "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / steps_review.EVIDENCE_FILE}"}})
+                "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}})
     return found
 
 
@@ -264,8 +282,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             current.update(told=told, chat_told=chat_told, answered=True, checked=False, asked=None, place_done=False,
                            folder=f"final-{number}-answered-{told}")
             if current.pop("walk_open", False):
-                for key in ("walk", "judged", "recording"):
-                    current.pop(key, None)
+                current.pop("repeats", None)
+                _drop_walk(current)
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
@@ -280,8 +298,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 current.update(checked=False, asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
             if current.pop("walk_open", False):
                 current.update(asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
-                for key in ("walk", "judged", "recording"):
-                    current.pop(key, None)
+                current.pop("repeats", None)
+                _drop_walk(current)
             if current.get("red"):
                 current.pop("waited", None)
                 current.pop("red", None)
@@ -301,7 +319,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 turns += _place(run, current, folder)
             turns += _walk(run, record, current, folder)
         if current.get("walk") and not current.get("judged"):
-            _judge_recording(run, current)
+            _judge_recording(run, record, current)
         # Nothing after this needs the machine, and the wait is the longest part.
         stand_place.give_back(place_file)
         common.release_stands([str(work)])
@@ -318,30 +336,44 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 continue
             current.update(red=outcome.get("red"), waited=True)
             run.save()
-        state["superseded"] = [past["recording"] for past in rounds[:-1] if past.get("recording")]
+        state["superseded"] = [*(past["recording"] for past in rounds[:-1] if past.get("recording")),
+                               *(name for past in rounds for name in past.get("replaced") or [])]
         not_fixed(run)
         left, skipped = _open(run, record, current), ""
         if current.get("walk"):
-            made = steps_review.recording(run.dir / current["walk"])
+            made = evidence.recording(run.dir / current["walk"])
             skipped = str(made["reason"]) if made.get("status") == "skipped" else ""
-        if not left and not skipped and not current["red"]:
-            return {"rounds": number, "pushes": state.get("pushes", 0), "jobs": jobs, "turns": turns}
         decided = current["red"] or any(current["verdicts"][claim["id"]]["verdict"] not in UNDECIDED for claim in left)
         fixable = bool(left or current["red"]) and (decided or current.get("answered"))
         if fixable and may_push(run):
             _ask_fix(run, record, current, left)
             continue
+        gaps = current.get("gaps") or []
+        if gaps and current.get("repeats", 0) < RECORDING_REPEATS:
+            # Only the recording falls short: walked again, with no change to the code and no push.
+            current["repeats"] = current.get("repeats", 0) + 1
+            _drop_walk(current)
+            current.update(asked=None, place_done=False, folder=f"final-{number}-repeat-{current['repeats']}")
+            run.save()
+            continue
+        limit = f"{state.get('push_limit', MAX_PUSHES)} pushes of code"
+        # Nothing open, or only cuts, which stop no run: done.
+        if not skipped and not current["red"] and not gaps and leave_open(run, left, current["verdicts"], limit):
+            jobs += recheck_left(run)
+            not_fixed(run)
+            return {"rounds": number, "pushes": state.get("pushes", 0), "jobs": jobs, "turns": turns}
         p0_p2 = any(claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES for claim in left)
         current.update(
             open=True,
             open_claims=bool(left),
             open_p0_p2=p0_p2,
-            walk_open=bool(skipped) or any(claim["id"].startswith(f"final-{number}") for claim in left),
+            walk_open=bool(skipped or gaps) or any(claim["id"].startswith(f"final-{number}") for claim in left),
         )
         run.save()
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]
         if skipped:
             lines.append(f"- The scenarios were not walked: {skipped}")
+        lines += [f"- The recording still lacks, after {RECORDING_REPEATS} repeats: {line}" for line in gaps]
         if current["red"]:
             lines.append(f"- The pull request's checks are red:\n{current['red']}")
         raise common.Stop(f"the pushed change was not handed over. Open after {state.get('pushes', 0)} "

@@ -407,11 +407,6 @@ def ticket_take(
             **({"title": title} if title else {}),
             **({"pair": my_pair} if my_pair is not None else {}),
         })
-        # A worktree that Claude Code made for the chat is remembered after the
-        # release too, so that it can be removed once the ticket is closed.
-        copies = meta.setdefault("copies", [])
-        if "/.claude/worktrees/" in f"{mine['cwd']}/" and all(copy.get("cwd") != mine["cwd"] for copy in copies):
-            copies.append({"cwd": mine["cwd"], "chat": chat["id"]})
         if project and project not in meta["projects"]:
             meta["projects"].append(project)
         if changed:

@@ -146,12 +146,12 @@ The runner passes the model, the effort, the fixed and task developer instructio
 
 The sandbox uses `failIfUnavailable: true` and `allowUnsandboxedCommands: false`: where it cannot start (for example Linux without bubblewrap), the job fails instead of running unsandboxed. User and project settings, hooks, and `CLAUDE.md` still load; MCP servers do not, with one exception below.
 
-Tracker access. A task's `permissions.tracker_access` is `none` (the default) or `read_only`, which only a `read_only` or `review_copy` task may hold. `dispatch` gives `read_only` to a `reader` and a `reviewer` and `none` to every other role; `dispatch --no-tracker` takes it from either and the scheme step key `tracker: false` from a reader, as for brainstorm's `challenge`, which builds a contract from the Scope alone. `AGENT_RUNNER_TRACKER_MCP` is the base name of the tracker's MCP server, `linear` by default. Claude uses the base name as the server name; Antigravity uses the first of `<base>` and `<base>_<base>` that its configs name and that has a cached tool list, or, when its configs name neither, the first with a cached tool list (`agy mcp remove` leaves a server's cached tools behind). The task and its result record only that base name.
+Tracker access. A task's `permissions.tracker_access` is `none` (the default) or `read_only`, which only a `read_only` or `review_copy` task may hold. `dispatch` gives `read_only` to a `reader`, a `reviewer` and a `finding-verifier` and `none` to every other role; `dispatch --no-tracker` takes it from any of them and the scheme step key `tracker: false` from a reader, as for brainstorm's `challenge`, which builds a contract from the Scope alone. `AGENT_RUNNER_TRACKER_MCP` is the base name of the tracker's MCP server, `linear` by default. Claude uses the base name as the server name; Antigravity uses the first of `<base>` and `<base>_<base>` that its configs name and that has a cached tool list, or, when its configs name neither, the first with a cached tool list (`agy mcp remove` leaves a server's cached tools behind). The task and its result record only that base name.
 
 - Claude: the runner copies the server's entry from `.claude.json` (`$CLAUDE_CONFIG_DIR`, then `~`), else from the synced plugin's `.mcp.json`, into a `0600` file in a private `0700` temporary directory of the job, outside the worktree, the scratch and the run directory, and passes it with `--mcp-config`. Only an entry with just `type` (`http` or `sse`) and a `url` without a user name, password or query string is copied, since anything else may hold a credential; without a usable entry the job runs with no MCP server. The job gets `ToolSearch` and allow rules for the server's reading tools, under both the names Linear used (`get_*`, `list_*`, `search_*`, `extract_images`, `whoami`) and the ones it uses now (`RetrieveEntities`, `SearchEntities` and the like); `*diff*` tools and every write prefix (`mcp__<name>__save*`, `delete*`, …) are denied, so an allow rule in user or project settings cannot open a write (deny beats allow), and any other tool is refused, since nobody answers a prompt. The wrap-up turn keeps the same server and tools, so the prompt cache holds, and denies them all with `mcp__*`. `MCP_TIMEOUT` and `MCP_TOOL_TIMEOUT` are set for every job.
-- Antigravity: every job gets `--settings` with `permissions.deny`, which holds under `--dangerously-skip-permissions`. Only `mcp(*)`, `mcp(<server>/*)` and exact `mcp(<server>/<tool>)` match. A job without tracker access, and every wrap-up turn, is denied `mcp(*)`. A reader or a reviewer is denied every other server Antigravity knows (its tool caches under `antigravity-cli/mcp/`, `~/.gemini/config/mcp_config.json`, and each plugin's `~/.gemini/config/plugins/*/mcp_config.json` or Agent Plugins `mcp.json`, under its folder's name and the `name` of its `plugin.json`) and each tracker tool in the caches of both roots that is not a read, plus the `*diff*` tools; without a cache of the tracker's tools, or when `~/.gemini/config/plugins.json` registers external plugins the runner does not read, it is denied `mcp(*)`. Antigravity denies only exact tool names from its cache, so a write tool the tracker adds after the last cache refresh stays open to Gemini readers until agy caches it; this risk is accepted. Antigravity also loads MCP servers from the workspace (`.agents/`, `.agent/`, `_agents/`, `_agent/` from the working directory up to the repository root, with `mcp_config.json`, `plugins/*/mcp_config.json`, `plugins/*/mcp.json` or `plugins.json`); the runner does not list them, so a reader whose worktree has any such file runs with `mcp(*)` and no tracker.
-- Antigravity runs a `reviewer` under `bwrap` on Linux: the disk is read-only but for the copy, the claims folder, Antigravity's own state and a `/tmp` of its own: the job's scratch folder stands in the place of the machine's `/tmp`, so the job neither sees nor writes what other runs keep there. The network is open, so what it may not do there is held by the deny rules and its role.
-- Codex: the tracker is not connected. A job is told so and reports in `warnings` what it could not read. A job with tracker access, and every `reviewer`, may read GitHub: Codex's network proxy passes only GET, HEAD and OPTIONS to GitHub's hosts and to the task's `read_hosts`, so a job there can look at the running change but not sign in or save. `gh api <path>` works; what `gh` reads with GraphQL (`gh pr`, `gh issue`, whether a review thread is resolved) does not. A `reviewer` writes only in its copy, its claims folder and its scratch folder.
+- Antigravity: every job gets `--settings` with `permissions.deny`, which holds under `--dangerously-skip-permissions`. Only `mcp(*)`, `mcp(<server>/*)` and exact `mcp(<server>/<tool>)` match. A job without tracker access, and every wrap-up turn, is denied `mcp(*)`. A reader, a reviewer or a verifier is denied every other server Antigravity knows (its tool caches under `antigravity-cli/mcp/`, `~/.gemini/config/mcp_config.json`, and each plugin's `~/.gemini/config/plugins/*/mcp_config.json` or Agent Plugins `mcp.json`, under its folder's name and the `name` of its `plugin.json`) and each tracker tool in the caches of both roots that is not a read, plus the `*diff*` tools; without a cache of the tracker's tools, or when `~/.gemini/config/plugins.json` registers external plugins the runner does not read, it is denied `mcp(*)`. Antigravity denies only exact tool names from its cache, so a write tool the tracker adds after the last cache refresh stays open to Gemini readers until agy caches it; this risk is accepted. Antigravity also loads MCP servers from the workspace (`.agents/`, `.agent/`, `_agents/`, `_agent/` from the working directory up to the repository root, with `mcp_config.json`, `plugins/*/mcp_config.json`, `plugins/*/mcp.json` or `plugins.json`); the runner does not list them, so a reader whose worktree has any such file runs with `mcp(*)` and no tracker.
+- Antigravity runs a `reviewer` and a `finding-verifier` under `bwrap` on Linux: the disk is read-only but for the copy, the claims folder, Antigravity's own state and a `/tmp` of its own: the job's scratch folder stands in the place of the machine's `/tmp`, so the job neither sees nor writes what other runs keep there. The network is open, so what it may not do there is held by the deny rules and its role.
+- Codex: the tracker is not connected. A job is told so and reports in `warnings` what it could not read. A `read_only` job with tracker access, and every `reviewer`, may read GitHub, and a `finding-verifier` may not (it reads the ticket's text from `ticket-text.md`, which the run saves with the machine's Linear key when nobody handed it over): Codex's network proxy passes only GET, HEAD and OPTIONS to GitHub's hosts and to the task's `read_hosts`, so a job there can look at the running change but not sign in or save. `gh api <path>` works; what `gh` reads with GraphQL (`gh pr`, `gh issue`, whether a review thread is resolved) does not. A `reviewer` writes only in its copy, its claims folder and its scratch folder.
 - On Linux a Codex job that writes runs under `bwrap` and gets a `/tmp` of its own, its scratch folder in the place of the machine's, as Antigravity's reviewer does: a JVM that attaches an agent to itself needs a writable `/tmp`, whatever `TMPDIR` says, so inline Mockito runs. What the job needs of the machine's `/tmp` (its copy, the packet's folders, the packages its copy links to, the history of the repository) is put back, read-only but for the copy and the claims. The loopback is open; the package caches in the home folder, such as `~/.m2`, are read-only; Docker is closed. Without `bwrap` the job keeps only its scratch folder, and such a test cannot run. The user's and the repository's `AGENTS.md` both load, and the job is told that agents read its answer, so it is written in English.
 
 Usage is counted one way for every vendor: `input_tokens` is uncached input plus cache reads plus cache writes, `cached_input_tokens` is cache reads, `cache_write_input_tokens` is cache writes, and `reasoning_output_tokens` is thinking tokens. The attempt's `thread_id` is the Claude session ID, and `runner.claude_bin` records the CLI path. On SIGINT or SIGTERM the runner forwards SIGINT to the CLI's process group, kills it after the cleanup grace period, and finalizes `interrupted`.
@@ -413,10 +413,19 @@ stop, and the notification to send.
   keeps it for the project chat. That chat runs `agent-projects news <project> --wait`
   in the background: the command ends on the line, and a background command that ends
   starts a turn in the chat that runs it. A script cannot message a chat itself.
-- A run's worktree stays while its ticket is open, because the run may be
-  continued with an answer. Once the ticket is Done, Canceled, Won't do, or Duplicate
-  in Linear, the next reading removes the copy and its branch. A copy with changes
-  that are not committed is kept and named in `watch list --all`.
+- Nothing removes a worktree by itself: not the worktrees of runs and not those of
+  chats, whatever the state of their tickets. Removing a project removes the worktrees
+  of its runs, without force, and a run removes its own temporary checkout when it
+  completes.
+- The default branches of the repositories refresh every five minutes: those of the
+  projects, and those the machine lists in `repositories.yaml` in the projects' folder
+  (`~/agent-projects`), a YAML list whose entries are a path, or `path` with
+  `fetch_only: true`; `~` is allowed. `origin`'s default branch is always fetched. A
+  checkout that stands on it with no changed tracked files is fast-forwarded, any
+  other keeps its branch and files, and in one on another branch the local default
+  branch is fast-forwarded. In a fetch-only repository nothing moves. A repository
+  that cannot be refreshed is named among the problems of the watching, and the others
+  go on. Nothing is installed or restarted.
 - `watch install` writes a systemd user service that survives a logout when lingering
   is on for the user. `scripts/install-skills.sh` restarts it; the runs it started
   keep going. Elsewhere, keep `agent-projects watch run` running yourself.
@@ -428,8 +437,8 @@ stop, and the notification to send.
   trusted only when its command line names the run's folder.
 - Names of people and statuses from the tracker are reduced to plain words before
   they go into a prompt, and the text of a ticket or comment reaches only the check,
-  between fences that hold a random word. Worktrees are removed only when they
-  are named after the run, as the runner names them.
+  between fences that hold a random word. Removing a project removes a worktree only
+  when it is named after the run, as the runner names them.
 - The events that wait are a queue. The loop starts the oldest first, and only while
   fewer than the limit run: three unless `watch limit <n>` says otherwise. Checks
   have a queue of their own with the same limit. A reading that adds more events
@@ -444,12 +453,8 @@ stop, and the notification to send.
   what finished, what failed, what waits for the developer, and what the runs cost.
 - An event that has been over for thirty days is forgotten with its folders; its key
   stays, so the same move or comment is not taken for news again. Old message
-  folders go the same way.
-- `ticket take` remembers a worktree that Claude Code made for the chat
-  (`.claude/worktrees/<name>`). Once the ticket is closed, nobody holds it, and the
-  chat that made the copy no longer runs, the loop removes the copy, without force.
-  A copy named `bridge-...` belongs to a chat made from the Claude app and is left
-  to the app.
+  folders go the same way. An event whose run still has a worktree, beside the
+  repository or in the run's folder, is kept with its folders.
 - A project has `section: true` unless it was made with `project create --no-section`
   or turned off with `agent-projects project section <name> off`. The script does
   nothing with it: the skills read it and have each chat of the project file itself

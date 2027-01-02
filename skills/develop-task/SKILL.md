@@ -47,6 +47,18 @@ output says what the ticket has to show then. Continue with
 rule below; every later step and agent reads them under separate headings. Exit 1 means
 it failed; `status` shows where.
 
+When the final check stopped with something open, the answer also says what follows. Under the
+developer's words add, as you read them, one line each. Write each alone, from the start of its line, without the list
+mark and the backticks shown here. A line the run would not follow is refused:
+
+- `next: record`: record the scenarios again and check again, when the developer asks to record.
+- No `next:` line, also when the developer says that the cause is gone: check again; the scenarios are walked again
+  only when the walk was skipped, lacks a case or showed something.
+- `next: skip walk`: go on without the walk; nothing is pushed. Only for an open walk, and not with `next: record`.
+- `next: fix`: the run makes one more fix and pushes it, with no walk before it. Only when a finding or a red check
+  stays open after the other lines.
+- `next: leave <id>`: close that finding for the rest of the run, as the question names it.
+
 Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
 in chat: continue a stopped run with `agent-dev next --answer` or `--chat-decision`
 (edit `contract.yaml` only when the stop asks; never edit `scope.md` without the

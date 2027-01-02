@@ -95,14 +95,18 @@ the developer or an agent wrote is fitted without asking.
 When the posted scope has delivery slices and the developer approved it, make one ticket
 per slice under its ticket, as the repository's own rules for tickets say (parent, labels,
 owner, status). Each holds its slice, posted as above, as a whole scope that develop-task
-can start from: its header lines, Goal and Requirements (what it must reach), what it owns,
-what it depends on, Validation, and the parts of the whole scope that apply to it. List the
-slice tickets in the parent's description. A slice that already has a ticket gets no second
-one. Before the developer's ok, make none and say that they wait for it.
+can start from: its header lines, with `Owning-modules` naming only what the slice owns,
+Goal and Requirements (what it must reach), what it depends on, Validation, and the parts
+of the whole scope that apply to it. List the slice tickets in the parent ticket as those
+rules say, in its description when they say nothing. Before the developer's ok, make none
+and say that they wait for it.
 
 With no ticket at all, write such a scope of each slice to a file beside the whole scope,
-named as it is with `-slice-<number>` before `-scope.md`, and say where. A slice whose
-file exists gets no second one.
+named as it is with `-slice-<number>` before `-scope.md`, and say where.
+
+First look for the slices that already exist, among the ticket's child tickets or the files
+beside the scope, and match them by their outcome: such a slice gets no second ticket or
+file, and its own is brought up to the posted scope. A new slice file takes a free number.
 
 ## Posting
 

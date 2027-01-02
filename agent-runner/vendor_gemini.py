@@ -705,7 +705,7 @@ BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A reviewer's history is compacted as it goes, at 650k for every size, and after the last compaction it is stopped
+# The history of a reviewer or a worker is compacted as it goes, at 650k for every size, and after the last compaction it is stopped
 # near 600k and answers in one more turn. Its soft and hard limits only stop a CLI that does not compact.
 REVIEWER_COMPACTION = {"window_tokens": 650000, "finish_tokens": 600000}
 REVIEWER_BUDGETS = {

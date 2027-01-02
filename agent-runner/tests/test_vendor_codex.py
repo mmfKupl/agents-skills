@@ -256,7 +256,8 @@ class CodexJobTests(base.RunnerTestCase):
             self.assertNotIn(command, works)
         self.assertIn("tracker is not connected", given["developer_instructions"])
 
-    def job(self, mode: str, jailed: bool, private: Path, **workspace: object) -> tuple[list[str], Path, Path]:
+    def job(self, mode: str, jailed: bool, private: Path, instructions: str = "",
+            **workspace: object) -> tuple[list[str], Path, Path]:
         """The command of a job in a copy of its own, with its copy and its scratch folder."""
         copy, scratch = (Path(tempfile.mkdtemp(prefix=name, dir=self.root)) for name in ("copy-", "scratch-"))
         task = {"job": {}, "workspace": {"cwd": str(copy), **workspace}, "agent": {"model": ASTRA, "reasoning_effort": "medium"},
@@ -266,7 +267,8 @@ class CodexJobTests(base.RunnerTestCase):
         with mock.patch.object(closed_folders, "available", return_value=jailed):
             argv, _ = vendor_codex.job_launch(
                 "codex", task, vendor_codex.job_configuration(task, self.root / "run/task.yaml", copy), schema={},
-                instructions="", worker_prompt="", scratch=None if mode == "read_only" else str(scratch),
+                instructions=instructions.format(scratch=scratch), worker_prompt="",
+                scratch=None if mode == "read_only" else str(scratch),
                 private=str(private), resume_session=None)
         return argv, copy, scratch
 
@@ -312,12 +314,14 @@ class CodexJobTests(base.RunnerTestCase):
         for mode, jailed, attaches in (("review_copy", True, True), ("workspace_write", True, True), ("review_copy", False, False),
                                        ("read_only", True, None)):
             with self.subTest(mode=mode, jailed=jailed):
-                argv, _, scratch = self.job(mode, jailed, self.root)
+                argv, _, scratch = self.job(mode, jailed, self.root, instructions="Keep {scratch}/progress.md")
                 given = settings(argv)
                 temporary, notes = given["shell_environment_policy.set"]["TMPDIR"], given["developer_instructions"]
                 if attaches is not None:
                     self.assertEqual(temporary, str(closed_folders.temporary_roots()[0]) if jailed else str(scratch))
                     self.assertIn(f"Put temporary files in {temporary};", notes)
+                    # A worker's note names its files where the job finds them.
+                    self.assertIn(f"Keep {temporary}/progress.md", notes)
                 self.assertEqual("may attach an agent to itself" in notes, attaches is True)
                 self.assertEqual("own JVM, as inline Mockito does, cannot run" in notes, attaches is False)
                 self.assertIn("text for agents, so write them in English", notes)

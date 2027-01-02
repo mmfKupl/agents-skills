@@ -49,7 +49,7 @@ LAYERS = {
     "steps_review": {"agent_vendors", "compaction", "evidence", "findings", "linear_api", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
                      "stand_place", "steps_common", "task_context", "vendor_routing", "verification", "verified_checks",
                      "workflow_context"},
-    "develop_work": {"contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",
+    "develop_work": {"compaction", "contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",
                      "verified_checks", "workflow_context"},
     "develop_fix": {"develop_work", "evidence", "findings", "scheme", "stand_place", "steps_common", "steps_review", "vendor_routing",
                     "verification", "verified_checks", "workflow_context"},

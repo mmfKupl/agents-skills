@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import compaction
 import contract as C
 import run_manifest
 import scheme
@@ -345,6 +346,8 @@ def worker_turn(run: scheme.Run, name: str, text: str, *, holds_task: bool = Fal
                                      session_task="" if holds_task else _session_task(run))
     scheme._check_stopping()
     run.warn(common.warnings_of([summary]))
+    # The turn's name keeps two turns with the same count from becoming one line.
+    run.warn([f"{line} in {name}" for line in compaction.report(summary, "worker")])
     answer_path(run, name).parent.mkdir(parents=True, exist_ok=True)
     answer_path(run, name).write_text(_report_of(summary) + "\n", encoding="utf-8")
     if summary.get("code") == 0 and summary.get("execution_status") == "completed":

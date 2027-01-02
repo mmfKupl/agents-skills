@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -403,7 +404,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(task3["job"]["session_task"], "The Scope.")
 
         # Prior job at or past the soft limit of its budget falls back cleanly to fresh session
-        with patch.dict(os.environ, {"FAKE_CONTEXT_PEAK": "160000", "FAKE_THREAD_ID": "sess-heavy"}):
+        with patch.dict(os.environ, {"FAKE_CONTEXT_PEAK": "600000", "FAKE_THREAD_ID": "sess-heavy"}):
             code4, fourth = self.dispatch(
                 role="implementation-worker", profile="standard", run_manifest=str(self.run_path),
                 contract_revision=2,
@@ -415,7 +416,7 @@ class DispatchTests(unittest.TestCase):
         )
         self.assertEqual(code5, 0)
         self.assertNotIn("resumed_from", fifth)
-        self.assertIn("160,000 >= 155,000", fifth["resume_fallback_reason"])
+        self.assertIn("600,000 >= 600,000", fifth["resume_fallback_reason"])
 
         with self.assertRaisesRegex(agent_models.RunnerError, "--resume-job applies only to implementation-worker"):
             self.dispatch(role="reader", profile="standard", run_manifest=str(self.run_path),
@@ -722,7 +723,7 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((code2, summary2["vendor"]), (0, "gemini"))
             self.assertEqual(seen_models[-1], "claude-fable-5-2")
 
-    def test_a_review_of_any_size_compacts_at_one_point_and_no_other_job_does(self) -> None:
+    def test_a_review_and_a_worker_of_any_size_compact_at_one_point_and_no_other_job_does(self) -> None:
         import agent_runner
 
         def supervision(vendor_name: str, role: str, profile: str) -> dict:
@@ -735,13 +736,13 @@ class DispatchTests(unittest.TestCase):
             ("gemini", 650000, 600000, (760000, 860000)),
             ("codex", 210000, 210000, (210000, 240000)),
         ):
-            for profile in run_dispatch.PROFILES:
-                with self.subTest(vendor=vendor_name, profile=profile):
-                    given = supervision(vendor_name, "reviewer", profile)
+            for role, profile in itertools.product(("reviewer", "implementation-worker"), run_dispatch.PROFILES):
+                with self.subTest(vendor=vendor_name, role=role, profile=profile):
+                    given = supervision(vendor_name, role, profile)
                     self.assertEqual(given["compaction"], {"window_tokens": window, "finish_tokens": finish})
                     context = given["context"]
                     self.assertEqual((context["soft_limit_tokens"], context["hard_limit_tokens"]), limits)
-            for role in ("reader", "finding-verifier", "implementation-worker"):
+            for role in ("reader", "finding-verifier"):
                 with self.subTest(vendor=vendor_name, role=role):
                     self.assertNotIn("compaction", supervision(vendor_name, role, "deep"))
         # A last answer with many claims takes Claude two minutes.
@@ -757,12 +758,11 @@ class DispatchTests(unittest.TestCase):
                 code, summary = self.dispatch(role="reviewer", profile="fast", workspace=str(self.workspace))
             self.assertEqual((code, summary["compactions"]), (0, count))
 
-    def test_claude_readers_get_wider_budgets_while_workers_keep_their_window(self) -> None:
+    def test_readers_get_wider_budgets_with_the_profile(self) -> None:
         import agent_runner
 
         for vendor_name, role, expected_fast, expected_std, expected_deep in (
             ("claude", "reader", (155000, 180000), (340000, 400000), (420000, 480000)),
-            ("claude", "implementation-worker", (155000, 180000), (155000, 180000), (210000, 240000)),
             ("gemini", "reader", (225000, 260000), (340000, 400000), (420000, 480000)),
         ):
             prev = (0, 0)

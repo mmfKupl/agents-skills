@@ -35,6 +35,8 @@ NOTES_FILE = "author-notes.md"
 DECISIONS_FILE = "decisions.md"
 NOT_FIXED_FILE = "not-fixed.yaml"
 FINAL_REVIEW_FILE = "final-review.md"
+# The review of the recording in the walk folder `<walk>` is the folder `<walk>-recording`.
+RECORDING = "-recording"
 KIND_WORDS = (("defect", "defect"), ("simpler", "cut"), ("test", "test"))
 REVIEW_DIRS = ("review", "review-2", "review-3")
 FIX_ROUNDS = 2
@@ -296,18 +298,24 @@ def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
 
 def walk_defects(run: scheme.Run, past: dict[str, Any]) -> list[dict[str, Any]]:
     """What the walks of one pushed head showed of the change, in the form of confirmed defects: each scenario that failed,
-    once, and each confirmed claim of their recordings. No later walk of that head takes one back."""
+    once, as the last walk in which it did has it, and each confirmed claim of their recordings. No later walk of that
+    head takes one back."""
     failed: dict[str, dict[str, Any]] = {}
     for walk in past.get("walks") or []:
         for number, item in enumerate(evidence.scenarios(run.dir / walk), 1):
             checks = [str(one["check"]) for one in item["assertions"] if one["result"] == "failed"]
             if checks and not str(item.get("not_this_change") or "").strip():
-                failed.setdefault(item["name"], {
+                failed[item["name"]] = {
                     "id": f"{walk}/S{number}", "kind": "defect", "severity": "P1", "title": f"The scenario fails: {item['name']}",
                     "where": "", "what_happens": "This did not hold on the running change: " + "; ".join(checks),
                     "why_it_matters": "It is a scenario of the request.", "how_to_check": "Expected: " + "; ".join(item["expected"]),
-                    "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}})
+                    "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}}
     return [*failed.values(), *confirmed(run, past.get("recordings") or [])[0]]
+
+
+def last_walk_defects(run: scheme.Run, rounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the walks of the last head that was walked showed: a head nobody walked leaves that open."""
+    return next((walk_defects(run, past) for past in reversed(rounds) if past.get("walks")), [])
 
 
 def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
@@ -317,8 +325,8 @@ def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
     rounds = [*(past for merge in (state.get("settled") or {}).values() for past in merge["rounds"]), *final]
     # Each round asks a claim anew, so its last verdict counts.
     latest = {cid: value["verdict"] for past in rounds for cid, value in past["verdicts"].items()}
-    # The `final-` reviews are the recordings. A head nobody walked leaves what the walks of the head before showed.
-    shown = next((walk_defects(run, past) for past in reversed(final) if "walks" in past), [])
+    # The `final-` reviews are the recordings.
+    shown = last_walk_defects(run, final)
     reviews = [name for name in _current(run) if not name.startswith("final-")]
     left = _left(run)
     listed = {claim["id"] for claim in left}
@@ -433,9 +441,11 @@ def _answers(run: scheme.Run, turns: list[str]) -> str:
 
 
 def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]],
-                turns: list[str], place_file: Path | None = None, *, left: bool = False) -> list[dict[str, Any]]:
+                turns: list[str], place_file: Path | None = None, *, left: bool = False,
+                unchanged: bool = False) -> list[dict[str, Any]]:
     """Each claim's own check on the change as it is now, into `verdicts`; one that passed is not asked again.
-    With `left`, the claims no worker was asked to fix, where a check that does not finish stops nothing."""
+    With `left`, the claims no worker was asked to fix, where a check that does not finish stops nothing.
+    With `unchanged`, claims of a walk of this head, which no fix has touched."""
     pending = [claim for claim in claims if (verdicts.get(claim["id"]) or {}).get("verdict") != "did_not_hold_up"]
     if not pending:
         return []
@@ -445,7 +455,11 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
     dev_answers, chat_notes = common.developer_answers_text(run), common.chat_decisions_text(run)
     said, work = _answers(run, turns), worktree(run)
     asked_for = ("Nobody was asked to fix these claims, but the change was fixed for other findings since they were made."
-                 if left else "The change now holds a fix for each claim, or its author answered that it does not reproduce.")
+                 if left else "Nobody changed the code for these claims: a walk of this pushed head showed them, and the "
+                 "developer has answered about what was open. An answer closes a claim only when it says to leave exactly this "
+                 "one; an answer that its cause is gone, or that asked to record again, does not close what a walk still shows."
+                 if unchanged else
+                 "The change now holds a fix for each claim, or its author answered that it does not reproduce.")
     note = (f"{asked_for} Run each check again on the change as it is now and judge by what you see, not by the author's "
             "answer. Answer `confirmed` only when the problem is still there. Wrap multi-step or env-setting checks in a "
             "scratch script rather than raw `&&`/`env`.")
@@ -471,23 +485,32 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
             if "/" in cid and verification.has_saved_probes(run.dir / cid.split("/", 1)[0])
         ))
         probe_notes: list[str] = []
-        extra_dirs: dict[str, Any] = {}
+        read_dirs: list[str] = []
+        inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
         if folders:
-            inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
             probe_notes, has_copied = verification.stage_fix_probes(run, folders, inputs)
             if has_copied:
-                extra_dirs = {"read_dirs": [str(inputs)]}
+                read_dirs.append(str(inputs))
+        # A claim of a walk (`final-…`) is checked with what that walk recorded.
+        for walk in dict.fromkeys(claim["id"].split("/")[0].removesuffix(RECORDING)
+                                  for claim in group if claim["id"].startswith("final-")):
+            frames = run.dir / f"{walk}{RECORDING}" / evidence.WATCH_FRAMES_DIR
+            read_dirs += [str(folder) for folder in (run.dir / walk, frames) if folder.is_dir()]
+            probe_notes.append(
+                f"## The walk `{walk}`\n\nWhat it recorded, with its screenshots and videos, is listed in "
+                f"{run.dir / walk / evidence.EVIDENCE_FILE}; a file a claim names is relative to that folder."
+                + (f" Frames of the videos, named by their second, are in {frames}." if frames.is_dir() else ""))
         if ticket := run.data.get("ticket"):
             probe_notes.append(f"## Ticket {ticket}\n\n{wctx.TICKET_READING}")
         if (saved := run.dir / TICKET_TEXT_FILE).is_file():
-            inputs = run.dir / steps_review.VERIFIER_INPUTS_DIR / name
             inputs.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(saved, inputs / TICKET_TEXT_FILE)
-            extra_dirs = {"read_dirs": [str(inputs)]}
+            read_dirs.append(str(inputs))
             probe_notes.append(f"The saved ticket text (description and comments) is {inputs / TICKET_TEXT_FILE}.")
         parts = [read(text), *packets, *probe_notes, *stand_place.note(place), dev_answers, chat_notes, said, note]
         return {"prompt": "\n\n".join(filter(None, parts)) + "\n", "workspace": str(work), "ref": "HEAD",
-                "read_hosts": stand_place.hosts(place), **extra_dirs}
+                "read_hosts": stand_place.hosts(place),
+                **({"read_dirs": list(dict.fromkeys(read_dirs))} if read_dirs else {})}
 
     asked = verification.ask(run, job, run.dir / JOBS_DIR, f"{prefix}-check", pending, call)
     stand_place.warn_missed(run, place)

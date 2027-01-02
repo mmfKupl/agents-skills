@@ -827,6 +827,18 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertIn("once the developer names the pull request, queue a new review", news)
         self.assertIn("review failed: could not start: the pull request the ticket names is closed or merged: "
                       "https://github.com/acme/repo/pull/9**", news)
+        # The developer puts the right one on the ticket and starts the review again, before the tracker is read.
+        self.issues[2] = issue("UIB-3", minutes_ago=30, pull="https://github.com/acme/repo/pull/10")
+        self.ok("watch", "start", "3")
+
+        self.assertEqual(self.launched(pulls_github("9")), [("UIB-3", str(self.repo), "https://github.com/acme/repo/pull/10")])
+
+    def test_closed_pull_requests_that_only_the_description_links_leave_the_run_to_search(self) -> None:
+        self.watched_project()
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": "After https://github.com/acme/repo/pull/5."}]
+        project_watch.poll(NOW)
+
+        self.assertEqual(self.launched(pulls_github("5")), [("UIB-1", str(self.repo), None)])
 
     def test_a_move_goes_to_the_check_with_the_diff_of_its_pull_request_not_with_its_counters(self) -> None:
         self.shipped_project()
@@ -2401,7 +2413,9 @@ class ProjectWatchTests(unittest.TestCase):
     def test_pull_request_reviews_are_read_and_bots_are_left_out(self) -> None:
         self.watched_project()
         self.reviewed("UIB-1")
-        self.commented = [{**commented("UIB-1", []), "description": "See [#7](<https://github.com/acme/app/pull/7>)."}]
+        # Named only in the description, after a merged one: the reviews of the open one are read.
+        self.commented = [{**commented("UIB-1", []), "description": "After https://github.com/acme/app/pull/6, see "
+                                                                    "[#7](<https://github.com/acme/app/pull/7>)."}]
         answer = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
             "reviews": {"nodes": [
                 {"id": "r1", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": at(5), "url": "https://github.com/acme/app/pull/7#r1",
@@ -2418,7 +2432,8 @@ class ProjectWatchTests(unittest.TestCase):
             ]},
         }}}
 
-        with patch.object(project_watch, "github", return_value=answer) as github:
+        with patch.object(project_watch, "github", return_value=answer) as github, \
+                patch.object(project_watch, "github_get", side_effect=pulls_github("6")):
             found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
 
         self.assertEqual(github.call_args.kwargs, {"owner": "acme", "name": "app", "number": 7})

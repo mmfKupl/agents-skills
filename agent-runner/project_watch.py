@@ -622,17 +622,23 @@ def _pull_urls(issue: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(url.rstrip("/") for url in urls))
 
 
-def _ticket_pull(urls: list[str]) -> tuple[str, dict[str, Any]] | None:
-    """The open pull request among those a ticket names, with GitHub's answer about it; None when it names none."""
-    opened = []
+def _open_pulls(urls: list[str]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """The open ones of these pull requests, in their order, each with GitHub's answer about it; asked as they are taken."""
     for url in urls:
         owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
         pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
         if pull["state"] == "open":
-            opened.append((url, pull))
+            yield url, pull
+
+
+def _ticket_pull(issue: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The open pull request among those the ticket names, with GitHub's answer about it; None when it names none, or
+    only links closed ones in its description: those are mentions of earlier work, and the run searches by itself."""
+    urls = _pull_urls(issue)
+    opened = list(_open_pulls(urls))
     if len(opened) > 1:
         raise ProjectsError(f"several open PRs match the ticket: {', '.join(url for url, _ in opened)}")
-    if urls and not opened:
+    if not opened and any(PULL_URL.fullmatch(node.get("url") or "") for node in issue["attachments"]["nodes"]):
         raise ProjectsError(f"the pull request the ticket names is closed or merged: {', '.join(urls)}")
     return opened[0] if opened else None
 
@@ -654,7 +660,7 @@ def _change(issue: dict[str, Any]) -> str:
     as the change. With no pull request or no answer, one line says so, and the event goes to the check anyway."""
     urls = _pull_urls(issue)
     try:
-        found = _ticket_pull(urls)
+        found = _ticket_pull(issue)
         if found is None:
             return "No pull request was found on the ticket."
         url, pull = found
@@ -931,7 +937,6 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                 "id": state["next_id"], "key": key, "project": name, "trigger": trigger["name"],
                 "run": entry.get("then"), "ticket": ticket, "title": issue.get("title"), "url": issue.get("url"),
                 **({"urgent": True} if issue.get("priority") == URGENT else {}), "what": what, "found": _stamp(now), "state": verdict, **({"note": note} if note else {}),
-                **({"pulls": pulls} if (pulls := _pull_urls(issue)) else {}),
                 "entry": entry["event"], **({"words": words} if words else {}),
                 **({"else": entry["else"]} if "else" in entry else {}),
             }
@@ -1040,6 +1045,13 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                     state["closed_tickets"][ticket] = _stamp(now)
                     continue
                 state["closed_tickets"].pop(ticket, None)
+                # Comments are read on the pull request a review takes, the open one; a lone address is read as it is.
+                urls = _pull_urls(issue)
+                try:
+                    url = next((found for found, _ in _open_pulls(urls)), urls[0]) if len(urls) > 1 else next(iter(urls), None)
+                except ProjectsError as error:
+                    url = None
+                    problems.append(f"{ticket}: {error}")
                 for trigger in commented.values():
                     name = _owner(ticket, issue, local[ticket], trigger["name"], {key: watched[key] for key in plans}, me)
                     if name is None:
@@ -1055,7 +1067,6 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                             continue
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
-                        url = next(iter(_pull_urls(issue)), None)
                         if url and url not in pulls and (entry["event"] == PULL or "then" not in entry):
                             try:
                                 pulls[url] = _pull_items(url)
@@ -1185,7 +1196,7 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
         event.update(pair=event["id"], who=names[0], beside_vendor=vendors[1])
         state["events"].append({
             **{key: value for key, value in event.items() if key in (
-                "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words", "pulls")},
+                "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
             "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
             "model": other["model"], "who": names[1], "pair": event["id"], "first_vendor": vendors[0],
             "beside_vendor": vendors[0],
@@ -1485,9 +1496,12 @@ def _spawn_scheme(
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     skill, options, notes_text = _parse_scheme_command(run, event)
-    # The address in the developer's call wins; else the one the ticket names; with neither, the run searches by itself.
-    if skill == "review-task" and "pr" not in options and (found := _ticket_pull(event.get("pulls") or [])):
-        options["pr"] = found[0]
+    # The address in the developer's call wins; else, for a trigger's run, the one the ticket names; with neither, the run
+    # searches by itself. The ticket is read now: the developer may have corrected it since the event was found.
+    if skill == "review-task" and "pr" not in options and event.get("trigger"):
+        for issue in [node for ticket_filter in _ticket_filters([event["ticket"]]) for node in _pages(ISSUES_QUERY, ticket_filter)]:
+            if found := _ticket_pull(issue):
+                options["pr"] = found[0]
     if "pr" in options:
         repository = _clone_of(options["pr"], repository)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -3810,7 +3824,6 @@ def add_sorted(project: str, ticket: str, words: str, trigger: str, title: str |
         "trigger": trigger, "run": None, "title": title or issue.get("title"), "url": url or issue.get("url"),
         "what": "sent to the project chat by the developer" + (f", who wrote: {words}" if words else ""),
         "state": "checking", "entry": HAND, **({"words": words} if words else {}),
-        **({"pulls": pulls} if (pulls := _pull_urls(issue)) else {}),
         **({"urgent": True} if issue.get("priority") == URGENT else {}),
     }, packet=lambda event: _packet(chosen, event, issue, [], root))
     return {**answer, "say": say("asked_sorting", line=_line(ticket, event["title"], event["url"], say("where_sorting")))}

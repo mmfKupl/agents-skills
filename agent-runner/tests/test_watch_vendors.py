@@ -263,6 +263,11 @@ class WatchVendorTests(unittest.TestCase):
         ev = {"id": 12, "ticket": "UIB-12", "trigger": "t1", "run": "review_deep", "words": "check auth edge case"}
         run_cfg = {"command": "/review-task {ticket} hard\nfocus on ACL", "model": "neon", "effort": "high"}
         self.addCleanup(project_watch._children.pop, 43210, None)
+        # A trigger's review reads its ticket when it starts; this one names no pull request.
+        tracker = patch.object(project_watch, "linear",
+                               return_value={"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}})
+        tracker.start()
+        self.addCleanup(tracker.stop)
         with patch("subprocess.Popen", side_effect=fake_popen):
             pid = project_watch._spawn_scheme("demo", str(self.repo), run_cfg, ev, run_dir, pair_id=12)
         self.assertEqual(pid, 43210)

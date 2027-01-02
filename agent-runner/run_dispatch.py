@@ -185,10 +185,7 @@ def build_task(
         sandbox = "danger_full_access" if unrestricted else "workspace_write"
     elif unrestricted:
         raise agent_models.RunnerError("--unrestricted applies only to implementation-worker")
-    elif role == "finding-verifier":
-        # It adds temporary tests and probes, and its workspace is a disposable copy.
-        sandbox = "workspace_write"
-    elif role == "reviewer":
+    elif role in ("reviewer", "finding-verifier"):
         sandbox = review_access.SANDBOX_MODE
     else:
         sandbox = "read_only"
@@ -223,7 +220,7 @@ def build_task(
             "sandbox_mode": sandbox,
             "approval_policy": "never",
             "network_access": sandbox == "danger_full_access",
-            "tracker_access": "read_only" if role in ("reader", "reviewer") and tracker else "none",
+            "tracker_access": "read_only" if role in ("reader", "reviewer", "finding-verifier") and tracker else "none",
             **review_access.permissions(read_hosts, role),
         },
         "supervision": {

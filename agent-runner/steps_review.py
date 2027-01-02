@@ -23,6 +23,7 @@ import yaml
 
 import agent_vendors
 import compaction
+import evidence
 import findings as F
 import review_access
 import run_chat
@@ -36,6 +37,7 @@ import vendor_routing
 import verification
 import verified_checks
 import workflow_context as wctx
+from linear_api import TICKET_TEXT_FILE, save_ticket_text
 # The interpreter takes the `wait-preview` command from this module.
 from pr_preview import add_commands, handle_command
 
@@ -49,18 +51,11 @@ COMPARE_DIR = "compare"
 PAIR_FILE = "pair.yaml"
 FINDINGS_FILE = "findings.yaml"
 BLIND_REQUEST_FILE = "approach-request.md"
-TICKET_TEXT_FILE = "ticket-text.md"
 BLOCKS_FILE = "findings-blocks.md"
 APPROACH_FILE = "approach.md"
 REUSED_FILES = (scheme.REPORT_FILE, FINDINGS_FILE, BLOCKS_FILE)
 CRITERIA = ("simplicity.md", "tests.md", "cost.md")
 CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.yaml"), ("watch", "claims-watch.yaml"))
-EVIDENCE_FILE = "evidence.yaml"
-WATCH_FRAMES_DIR = "watch-frames"
-WATCH_FRAMES_FILE = "watch-frames.yaml"
-# The frames a verifier of a watch claim gets: those this many seconds around the moment the claim names.
-WATCH_WINDOW_SECONDS = 3
-MEDIA_POINT = re.compile(r"^(?P<video>.*?)\s*@\s*(?P<minutes>\d+):(?P<seconds>\d+(?:\.\d+)?)\s*$")
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", re.I)
 CHECK_TIMEOUT_SECONDS = 1800
 TESTS_OUTPUT_DIR = "tests-output"
@@ -99,44 +94,6 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-def _evidence(folder: Path) -> dict[str, Any]:
-    try:
-        value = yaml.safe_load((folder / EVIDENCE_FILE).read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def _in_folder(folder: Path, value: Any) -> Path | None:
-    """A file evidence.yaml names by its path relative to the run folder, or None."""
-    if not isinstance(value, str) or not value.strip() or Path(value).is_absolute() or ".." in Path(value).parts:
-        return None
-    path = folder / value.strip()
-    return path if path.is_file() and path.resolve().is_relative_to(folder.resolve()) else None
-
-
-def _evidence_skipped(folder: Path) -> str:
-    evidence = _evidence(folder)
-    return str(evidence.get("reason") or "").strip() if evidence.get("status") == "skipped" else ""
-
-
-def _evidence_media(folder: Path) -> tuple[list[Path], list[Path]]:
-    """The videos and the screenshots that evidence.yaml lists, each a file in the run folder."""
-    evidence = _evidence(folder)
-    scenarios = evidence.get("scenarios") if evidence.get("status") == "done" else None
-    videos: list[Path] = []
-    shots: list[Path] = []
-    for scenario in scenarios if isinstance(scenarios, list) else []:
-        if not isinstance(scenario, dict):
-            continue
-        for value, found in ([scenario.get("video")], videos), (scenario.get("screenshots") or [], shots):
-            for item in value if isinstance(value, list) else []:
-                path = _in_folder(folder, item)
-                if path and path not in found:
-                    found.append(path)
-    return videos, shots
-
-
 # A reviewer names so, in its warnings, what it wanted to see running and could not reach.
 SCENARIO = re.compile(r"\bScenario:\s*\S")
 
@@ -155,7 +112,7 @@ CONDITIONS = {
     "for_develop": lambda run: bool(run.option("for_develop")),
     "needs_evidence": lambda run: ((bool(run.data.get("visible_change")) or names_scenario(run.data.get("warnings") or []))
                                    and not run.option("for_develop") and run.option("pair_role") != "secondary"),
-    "evidence_media": lambda run: any(_evidence_media(run.dir)),
+    "evidence_media": lambda run: any(evidence.media_files(run.dir)),
     "approach_made": lambda run: (run.dir / APPROACH_FILE).is_file(),
 }
 
@@ -280,6 +237,8 @@ def _write_request(run: scheme.Run, ticket: str | None, change: dict[str, Any]) 
             dst = run.dir / TICKET_TEXT_FILE
             if src.resolve() != dst.resolve():
                 shutil.copyfile(src, dst)
+    if ticket and not (run.dir / TICKET_TEXT_FILE).is_file():
+        save_ticket_text(ticket, run.dir / TICKET_TEXT_FILE)
     (run.dir / "ticket.md").write_text(task_context.request_text(
         ticket=ticket, request=request, scope=scope, decisions=decisions, notes=notes, change=named + body, judging=True),
         encoding="utf-8")
@@ -397,8 +356,8 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
 
 
 def _copy_evidence(source: Path, folder: Path) -> list[tuple[Path, Path]]:
-    shutil.copyfile(source / EVIDENCE_FILE, folder / EVIDENCE_FILE)
-    copies = [(media, folder / media.relative_to(source)) for found in _evidence_media(source) for media in found]
+    shutil.copyfile(source / evidence.EVIDENCE_FILE, folder / evidence.EVIDENCE_FILE)
+    copies = [(media, folder / media.relative_to(source)) for found in evidence.media_files(source) for media in found]
     for media, copy in copies:
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(media, copy)
@@ -407,7 +366,7 @@ def _copy_evidence(source: Path, folder: Path) -> list[tuple[Path, Path]]:
 
 def _reuse_evidence(run: scheme.Run, earlier: Path) -> None:
     """The earlier review's recordings come with its report; the report names them by the earlier folder."""
-    if not (earlier / EVIDENCE_FILE).is_file():
+    if not (earlier / evidence.EVIDENCE_FILE).is_file():
         return
     report = run.dir / scheme.REPORT_FILE
     text = report.read_text(encoding="utf-8")
@@ -762,35 +721,15 @@ def approach_compare(run: scheme.Run, step: scheme.Step, job: common.Job) -> dic
             "claims": _claims(run, "approach-compare", compared, CLAIM_FILES[1][1], folders)}
 
 
-def _clock(seconds: float) -> str:
-    return f"{int(seconds // 60):02d}:{seconds % 60:04.1f}"
-
-
-def _cut_frames(run: scheme.Run, videos: list[Path]) -> tuple[list[str], int]:
-    """Cuts each recording into frames and keeps their list for the verifiers; returns the lines that show them
-    and how many there are."""
-    lines: list[str] = []
-    listed: dict[str, list[dict[str, Any]]] = {}
-    for number, video in enumerate(videos, 1):
-        frames, reason = common.video_frames(video, run.dir / WATCH_FRAMES_DIR / f"{number}-{video.stem}")
-        listed[str(video.relative_to(run.dir))] = [{"path": str(path), "seconds": seconds} for path, seconds in frames]
-        if frames:
-            lines += [f"- {video}, as frames:", *(f"  - {path} ({_clock(seconds)})" for path, seconds in frames)]
-        else:
-            lines.append(f"- {video}: the video could not be split into frames ({reason})")
-    wctx.save_yaml_atomic(run.dir / WATCH_FRAMES_FILE, listed)
-    return lines, sum(len(frames) for frames in listed.values())
-
-
 def watch(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    videos, shots = _evidence_media(run.dir)
-    lines, frames = _cut_frames(run, videos)
+    videos, shots = evidence.media_files(run.dir)
+    lines, frames = evidence.cut_frames(run, videos)
     if not shots and not frames:
         run.warn(["the recordings could not be split into frames and there are no screenshots; nobody watched them"])
         run.update(unwatched="no frames and no screenshots")
         return {"skipped": run.data["unwatched"]}
     media = "\n".join(["## The recordings", "", *lines, *(f"- Screenshot: {path}" for path in shots), "",
-                       f"What each scenario was expected to show, and its Playwright assertions: {run.dir / EVIDENCE_FILE}. "
+                       f"What each scenario was expected to show, and its Playwright assertions: {run.dir / evidence.EVIDENCE_FILE}. "
                        f"The change is checked out at {run.dir / CHECKOUT_DIR}."])
     folders: list[Path] = []
     prompt = _prompt(run, job.text, diff=True, criteria=False, extra=[media, *_known_review_claims(run, repeat=True)],
@@ -823,9 +762,14 @@ def _resolve_same_as(claim: dict[str, Any], reviewed: list[dict[str, Any]]) -> N
         del claim[F.SAME_AS]
 
 
-def _merged(run: scheme.Run) -> dict[str, Any]:
+def _claim_files(run: scheme.Run) -> tuple[dict[str, Any], str]:
+    """The claims the steps wrote down, and the digest the findings built from them carry."""
     sources = {source: F.load(run.dir / file) for source, file in CLAIM_FILES if (run.dir / file).is_file()}
-    digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return sources, hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _merged(run: scheme.Run) -> dict[str, Any]:
+    sources, digest = _claim_files(run)
     path = run.dir / FINDINGS_FILE
     findings = F.load(path)
     if findings.get("from") != digest:
@@ -851,34 +795,12 @@ def _verifier_inputs(run: scheme.Run, name: str, claims: list[dict[str, Any]]) -
     inputs = run.dir / VERIFIER_INPUTS_DIR / name
     inputs.mkdir(parents=True, exist_ok=True)
     watched = [claim for claim in claims if claim.get("source") == "watch"]
-    for file in ("diff.patch", "launch.md", "tests.md", TICKET_TEXT_FILE, *([EVIDENCE_FILE] if watched else [])):
+    for file in ("diff.patch", "launch.md", "tests.md", TICKET_TEXT_FILE, *([evidence.EVIDENCE_FILE] if watched else [])):
         if (run.dir / file).is_file():
             shutil.copyfile(run.dir / file, inputs / file)
     for claim in watched:
-        _watch_inputs(run, claim, inputs)
+        evidence.watch_inputs(run, claim, inputs)
     return inputs, verification.stage_run_probes(run, claims, inputs)
-
-
-def _watch_inputs(run: scheme.Run, claim: dict[str, Any], inputs: Path) -> None:
-    """A claim seen in the recording is checked on copies, not on a stand: the screenshots and evidence.yaml at
-    their paths relative to the run folder, and the frames of the video it names around its moment."""
-    for shot in _evidence_media(run.dir)[1]:
-        copy = inputs / shot.relative_to(run.dir)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(shot, copy)
-    point = MEDIA_POINT.match(claim.get(F.MEDIA) or "")
-    if not point:
-        return
-    named, moment = point.group("video").strip(), int(point.group("minutes")) * 60 + float(point.group("seconds"))
-    frames = wctx.load_yaml_mapping(run.dir / WATCH_FRAMES_FILE) if (run.dir / WATCH_FRAMES_FILE).is_file() else {}
-    videos = [video for video in frames if video == named] or [video for video in frames if Path(video).name == Path(named).name]
-    for video in videos:
-        items = sorted(frames[video], key=lambda item: abs(float(item["seconds"]) - moment))
-        near = [item for item in items if abs(float(item["seconds"]) - moment) <= WATCH_WINDOW_SECONDS] or items[:2]
-        for item in near:
-            (inputs / "frames").mkdir(parents=True, exist_ok=True)
-            name = "-".join(Path(video).with_suffix("").parts)
-            shutil.copyfile(item["path"], inputs / "frames" / f"{name}-{Path(item['path']).name}")
 
 
 def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]], repeats: list[dict[str, Any]],
@@ -890,16 +812,16 @@ def _verify_prompt(run: scheme.Run, job: common.Job, claims: list[dict[str, Any]
                         and not path.is_relative_to(inputs / verification.PROBES_DIR))
         seen = ["## The recording\n\nA claim seen in the recording names its moment. The run folder's evidence is copied "
                 f"here; a path such a claim names under the run folder is the copy at the same path under {inputs}. What "
-                f"each scenario expected is in {inputs / EVIDENCE_FILE}; the frames near each claim's moment are named by "
+                f"each scenario expected is in {inputs / evidence.EVIDENCE_FILE}; the frames near each claim's moment are named by "
                 "their second.\n\n" + "\n".join(f"- {path}" for path in copies)]
     return _prompt(run, job.text, diff=True, criteria=False,
                    extra=[*(F.verifier_packet(claim, [item for item in repeats if item[F.SAME_AS] == claim["id"]])
                             for claim in claims), *probe_notes, *seen, *stand_place.note(place)],
-                   inputs=inputs, reader=False)
+                   inputs=inputs, reader=job.tracker)
 
 
-def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
-    findings = _merged(run)
+def _verify(run: scheme.Run, job: common.Job, findings: dict[str, Any]) -> list[dict[str, Any]]:
+    """Has the claims that have no verdict yet checked; returns the records of the jobs."""
     repeated = F.repeats(findings)
     pending = [claim for claim in findings["claims"]
                if claim["id"] in F.unverified(findings) and claim["id"] not in repeated]
@@ -934,11 +856,76 @@ def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict
     F.save(run.dir / FINDINGS_FILE, findings)
     if asked.stopped:
         raise common.Stop("not every finding was checked: " + "; ".join(asked.stopped))
+    return asked.jobs
+
+
+def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Has the chat record once more what the confirmed claims about the recording say it lacks, and watches the new
+    recording. Returns the findings with the new watch claims in place of the earlier claims about the recording, the
+    jobs and the turns."""
+    again, first = run.data.get("recorded_again"), run.dir / evidence.FIRST_EVIDENCE_FILE
+    if not again:
+        evidence.write_missing(run.dir, evidence.gap_lines(F.recording_gaps(findings)))
+        again = {"walked": evidence.names(run.dir)}
+        run.update(recorded_again=again)
+        (run.dir / evidence.EVIDENCE_FILE).replace(first)
+
+    def check(_path: Path) -> None:
+        evidence.check_recording(run.dir)
+        if evidence.recording(run.dir).get("status") == "done":
+            evidence.check_keeps(run.dir, again["walked"])
+
+    turns = scheme.ask_chat(run, run.scheme.root / "steps" / "evidence.md", run.dir / evidence.EVIDENCE_FILE,
+                            [*CHAT_FILES["evidence"](run), run.dir / evidence.MISSING_FILE, first], check)
+    if reason := evidence.skipped_reason(run.dir):
+        # The report and a later review of this diff keep the recording that was made.
+        run.mark(f"The recording could not be made again: {reason}")
+        first.replace(run.dir / evidence.EVIDENCE_FILE)
+        watched = {}
+    else:
+        step = next(step for step in run.scheme.steps if step.name == "watch")
+        watched = watch(run, step, run.job(step))
+    # A recording not made or not watched leaves the earlier claims, and with them what is still missing.
+    if "claims" in watched:
+        # The code is what the first recording showed: only what was said about the recording is replaced.
+        kept = [claim for claim in findings["claims"] if not F.of_recording(claim)]
+        proven = [claim for claim in kept if claim["source"] == "watch"
+                  and claim["result"]["verdict"] in ("confirmed", "needs_a_decision")]
+        new = F.add_saved(proven, F.load(run.dir / CLAIM_FILES[2][1])["claims"])[len(proven):]
+        # What the first recording could not prove and this one says again is checked on this one.
+        doubted = [claim for claim in kept if claim["source"] == "watch" and claim not in proven]
+        unsaid = F.add_saved(new, doubted)[len(new):]
+        kept = [claim for claim in kept if claim not in doubted or claim in unsaid]
+        findings = {"from": _claim_files(run)[1], "claims": kept}
+        said = set()
+        for claim in F.add_claims(findings, new, "watch"):
+            if F.SAME_AS in claim:
+                _resolve_same_as(claim, [item for item in kept if item["source"] == "review"])
+                if not F.of_recording(claim):
+                    said.add(claim.get(F.SAME_AS))
+        # A repeat takes the verdict of the claim it repeats, which was given without this recording: where that did
+        # not prove the claim, both are checked now.
+        for claim in kept:
+            if claim["id"] in said and claim.get("result", {}).get("verdict") not in ("confirmed", "needs_a_decision"):
+                claim.pop("result", None)
+        F.save(run.dir / FINDINGS_FILE, findings)
+    run.update(recorded_again={**again, "done": True})
+    return findings, watched.get("jobs") or [], turns
+
+
+def verify_findings(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
+    findings = _merged(run)
+    jobs, turns = _verify(run, job, findings), []
+    again = run.data.get("recorded_again") or {}
+    # Once for a review; the review of a recording that develop-task starts is repeated by develop-task itself.
+    if not run.option("recording") and not again.get("done") and (again or F.recording_gaps(findings)):
+        findings, watched, turns = _watch_again(run, findings)
+        jobs += watched + _verify(run, job, findings)
     (run.dir / BLOCKS_FILE).write_text(
-        F.render(findings, partial=bool(run.data.get("partial_review")) or bool(_evidence_skipped(run.dir))),
+        F.render(findings, partial=bool(run.data.get("partial_review")) or bool(evidence.skipped_reason(run.dir))),
         encoding="utf-8",
     )
-    return {"jobs": asked.jobs, "claims": len(findings["claims"])}
+    return {"jobs": jobs, "claims": len(findings["claims"]), **({"turns": turns} if turns else {})}
 
 
 def _check_stand(run: scheme.Run) -> None:
@@ -954,83 +941,17 @@ def _check_report(run: scheme.Run) -> None:
     common.check_no_disposable_links(report, run.dir, (CHECKOUT_DIR,))
     if partial and "partial review" not in report.partition("### Verdict")[2].lower():
         raise ValueError("a job stopped at its context limit: the Verdict must say `partial review: not read <what>`")
-    if _evidence_skipped(run.dir) and F._written_verdict(report) == "ready":
+    if evidence.skipped_reason(run.dir) and F._written_verdict(report) == "ready":
         raise ValueError(
             "visual evidence was skipped (blocker for Ready): "
             "the Verdict cannot be `ready`; use `cannot tell`, `ready after fixes`, or `not ready`"
         )
 
 
-def _recorded(folder: Path, value: Any, what: str) -> None:
-    path = _in_folder(folder, value)
-    if not path:
-        raise ValueError(f"{what} {value!r} is not a file at a path relative to the run folder" if (folder / scheme.RUN_FILE).is_file()
-                         else f"{what} {value!r} is not a file at a path relative to {folder}")
-    if path.resolve().is_relative_to((folder / CHECKOUT_DIR).resolve()):
-        raise ValueError(f"{what} {value} must be saved in the run folder, outside {CHECKOUT_DIR}/, which is removed")
-
-
-def recording(folder: Path) -> dict[str, Any]:
-    return _evidence(folder)
-
-
-def scenarios(folder: Path) -> list[dict[str, Any]]:
-    return [item for item in _evidence(folder).get("scenarios") or [] if isinstance(item, dict)]
-
-
-def has_media(folder: Path) -> bool:
-    return any(_evidence_media(folder))
-
-
 def _check_evidence(run: scheme.Run) -> None:
-    check_recording(run.dir, may_be_needless=not run.data.get("visible_change"))
-    if skipped := _evidence_skipped(run.dir):
+    evidence.check_recording(run.dir, may_be_needless=not run.data.get("visible_change"))
+    if skipped := evidence.skipped_reason(run.dir):
         run.mark(f"Visual evidence skipped (blocker for Ready): {skipped}")
-
-
-def check_recording(folder: Path, *, may_be_needless: bool = False) -> None:
-    """Refuses an evidence.yaml that does not say what was walked, where, and with what result. `may_be_needless`: it may
-    say that there is nothing to walk."""
-    words = ("done", "skipped", *(("not_needed",) if may_be_needless else ()))
-    try:
-        evidence = yaml.safe_load((folder / EVIDENCE_FILE).read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        raise ValueError(f"{EVIDENCE_FILE} is not valid YAML, quote a value that holds ': ' or '#': "
-                         f"{str(error).splitlines()[0]}") from error
-    if not isinstance(evidence, dict) or evidence.get("status") not in words:
-        raise ValueError(f"{EVIDENCE_FILE}: status must be {' or '.join(words)}")
-    if evidence["status"] != "done":
-        if not str(evidence.get("reason") or "").strip():
-            raise ValueError(f"{EVIDENCE_FILE}: a {evidence['status']} recording needs its reason")
-        return
-    walked = evidence.get("scenarios")
-    if not isinstance(walked, list) or not walked:
-        raise ValueError(f"{EVIDENCE_FILE}: done needs its scenarios")
-    for number, scenario in enumerate(walked, 1):
-        what = f"{EVIDENCE_FILE}: scenario {number}"
-        if not isinstance(scenario, dict) or not str(scenario.get("name") or "").strip():
-            raise ValueError(f"{what} needs a name")
-        expected = scenario.get("expected")
-        if not isinstance(expected, list) or not expected or not all(isinstance(item, str) and item.strip() for item in expected):
-            raise ValueError(f"{what} needs the states it expected, a list of texts")
-        if scenario.get("ran_on") not in stand_place.KINDS:
-            raise ValueError(f"{what}: ran_on must be one of {', '.join(stand_place.KINDS)}")
-        if scenario["ran_on"] == "local" and not str(scenario.get("why") or "").strip():
-            raise ValueError(f"{what} ran on a local stand: `why` says what the preview could not do")
-        if scenario.get("video"):
-            _recorded(folder, scenario["video"], f"{what}: video")
-        screenshots = scenario.get("screenshots") or []
-        if not isinstance(screenshots, list):
-            raise ValueError(f"{what}: screenshots must be a list")
-        for shot in screenshots:
-            _recorded(folder, shot, f"{what}: screenshot")
-        assertions = scenario.get("assertions")
-        if not isinstance(assertions, list) or not assertions or not all(
-                isinstance(item, dict) and str(item.get("check") or "").strip() and item.get("result") in ("passed", "failed")
-                for item in assertions):
-            raise ValueError(f"{what} needs its Playwright assertions, each {{check, result: passed|failed}}")
-    if not any(_evidence_media(folder)):
-        raise ValueError(f"{EVIDENCE_FILE}: done needs a video or a screenshot; with none, the recording is skipped")
 
 
 STEPS = {"context": context, "checkout": checkout, "tests": tests}
@@ -1047,7 +968,7 @@ CHAT_FILES = {
     ],
     "report": lambda run: [
         run.dir / "ticket.md", run.dir / "launch.md", run.dir / "diff.patch", run.dir / "tests.md", run.dir / APPROACH_FILE,
-        run.dir / stand_place.STAND_FILE, run.dir / EVIDENCE_FILE, run.dir / BLOCKS_FILE, *(run.scheme.root / "criteria" / name for name in CRITERIA),
+        run.dir / stand_place.STAND_FILE, run.dir / evidence.EVIDENCE_FILE, run.dir / BLOCKS_FILE, *(run.scheme.root / "criteria" / name for name in CRITERIA),
         run.scheme.root / "SKILL.md",
     ],
 }
@@ -1057,7 +978,7 @@ def stop_report(run: scheme.Run, status: str, text: str) -> str:
     findings_path = run.dir / FINDINGS_FILE
     if status == "completed" and run.option("for_develop") and findings_path.is_file():
         findings = F.load(findings_path)
-        partial = bool(run.data.get("partial_review"))
+        partial = bool(run.data.get("partial_review")) or bool(F.recording_gaps(findings))
         # The run's warnings go under Details.
         return f"{F.render(findings, partial=partial)}\n### Details\n\nnone\n\n---\n\n### Verdict\n\n{F.ready_word(findings, partial=partial)}\n"
     question = text if status == "needs_user_input" else "none"

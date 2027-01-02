@@ -30,6 +30,12 @@ and availability, recent events, and how this codebase or this machine works.
   `.mp4` or screenshots before proceeding.
 - Simple, stable facts and what the user already told you need no lookup.
 
+## Fresh code and fresh skills
+
+- Before you read code to answer, review, plan, or change something, `git fetch` and look
+  at the up-to-date branch, without moving a checkout that holds somebody's work.
+- In a long chat, reread a skill from disk before you run it again.
+
 ## Secrets stay out of the output
 
 When a file or a command's output may hold a secret, such as a password, a token, or

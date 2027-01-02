@@ -162,7 +162,7 @@ The run gives a stand back at its end.
 When the reviewer marks the change as one a user can see, or names a scenario to run in its
 warnings (`Scenario:`), the run stops at `evidence` before the verifiers. Follow `steps/evidence.md`,
 [`../visual-evidence/SKILL.md`](../visual-evidence/SKILL.md), and the repository
-reference: use or wait for/trigger the PR preview in Python via `agent-review wait-preview`,
+reference: list the successful and failing cases of every changed surface before recording, use or wait for/trigger the PR preview in Python via `agent-review wait-preview`,
 and use a local stand from `checkout/`, the one of the stand step when there is one, for a
 scenario the preview cannot show; `evidence.yaml` and the report say which ran where and why. Walk scenarios with Playwright assertions (also when the author
 attached media), reaching each new control on a fresh load and after in-app navigation,
@@ -174,7 +174,10 @@ reviews.
 Then a cheap job looks at the recording's frames and screenshots against the request and
 the expected states, not at timing or animation, and returns what differs as claims
 with the moment they show at; the verifiers check them on those frames, and one that repeats
-a claim of the review is checked with that claim, under one verdict. At the report
+a claim of the review is checked with that claim, under one verdict. The job also
+reports what the recording lacks; for a confirmed gap the run asks this chat once to
+record again (`missing-from-recording.md`), and what is still missing goes under
+`Not checked`, without `ready`. At the report
 step, this chat may re-check such a claim live on the run's place; a failing
 Playwright assertion is noted on the claim's line, and no re-check moves a claim out of
 the section its verdict gives it.

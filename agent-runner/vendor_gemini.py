@@ -455,7 +455,10 @@ SHELL_WRITES = (
 )
 HOST_COMMANDS_NOTE = """\
 You can write only in {cwd} and the temporary folder. The repository's .git folder is
-read-only: read another revision with `git show <revision>:<path>`. To read GitHub use only
+read-only: read another revision with `git show <revision>:<path>`.
+"""
+GITHUB_COMMANDS_NOTE = """\
+To read GitHub use only
 {commands}.
 Run each alone and directly, not from a script; `gh api` takes a path and no method or field.
 """
@@ -581,9 +584,9 @@ def job_launch(
         + " with StartLine <= EndLine."
     )
     if review_copy:
-        budget_note += "\n" + HOST_COMMANDS_NOTE.format(
-            cwd=task["workspace"]["cwd"],
-            commands=", ".join(f"`{item}`" for item in task["permissions"].get("host_commands", [])))
+        commands = ", ".join(f"`{item}`" for item in task["permissions"].get("host_commands", []))
+        budget_note += "\n" + HOST_COMMANDS_NOTE.format(cwd=task["workspace"]["cwd"])
+        budget_note += GITHUB_COMMANDS_NOTE.format(commands=commands) if commands else ""
     if resume_session:
         prompt = f"{budget_note}\n\n{worker_prompt}"
     else:

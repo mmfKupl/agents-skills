@@ -16,6 +16,7 @@ import findings as F
 import replacing
 import scheme
 import steps_common as common
+from linear_api import TICKET_TEXT_FILE
 
 WHAT = "The check of the findings"
 PROBES_DIR = "probes"
@@ -503,6 +504,9 @@ def ask(run: scheme.Run, job: common.Job, jobs_dir: Path, prefix: str, claims: l
     groups = [_Group(group, job) for group in F.verifier_groups(claims)] if claims else []
     while groups:
         names = _names(jobs_dir, prefix, groups)
+        ticket = run.option("ticket") or run.data.get("ticket")
+        if ticket and any(group.job.vendor == "codex" for group in groups) and not (run.dir / TICKET_TEXT_FILE).is_file():
+            run.warn([f"the text of {ticket} was not there when a job on Codex needed it: it checked without the ticket"])
         # The inputs of every job are made before the first one starts.
         calls = [(name, group, call(name, group.claims)) for name, group in zip(names, groups)]
         summaries = common.dispatch_many([

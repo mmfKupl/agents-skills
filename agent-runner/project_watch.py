@@ -21,7 +21,6 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -36,15 +35,15 @@ import agent_vendors
 import installed
 import project_messages as messages
 import project_stands
+import repository_sync
 import run_chat
 import scheme
 import steps_common as common
 import usage_limits
 from agent_projects import ProjectsError
+from linear_api import KEY_VARIABLE, linear, linear_key_file
 from project_messages import say
 
-LINEAR_URL = "https://api.linear.app/graphql"
-KEY_VARIABLE = "AGENT_PROJECTS_LINEAR_KEY_FILE"
 TRIGGERS_VARIABLE = "AGENT_PROJECTS_TRIGGERS"
 SERVICE = "agent-projects-watch.service"
 # The tracker is read this often. Starting what waits and closing what ended need only
@@ -488,47 +487,6 @@ def trigger_check(file: str) -> dict[str, Any]:
 # Linear
 
 
-def linear_key_file() -> Path:
-    configured = os.environ.get(KEY_VARIABLE)
-    if configured:
-        return Path(configured).expanduser()
-    primary = Path.home() / ".config" / "agent-projects" / "linear-api-key"
-    if primary.is_file():
-        return primary
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    fallback = xdg / "linear" / "api-key"
-    return fallback if fallback.is_file() else primary
-
-
-def linear(query: str, variables: dict[str, Any] | None = None, timeout: float = 30) -> dict[str, Any]:
-    """Send one read query. The key goes only into the request header, never into a message."""
-    path = linear_key_file()
-    try:
-        key = path.read_text(encoding="utf-8").strip()
-    except OSError as error:
-        raise ProjectsError(f"the Linear key is missing: {path}") from error
-    if not key or not key.isascii() or any(character.isspace() for character in key):
-        raise ProjectsError(f"the Linear key file must hold the key alone, on one line: {path}")
-    request = urllib.request.Request(
-        LINEAR_URL, data=json.dumps({"query": query, "variables": variables or {}}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": key},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.load(response)
-    except urllib.error.HTTPError as error:
-        reason = "the key is not accepted" if error.code in (401, 403) else error.read(300).decode("utf-8", "replace")
-        raise ProjectsError(f"Linear answered {error.code}: {reason}") from error
-    except OSError as error:
-        raise ProjectsError(f"Linear cannot be reached: {error}") from error
-    except ValueError:
-        # Never this error's own text: for a malformed request it can hold the key.
-        raise ProjectsError("Linear cannot be reached: the request or the answer was malformed") from None
-    if payload.get("errors"):
-        raise ProjectsError(f"Linear refused the query: {payload['errors'][0].get('message')}")
-    return payload["data"]
-
-
 def _current_user(state: dict[str, Any]) -> str:
     """The account the key belongs to, asked once per key file."""
     path = linear_key_file()
@@ -551,12 +509,6 @@ def _ticket_filters(tickets: list[Any]) -> list[dict[str, Any]]:
         if parts:
             numbers.setdefault(parts[1].upper(), []).append(int(parts[2]))
     return [{"team": {"key": {"eq": team}}, "number": {"in": chosen}} for team, chosen in sorted(numbers.items())]
-
-
-def _closed(tickets: list[str]) -> set[str]:
-    """Which of the tickets are over in the tracker."""
-    return {node["identifier"] for ticket_filter in _ticket_filters(tickets)
-            for node in _pages(CLOSED_QUERY, ticket_filter) if node["state"]["type"] in CLOSED_TYPES}
 
 
 def _pages(query: str, issue_filter: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1216,80 +1168,6 @@ def _by(event: dict[str, Any]) -> str:
     return "asked for by the developer" if "asked" in event else f"started by the trigger \"{event['trigger']}\""
 
 
-REPO_SYNC_SECONDS = 300.0
-_last_repo_sync: dict[str, float] = {}
-
-
-def _origin_default_branch(repo_path: Path) -> str | None:
-    """Return the remote default branch name (e.g. `dev`) when `refs/remotes/origin/HEAD` exists."""
-    if not (repo_path / ".git").exists():
-        return None
-    sym = subprocess.run(
-        ["git", "-C", str(repo_path), "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-    )
-    ref = sym.stdout.strip()
-    if sym.returncode == 0 and ref.startswith("refs/remotes/origin/"):
-        branch = ref.removeprefix("refs/remotes/origin/").strip()
-        return branch or None
-    return None
-
-
-def _sync_project_repo(repo_path: Path, *, force: bool = False) -> str | None:
-    """Fetch `origin/<default>` and fast-forward local `<default>` so IDE and runner worktrees
-    always branch from fresh `origin/<default>` instead of a stale local branch."""
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        resolved = repo_path.expanduser().resolve()
-        branch = _origin_default_branch(resolved)
-        if not branch:
-            return None
-        origin_ref = f"origin/{branch}"
-        now_mono = time.monotonic()
-        key = str(resolved)
-        if not force and key in _last_repo_sync and (now_mono - _last_repo_sync[key]) < REPO_SYNC_SECONDS:
-            return origin_ref
-        if (resolved / ".git" / "index.lock").exists():
-            return origin_ref
-        _last_repo_sync[key] = now_mono
-        subprocess.run(
-            ["git", "-C", str(resolved), "fetch", "-q", "origin", branch],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
-        )
-        head_sym = subprocess.run(
-            ["git", "-C", str(resolved), "symbolic-ref", "--quiet", "--short", "HEAD"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-        )
-        current_branch = head_sym.stdout.strip() if head_sym.returncode == 0 else ""
-        if current_branch == branch:
-            dirty = subprocess.run(
-                ["git", "-C", str(resolved), "status", "--porcelain", "--untracked-files=no"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
-            )
-            if dirty.returncode == 0 and not dirty.stdout.strip():
-                subprocess.run(
-                    ["git", "-C", str(resolved), "merge", "-q", "--ff-only", f"refs/remotes/origin/{branch}"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-                )
-        else:
-            subprocess.run(
-                ["git", "-C", str(resolved), "fetch", "-q", ".", f"refs/remotes/origin/{branch}:refs/heads/{branch}"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-            )
-        return origin_ref
-    return None
-
-
-def _sync_project_repositories(root: Path) -> None:
-    seen: set[str] = set()
-    for name in projects._project_names(root):
-        with contextlib.suppress(ProjectsError, OSError):
-            _, doc = projects._load_project(root, name)
-            repo_raw = str(doc.get("repository") or "").strip()
-            if repo_raw and repo_raw not in seen:
-                seen.add(repo_raw)
-                _sync_project_repo(Path(repo_raw))
-
-
 def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: Path,
                 name: str | None = None, worktree: str | None = None, access: str = "no_writes",
                 event: int | None = None, pair: int | None = None) -> int:
@@ -1306,7 +1184,7 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
     command += ["--name", name] if name else []
     if worktree:
         command += ["--worktree", worktree]
-        origin_ref = _sync_project_repo(Path(repository))
+        origin_ref = repository_sync.known_ref(Path(repository))
         if origin_ref:
             command += ["--ref", origin_ref]
     environment = {
@@ -1576,7 +1454,6 @@ def _spawn_scheme(
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     run_dir.mkdir(parents=True, exist_ok=True)
-    _sync_project_repo(Path(repository))
     skill, options, notes_text = _parse_scheme_command(run, event)
     vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
     notes_path: Path | None = None
@@ -1687,9 +1564,7 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
     if event.get("run_dir"):
         event.setdefault("earlier_runs", []).append(event["run_dir"])
     event.update(state="started", started=_stamp(), run_dir=str(run_dir), pid=pid)
-    # A new run has a worktree of its own, which is to be cleaned like the first.
-    for key in ("note", "copy_removed", "copy_kept"):
-        event.pop(key, None)
+    event.pop("note", None)
 
 
 def _access(event: dict[str, Any], run: dict[str, Any]) -> str:
@@ -3134,17 +3009,19 @@ def _digests(state: dict[str, Any], now: datetime, triggers: dict[str, dict[str,
 
 def _prune(state: dict[str, Any], root: Path, now: datetime) -> None:
     """Forget events that have been over for a long time, with their folders. Their keys
-    stay, so that the same move or comment is not taken for news again."""
+    stay, so that the same move or comment is not taken for news again. An event whose
+    run still has a worktree stays, so that removing the project still finds it."""
     old = _stamp(now - timedelta(days=KEEP_DAYS))
     kept = []
     for event in state["events"]:
         over = event["state"] in ("finished", "failed", "skipped", "dismissed")
-        cleaned = not event.get("run_dir") or event.get("copy_removed") or event.get("copy_kept")
-        if not (over and cleaned and event.get("finished", event["found"]) < old):
+        folders = (event.get("check_dir"), event.get("run_dir"), *event.get("earlier_runs", []))
+        if not (over and event.get("finished", event["found"]) < old) or any(
+                _has_worktree(Path(folder)) for folder in folders if folder):
             kept.append(event)
             continue
         state["seen"][event["key"]] = event["found"]
-        for folder in (event.get("check_dir"), event.get("run_dir"), *event.get("earlier_runs", [])):
+        for folder in folders:
             # Only folders of runs, inside the project files.
             if folder and Path(folder).parent.name == "runs" and root in Path(folder).parents:
                 shutil.rmtree(folder, ignore_errors=True)
@@ -3152,6 +3029,24 @@ def _prune(state: dict[str, Any], root: Path, now: datetime) -> None:
     for folder in root.glob("project-*/runs/*-message*"):
         if _stamp(datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)) < old:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def _run_copy(run_dir: Path) -> Path | None:
+    """The worktree beside the repository that a run worked in, while it exists."""
+    record = _load_run_record(run_dir)
+    workspace, copy = record.get("workspace"), record.get("cwd")
+    if record.get("vendor") == "claude" and workspace and record.get("worktree"):
+        # Where Claude Code keeps the copy, also one that `watch open` put back later.
+        copy = str(Path(workspace) / ".claude" / "worktrees" / record["worktree"])
+    if not workspace or not copy or copy == workspace or not Path(copy).is_dir():
+        return None
+    return Path(copy)
+
+
+def _has_worktree(run_dir: Path) -> bool:
+    """Whether a run still has a worktree: beside the repository, or one that an unfinished run keeps in its folder."""
+    return _run_copy(run_dir) is not None or any(
+        link.is_file() for pattern in ("*/.git", "*/*/.git") for link in run_dir.glob(pattern))
 
 
 def _git_remove(workspace: str, copy: str, branch: str | None) -> str | None:
@@ -3171,71 +3066,15 @@ def _git_remove(workspace: str, copy: str, branch: str | None) -> str | None:
 
 def _remove_copy(run_dir: Path) -> str | None:
     """Remove the worktree a run worked in. Return why it stays, when it does."""
-    record = _load_run_record(run_dir)
-    workspace, copy = record.get("workspace"), record.get("cwd")
-    if record.get("vendor") == "claude" and workspace and record.get("worktree"):
-        # Where Claude Code keeps the copy, also one that `watch open` put back later.
-        copy = str(Path(workspace) / ".claude" / "worktrees" / record["worktree"])
-    if not workspace or not copy or copy == workspace or not Path(copy).is_dir():
+    found = _run_copy(run_dir)
+    if found is None:
         return None
-    if not record.get("worktree") or Path(copy).name != record["worktree"]:
+    record, copy = _load_run_record(run_dir), str(found)
+    if not record.get("worktree") or found.name != record["worktree"]:
         # Only a copy named after the run is certainly the run's own: the one on record
         # may belong to another run.
         return f"{copy}: not removed, because its name does not tie it to this run"
-    return _git_remove(workspace, copy, f"worktree-{record['worktree']}")
-
-
-def _clean(state: dict[str, Any], root: Path) -> list[str]:
-    """Remove worktrees whose tickets are over in the tracker: those of trigger
-    runs, and those of chats that recorded the ticket. Until then a copy stays, because
-    the work may be continued."""
-    ended = [event for event in state["events"] if event.get("run_dir") and event["state"] not in ("started", "waiting")
-             and not event.get("copy_removed") and not event.get("copy_kept")]
-    recorded: dict[str, Path] = {}
-    for path in sorted((root / "tickets").glob("*.md")):
-        try:
-            meta = projects._load_ticket(path, path.stem)[0]
-        except ProjectsError:
-            continue
-        if any(not copy.get("removed") and not copy.get("kept") for copy in meta.get("copies") or []):
-            recorded[str(meta.get("ticket", path.stem)).upper()] = path
-    if not ended and not recorded:
-        return []
-    closed = _closed(sorted({event["ticket"] for event in ended} | set(recorded)))
-    lines = []
-    for event in ended:
-        if event["ticket"] not in closed:
-            continue
-        if event.get("chat"):
-            _close_chat(Path(event["run_dir"]))
-        kept = [reason for reason in (_remove_copy(Path(folder)) for folder in (*event.get("earlier_runs", []), event["run_dir"]))
-                if reason]
-        if kept:
-            event["copy_kept"] = "; ".join(kept)
-            lines.append(f"{event['ticket']}: worktree kept ({event['copy_kept']})")
-        else:
-            event["copy_removed"] = _stamp()
-            lines.append(f"{event['ticket']}: closed in the tracker, worktree removed")
-    live = agent_vendors.get("claude").running_chats() if any(ticket in closed for ticket in recorded) else None
-    for ticket, path in recorded.items():
-        if ticket not in closed or live is None:
-            continue  # with no list of running chats, a chat's copy is never touched
-        with projects._locked(path):
-            meta, body = projects._load_ticket(path, path.stem)
-            for copy in meta.get("copies") or []:
-                folder = Path(str(copy.get("cwd")))
-                if copy.get("removed") or copy.get("kept") or copy.get("chat") in live or meta["taken"]:
-                    continue
-                if folder.name.startswith("bridge-") or folder.parent.name != "worktrees" or folder.parent.parent.name != ".claude":
-                    copy["kept"] = "the application that made this copy removes it"
-                elif not folder.is_dir():
-                    copy["removed"] = _stamp()
-                else:
-                    reason = _git_remove(str(folder.parents[2]), str(folder), f"worktree-{folder.name}")
-                    copy.update({"kept": reason} if reason else {"removed": _stamp()})
-                    lines.append(f"{ticket}: " + (f"worktree kept ({reason})" if reason else f"closed in the tracker, {folder} removed"))
-            projects._save_ticket(path, meta, body)
-    return lines
+    return _git_remove(record["workspace"], copy, f"worktree-{record['worktree']}")
 
 
 def cycle(read_tracker: bool = True) -> list[str]:
@@ -3252,16 +3091,15 @@ def cycle(read_tracker: bool = True) -> list[str]:
     # What the developer reads about each of these lines: the project chat takes it with
     # `agent-projects news`; the line itself only ends the chat's wait.
     fresh_news: list[tuple[str, dict[str, Any]]] = []
+    if read_tracker:
+        repository_sync.start(root)    # also while the watching is paused: the pause is about runs
+    unrefreshed = repository_sync.problems(root)
     with _state() as state:
         state["loop"] = _stamp()
         limit = int(state.get("limit") or RUN_LIMIT)
+        state["problems"] += [problem for problem in unrefreshed if problem not in state["problems"]]
         if read_tracker and not since:
-            _sync_project_repositories(root)
-            try:
-                lines += _clean(state, root)
-                _prune(state, root, now)
-            except ProjectsError as error:
-                state["problems"].append(f"worktrees were not cleaned: {error}")
+            _prune(state, root, now)
             try:
                 lines += project_stands.sweep(now)    # the dev stands that their chats left
             except (ProjectsError, OSError) as error:
@@ -3700,7 +3538,7 @@ def project_remove(name: str) -> dict[str, Any]:
     removed, kept = 0, []
     with _state() as state:
         for event in state["events"]:
-            if event["project"] != name or not event.get("run_dir") or event.get("copy_removed"):
+            if event["project"] != name or not event.get("run_dir"):
                 continue
             if event.get("chat"):
                 _close_chat(Path(event["run_dir"]))

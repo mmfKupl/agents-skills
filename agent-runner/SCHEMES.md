@@ -307,7 +307,7 @@ step text beside the scheme.
 |---|---|---|
 | `implementation-worker` | the task worktree, as the only writer | the packet; no tracker |
 | `reviewer` | a disposable copy of the change, where it runs tests and probes | the tracker, GitHub (the pull request, its threads and checks, linked ones), and the place where the change runs, when the packet names one |
-| `finding-verifier` | a disposable copy per group of claims; never sees severity | the packet and the place where the change runs; no tracker, no other network |
+| `finding-verifier` | a disposable copy per group of claims; never sees severity | the packet, the tracker (only to read, when a verdict depends on the ticket) and the place where the change runs; no GitHub, no other network |
 | `reader` | nothing: approaches, comparison, challenge, the recording, diagnosis | the tracker, unless the step says `tracker: false` |
 | `project-check` | nothing: project-master's classifier | the packet |
 
@@ -384,7 +384,8 @@ final-check → closeout`
 - `fix`: the same worker session gets the confirmed findings that are new in this change: defects
   P0-P2 and `simpler` cuts, in the reviewer's words. A suggested fix is advice, and the worker may
   answer `not reproduced` with what it ran. P3 defects, `test` claims and older problems go to
-  `not-fixed.yaml`, and the report must name each by its id, such as `review-2/F3`.
+  `not-fixed.yaml`, and the report must name each by its id, such as `review-2/F3`, its severity and its title. The
+  report's whole verdict is the line the run counts from what is open, given to the chat in `final-review.md`.
 - `push`: python; push and PR with the contract's settings.
 - `final-check` is the only step after the push. The preview builds and the pull request's checks run meanwhile,
   so nothing in it waits for them to end first. It is one Python step (`develop_final`) and not several steps of
@@ -404,7 +405,10 @@ final-check → closeout`
      are collected in `review-warnings.md`. Each scenario says `ran_on` and, on a local stand, `why`. The recording is
      judged by a nested review-task run with the option `recording`, which runs only `watch` and `verify-findings`.
      A recording nobody could judge (no frames, or no vendor finished the job) is a mark in the report.
-     A later walk holds every scenario of the earlier one, and replaces what that one showed.
+     A later walk holds every scenario and case of the earlier one, and replaces what that one showed. A confirmed
+     claim about the recording itself is not the worker's: the chat walks again, told what is missing
+     (`missing-from-recording.md`), with no push, twice at most, and then the run stops with a question. One its check
+     did not confirm is a warning of the run.
   4. The stand is given back, and the checks are waited for at zero tokens, with a deadline and a cap on wake-ups.
      With no `wait` command Python polls `gh pr checks` until none goes on; once the developer
      answered about a red check, the chat judges what is red with that answer. With one, each exit's raw output is handed to the
@@ -412,10 +416,12 @@ final-check → closeout`
      the run with a question; a new pushed head or the developer's answer starts the count again, and a chat decision
      given after the stop has the chat look at fresh output once more.
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
-  check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes to
-  `not-fixed.yaml`. A run pushes code three times at most, and a fix that changed nothing counts too; what is open then, a walk that was skipped, or a check
-  nobody could decide stops the run with a question. An answer is heard by the checks that were open and allows one more
-  push. Nothing is handed over while anything is open.
+  check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes
+  into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open
+  then, a walk that was skipped, or a check nobody could decide stops the run with a question. An answer is heard by the
+  checks that were open and allows one more push. Only cuts stop no run: at a limit, or when their check could not decide
+  them, they go to `not-fixed.yaml` with that reason. Before the run finishes, each finding left before a later fix is
+  checked once more, and one that the fix closed leaves the list. Nothing else is handed over while open.
 - `sync` merges `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A merge of the target
   in which the worker changed production code, in a file that conflicted or in any other, also when the
   target's version won, is reviewed before its push (`develop_fix.settle`: the reviews, the checks of what they found, two fixes at
@@ -499,12 +505,18 @@ final-check → closeout`
   one cannot show a local stand, records each scenario with Playwright assertions, a video and screenshots,
   writes `evidence.yaml` (`status: done | skipped` + `reason`, and per scenario `name`, `ran_on`,
   `why`, `expected`, `video`, `screenshots`, `assertions`), and leaves the place to the verifiers. No place is
-  `skipped`, never a question.
+  `skipped`, never a question. With `done` it also holds `cases`, written before anything is recorded: for every
+  surface the change touches its successful and failing ones (`surface`, `outcome`, `case`), each with the `file`
+  that shows it or the `reason` it cannot be recorded.
 - `watch` runs when `evidence.yaml` has media. Python cuts each video into frames
   (`steps_common.video_frames`, ffmpeg: scene changes, at least every 2 s, at most 24);
   the job compares the frames and screenshots with the request and the expected states,
   never timing or animation, and returns `defect` claims with `media: <video> @ mm:ss`,
-  `where` as file:line or empty, and `same_as` for a review claim. The verifier of such a
+  `where` as file:line or empty, and `same_as` for a review claim. It does not take `cases` for complete: a missing
+  surface or case, a reason that does not hold, or a file that shows something else than it says is a claim with
+  `about: recording`, which is not a finding against the code. In a review a confirmed one has the chat record
+  once more, watched and checked again; what is still missing stands under `Not checked`, and the report cannot
+  say `ready`. The verifier of such a
   claim gets the frames around that moment, the screenshots and `evidence.yaml` in its
   inputs. A watch claim that repeats a review claim is not checked alone (`findings.repeats`):
   the verifier of that claim gets it as what the recording shows of the same failure, with its

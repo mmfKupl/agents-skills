@@ -9,8 +9,17 @@ Which scenarios:
 
 - the main scenarios of the Scope's requirements, or of the ticket;
 - every scenario a review asked for: a line with `Scenario:` in `review-warnings.md`;
-- after a fix, all of the earlier walk again, under the same names. Its `evidence.yaml` is
-  in the list below.
+- after a fix, all of the earlier walk again, with its cases, under the same names. Its
+  `evidence.yaml` is in the list below;
+- everything `missing-from-recording.md` names, when it is there: a job that watched the
+  last recording found it missing. Record all the rest again with it.
+
+Before you record anything, write `cases`: for every page or surface the change touches,
+its main successful and its main failing cases. A change of sign-in, password reset and a
+join request has three surfaces, and a video of the sign-in alone leaves two of them out.
+Each case names the file that shows it, or says why it cannot be recorded; a surface with no
+failing or no successful case gets that case too, with the reason there is none. A job that
+watches the recording does not take the list for complete.
 
 Where each one runs: the place `stand.yaml` names serves the pushed head, and the pull
 request's preview is the default. Run a scenario on a local stand when the preview cannot
@@ -33,6 +42,12 @@ Write `evidence.yaml`:
 ```yaml
 status: done                 # or not_needed, or skipped
 reason: ""                   # not_needed: why there is nothing to walk; skipped: what stopped the walk
+cases:                       # every case of the change, listed before anything is recorded
+  - surface: <a page or surface the change touches>
+    outcome: success         # or failure
+    case: <what the user does there and what happens>
+    file: evidence/<file>    # the video or screenshot of a scenario that shows it
+    reason: ""               # with no file: why this case cannot be recorded
 scenarios:
   - name: <the scenario, in the request's words>
     ran_on: preview          # or local

@@ -89,8 +89,10 @@ and marks that in the report; when no review can run, nothing is pushed.
     `done` or `stop`.
 
   What the walk, the checks of the fix and the pull request's checks find goes into one fix,
-  a push and the same final check again. After three pushes of code whatever is still open is a
-  question to the developer. The ticket is handed over only after a clean final check.
+  a push and the same final check again; a cut that a review of a fix confirms goes into it like
+  any other. After three pushes of code whatever is still open is a question to the developer,
+  except when only cuts are open: they go to the report with the reason. The ticket is handed
+  over only after such a final check.
 - **closeout**: write `report.md` in the format below and do what the repository's rules
   require after the pull request is ready. The run copies the report to
   `.agent-reports/<date>-<ticket or two-word name>-develop.md`. Then give the short chat
@@ -150,9 +152,9 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <out-of-scope items with ready-to-post text, one line each; or none>
 
 ### Final review
-- **Verdict:** <verdict of the last review, or why skipped>
+- **Verdict:** <the run's line from `final-review.md` and nothing else, such as `open: 5 P2 (2 defects, 3 tests), 1 P3 (1 cut)`; for a run without a review, why it had none>
 - **Fixed after the first review:** <one line per fix, or none>
-- **Not fixed:** <one line per row of `not-fixed.yaml`: its full id such as `review-2/F3`, severity, title, place and why; then items under Needs from you and disproved claims with proof; or none>
+- **Not fixed:** <one entry per row of `not-fixed.yaml`: its full id such as `review-2/F3`, severity, title as the review wrote it, place and why; then items under Needs from you and disproved claims with proof; or none>
 
 ### Not checked
 <0-4 lines, highest risk first: what may be broken, why it was not checked, and what would confirm it; or none. Nothing that passed goes here>
@@ -185,7 +187,7 @@ Keep the chat title per [`../chat-title/SKILL.md`](../chat-title/SKILL.md) with 
 <one line each, or none; full texts in report file>
 
 ### Final review
-<verdict in one line; fixed items in short lines; each item not fixed with its full id and title>
+<the same verdict line as the full report first; fixed items in short lines; each item not fixed with its full id, severity and title>
 
 ### State
 <clickable ticket link and the `- **Tracker:**` line when tracked; PR link and state, branch, checks; the lines the repository's rules require>

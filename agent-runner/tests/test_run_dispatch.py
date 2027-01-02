@@ -450,9 +450,10 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(summary["job"], "verifier")
         task = yaml.safe_load(Path(summary["task"]).read_text())
         self.assertEqual(task["workspace"]["cwd"], str(copy))
-        self.assertEqual(task["permissions"]["sandbox_mode"], "workspace_write")
+        self.assertEqual(task["permissions"]["sandbox_mode"], "review_copy")
         self.assertFalse(task["permissions"]["network_access"])
-        self.assertEqual(task["permissions"]["tracker_access"], "none")
+        self.assertEqual(task["permissions"]["tracker_access"], "read_only")
+        self.assertNotIn("host_commands", task["permissions"])
         self.assertIn("You are finding-verifier.", task["agent"]["developer_instructions"])
         self.assertNotIn("universal `completed`", task["agent"]["developer_instructions"])
 

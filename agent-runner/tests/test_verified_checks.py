@@ -1268,10 +1268,8 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             self.assertIn("DEV_OUTPUT", log.read_text(encoding="utf-8"))
             kwargs, prompt = seen[name]
             reviewed = scheme.open_run(folder / name).data["review"]
-            # The copy comes from the repository, not from the folder the tests run in. The repository is open to it:
-            # the packages the copy links to may link back into it.
-            self.assertEqual((kwargs["workspace"], kwargs["ref"], kwargs["open_dirs"]),
-                             (reviewed["repo"], reviewed["head"], [reviewed["repo"]]))
+            # The copy comes from the repository, not from the folder the tests run in.
+            self.assertEqual((kwargs["workspace"], kwargs["ref"]), (reviewed["repo"], reviewed["head"]))
             self.assertIn("beside your review", prompt)
             self.assertIn(shlex.join([sys.executable, "-c", script]), prompt)
             self.assertNotIn("; the test output is", prompt)

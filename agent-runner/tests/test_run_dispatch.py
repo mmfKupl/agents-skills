@@ -1005,6 +1005,25 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue((target_with_fresh / "front" / "node_modules").is_symlink())
         self.assertEqual((target_with_fresh / "front" / "node_modules" / "marker.txt").read_text(encoding="utf-8"), "fresh")
 
+    def test_a_sub_project_that_front_links_gets_the_dependencies_its_lockfile_asks_for(self) -> None:
+        import subprocess
+        repo, fresh = self.root / "linked-sub", self.root / "linked-sub-fresh"
+        sub = "front/projects/ds"
+        (repo / sub).mkdir(parents=True)
+        lock = {version: json.dumps({"packages": {"node_modules/dep": {"version": version}}}) for version in ("1.0.0", "2.0.0")}
+        (repo / sub / "package-lock.json").write_text(lock["2.0.0"], encoding="utf-8")
+        git = ["git", "-C", str(repo), "-c", "user.email=t@e.com", "-c", "user.name=t"]
+        for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "i"], ["worktree", "add", "-q", "--detach", str(fresh)]):
+            subprocess.run([*git, *args], check=True)
+        # The install of the checkout the copy is made from is stale; another one has what the lockfile asks for.
+        for folder, version in ((repo, "1.0.0"), (fresh, "2.0.0")):
+            (folder / sub / "node_modules").mkdir(parents=True)
+            (folder / sub / "node_modules/.package-lock.json").write_text(lock[version], encoding="utf-8")
+        (repo / "front/node_modules").mkdir()
+        (repo / "front/node_modules/ds").symlink_to("../projects/ds")
+        with run_dispatch._ephemeral_worktree_copy(repo, self.root / "p", ref="HEAD") as copy:
+            self.assertEqual((copy / sub / "node_modules").resolve(), fresh / sub / "node_modules")
+
     def test_resolve_worker_resume_uses_max_peak_and_usage_across_session_jobs(self) -> None:
         r1, r2 = self.root / "r1.yaml", self.root / "r2.yaml"
         r1.write_text(yaml.safe_dump({"attempts": [{"thread_id": "s1", "context_peak_tokens": 1000, "token_usage": {"last": {"input_tokens": 1000}}}]}))

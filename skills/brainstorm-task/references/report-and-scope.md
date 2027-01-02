@@ -79,7 +79,7 @@ Validation:
 Technical approach:
 Output contract:            [only for a substantial exact artifact or contract]
 Implementation constraints: [only for approved constraints that prevent a wrong implementation]
-Delivery slices:            [only when each part can be merged by itself without complications]
+Delivery slices:            [only when each part can be merged by itself without complications; what each owns, and which can be built at the same time]
 Out of scope:               [only for explicit or credible boundary ambiguities]
 Skipped by default (+N):    [optional agent-identified edge cases excluded unless developer replies +N]
 Later work:                 [only for explicitly deferred work]

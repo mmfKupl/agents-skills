@@ -85,12 +85,12 @@ which is missing, and it is no double review. `--no-analysis` skips the comparin
 
 ## Analysis
 
-When invoked with `analyze` (by `agent-review --cross` once both reviews are in), the prompt is `$cross-review analyze <ticket>`
-(or `/cross-review analyze <ticket>`) with the paths of the two reports. That run works
-inside its own isolated ephemeral worktree already checked out at the reviewed PR/commit
-(never run `git checkout` inside a shared repository checkout!), writes the analysis with
-the headings below, and — when running under `$project-scope` — files it with the kind
-`analysis`.
+When invoked with `analyze` (by `agent-review --cross`, or by a project, once both reviews are in), the prompt is
+`$cross-review analyze <ticket>` (or `/cross-review analyze <ticket>`) with the reports of the reviews. The runner
+starts that run in a disposable copy of the repository the reviews read, at the commit they read, and the prompt
+names both; a pair that reviewed uncommitted local changes has no copy, and the run reads the checkout as it is.
+Never run `git checkout` inside a shared repository checkout. The run writes the answer by the template under
+"Output" and, when running under `$project-scope`, files it with the kind `analysis`.
 
 The two reports may also come from two models of one agent, when a trigger gave its
 review a `second` model: the analysis is the same, and each review is named by its
@@ -101,10 +101,20 @@ names each finding by an id, such as `[F1]`; name a finding by its review and it
 such as "Antigravity [F2]", and never retell a card. Check against the code each point
 where they part: a finding that only one raised, a finding that one disproved, or verdicts that
 differ. Run a check yourself when a few minutes settle it; otherwise say what would.
-Then write, in the developer's language and at most about fifteen lines, under these
-headings, kept in English:
+Do not retell the reports, and do not repeat their questions: the developer opens a
+report for them.
+
+## Output
+
+One template, for the run that analyses and for a chat that presents the result of a
+pair; in a project chat, show the news as it is instead. Write in the developer's
+language, keep the headings in English, and keep the sections from `Verdict` to
+`Needs from you` to about fifteen lines.
 
 ```markdown
+### Reviews
+<a line for each review that gave a report, the worse verdict first: its agent, its model as `<tier> <effort> (<exact model id>)`, its verdict, and the path of its report; copy the model and the path as the prompt or the run names them>
+
 ### Verdict
 <ready | ready after fixes | not ready | cannot tell>: <what you would do with the change, such as "fix the P2 from the Antigravity review, then merge">
 
@@ -117,22 +127,9 @@ headings, kept in English:
 ### Needs from you
 <nothing, or a decision neither review asks and the developer must make, as a numbered question with a recommendation>
 
+### Not started
+<each review that could not start, and why; or none>
+
 ### Suggestions
-<what this run showed could be better in this skill or the reviews; or none>
+<what this run showed could be better in this skill, the repository's instructions, or its checks, as [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md) says; or none>
 ```
-
-Do not retell the reports, and do not repeat their questions: the developer opens a
-report for them.
-
-## Output
-
-In the developer's language:
-
-1. Each review's verdict, the worse first, with the model (`<tier> <effort> (<exact model id>)`) that ran it and the path of
-   its report; in a project chat, the news as it is.
-2. The analysis sections above (`Verdict`, `Where they agree`, `Where they part`, `Needs from you`).
-3. A review that could not start and why; or none.
-4. One single `### Suggestions` section at the very end (never duplicated inside both `Analysis` and `Output`): what this run showed could be better in this skill, the
-   repository's instructions, or its checks, as
-   [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)
-   says, or `none`.

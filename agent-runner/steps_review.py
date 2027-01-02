@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from typing import Any
 
 import yaml
 
+import agent_models
 import agent_vendors
 import compaction
 import evidence
@@ -1033,17 +1035,49 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     return parent, children
 
 
+def reviewed(reviews: list[tuple[Path, str]]) -> tuple[list[str], dict[str, str] | None] | None:
+    """What the run that compares reviews is told about them, each given as its run folder and the path of its report,
+    and the `repo` and `ref` of the copy it works in. No copy when they read uncommitted local changes; None when a
+    folder is not the run of a review."""
+    lines, read = [], []
+    for folder, report in reviews:
+        review = (wctx.load_yaml_mapping(folder / scheme.RUN_FILE).get("review")
+                  if (folder / scheme.RUN_FILE).is_file() else None)
+        if not review:
+            return None
+        run = scheme.open_run(folder)
+        # A review that took the report of an earlier one of the same diff was made by that run's reviewer.
+        while run.data.get("reused"):
+            run = scheme.open_run(Path(run.data["reused"]))
+        step = _review_step(run)
+        jobs = scheme.record_of(run, run.scheme.steps.index(step), step).get("jobs")
+        if not jobs:
+            return None
+        agent = agent_vendors.label(jobs[-1]["vendor"])
+        lines.append(f"- {agent}, {agent_models.format_tier(jobs[-1]['model'], jobs[-1]['effort'])}: {report}")
+        read.append((agent, review))
+    if len({review["head"] for _, review in read}) > 1:
+        lines.append("The reviews read different commits: "
+                     + ", ".join(f"{agent} read {review['head']}" for agent, review in read) + ".")
+    if any(review["local"] for _, review in read):
+        return lines, None
+    copy = {"repo": read[0][1]["repo"], "ref": read[0][1]["head"]}
+    return [*lines, "", f"You work in a disposable copy of {copy['repo']} at commit {copy['ref']}."], copy
+
+
 def _compare(parent: Path, target: str, runs: list[scheme.Run]) -> str | None:
     folder = parent / COMPARE_DIR
     folder.mkdir(parents=True, exist_ok=True)
     prompt = folder / "prompt.md"
-    prompt.write_text("\n".join([f"/cross-review analyze {target}", "", "The two independent review reports:",
-                                 *(f"- {agent_vendors.label(run.vendor())}: {run.data['report_path']}" for run in runs)]) + "\n",
+    lines, copy = reviewed([(run.dir, run.data["report_path"]) for run in runs])
+    prompt.write_text("\n".join([f"/cross-review analyze {target}", "", "The two independent review reports:", *lines]) + "\n",
                       encoding="utf-8")
+    place = ({"workspace": copy["repo"], "ref": copy["ref"], "worktree": f"cross-analysis-{secrets.token_hex(4)}",
+              "ephemeral_worktree": True} if copy else {"workspace": runs[0].workspace})
     vendor = runs[0].vendor()
     model, effort = common.model_for(vendor, "T2", "medium", None)
     with contextlib.suppress(Exception):
-        _code, output = run_chat.start(workspace=runs[0].workspace, model=model, effort=effort, prompt_file=str(prompt),
+        _code, output = run_chat.start(**place, model=model, effort=effort, prompt_file=str(prompt),
                                        vendor=vendor, run_dir=str(folder), name=f"cross-analysis:{target}",
                                        access="no_writes", timeout_minutes=30.0, profile="standard",
                                        ignore_reserve=True, extra_env={})

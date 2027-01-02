@@ -2167,6 +2167,50 @@ class PairTest(ReviewRunCase):
             "decisions_file": None, "scope_file": None, "pair_role": None, "cross": True, "no_analysis": False,
             "for_develop": False, "base": None, "pr": None, **changes})
 
+    def test_the_comparing_run_works_in_a_copy_of_the_reviewed_commit_and_is_told_what_reviewed(self) -> None:
+        main, head = (git(self.repo, "rev-parse", name).strip() for name in ("main", "feature"))
+        _, folders = steps_review._pair(self.pair_args(vendor="claude"))
+
+        def reviewed_by(folder: Path, commit: str, model: str | None, **data: Any) -> scheme.Run:
+            run = scheme.open_run(folder)
+            run.data.update(review={"repo": str(self.repo), "head": commit, "local": False},
+                            report_path=str(folder / scheme.REPORT_FILE), **data)
+            run.save()
+            if model:
+                step = steps_review._review_step(run)
+                scheme._write_record(run, run.scheme.steps.index(step), step, {
+                    "status": "done", "jobs": [{"vendor": run.vendor(), "model": model, "effort": "high"}]})
+            return run
+
+        # The second took the report of an earlier review, which also says what reviewed.
+        earlier = self.create("earlier", vendor="gemini")
+        reviewed_by(earlier, main, "gemini-4-neon")
+        runs = [reviewed_by(folders[0], main, "claude-opus-5-6"), reviewed_by(folders[1], head, None, reused=str(earlier))]
+        seen: list[tuple[Path, str, str]] = []
+
+        def chat(run_dir: Path, record: dict[str, Any], prompt: str, *_: Any, **__: Any) -> tuple[int, str]:
+            seen.append((Path(record["cwd"]), git(Path(record["cwd"]), "rev-parse", "HEAD").strip(), prompt))
+            (run_dir / "result.md").write_text("### Verdict\nready\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"result": str(run_dir / "result.md")})
+
+        with mock.patch.object(steps_review.run_chat, "_turn_on_opus_past_fable_limit", side_effect=chat):
+            self.assertEqual(steps_review._compare(self.temp / "pair", "local", runs), "### Verdict\nready")
+        copy, commit, prompt = seen[0]
+        self.assertNotEqual(copy, self.repo)
+        self.assertEqual((commit, copy.exists()), (main, False))
+        self.assertIn(f"- Claude, T3 high (claude-opus-5-6): {folders[0] / scheme.REPORT_FILE}\n"
+                      f"- Antigravity, T3 high (gemini-4-neon): {folders[1] / scheme.REPORT_FILE}\n"
+                      f"The reviews read different commits: Claude read {main}, Antigravity read {head}.\n\n"
+                      f"You work in a disposable copy of {self.repo} at commit {main}.", prompt)
+
+        # Uncommitted changes are only where they were made.
+        runs[0].data["review"]["local"] = True
+        runs[0].save()
+        with mock.patch.object(steps_review.run_chat, "_turn_on_opus_past_fable_limit", side_effect=chat):
+            steps_review._compare(self.temp / "local-pair", "local", runs)
+        self.assertEqual(seen[1][:2], (self.repo, head))
+        self.assertNotIn("disposable copy", seen[1][2])
+
     def test_a_pair_with_one_finished_review_is_not_a_success(self) -> None:
         def drive(run: scheme.Run) -> int:
             ended = "completed" if run.vendor() == "claude" else "failed"

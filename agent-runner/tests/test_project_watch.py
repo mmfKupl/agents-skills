@@ -729,8 +729,9 @@ class ProjectWatchTests(unittest.TestCase):
             project_watch._queue_analyses(state, self.home, triggers)
         analysis = [event for event in self.by_id().values() if event.get("analysis")]
         self.assertEqual([(event["pair"], event["asked"]["model"]) for event in analysis], [(1, "sonnet")])
-        self.assertEqual([line.split(":")[0] for line in analysis[0]["asked"]["command"].splitlines()[2:]],
-                         ["- Claude (opus, high)", "- Antigravity (neon, high)"])
+        # What really reviewed: here the second moved to Claude, on a model under the first one's.
+        self.assertEqual([line.split(":")[0] for line in analysis[0]["asked"]["command"].splitlines()[2:4]],
+                         ["- Claude, T3 high (claude-opus-5-6)", "- Claude, T2 high (claude-sonnet-5-6)"])
 
     def shipped_project(self) -> None:
         """A watched project that reads `my review` as it ships: a move to In Review goes to the check."""
@@ -3522,6 +3523,64 @@ run:
         with project_watch._state() as state:
             project_watch._queue_analyses(state, self.home, {})
         report(3, "analysis", asks)
+
+    def test_the_analysis_of_a_pair_works_in_a_copy_of_the_repository_its_reviews_read(self) -> None:
+        def git(repo: Path, *args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        other = self.root / "deployment"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        git(other, "commit", "-q", "--allow-empty", "-m", "reviewed")
+        self.project()
+        project_watch.cycle(read_tracker=False)
+
+        def review_run(name: str, repo: Path, head: str, vendor: str, model: str) -> Path:
+            run = scheme.open_run(scheme.create(
+                "review-task", target=None, workspace=str(repo), size="standard", vendor=vendor, ceiling=None,
+                headless=True, run_dir=str(self.root / name), project=None, options={}))
+            run.data["review"] = {"repo": str(repo), "head": head, "local": False}
+            run.save()
+            step = next(step for step in run.scheme.steps if step.name == "review")
+            scheme._write_record(run, run.scheme.steps.index(step), step, {
+                "status": "done", "jobs": [{"vendor": vendor, "model": model, "effort": "high"}]})
+            return run.dir
+
+        def analysed(ticket: str, repo: Path, head: str, by_hand: bool = False) -> None:
+            folders = [review_run(f"{ticket}-{vendor}", repo, head, vendor, model) for vendor, model in (
+                ("claude", "claude-opus-5-6"), ("gemini", "gemini-4-neon"))]
+            if by_hand:
+                asked = "\n".join([f"/cross-review analyze {ticket}", *(f"Review: {folder}/report.md" for folder in folders)])
+                with patch.object(sys, "stdin", io.StringIO(asked + "\n")):
+                    self.ok("watch", "add", "billing", ticket)
+            else:
+                with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket}\n")):
+                    events = self.ok("watch", "add", "billing", ticket, "--pair")["events"]
+                for event, folder in zip(events, folders):
+                    with project_watch._state() as state:
+                        next(item for item in state["events"] if item["id"] == event["id"]).update(
+                            state="finished", run_dir=str(folder), finished=project_watch._stamp())
+                    with patch.dict(os.environ, {agent_projects.EVENT_VARIABLE: str(event["id"])}), \
+                            patch.object(sys, "stdin", io.StringIO("### Verdict\nready: nothing found.\n")):
+                        self.ok("report", "add", "--project", "billing", "--ticket", ticket, "--kind", "review")
+            project_watch.cycle(read_tracker=False)
+            self.wait_for_runs()
+            run_dir = Path(next(event for event in self.by_id().values()
+                                if event["ticket"] == ticket and event["run"] == "cross-review")["run_dir"])
+            record = project_watch._load_run_record(run_dir)
+            self.assertEqual((record["workspace"], record["ref"], record["status"], Path(record["cwd"]).exists()),
+                             (str(repo), head, "completed", False))
+            self.assertNotEqual(record["cwd"], str(repo))
+            prompt = (run_dir / "prompt-1.md").read_text()
+            self.assertIn("- Claude, T3 high (claude-opus-5-6): ", prompt)
+            self.assertIn("- Antigravity, T3 high (gemini-4-neon): ", prompt)
+            self.assertIn(f"You work in a disposable copy of {repo} at commit {head}.", prompt)
+
+        analysed("UIB-7", other, git(other, "rev-parse", "HEAD"))
+        # The project's own repository, whose checkout is on a later commit than the reviewed one.
+        analysed("UIB-8", self.repo, git(self.repo, "rev-parse", "main"))
+        analysed("UIB-9", other, git(other, "rev-parse", "HEAD"), by_hand=True)
 
     def test_a_pair_is_no_news_until_its_analysis_is_in(self) -> None:
         report = self.pair(urgent=True)

@@ -3367,13 +3367,16 @@ class DevelopFinalCheckTest(DevelopRunCase):
             ("code", 1, "the mail server works now", ["dispatch:fix-round-1-review-F1"], None, []),
             # The fixed head is walked clean, so nothing of the walk before it stays listed.
             ("code+label", 1, "fix the code\nnext: skip walk\nnext: fix", ["worker:fix-2"], "final-2", []),
+            # Left stays left after the next push: no check of the code finding, and the walk shows the scenario again.
+            ("red+failed+code", 1, "fix only the check\nnext: leave review/F1\nnext: leave final-1/S1\nnext: fix",
+             ["worker:fix-2"], "final-2", []),
         ]
         root, red = self.temp, [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
         for number, (at, limit, answer, jobs, walked, open_ids) in enumerate(rows):
             with self.subTest(at=at, answer=answer), mock.patch.object(develop_final, "MAX_PUSHES", limit):
                 self.temp, self.pr, self.events, self.launches = root / f"answer-{number}", None, [], {}
                 self.asked_places = []
-                self.checks_answers = [red] if at == "red+gap" else []
+                self.checks_answers = [red] if "red" in at else []
                 shown = [*([self.gap()] if "gap" in at else []),
                          *([label] if at in ("unwalked", "gap+claim", "code+label") else [])]
                 # The walk after the answer shows the label again.
@@ -3388,7 +3391,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     self.place(folder, "final-1")
                     self.go(folder, scheme.EXIT_STOP)
                 else:
-                    self.record_row(folder, "failed" if at == "failed" else "done")
+                    self.record_row(folder, "failed" if "failed" in at else "done")
                 if at == "unwalked":
                     self.record_row(folder, "skipped")
                     # A5: the walk before the fix is not given to the verifier that is asked about the code after it.
@@ -3409,24 +3412,64 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 if walked:
                     self.assertIn("Find where the pushed change runs", printed)
                     self.assertEqual(self.walk_folder(folder), walked)
-                    printed = self.record_row(folder, "done")
+                    printed = self.record_row(folder, "failed" if at == "red+failed+code" else "done")
                 self.assertIn("## Step closeout", printed)
+                # Only a fix of the code finding has it checked on the new head.
+                self.assertEqual("dispatch:fix-round-2-review-F1" in self.events, at == "code+label")
                 self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], open_ids)
                 self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], pushed + ("worker:fix-2" in jobs))
 
     def test_an_answer_with_a_line_nothing_follows_is_refused_and_the_question_names_the_lines(self) -> None:
+        misplaced = [f"fix it\n{line}" for line in
+                     ("- next: fix", "`next: fix`", "next: Fix", "Next: fix", "next: fix it", "next: leave S1", "1. next: fix")]
+        rows = [
+            # stopped at, whether the question offers a fix and going on without the walk, answers refused before they count
+            ("failed", True, True, [*misplaced, "fix it next: fix", "fix it\\nnext: fix", "it stays\\nnext: leave final-1/S1",
+                                    "next: skip walk\nnext: fix", "next: leave final-1/S1\nnext: fix",
+                                    "next: record\nnext: skip walk"]),
+            ("gap", False, True, ["fix it\nnext: fix"]),
+            ("code", True, False, ["go on\nnext: skip walk"]),
+        ]
+        root = self.temp
+        for at, fixable, walk_open, answers in rows:
+            with self.subTest(at=at), mock.patch.object(develop_final, "MAX_PUSHES", 1):
+                self.temp, self.pr, self.asked_places, self.launches = root / at, None, [], {}
+                self.review_claims = {"review": [confirmed("F1", "The old value wins")] if at == "code" else [],
+                                      **{f"final-1{name}-recording": [self.gap()] if at == "gap" else []
+                                         for name in ("", "-repeat-1", "-repeat-2")}}
+                self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}
+                folder = self.create("small")
+                self.drive(folder)
+                self.contract(folder, branch=f"fix/refused-{at}", visible_change=at != "code")
+                self.go(folder)
+                if at == "code":
+                    self.place(folder, "final-1")
+                    self.go(folder, scheme.EXIT_STOP)
+                else:
+                    for _ in range(3 if at == "gap" else 1):
+                        self.record_row(folder, "failed" if at == "failed" else "done")
+                question = scheme.open_run(folder).data["question"]
+                self.assertEqual(("`next: fix`" in question, "`next: skip walk`" in question), (fixable, walk_open))
+                for answer in answers:
+                    with self.subTest(answer=answer), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(self.answer(folder, answer), 2)
+                self.assertEqual(scheme.open_run(folder).data.get("answers") or [], [])
+
+    def test_a_record_line_after_the_walk_was_given_up_walks_again(self) -> None:
         self.asked_places = []
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed"}
         with mock.patch.object(develop_final, "MAX_PUSHES", 1):
             folder = self.create("small")
             self.drive(folder)
             self.contract(folder, visible_change=True)
             self.go(folder)
-            self.record_row(folder, "failed")
-            self.assertIn("`next: fix`", scheme.open_run(folder).data["question"])
-            for line in ("- next: fix", "`next: fix`", "next: Fix", "Next: fix", "next: fix it", "next: leave S1"):
-                with self.subTest(line=line), contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(self.answer(folder, f"fix it\n{line}"), 2)
-        self.assertEqual(scheme.open_run(folder).data.get("answers") or [], [])
+            self.record_row(folder, "skipped")
+            self.answer(folder, "go on without the walk\nnext: skip walk")
+            self.go(folder, scheme.EXIT_STOP)
+            self.answer(folder, "record it after all\nnext: record")
+            self.assertIn("Find where the pushed change runs", self.go(folder))
+        self.assertEqual(self.walk_folder(folder), "final-1-answered-2")
 
     def test_a_walk_skipped_after_an_answer_below_the_limit_buys_no_push_past_it(self) -> None:
         self.asked_places = []

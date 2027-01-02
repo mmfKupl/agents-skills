@@ -420,13 +420,16 @@ final-check → closeout`
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open
   then, a walk that was skipped, or a check nobody could decide stops the run with a question. The `next:` lines the chat
   writes under the developer's answer say what follows:
-  - `record`, also an answer without such a line: a walk that is open or showed something is made again before any
-    check, and what it shows replaces what the walks of this head showed; claims about the code are checked again on the
-    round's place while it answers. A walk that is still `skipped` buys no push.
+  - `record`, also an answer without such a line: a walk that was not made, lacks a case or showed something is made
+    again before any check, and what it shows replaces what the walks of this head showed; claims about the code are
+    checked again on the round's place while it answers. A walk that is still `skipped` buys no push.
   - `skip walk`: `not_needed` with the answer, and what the walk showed is listed as not checked on this head.
   - `fix`: the fix at once, with no walk before it.
-  - `leave <id>`: the finding is closed, also when a later walk of this head shows it again.
-  An answer with any other `next:` line, or with an id that is not open, is refused. Only `fix` and `record` allow one
+  - `leave <id>`: the finding stays closed for the rest of the run: after a later push too, and when a later walk shows
+    it again.
+  An answer with a line the run would not follow is refused before it counts: any other `next:` line or a directive in
+  the middle of a line, an id that is not open, `fix` with no finding and no red check left after the other lines, and
+  `skip walk` with `record` or with no open walk. Only `fix` and `record` allow one
   more push. Only cuts stop no run: at a limit, or when their check could not decide
   them, they go to `not-fixed.yaml` with that reason. Before the run finishes, each finding left before a later fix is
   checked once more, and one that the fix closed leaves the list. Nothing else is handed over while open.

@@ -33,6 +33,9 @@ RECORDING_REPEATS = 2
 WARNINGS_FILE = "review-warnings.md"
 FIXES = ("The final check of this change found what its author was then asked to fix. The first fix, when there was one, "
          "answers the reviews of the change; the later ones answer what was open on the pushed head.")
+# A line the chat writes under the developer's answer (SKILL.md), and the verdict of what such an answer closes.
+NEXT_LINE = r"(?m)^next: *(.+?)\s*$"
+CLOSED = {"verdict": "did_not_hold_up", "evidence": "closed by the developer's answer"}
 
 
 def _later_fixes(run: scheme.Run) -> int:
@@ -108,8 +111,10 @@ def _check_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any],
     work, jobs, verdicts = worktree(run), [], current["verdicts"]
     given = confirmed(run, [name for name in review_dirs(run) if name in REVIEW_DIRS])[0]
     earlier = confirmed(run, [name for past in record["rounds"][:-1] for name in past["reviews"]])[0]
-    # A round that is checked once more asks again what the review of its fix found.
+    # A round that is checked once more asks again what the review of its fix found. What the developer left stays closed.
+    gone = {claim["id"] for claim in record.get("left") or []}
     asked = [*given, *earlier, *(claim for claim in confirmed(run, current["reviews"])[0] if claim["id"] in verdicts)]
+    asked = [claim for claim in asked if claim["id"] not in gone]
     current.setdefault("since", _without_target(work, target_ref(run), state_of(run)["reviewed_head"]))
     run.save()
     review = not current["reviews"] and needs_review(work, current["since"])
@@ -242,12 +247,22 @@ def check_next_lines(run: scheme.Run, text: str) -> None:
     current = (record.get("rounds") or [{}])[-1]
     if not current.get("open"):
         return
-    forms = ["next: record", "next: skip walk", "next: fix",
-             *(f"next: leave {claim['id']}" for claim in _open(run, record, current))]
-    for line in re.findall(r"(?im)^[^\w\n]*next *:.*$", text):
-        if line.rstrip() not in forms:
-            raise scheme.SchemeError(f"nothing would follow the line \"{line.strip()}\": write each such line alone, from the "
-                                     "start of the line, as one of: " + "; ".join(forms))
+    claims, walk = _open(run, record, current), current.get("walk")
+    forms = ["next: record", "next: skip walk", "next: fix", *(f"next: leave {claim['id']}" for claim in claims)]
+    rest = "\n".join(line for line in text.split("\n") if line.rstrip() not in forms)
+    # A line that starts with `next:`, and a directive anywhere, as after a `\n` that reached the answer as two characters.
+    if stray := re.search(r"(?im)^(?:[^\w\n]*next *:|.*?next *: *(?:fix|record|skip|leave)\b).*$", rest):
+        raise scheme.SchemeError(f"nothing would follow the line \"{stray[0].strip()}\": write each such line alone, from the "
+                                 "start of the line, as one of: " + "; ".join(forms))
+    then = set(re.findall(NEXT_LINE, text))
+    kept = [claim for claim in claims if f"leave {claim['id']}" not in then
+            and not ("skip walk" in then and claim["id"].startswith("final-"))]
+    if "fix" in then and not (kept or current.get("red")):
+        raise scheme.SchemeError("nothing would follow `next: fix`: this answer leaves no finding and no red check to fix")
+    walk_open = (record.get("missing") or walk and evidence.skipped_reason(run.dir / walk)
+                 or any(claim["id"].startswith("final-") for claim in claims))
+    if "skip walk" in then and ("record" in then or not walk_open):
+        raise scheme.SchemeError("nothing would follow `next: skip walk`: it is only for an open walk, without `next: record`")
 
 
 def _ask_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], left: list[dict[str, Any]]) -> None:
@@ -287,20 +302,21 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             # The `next:` lines the chat adds under the developer's answer (SKILL.md) say what follows.
             said = next(item["answer"] for item in reversed(common.answers_by(run.data, common.ANSWER_BY_DEVELOPER))
                         if not item.get("scope_question"))
-            then = set(re.findall(r"(?m)^next: *(.+?)\s*$", said)) or {"record"}
+            then = set(re.findall(NEXT_LINE, said)) or {"record"}
             current.update(told=told, chat_told=chat_told, open=False)
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
             for claim in _open(run, record, current):
-                if f"leave {claim['id']}" not in then:
-                    if "skip walk" not in then or not claim["id"].startswith("final-"):
-                        continue
+                if f"leave {claim['id']}" in then:
+                    record.setdefault("left", []).append(claim)
+                elif "skip walk" in then and claim["id"].startswith("final-"):
                     state.setdefault("left_open", {})[claim["id"]] = {
                         **claim, "why": "not checked on this head: the developer answered to go on without the walk",
                         "commits": len(state.get("commits") or [])}
-                current["verdicts"][claim["id"]] = {"verdict": "did_not_hold_up", "evidence": "closed by the developer's answer"}
-                current.setdefault("left", []).append(claim)
+                else:
+                    continue
+                current["verdicts"][claim["id"]] = dict(CLOSED)
             answered = f"final-{number}-answered-{told}"
             if "skip walk" in then:
                 wctx.save_yaml_atomic(run.dir / answered / evidence.EVIDENCE_FILE, {"status": "not_needed", "reason": said})
@@ -314,7 +330,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 continue
             if "record" in then:
                 current["checked"] = all(claim["id"].startswith("final-") for claim in left)
-                if walk and (evidence.skipped_reason(run.dir / walk) or record.get("missing")
+                if walk and (evidence.recording(run.dir / walk).get("status") != "done" or record.get("missing")
                              or any(claim["id"].startswith("final-") for claim in left)):
                     _walk_again(current, answered)
                     current.update(rewalk=True, repeats=0)
@@ -393,14 +409,13 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             _walk_again(current, f"{walk.split('-repeat-')[0]}-repeat-{current['repeats']}")
             run.save()
             continue
-        limit = f"{state.get('push_limit', MAX_PUSHES)} pushes of code"
         # Nothing open, or only cuts, which stop no run: done.
-        if not skipped and not current["red"] and not gaps and leave_open(run, left, current["verdicts"], limit):
+        if not skipped and not current["red"] and not gaps and leave_open(
+                run, left, current["verdicts"], f"{state.get('push_limit', MAX_PUSHES)} pushes of code"):
             jobs += recheck_left(run)
             not_fixed(run)
             return {"rounds": number, "pushes": state.get("pushes", 0), "jobs": jobs, "turns": turns}
-        p0_p2 = any(claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES for claim in left)
-        current.update(open=True, open_p0_p2=p0_p2)
+        current.update(open=True, open_p0_p2=any(claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES for claim in left))
         run.save()
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]
         if skipped:
@@ -409,8 +424,9 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         lines += [f"- The recording still lacks{repeated}: {line}" for line in gaps]
         if current["red"]:
             lines.append(f"- The pull request's checks are red:\n{current['red']}")
-        lines.append("What follows the answer is said by lines under it: `next: fix` (the run makes one more fix and pushes "
-                     "it), `next: leave <id>`, `next: skip walk`, `next: record` (also with no such line).")
+        fix = "`next: fix` (the run makes one more fix and pushes it), " if left or current["red"] else ""
+        skip = "`next: skip walk`, " if skipped or gaps or any(claim["id"].startswith("final-") for claim in left) else ""
+        lines.append(f"What follows the answer is said by lines under it: {fix}{skip}`next: leave <id>`, `next: record` (the default).")
         raise common.Stop(f"the pushed change was not handed over. Open after {state.get('pushes', 0)} "
                           f"push{'es' if state.get('pushes', 0) != 1 else ''} of code and {_later_fixes(run)} "
                           f"fix{'es' if _later_fixes(run) != 1 else ''} after the first push:\n" + "\n".join(lines))

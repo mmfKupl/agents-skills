@@ -302,7 +302,8 @@ def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
 def walk_defects(run: scheme.Run, past: dict[str, Any]) -> list[dict[str, Any]]:
     """What the walks of one pushed head showed of the change, in the form of confirmed defects: each scenario that failed,
     once, as the last walk in which it did has it, and each confirmed claim of their recordings. No later walk of that
-    head takes one back, unless the developer asked to record again. What their answer closed is not shown again."""
+    head takes one back, unless the developer asked to record again. What they answered to leave no walk of the run shows
+    again."""
     failed: dict[str, dict[str, Any]] = {}
     for walk in past.get("walks") or []:
         for number, item in enumerate(evidence.scenarios(run.dir / walk), 1):
@@ -315,7 +316,7 @@ def walk_defects(run: scheme.Run, past: dict[str, Any]) -> list[dict[str, Any]]:
                     "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}}
     recordings = [name for name in past.get("recordings") or [] if name.removesuffix(RECORDING) in past.get("walks", [])]
     return [claim for claim in (*failed.values(), *confirmed(run, recordings)[0])
-            if not any(F.likeness(closed, claim) for closed in past.get("left") or [])]
+            if not any(F.likeness(closed, claim) for closed in state_of(run)["final"].get("left") or [])]
 
 
 def last_walk_defects(run: scheme.Run, rounds: list[dict[str, Any]]) -> list[dict[str, Any]]:

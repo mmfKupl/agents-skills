@@ -49,13 +49,14 @@ it failed; `status` shows where.
 
 When the final check stopped with something open, the answer also says what follows. Under the
 developer's words add, as you read them, one line each. Write each alone, from the start of its line, without the list
-mark and the backticks shown here; any other `next:` line is refused:
+mark and the backticks shown here. A line the run would not follow is refused:
 
 - `next: record`: record the scenarios and check again, also when the developer says that the
   cause is gone. An answer without a `next:` line means this.
-- `next: skip walk`: go on without the walk; nothing is pushed.
-- `next: fix`: the run makes one more fix and pushes it, with no walk before it.
-- `next: leave <id>`: close that finding, as the question names it.
+- `next: skip walk`: go on without the walk; nothing is pushed. Only for an open walk, and not with `next: record`.
+- `next: fix`: the run makes one more fix and pushes it, with no walk before it. Only when a finding or a red check
+  stays open after the other lines.
+- `next: leave <id>`: close that finding for the rest of the run, as the question names it.
 
 Never bypass the runner by hand-editing product code or running `git merge`/`commit`/`push`
 in chat: continue a stopped run with `agent-dev next --answer` or `--chat-decision`

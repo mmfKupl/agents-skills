@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,10 @@ class ReviewRunCase(unittest.TestCase):
         self.read_dirs[name] = kwargs.get("read_dirs")
         self.claims_dirs[name] = kwargs.get("claims_dir")
         self.jobs[name], self.sent[name] = job, kwargs
+        # As the real dispatch does: what ran a job is kept beside it.
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        (jobs_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump({"vendor": job.vendor, "model": job.model, "effort": job.effort}), encoding="utf-8")
         if job.role == "finding-verifier":
             return self.verdicts(name, prompt, kwargs)
         for number, value in enumerate(self.kept.get(name, []), 1):
@@ -1329,6 +1334,12 @@ class ReviewFlowTest(ReviewRunCase):
         run = scheme.open_run(second)
         self.assertEqual(run.data["status"], "completed")
         self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
+        # The project's watcher removes old run folders: what reviewed stays with the report, through a second reuse too.
+        shutil.rmtree(first)
+        third = self.create("c")
+        self.drive(third)
+        self.assertEqual(steps_review.reviewed([(third, "report.md")])[0][0],
+                         "- Claude, T3 high (claude-opus-5-6): report.md")
 
 
 def frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
@@ -2174,6 +2185,64 @@ class PairTest(ReviewRunCase):
             "run_dir": str(self.temp / "pair"), "project": None, "request_file": None, "notes_file": None, "checks_file": None,
             "decisions_file": None, "scope_file": None, "pair_role": None, "cross": True, "no_analysis": False,
             "for_develop": False, "base": None, "pr": None, **changes})
+
+    def test_a_report_is_told_as_the_work_of_the_job_whose_claims_it_holds(self) -> None:
+        # The first job gives nothing, its replacement saves a claim and fails, and the last one fails with nothing.
+        failed = {**done("review", None, "failed"), "error": {"message": "process exited 1"}}
+        self.answers.update({"review": failed, "review-codex": failed, "review-claude": failed})
+        self.kept["review-codex"] = [claim("Saved before crash")]
+        folder = self.create("moved-twice", vendor="gemini")
+        self.drive(folder)
+        self.assertEqual([name for name in self.jobs if name.startswith("review")], ["review", "review-codex", "review-claude"])
+        self.assertRegex(steps_review.reviewed([(folder, "report.md")])[0][0], r"^- Codex, T3 high \(.+\): report\.md$")
+
+    def test_the_comparing_run_works_in_a_copy_of_the_reviewed_commit_and_is_told_what_reviewed(self) -> None:
+        main, head = (git(self.repo, "rev-parse", name).strip() for name in ("main", "feature"))
+        _, folders = steps_review._pair(self.pair_args(vendor="claude"))
+
+        def reviewed_by(folder: Path, commit: str, **data: Any) -> scheme.Run:
+            run = scheme.open_run(folder)
+            run.data.update(review={"repo": str(self.repo), "head": commit, "local": False},
+                            report_path=str(folder / scheme.REPORT_FILE), **data)
+            run.save()
+            return run
+
+        # The second took the report of an earlier review, which is gone; what reviewed came with the report.
+        runs = [reviewed_by(folders[0], main),
+                reviewed_by(folders[1], head, reused=str(self.temp / "gone"),
+                            reviewer={"vendor": "gemini", "model": "gemini-4-neon", "effort": "high"})]
+        (folders[0] / steps_review.JOBS_DIR).mkdir(exist_ok=True)
+        (folders[0] / steps_review.JOBS_DIR / "review.yaml").write_text(
+            yaml.safe_dump({"job": "review", "vendor": "claude", "model": "claude-opus-5-6", "effort": "high"}),
+            encoding="utf-8")
+        seen: list[tuple[Path, str, str]] = []
+
+        def chat(run_dir: Path, record: dict[str, Any], prompt: str, *_: Any, **__: Any) -> tuple[int, str]:
+            seen.append((Path(record["cwd"]), git(Path(record["cwd"]), "rev-parse", "HEAD").strip(), prompt))
+            (run_dir / "result.md").write_text("### Verdict\nready\n", encoding="utf-8")
+            return 0, yaml.safe_dump({"result": str(run_dir / "result.md")})
+
+        with mock.patch.object(steps_review.run_chat, "_turn_on_opus_past_fable_limit", side_effect=chat):
+            self.assertEqual(steps_review._compare(self.temp / "pair", "local", runs), "### Verdict\nready")
+        copy, commit, prompt = seen[0]
+        self.assertNotEqual(copy, self.repo)
+        self.assertEqual((commit, copy.exists()), (main, False))
+        self.assertIn(f"- Claude, T3 high (claude-opus-5-6): {folders[0] / scheme.REPORT_FILE}\n"
+                      f"- Antigravity, T3 high (gemini-4-neon): {folders[1] / scheme.REPORT_FILE}\n"
+                      f"The reviews read different commits: Claude read {main}, Antigravity read {head}.\n\n"
+                      f"You work in a disposable copy of {self.repo} at commit {main}.", prompt)
+
+        # Uncommitted changes are only where they were made.
+        runs[0].data["review"]["local"] = True
+        runs[0].save()
+        # A report reused before its reviewer was kept with it: said so, not guessed.
+        del runs[1].data["reviewer"]
+        runs[1].save()
+        with mock.patch.object(steps_review.run_chat, "_turn_on_opus_past_fable_limit", side_effect=chat):
+            steps_review._compare(self.temp / "local-pair", "local", runs)
+        self.assertEqual(seen[1][:2], (self.repo, head))
+        self.assertNotIn("disposable copy", seen[1][2])
+        self.assertIn("- Antigravity, model not recorded: ", seen[1][2])
 
     def test_a_pair_with_one_finished_review_is_not_a_success(self) -> None:
         def drive(run: scheme.Run) -> int:

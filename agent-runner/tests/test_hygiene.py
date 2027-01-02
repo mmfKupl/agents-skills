@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Raise a cap only on purpose, in the same commit as the code that needs it.
 SIZE_CAPS = {
-    "project_watch.py": 4389,
+    "project_watch.py": 4411,
+    "steps_review.py": 1209,
 }
 DEFAULT_SIZE_CAP = 1200
 
@@ -46,7 +47,7 @@ LAYERS = {
     "verification": {"findings", "linear_api", "replacing", "scheme", "steps_common"},
     "pr_preview": {"review_access", "scheme", "workflow_context"},
     "verified_checks": {"scheme", "stand_place", "steps_common", "workflow_context"},
-    "steps_review": {"agent_vendors", "compaction", "evidence", "findings", "linear_api", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
+    "steps_review": {"agent_models", "agent_vendors", "compaction", "evidence", "findings", "linear_api", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
                      "stand_place", "steps_common", "task_context", "vendor_routing", "verification", "verified_checks",
                      "workflow_context"},
     "develop_work": {"compaction", "contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",

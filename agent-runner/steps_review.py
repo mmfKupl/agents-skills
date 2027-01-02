@@ -670,8 +670,7 @@ def _beside(run: scheme.Run) -> list[str]:
 TESTS_RUNNING = ("## The tests of the change\n\nThese commands run on a clean copy of this commit beside your review, and "
                  "the run itself claims one that does not pass: {commands}. Do not wait for them, and do not run a test they "
                  "run only to see it pass; run one when a claim needs it. A test the change adds or edits that none of these "
-                 "commands runs is yours to run. Your copy holds only what is committed: a package of the repository (npm "
-                 "workspaces) whose entry is a build result loads only after you build it there.")
+                 "commands runs is yours to run.")
 
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:

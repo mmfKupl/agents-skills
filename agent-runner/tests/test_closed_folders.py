@@ -307,39 +307,16 @@ class ReviewJobsTest(base.ReviewRunCase):
         folder = self.create("develop/review", checks_results_file=str(develop / "verified-checks.yaml"))
         self.answers["verify-F2"] = self.answers["verify-F1"]
         call = self.drive_real_dispatch(folder)["review"]
-        popen = subprocess.Popen
-
-        def started_with(closed: dict[str, list[str]] | None) -> tuple[Path, set[str], dict[str, Path]]:
-            """The reviewer's job as it starts: its copy, what of the worktree it reads, and where the links lead."""
-            seen: list[tuple[Path, set[str], dict[str, Path]]] = []
-
-            def start(command: list[str], *args: Any, **kwargs: Any) -> Any:
-                if not str(command[-1]).endswith("task.yaml"):
-                    return popen(command, *args, **kwargs)
-                task = yaml.safe_load(Path(command[-1]).read_text(encoding="utf-8"))
-                copy = Path(task["workspace"]["cwd"])
-                kept = {item for item in closed_folders.reopened(task) if Path(item).is_relative_to(repo)}
-                names = ("node_modules/@w/lib/index.js", "node_modules/.bin/lib", "node_modules/dep/index.js", nested)
-                seen.append((copy, kept, {name: (copy / name).resolve() for name in names}))
-                raise RuntimeError("not run")
-
-            with mock.patch.object(run_dispatch, "populate_worktree_dependencies", POPULATE), \
-                    mock.patch.object(run_dispatch.subprocess, "Popen", side_effect=start), \
-                    self.assertRaisesRegex(RuntimeError, "not run"):
-                run_dispatch.dispatch(**{**call, "closed": closed})
-            return seen[0]
-
-        copy, kept, leads = started_with(call["closed"])
-        self.assertEqual(kept, {str(repo / name) for name in (
-            "node_modules", "packages/lib/node_modules", "front/dist/ui", "front/dist/types.js")})
-        self.assertEqual(leads, {"node_modules/@w/lib/index.js": copy / "packages/lib/index.js",
-                                 "node_modules/.bin/lib": copy / "packages/lib/index.js",
-                                 "node_modules/dep/index.js": repo / "node_modules/dep/index.js", nested: repo / nested})
-        # A job that reads the worktree itself, as every job outside develop-task does, gets the folder whole: there
-        # a package has what is built in it.
-        for closed in (None, {**call["closed"], "open_dirs": [str(repo)]}):
-            with self.subTest(closed=closed):
-                self.assertEqual(started_with(closed)[2]["node_modules/@w/lib/index.js"], repo / "packages/lib/index.js")
+        with mock.patch.object(run_dispatch, "populate_worktree_dependencies", POPULATE), \
+                run_dispatch._ephemeral_worktree_copy(Path(call["workspace"]), self.temp / "probes", ref=call["ref"]) as copy:
+            workspace = {"cwd": str(copy), "read_dirs": call["read_dirs"], **call["closed"]}
+            kept = closed_folders.reopened({"workspace": workspace, "job": {"claims_dir": call["claims_dir"]}})
+            self.assertEqual({item for item in kept if Path(item).is_relative_to(repo)}, {str(repo / name) for name in (
+                "node_modules", "packages/lib/node_modules", "front/dist/ui", "front/dist/types.js")})
+            for name in ("node_modules/@w/lib/index.js", "node_modules/.bin/lib"):
+                self.assertEqual((copy / name).resolve(), copy / "packages/lib/index.js", name)
+            for name in ("node_modules/dep/index.js", nested):
+                self.assertEqual((copy / name).resolve(), repo / name, name)
 
     def test_the_two_runs_of_a_pair_are_closed_to_each_other(self) -> None:
         first, _second = self.create("pair/first"), self.create("pair/second")

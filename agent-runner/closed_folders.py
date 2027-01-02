@@ -62,13 +62,6 @@ def closed(workspace: dict[str, Any]) -> list[str]:
     return [str(Path(folder).resolve()) for folder in workspace.get("closed_dirs", [])]
 
 
-def hides(workspace: dict[str, Any], folder: Path) -> bool:
-    """Whether a job of `workspace` does not read `folder`: it lies in a closed one and in none the job is given."""
-    given = [Path(item).resolve() for item in (*workspace.get("read_dirs", []), *workspace.get("open_dirs", []))]
-    return (any(Path(root) in folder.parents for root in closed(workspace))
-            and not any(item in (folder, *folder.parents) for item in given))
-
-
 def _kept(task: dict[str, Any], inside: list[Path]) -> list[str]:
     """What the job needs that lies inside these folders: its working folder, the folders its packet names, its
     claims, and the packages its copy links to, which may lie in another copy of the repository."""

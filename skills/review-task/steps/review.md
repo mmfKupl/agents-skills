@@ -9,7 +9,9 @@ You get the request, the diff, the output of the tests that already ran, the cri
 for simpler code, tests and cost, and as your working folder a disposable copy of the
 change. Write temporary tests and probes there and run them; what you put in `probes/`
 is kept with the review. Use read-only git, such as `git show <base>:<path>` or `git
-archive`, to see or run the base.
+archive`, to see or run the base. In a repository with npm workspaces the copy has no
+ignored build output of its packages: build a package whose entry is a build result before
+you load it.
 
 First learn what the change must do: the ticket, its comments and the tickets it links
 to, the Scope, the decisions, the pull request and the changes it links to in other

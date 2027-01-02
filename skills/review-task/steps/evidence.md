@@ -8,6 +8,16 @@ the visual-evidence skill for what to capture, how to capture it and how to veri
 expected states written from the request first, Playwright assertions inside the
 walkthrough, a video and screenshots of each key state.
 
+Before you record anything, write `cases`: for every page or surface the change touches,
+its main successful and its main failing cases. A change of sign-in, password reset and a
+join request has three surfaces, and a video of the sign-in alone leaves two of them out.
+Each case names the file that shows it, or says why it cannot be recorded; a surface with no
+failing or no successful case gets that case too, with the reason there is none. A job that
+watches the recording does not take the list for complete.
+
+When `missing-from-recording.md` is among the files, record what it names too. Keep every scenario
+and case of the earlier walk, under the same names; a case that cannot be recorded gets its reason.
+
 The repository's preview of the pull request is the default place. When
 `stand.yaml` names it, use that address: it serves this change already, and the verifiers use
 it after you. When `stand.yaml` names a local stand or no place, look first whether the
@@ -33,6 +43,12 @@ Write `evidence.yaml` in the run folder:
 ```yaml
 status: done                 # or skipped, or not_needed when no user can see the change
 reason: ""                   # with skipped and not_needed: why nothing was recorded
+cases:                       # every case of the change, listed before anything is recorded
+  - surface: <a page or surface the change touches>
+    outcome: success         # or failure
+    case: <what the user does there and what happens>
+    file: evidence/<file>    # the video or screenshot of a scenario that shows it
+    reason: ""               # with no file: why this case cannot be recorded
 scenarios:
   - name: <the scenario, in the request's words>
     ran_on: preview          # or local

@@ -316,7 +316,7 @@ class ReviewJobsTest(base.ReviewRunCase):
         for name, expected_file in targets:
             with self.subTest(sandbox=name):
                 call = calls[name]
-                mode = "review_copy" if name == "review" else "workspace_write"
+                mode = "review_copy"
                 copy = self.temp / f"codex-{name}"
                 copy.mkdir()
                 subprocess.run(["git", "init", "-q", str(copy)], check=True)

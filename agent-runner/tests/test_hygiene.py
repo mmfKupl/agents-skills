@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Raise a cap only on purpose, in the same commit as the code that needs it.
 SIZE_CAPS = {
-    "project_watch.py": 4555,
+    "project_watch.py": 4389,
 }
 DEFAULT_SIZE_CAP = 1200
 
@@ -33,6 +33,9 @@ LAYERS = {
     "findings": set(),
     "steps_common": {"agent_models", "agent_projects", "agent_vendors", "closed_folders", "project_stands", "run_dispatch", "usage_limits",
                      "vendor_routing", "workflow_context"},
+    "repository_sync": {"agent_projects"},
+    "linear_api": {"agent_projects"},
+    "evidence": {"findings", "review_access", "scheme", "stand_place", "steps_common", "workflow_context"},
     # The flow layer, from the interpreter up to the steps of each skill.
     "scheme_chat": {"run_chat", "steps_common", "workflow_context"},
     "scheme": {"agent_models", "agent_vendors", "compaction", "installed", "run_chat", "run_dispatch", "scheme_chat", "steps_common",
@@ -40,19 +43,19 @@ LAYERS = {
     "replacing": {"agent_models", "agent_vendors", "scheme", "steps_common"},
     "task_context": {"replacing", "scheme", "steps_common", "workflow_context"},
     "stand_place": {"review_access", "scheme", "steps_common", "workflow_context"},
-    "verification": {"findings", "replacing", "scheme", "steps_common"},
+    "verification": {"findings", "linear_api", "replacing", "scheme", "steps_common"},
     "pr_preview": {"review_access", "scheme", "workflow_context"},
     "verified_checks": {"scheme", "stand_place", "steps_common", "workflow_context"},
-    "steps_review": {"agent_vendors", "compaction", "findings", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
+    "steps_review": {"agent_vendors", "compaction", "evidence", "findings", "linear_api", "pr_preview", "replacing", "review_access", "run_chat", "run_dispatch", "scheme",
                      "stand_place", "steps_common", "task_context", "vendor_routing", "verification", "verified_checks",
                      "workflow_context"},
     "develop_work": {"contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",
                      "verified_checks", "workflow_context"},
-    "develop_fix": {"develop_work", "findings", "scheme", "stand_place", "steps_common", "steps_review", "vendor_routing",
+    "develop_fix": {"develop_work", "evidence", "findings", "scheme", "stand_place", "steps_common", "steps_review", "vendor_routing",
                     "verification", "verified_checks", "workflow_context"},
-    "develop_final": {"develop_fix", "develop_work", "scheme", "stand_place", "steps_common", "steps_review",
-                      "workflow_context"},
-    "steps_develop": {"contract", "develop_final", "develop_fix", "develop_work", "scheme", "stand_place", "steps_common", "steps_review",
+    "develop_final": {"evidence", "develop_fix", "develop_work", "findings", "scheme", "stand_place", "steps_common",
+                      "steps_review", "workflow_context"},
+    "steps_develop": {"evidence", "contract", "develop_final", "develop_fix", "develop_work", "scheme", "stand_place", "steps_common", "steps_review",
                       "task_context", "workflow_context"},
     "steps_brainstorm": {"contract", "replacing", "scheme", "steps_common", "steps_review", "task_context", "workflow_context"},
 }

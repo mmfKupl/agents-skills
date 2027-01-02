@@ -23,7 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent_runner as runner
 import cli_supervisor
 import compaction
+import review_access
 import vendor_claude
+import vendor_codex
 import vendor_gemini
 
 
@@ -1465,6 +1467,28 @@ class CliSupervisionTests(RunnerTestCase):
                 self.assertNotIn(["--add-dir", str(packet)], [command[n:n + 2] for n in range(len(command))])
         self.assertIn("command(gh api)", rules["allow"])
         self.assertNotIn(f"write_file({packet})", rules["allow"])
+
+    def test_a_verifier_reads_the_tracker_and_gets_nothing_of_github_on_any_vendor(self) -> None:
+        value = self.task_value()
+        value["permissions"].update(sandbox_mode="review_copy", tracker_access="read_only",  # type: ignore[union-attr]
+                                    **review_access.permissions([], "finding-verifier"))
+        path = self.root / "verify.yaml"
+        task = runner.parse_task(yaml.safe_dump(value).encode(), path)
+        root = Path(task["workspace"]["cwd"])
+        launch = {"schema": {}, "resume_session": None, "wrapup": False, "instructions": "", "worker_prompt": "x",
+                  "scratch": str(self.root), "private": str(self.root)}
+
+        with mock.patch.object(vendor_claude, "_tracker_entry", return_value={"type": "http"}):
+            claude = vendor_claude.job_configuration(task, path, root)
+        self.assertEqual(claude["tracker"], vendor_claude.tracker_server())
+        self.assertEqual((claude["settings"]["sandbox"]["excludedCommands"], claude["settings"]["sandbox"]["network"]["allowedDomains"]),
+                         ([], []))
+        self.assertEqual(vendor_codex.job_configuration(task, path, root)["hosts"], [])
+        with mock.patch.object(vendor_gemini, "_jailed", return_value=False):
+            gemini = vendor_gemini.job_configuration(task, path, root)
+            _, prompt = vendor_gemini.job_launch("agy", task, gemini, **launch)
+        self.assertNotIn("GitHub", prompt)
+        self.assertFalse([rule for rule in gemini["settings"]["permissions"]["allow"] if rule.startswith("command(")])
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "needs bubblewrap")
     def test_the_jail_of_a_gemini_review_job_writes_only_in_its_copy(self) -> None:

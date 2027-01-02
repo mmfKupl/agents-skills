@@ -17,7 +17,25 @@ What to compare:
 - a failed Playwright assertion, and what the frames show at that point.
 
 Do not judge timing, smoothness, flicker or animation: the frames are seconds apart and
-cannot show them. A state you cannot see on any frame is not a defect; leave it out.
+cannot show them.
+
+Then judge the recording itself. `cases` in `evidence.yaml` lists what was meant to be
+shown; do not take the list for complete. Take the Scope's requirements, or the request, and
+the diff, and report:
+
+- a changed page or surface whose main successful case, or whose main failing case, neither
+  the recording shows nor the list gives a reason for;
+- a case whose `reason` for not being recorded does not hold;
+- a file that does not show what its name, its scenario or its case says.
+
+Nothing else makes a recording incomplete. Leave out a finer case of a surface that is
+shown, such as a retry, a race, a setting turned off or another window size, also when the
+Scope names it: tests cover it. Leave out what no screen shows, such as a status code that
+an assertion or a log proves. Give one claim for one surface or file, with all that it lacks.
+
+Such a claim is about the recording, not about the code: give it `about: recording`, and
+every other claim `about: change`. Its `title` says what the recording lacks, its `media`
+is the file it is about, or empty when a case is missing altogether.
 
 Return each difference as a claim with `kind: defect`:
 
@@ -37,7 +55,8 @@ Return each difference as a claim with `kind: defect`:
 - `fix_direction`: one or two sentences.
 
 When a difference is one the review already claimed, still return it with `same_as` set
-to that review claim's number (`R2`). Return an empty list when the recordings match. Set
+to that review claim's number (`R2`). Return an empty list when the recordings match and
+lack nothing. Set
 `not_read` to short items you skipped because this step hit its context limit and would
 have checked with more room, or leave it empty when nothing was left out for lack of room;
 keep environment or tool limits in `warnings`.

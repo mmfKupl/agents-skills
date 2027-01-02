@@ -122,7 +122,9 @@ def _check_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any],
     asked = [claim for claim in asked if claim["id"] not in gone]
     current.setdefault("since", _without_target(work, target_ref(run), state_of(run)["reviewed_head"]))
     run.save()
-    review = not current["reviews"] and (current.get("by_hand") or needs_review(work, current["since"]))
+    # A head the run did not push is reviewed whatever it changed; a merge by hand or an empty commit changes nothing.
+    by_hand = current.get("by_hand") and git(work, "diff", "--name-only", current["since"], "HEAD").strip()
+    review = not current["reviews"] and bool(by_hand or needs_review(work, current["since"]))
 
     def again() -> None:
         jobs.extend(check_again(run, prefix, asked, verdicts, record["turns"], place_file))
@@ -325,6 +327,8 @@ def _take_head(run: scheme.Run, push: Callable[[scheme.Run], None], label: str) 
     hand = {sha: line for sha, _, line in (item.partition(" ") for item in log) if sha not in (state.get("commits") or [])}
     jobs = verify_until_green(run, f"{label}-verify") + commit_owned(run, label)["jobs"]
     push(run)
+    # A wait the chat has not judged yet read the old head's checks: the new head gets a wait of its own.
+    state["wait_exits"] = state.get("wait_exits", 0) + 1
     if hand:
         files = git(work, "show", "--format=", "--name-only", "-z", *hand).strip("\n").split("\0")
         outside = [path for path in dict.fromkeys(filter(None, files)) if not _path_owned(path, contract_of(run).owned_paths)]
@@ -339,7 +343,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
     """Goes on until nothing is open on the pushed head. What is undecided, or open when no push is left, is a question.
     `wait` returns what is `red` on the pull request, and `red_now` what is red there already."""
     state = state_of(run)
-    record = state.setdefault("final",{"turns": [name for name in state.get("turns") or [] if name == "fix"], "asking": None, "rounds": []})
+    record = state.setdefault("final", {"turns": [name for name in state.get("turns") or [] if name == "fix"], "asking": None, "rounds": []})
     jobs: list[dict[str, Any]] = []
     turns: list[dict[str, Any]] = []
     while True:
@@ -411,6 +415,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 current.pop("waited", None)
                 current.pop("red", None)
         if _moved(run):
+            _give_back(run, current, _folder(run, current) / stand_place.STAND_FILE)
             jobs += _take_head(run, push, f"by-hand-{number}")
             current["closed"], record["by_hand"] = True, True
             run.save()
@@ -421,23 +426,24 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         place_file = folder / stand_place.STAND_FILE
         # A walk that an answer asked for comes before any check. A check after an answer gets the round's earlier place.
         if not current.get("checked") and not current.get("rewalk"):
-            if record["turns"] and not current.get("place_done"):
+            if (record["turns"] or current.get("by_hand")) and not current.get("place_done"):
                 turns += _place(run, current, folder)
             jobs += _check_fix(run, record, current, f"fix-round-{number}", place_file)
-            current["checked"] = True
-            run.save()
             if _moved(run):
                 continue
             # A head that goes to a fix anyway is neither walked nor waited for; the next one is.
             found = _still_open(_of_reviews(run, record), current["verdicts"])
             if ("open" not in current and any(current["verdicts"][claim["id"]]["verdict"] not in UNDECIDED for claim in found)
                     and may_push(run, names_limit=False)):
+                current["red"] = red_now(run)
                 run.mark(f"The pushed head {state['pushed'][:12]} was not walked and its checks were not waited for: the "
                          "check of its fix left findings, so the next fix started at once.")
-                current["red"] = red_now(run)
                 _give_back(run, current, place_file)
                 _ask_fix(run, record, current, found)
                 continue
+            # Set last: a run that fails while it reads what is red comes back here.
+            current["checked"] = True
+            run.save()
         # A review of the fix may have named a scenario too.
         if not current.get("walk") and (current.get("rewalk") or _named_scenarios(run) or visible(run)):
             if not _walk_answered(run, record, current, folder):

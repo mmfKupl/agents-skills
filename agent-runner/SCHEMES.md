@@ -422,8 +422,8 @@ final-check → closeout`
      given after the stop has the chat look at fresh output once more.
 - A head of the worktree that the run did not push, such as a commit made by hand, is never handed over as it is. While no
   fix or merge of the run is under way, the round is closed, the contract's checks run on that head as after a merge, it
-  is pushed, and a new round reviews it (also with no fix to check), walks and waits for it. The report names the commits
-  and which of their files lie outside `owned_paths`.
+  is pushed, and a new round reviews it (also with no fix to check; one that changed nothing has nothing to review),
+  walks and waits for it. The report names the commits and which of their files lie outside `owned_paths`.
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
   check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open

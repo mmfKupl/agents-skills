@@ -3587,7 +3587,14 @@ class DevelopFinalCheckTest(DevelopRunCase):
 
     def test_a_finding_left_by_the_check_of_a_fix_is_fixed_before_any_walk_or_wait(self) -> None:
         red = [{"name": "e2e", "bucket": "fail", "state": "FAILURE"}, {"name": "ci", "bucket": "pending"}]
-        root = self.temp
+        root, original_gh, failed = self.temp, self.gh, []
+
+        def gh(work: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ("pr", "checks") and not failed:
+                failed.append(args)
+                raise common.StepFailed("gh pr checks: timed out")
+            return original_gh(work, *args)
+
         for limit in (3, 1):
             with self.subTest(limit=limit), mock.patch.object(develop_final, "MAX_PUSHES", limit):
                 self.temp, self.pr, self.events, self.launches = root / f"limit-{limit}", None, [], {}
@@ -3599,6 +3606,11 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 self.contract(folder, branch=f"fix/limit-{limit}", visible_change=True)
                 self.go(folder)
                 self.place(folder, "final-1")
+                if limit == 3:
+                    # `gh` fails while the run reads what is red: continued, it still goes to the fix.
+                    with mock.patch.object(steps_develop, "gh", side_effect=gh):
+                        self.go(folder, scheme.EXIT_FAILED)
+                    self.assertNotIn("was not walked", str(scheme.open_run(folder).data.get("marks")))
                 printed = self.go(folder)
                 if limit == 1:
                     # No push is left: the head is walked, and nothing is read from the pull request before that.
@@ -3649,10 +3661,13 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     del self.recheck_verdicts["fix-round-2-review-F1"]
                 name = "tests/test_save.py" if when == "walk" else "app.py"
                 committed: list[str] = []
+                placed: list[bool] = []
 
                 def nested(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
                     if when == "check" and launch["folder"] == "fix-round-1-review-1":
                         self.commit_by_hand(folder, name)
+                    if launch["folder"] == "fix-round-2-review-1":
+                        placed.append(Path(launch["options"]["stand_file"]).is_file())
                     return original_nested(run, skill, size, launch)
 
                 def gh(work: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -3667,7 +3682,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     self.contract(folder, branch=f"fix/{when}", visible_change=when == "walk")
                     printed = self.go(folder)
                     if when == "walk":
-                        self.place(folder, "final-1")
+                        self.place(folder, "final-1", kind="local", url="http://127.0.0.1:4200", why="a test")
                         self.assertIn("Walk the scenarios", self.go(folder))
                         # A merge of the target by hand: its commits are not named.
                         (self.repo / "target.txt").write_text("from someone else\n", encoding="utf-8")
@@ -3677,6 +3692,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
                         git(folder / steps_develop.WORK_DIR, "merge", "-q", "--no-edit", "origin/main")
                         self.commit_by_hand(folder, name)
                         printed = self.go(folder)
+                        # The closed round's stand is given back before the next one waits for a place.
+                        self.assertEqual(stand_place.read(folder / "final-1" / stand_place.STAND_FILE)["status"], "none")
                     elif when in ("check", "answer"):
                         self.place(folder, "final-1")
                         printed = self.go(folder, scheme.EXIT_STOP if when == "answer" else scheme.EXIT_DONE)
@@ -3692,7 +3709,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
                         self.walk(folder, "final-2")
                         printed = self.go(folder)
                 self.assertIn("## Step closeout", printed)
-                self.assertIn("fix-round-2-review-1", self.launches)
+                # The review of the hand commit has the place of its head.
+                self.assertEqual(placed, [True])
                 marks = "\n".join(scheme.open_run(folder).data["marks"])
                 self.assertIn(f"hand edit of {name}", marks)
                 self.assertNotIn("target.txt", marks)
@@ -3705,6 +3723,22 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     fixes = [event for event in self.events if event.startswith(("worker:fix-", "nested:fix-round-2-review-1"))]
                     self.assertEqual([event.split(":")[1] for event in fixes],
                                      ["fix-round-2-review-1", *(["fix-3"] if when == "answer" else [])])
+
+    def test_an_empty_commit_by_hand_during_the_wait_has_its_own_wait_and_nothing_to_review(self) -> None:
+        heads = self.temp / "heads"
+        folder, _ = self.start(wait=[sys.executable, "-c",
+                                     f"import os; open({str(heads)!r}, 'a').write(os.environ['AGENT_DEV_HEAD'] + ' ')"])
+        pushed = git(self.temp / "origin.git", "rev-parse", "fix/latest").strip()
+        git(folder / steps_develop.WORK_DIR, "commit", "-q", "--allow-empty", "-m", "start CI again")
+        # The chat judged the checks of the head before its commit.
+        (folder / "checks" / "decision-1.yaml").write_text("{decision: done, reason: green}\n", encoding="utf-8")
+        self.assertIn("Find where the pushed change runs", self.go(folder))
+        self.place(folder, "final-2")
+        self.assertIn("decision-2.yaml", self.go(folder))
+        self.assertEqual(heads.read_text().split(), [pushed, git(self.temp / "origin.git", "rev-parse", "fix/latest").strip()])
+        self.assertFalse([name for name in self.launches if name.startswith("fix-round")])
+        (folder / "checks" / "decision-2.yaml").write_text("{decision: done, reason: green}\n", encoding="utf-8")
+        self.assertIn("## Step closeout", self.go(folder))
 
     def test_a_stand_that_went_with_a_stopped_round_is_brought_up_again_and_a_live_preview_is_kept(self) -> None:
         for local in (True, False):

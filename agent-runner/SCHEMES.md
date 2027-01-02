@@ -515,8 +515,13 @@ final-check → closeout`
   fresh.
 - In a review nested in `develop-task`, `tests` runs beside `review` and `approach`, so no reviewer waits
   for it, nor for a sibling's run under the lock. The tests write into `checkout/`, so the reviewer's copy
-  is made from the repository at the head commit, and that repository is open to the reviewer, since its
-  packages may link back into it. The limit: the packages and `front/dist` of `checkout/` are
+  is made from the repository at the head commit. Of that repository the reviewer reads only what its copy
+  links to, the dependency folders and the built libraries. In every disposable copy, not only this one, a
+  package of the repository that a dependency folder links (npm workspaces) resolves in the copy, so that an
+  edit there is what runs. The package's own `node_modules` is linked only when the folder the copy is made
+  from has one; the runner gives `checkout/` and the develop-task worktree none, so without an install there a
+  version that differs from the root's is not found. The package has none of its ignored build output, and the
+  review and verify steps tell their jobs to build it. The limit: the packages and `front/dist` of `checkout/` are
   hardlinks of the files the reviewer's copy links to, so a check that rewrites one of them in place changes it
   under the reviewer, and one that builds a folder no other checkout has may be linked to from that copy.
   The reviewer's packet then has no `tests.md`, only the commands, and a test of the change that none of them

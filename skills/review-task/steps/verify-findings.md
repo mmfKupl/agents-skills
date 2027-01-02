@@ -6,7 +6,9 @@ and nothing reaches the developer without it.
 
 You get one claim or several about one area of the code, the request, the diff, and a
 disposable copy of the change as your working folder. You may write tests and probes in
-that copy; it is deleted after you.
+that copy; it is deleted after you. In a repository with npm workspaces the copy has no
+ignored build output of its packages: build a package whose entry is a build result before
+you load it, and again after you change it.
 
 Several claims share only what you learn about the code. Take them one after another, and
 finish the check of one before the next: each has its own check, its own verdict and its

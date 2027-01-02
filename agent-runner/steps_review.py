@@ -60,6 +60,8 @@ CLAIM_FILES = (("review", "claims-review.yaml"), ("approach", "claims-approach.y
 TEST_NAME = re.compile(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", re.I)
 CHECK_TIMEOUT_SECONDS = 1800
 TESTS_OUTPUT_DIR = "tests-output"
+# What a claim of a red check carries of each end of the failure: the claim is pasted into prompts.
+CLAIM_EXCERPT_CHARS = 4000
 # Where a failure begins in the output of a test runner (unittest, pytest, jest, go, a plain error), and where the
 # next one, or the summary after them, begins.
 FAILURE_START = re.compile(r"^\s*(?:FAIL(?:ED)?\b|ERROR\b|Error:|[●✗✕×]\s|_{3,} \S.* _{3,}$|--- FAIL)")
@@ -410,6 +412,16 @@ def _checks(path: str) -> list[dict[str, Any]]:
     return value
 
 
+def _given_checks(run: scheme.Run) -> list[dict[str, Any]]:
+    checks = _checks(run.option("checks_file")) if run.option("checks_file") else []
+    # The tests that need what no job's sandbox has, such as Docker: the stand step names them, the tests step has it.
+    return checks + (stand_place.read(run.dir / stand_place.STAND_FILE).get("tests") or [])
+
+
+def _commands(checks: list[dict[str, Any]]) -> str:
+    return "; ".join(f"`{shlex.join(map(str, item['argv']))}` in `{item.get('cwd') or '.'}`" for item in checks)
+
+
 def _run_check(folder: Path, check: dict[str, Any]) -> dict[str, str]:
     cwd = folder / str(check.get("cwd") or ".")
     argv = [str(item) for item in check["argv"]]
@@ -461,9 +473,7 @@ def _pr_checks(review: dict[str, Any]) -> str:
 def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     folder, review = run.dir / CHECKOUT_DIR, run.data["review"]
     parts = ["# Tests of the change"]
-    checks = _checks(run.option("checks_file")) if run.option("checks_file") else []
-    # The tests that need what no job's sandbox has, such as Docker: the stand step names them, this step has it.
-    checks += stand_place.read(run.dir / stand_place.STAND_FILE).get("tests") or []
+    checks = _given_checks(run)
     reused_count, ran_count, reused_from = 0, 0, None
     if checks:
         section, failure, reused_count, ran_count, reused_from = verified_checks.run_review_checks(
@@ -475,14 +485,17 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
             parts.append(failure)
             # The reviewer did not wait for the tests, so the run claims a red check itself, for develop-task to fix.
             if _tests_beside(run):
-                # The check of a fix gets the claim without tests.md, so the claim names the commands itself.
-                commands = "; ".join(f"`{shlex.join(map(str, item['argv']))}` in `{item.get('cwd') or '.'}`"
-                                     for item in checks)
+                excerpt = failure.lstrip("# ")
+                if len(excerpt) > 2 * CLAIM_EXCERPT_CHARS:
+                    excerpt = f"{excerpt[:CLAIM_EXCERPT_CHARS]}\n[...]\n{excerpt[-CLAIM_EXCERPT_CHARS:]}"
                 F.save(run.dir / CLAIM_FILES[3][1], {"claims": [{
                     "kind": "defect", "severity": "P1", "title": "A check does not pass on a clean copy of the commit",
-                    "where": "", "what_happens": failure.lstrip("# "),
+                    # One place for the claims of sibling reviews: one verifier may give them the same evidence.
+                    "where": "the checks on a clean copy of the commit",
+                    "what_happens": f"{excerpt}\n\nThe whole failure and the full logs: {run.dir / 'tests.md'}.",
                     "why_it_matters": "The commit does not pass its checks without what is only in the worktree.",
-                    "how_to_check": f"On a clean copy of the commit run: {commands}.",
+                    # The check of a fix gets the claim without tests.md, so the claim names the commands itself.
+                    "how_to_check": f"On a clean copy of the commit run: {_commands(checks)}.",
                     "fix_direction": "Make the check pass on the commit alone."}]})
     else:
         parts.append("No commands were given to the run, and the stand step named no test that needs Docker. A test of the change that did not pass in CI on the reviewed "
@@ -651,9 +664,10 @@ def _beside(run: scheme.Run) -> list[str]:
     return [vendor for vendor in vendors if vendor]
 
 
-TESTS_RUNNING = ("## The tests of the change\n\nThey run on a clean copy of this commit beside your review, and the run "
-                 "itself claims a check that does not pass. Do not wait for them, and do not run the change's tests only to see "
-                 "them pass; run one when a claim needs it.")
+TESTS_RUNNING = ("## The tests of the change\n\nThese commands run on a clean copy of this commit beside your review, and "
+                 "the run itself claims one that does not pass: {commands}. Do not wait for them, and do not run a test they "
+                 "run only to see it pass; run one when a claim needs it. A test the change adds or edits that none of these "
+                 "commands runs is yours to run.")
 
 
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
@@ -663,7 +677,7 @@ def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any
     beside, repo = _tests_beside(run), run.data["review"]["repo"]
     dist = Path(repo) / "front" / "dist"
     if beside and not (run.dir / "tests.md").is_file():
-        note = [*note, TESTS_RUNNING]
+        note = [*note, TESTS_RUNNING.format(commands=_commands(_given_checks(run)))]
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker, search_ticket=False)
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:

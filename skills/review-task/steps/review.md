@@ -30,7 +30,7 @@ A good review:
   state, caches, subscriptions and async races; lost or drifting data; loading, error and
   empty states in the UI; access to a control, layout, exposed secrets, unsafe external calls;
 - runs the tests the change adds or edits, alone, by file or name, when `tests.md` shows
-  no passed run of them on this head and your packet does not say that they run beside you. A green job that skipped the test, or a sentence
+  no passed run of them on this head and no command that your packet lists as running beside you runs them. A green job that skipped the test, or a sentence
   that it passed, is not a run. For a failure, tell the code or the test from the
   environment first. A test that needs Docker cannot run here: its output is in `tests.md`.
   When a scenario has to be seen running and you have no place that can show it, such as one

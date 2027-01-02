@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -1267,11 +1268,12 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             self.assertIn("DEV_OUTPUT", log.read_text(encoding="utf-8"))
             kwargs, prompt = seen[name]
             reviewed = scheme.open_run(folder / name).data["review"]
-            # The copy comes from the repository, so the tests rewrite nothing it links to. The runner refuses a job
+            # The copy comes from the repository, not from the folder the tests run in. The runner refuses a job
             # that names a folder which is not there, and this repository has no front/dist.
             self.assertEqual((kwargs["workspace"], kwargs["ref"], kwargs["open_dirs"]),
                              (reviewed["repo"], reviewed["head"], None))
             self.assertIn("beside your review", prompt)
+            self.assertIn(shlex.join([sys.executable, "-c", script]), prompt)
             self.assertNotIn("; the test output is", prompt)
 
         # Check closed_folders keeps parent verify-output closed while review-2 tests-output is inside review-2
@@ -1285,8 +1287,8 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             f"p = pathlib.Path({str(counter)!r}); "
             "fh = p.open('a+', encoding='utf-8'); fcntl.flock(fh.fileno(), fcntl.LOCK_EX); "
             "fh.write('1\\n'); fh.close(); "
-            "sys.exit(0 if pathlib.Path('untracked_helper.txt').is_file() "
-            "or 'fixed' in pathlib.Path('app.py').read_text() else 1)"
+            "ok = pathlib.Path('untracked_helper.txt').is_file() or 'fixed' in pathlib.Path('app.py').read_text(); "
+            "ok or print('ERROR: ' + 'x' * 100000); sys.exit(0 if ok else 1)"
         )
         folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small",
                                vendor="claude", ceiling=None, headless=False, run_dir=str(self.temp / "dev-untracked"),
@@ -1329,6 +1331,9 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         # with the command that the check of the fix runs again.
         self.assertIn("First failure: needs-untracked", turns["fix"])
         self.assertIn("On a clean copy of the commit run: `", turns["fix"])
+        # The long output is cut in the claim, and one verifier takes the claims of both reviews.
+        self.assertLess(len(turns["fix"]), 50_000)
+        self.assertNotIn("word for word", "\n".join(scheme.open_run(folder).data.get("marks") or []))
         self.assertEqual(git(scheme.open_run(folder).data["develop"]["work"], "show", "origin/feat/untracked:app.py").strip(),
                          "VALUE = 'fixed'")
         for name in ("review", "review-2"):

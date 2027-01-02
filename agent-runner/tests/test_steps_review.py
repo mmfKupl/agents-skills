@@ -178,6 +178,14 @@ class ReviewFlowTest(ReviewRunCase):
         self.assertEqual([item["result"]["verdict"] for item in result["claims"]], ["confirmed", "could_not_check"])
         self.assertIn("#### P1 [F1] — Second save is lost", (folder / steps_review.BLOCKS_FILE).read_text())
 
+    def test_a_standalone_and_a_paired_review_of_a_commit_start_their_reviewer_after_the_tests(self) -> None:
+        git(self.repo, "commit", "-qm", "the test")
+        for name, options in (("standalone", {}), ("paired", {"pair_role": "primary"})):
+            with self.subTest(name):
+                self.drive(self.create(name, **options))
+                self.assertIn("; the test output is", self.prompts["review"])
+                self.assertIsNone(self.sent["review"].get("ref"))
+
     def test_without_a_given_ticket_the_readers_and_the_verifiers_find_it(self) -> None:
         git(self.repo, "checkout", "-qb", "uib-6915-fix")
         folder = self.create()

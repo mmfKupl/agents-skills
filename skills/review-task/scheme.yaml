@@ -19,6 +19,8 @@ steps:
     artifact: stand.yaml
   - name: tests
     unless: no_new_review
+    parallel_with: review
+    parallel_when: tests_beside
   - name: review
     agent: reviewer
     unless: no_new_review

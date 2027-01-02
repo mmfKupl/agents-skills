@@ -32,8 +32,10 @@ A good report:
   only what may be broken and was not checked, with the reason and what would confirm it;
 - says under `How to see it` which scenario ran where, from the `evidence.yaml` and
   `stand.yaml` you are given, and for one on a local stand why the preview was not enough.
-  Their folder is the walk that counts: attach the media of that folder only, never those of
-  an earlier `final-*/` folder, whose recording was incomplete or judged again;
+  Attach the media of the folder whose `evidence.yaml` you are given with `status: done`,
+  never those of another `final-*/` folder, whose recording was incomplete or shows an
+  earlier head. One that says `skipped` or `not_needed` tells why there is no newer walk:
+  name that reason. With no `done` one the pushed head has no recording: attach none;
 - says `partial review: not read <what>` in `Details` when a review was marked partial
   after stopping at its context limit with items left unread;
 - gives the pull request, the branch and the ticket under `State`, and for a run with a

@@ -21,6 +21,7 @@ SYNC_SECONDS = 300.0
 LIST_NAME = "repositories.yaml"
 
 _done: dict[str, float] = {}    # when each repository was last refreshed
+_defaults: dict[str, str] = {}  # the default branch a refresh found
 _failed: dict[str, str] = {}
 _locks: dict[str, threading.Lock] = {}
 _threads: dict[str, threading.Thread] = {}
@@ -123,7 +124,8 @@ def sync(repo_path: Path) -> None:
             if not repo.is_dir():
                 raise SyncError("the folder is not there")
             if (repo / ".git").exists() and _succeeds(repo, "remote", "get-url", "origin"):
-                _update(repo, _default_branch(repo), repositories.get(repo, False))
+                branch = _defaults[key] = _default_branch(repo)
+                _update(repo, branch, repositories.get(repo, False))
             elif repo in repositories:
                 # A project may work in a folder with no remote; a listed entry is there to be refreshed.
                 raise SyncError("it is not a git repository with an `origin` remote")
@@ -134,12 +136,18 @@ def sync(repo_path: Path) -> None:
 
 
 def known_ref(repo_path: Path) -> str | None:
-    """The `origin/<default>` the clone records, so that a new worktree starts from it and not from a stale local
-    branch. The caller waits neither for the network nor for a refresh: the refreshes beside it keep it fresh."""
+    """`origin/<default>`, so that a new worktree starts from it and not from a stale local branch: the branch the
+    clone records, or else the one a refresh found, when the clone has it. The caller waits neither for the network
+    nor for a refresh: the refreshes beside it keep it fresh."""
+    repo = _folder(repo_path)
     try:
-        return _git(_folder(repo_path), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+        name = _git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
     except SyncError:
-        return None
+        found = _defaults.get(str(repo))
+        if not found:
+            return None
+        name = f"origin/{found}"
+    return name if _succeeds(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{name}") else None
 
 
 def _targets(root: Path) -> tuple[set[Path], list[str]]:

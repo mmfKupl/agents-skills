@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+import evidence
 import findings as F
 import scheme
 import stand_place
@@ -293,6 +294,22 @@ def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
     return rows
 
 
+def walk_defects(run: scheme.Run, past: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the walks of one pushed head showed of the change, in the form of confirmed defects: each scenario that failed,
+    once, and each confirmed claim of their recordings. No later walk of that head takes one back."""
+    failed: dict[str, dict[str, Any]] = {}
+    for walk in past.get("walks") or []:
+        for number, item in enumerate(evidence.scenarios(run.dir / walk), 1):
+            checks = [str(one["check"]) for one in item["assertions"] if one["result"] == "failed"]
+            if checks and not str(item.get("not_this_change") or "").strip():
+                failed.setdefault(item["name"], {
+                    "id": f"{walk}/S{number}", "kind": "defect", "severity": "P1", "title": f"The scenario fails: {item['name']}",
+                    "where": "", "what_happens": "This did not hold on the running change: " + "; ".join(checks),
+                    "why_it_matters": "It is a scenario of the request.", "how_to_check": "Expected: " + "; ".join(item["expected"]),
+                    "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}})
+    return [*failed.values(), *confirmed(run, past.get("recordings") or [])[0]]
+
+
 def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
     """What is open when a run stops: what stays for the developer, and what was to be fixed and no check has closed."""
     state = state_of(run)
@@ -300,8 +317,8 @@ def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
     rounds = [*(past for merge in (state.get("settled") or {}).values() for past in merge["rounds"]), *final]
     # Each round asks a claim anew, so its last verdict counts.
     latest = {cid: value["verdict"] for past in rounds for cid, value in past["verdicts"].items()}
-    # The `final-` reviews are the recordings; what counts of them is what the last walk showed.
-    shown = next((past["shown"] for past in reversed(final) if "shown" in past), [])
+    # The `final-` reviews are the recordings. A head nobody walked leaves what the walks of the head before showed.
+    shown = next((walk_defects(run, past) for past in reversed(final) if "walks" in past), [])
     reviews = [name for name in _current(run) if not name.startswith("final-")]
     left = _left(run)
     listed = {claim["id"] for claim in left}

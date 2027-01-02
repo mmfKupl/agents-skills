@@ -51,7 +51,7 @@ LAYERS = {
                      "workflow_context"},
     "develop_work": {"contract", "run_manifest", "scheme", "steps_common", "steps_review", "task_context",
                      "verified_checks", "workflow_context"},
-    "develop_fix": {"develop_work", "findings", "scheme", "stand_place", "steps_common", "steps_review", "vendor_routing",
+    "develop_fix": {"develop_work", "evidence", "findings", "scheme", "stand_place", "steps_common", "steps_review", "vendor_routing",
                     "verification", "verified_checks", "workflow_context"},
     "develop_final": {"evidence", "develop_fix", "develop_work", "findings", "scheme", "stand_place", "steps_common",
                       "steps_review", "workflow_context"},

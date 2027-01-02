@@ -78,9 +78,16 @@ class RepositorySyncTest(unittest.TestCase):
         self.assertEqual(git(fetched, "rev-parse", "dev"), self.first)
 
     def test_a_caller_that_may_not_wait_gets_the_default_branch_the_clone_already_has(self) -> None:
-        one = self.clone("one")
-        git(one, "remote", "set-url", "origin", str(self.root / "gone.git"))
-        self.assertEqual(repository_sync.known_ref(one), "origin/dev")
+        one, unrecorded = self.clone("one"), self.clone("unrecorded")
+        git(unrecorded, "remote", "set-head", "origin", "--delete")
+        repository_sync.sync(unrecorded)
+        for repo in (one, unrecorded):
+            git(repo, "remote", "set-url", "origin", str(self.root / "gone.git"))
+            # For a clone that does not record it, what the refresh found.
+            self.assertEqual(repository_sync.known_ref(repo), "origin/dev", repo.name)
+            # The remote's default branch was renamed and the old one pruned: a worktree cannot start from it.
+            git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+            self.assertIsNone(repository_sync.known_ref(repo), repo.name)
 
     def test_broken_repository_and_entry_are_named_and_the_others_are_refreshed(self) -> None:
         one, broken, two = (self.clone(name) for name in ("one", "broken", "two"))

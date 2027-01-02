@@ -884,7 +884,7 @@ def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, A
         watched = {}
     else:
         step = next(step for step in run.scheme.steps if step.name == "watch")
-        watched = watch(run, step, run.job(step)) if evidence.has_media(run.dir) else {}
+        watched = watch(run, step, run.job(step))
     # A recording not made or not watched leaves the earlier claims, and with them what is still missing.
     if "claims" in watched:
         # The code is what the first recording showed: only what was said about the recording is replaced.
@@ -897,9 +897,17 @@ def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, A
         unsaid = F.add_saved(new, doubted)[len(new):]
         kept = [claim for claim in kept if claim not in doubted or claim in unsaid]
         findings = {"from": _claim_files(run)[1], "claims": kept}
+        said = set()
         for claim in F.add_claims(findings, new, "watch"):
             if F.SAME_AS in claim:
                 _resolve_same_as(claim, [item for item in kept if item["source"] == "review"])
+                if not F.of_recording(claim):
+                    said.add(claim.get(F.SAME_AS))
+        # A repeat takes the verdict of the claim it repeats, which was given without this recording: where that did
+        # not prove the claim, both are checked now.
+        for claim in kept:
+            if claim["id"] in said and claim.get("result", {}).get("verdict") not in ("confirmed", "needs_a_decision"):
+                claim.pop("result", None)
         F.save(run.dir / FINDINGS_FILE, findings)
     run.update(recorded_again={**again, "done": True})
     return findings, watched.get("jobs") or [], turns

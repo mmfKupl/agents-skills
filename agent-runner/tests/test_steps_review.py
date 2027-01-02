@@ -1592,6 +1592,27 @@ class EvidenceTest(ReviewRunCase):
         self.assertEqual([(item["title"], item["result"]["verdict"]) for item in claims],
                          [("The save button does nothing", "confirmed")])
 
+    def test_a_review_claim_that_did_not_hold_up_is_checked_again_when_the_second_recording_shows_it(self) -> None:
+        self.answers["review"] = done("review", {"claims": [claim("Second save is lost")], "visible_change": True})
+        self.answers["watch"] = done("watch", {"claims": [self.gap()]})
+        checked = self.answers["verify-F1"]
+        self.answers["verify-F1"] = done("verify-F1", {"verdict": "did_not_hold_up", "evidence": "the tests pass",
+                                                       "on_base": False, "check": "pytest"})
+        self.answers["verify-F2"] = checked
+        folder = self.create()
+        self.drive(folder)
+        self.record(folder)
+        self.drive(folder)
+        seen = {**claim("The second value is not shown"), "where": "", "about": "change", "same_as": "R1"}
+        self.answers["watch"] = done("watch", {"claims": [seen]})
+        self.answers["verify-F1"] = checked
+        self.record(folder)
+        self.drive(folder)
+
+        self.assertIn("The recording shows the same failure", self.prompts["verify-F1"])
+        claims = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+        self.assertEqual([item["result"]["verdict"] for item in claims], ["confirmed", "confirmed"])
+
     def test_a_run_with_a_recording_judges_it_alone(self) -> None:
         source = self.temp / "final-1"
         source.mkdir()

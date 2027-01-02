@@ -610,9 +610,11 @@ def _review_files(run: scheme.Run) -> list[Path]:
 
 
 def _last_walk(run: scheme.Run) -> list[Path]:
-    """The evidence and the place of the last walk that was made; an earlier one was made again or judged anew."""
-    walk = (state_of(run).get("final") or {}).get("walk")
-    return [run.dir / walk / name for name in (evidence.EVIDENCE_FILE, stand_place.STAND_FILE)] if walk else []
+    """The evidence and the place of the last walk of the last round, and when that one was not made, also of the last one of
+    that round that was. A walk of an earlier head shows code that was changed since."""
+    last = ((state_of(run).get("final") or {}).get("rounds") or [{}])[-1]
+    walks = dict.fromkeys([*(last.get("walks") or [])[-1:], *([last["walk"]] if "walk" in last else [])])
+    return [run.dir / walk / name for walk in walks for name in (evidence.EVIDENCE_FILE, stand_place.STAND_FILE)]
 
 
 def chat_writes_scope(run: scheme.Run) -> bool:

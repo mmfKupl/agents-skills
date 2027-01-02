@@ -21,7 +21,7 @@ import steps_review
 import workflow_context as wctx
 from develop_fix import (
     FIXED_SEVERITIES, REVIEW_DIRS, UNDECIDED, change_base, check_again, confirmed, fix_text, fix_turn, leave_open,
-    needs_review, not_fixed, recheck_left, review_dirs, review_fix, start_review,
+    needs_review, not_fixed, recheck_left, review_dirs, review_fix, start_review, walk_defects,
 )
 from develop_work import CONTRACT_FILE, SCOPE_FILE, git, head_of, is_ancestor, read, state_of, target_ref, worktree
 
@@ -105,9 +105,12 @@ def _check_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any],
     work, jobs = worktree(run), []
     given = confirmed(run, [name for name in review_dirs(run) if name in REVIEW_DIRS])[0]
     earlier = confirmed(run, [name for past in record["rounds"][:-1] for name in past["reviews"]])[0]
-    verdicts, asked = current["verdicts"], [*given, *earlier]
+    # What the developer answered about may be what a walk of this head showed, so that is asked again with the rest.
+    shown = walk_defects(run, current) if current.get("answered") else []
+    verdicts, asked = current["verdicts"], [*given, *earlier, *shown]
     if not record["turns"]:
-        return []
+        # Syncs alone can use up the pushes: there is no fix to check, and still an answer to hear.
+        return check_again(run, prefix, shown, verdicts, [], place_file)
     current.setdefault("since", _without_target(work, target_ref(run), state_of(run)["reviewed_head"]))
     run.save()
     review = not current["reviews"] and needs_review(work, current["since"])
@@ -143,11 +146,15 @@ def _named_scenarios(run: scheme.Run) -> bool:
     return steps_review.names_scenario(lines)
 
 
-def _check_walk(folder: Path, walked: list[str], missing: list[str] | None) -> None:
-    # What a walk showed, or one lacked, stays to be recorded. Only the first walk after the developer's answer may say
-    # that none is wanted.
-    accepted = folder.name.rsplit("-", 1)[0].endswith("-answered")
-    evidence.check_recording(folder, may_be_needless=accepted or not (walked or missing))
+def _needless(run: scheme.Run, record: dict[str, Any]) -> bool:
+    """Whether the next walk may say that none is wanted: nothing was ever walked, so nothing is missing either, or the
+    developer answered after the last walk that was made."""
+    return not record.get("walk") or common.developer_answer_count(run.data) > record["walk_told"]
+
+
+def _check_walk(folder: Path, walked: list[str], needless: bool) -> None:
+    evidence.check_recording(folder, may_be_needless=needless)
+    # What an earlier walk showed stays to be recorded.
     if evidence.recording(folder).get("status") == "done":
         evidence.check_keeps(folder, walked)
 
@@ -157,25 +164,23 @@ def _walk_answered(run: scheme.Run, record: dict[str, Any], current: dict[str, A
     if current.get("asked") == "walk" and (run.dir / scheme.QUESTION_FILE).is_file():
         return True
     return scheme._artifact_problem(folder / evidence.EVIDENCE_FILE,
-                                    lambda _path: _check_walk(folder, _walked(run, record), record.get("missing"))) is None
+                                    lambda _path: _check_walk(folder, _walked(run, record), _needless(run, record))) is None
 
 
 def _walked(run: scheme.Run, record: dict[str, Any]) -> list[str]:
     return evidence.names(run.dir / record["walk"]) if record.get("walk") else []
 
 
-def _drop_walk(current: dict[str, Any], *, answered: bool = False) -> None:
-    """The round walks again: what judged the walk it had no longer counts. Its recordings showed the same head, so what
-    they showed of the change still counts. After the developer's answer it is to be shown anew."""
-    if answered:
-        current["shown_from"] = len(current.get("recordings") or [])
-    for key in ("walk", "judged", "gaps"):
-        current.pop(key, None)
+def _walk_again(current: dict[str, Any], folder: str) -> None:
+    """The round walks once more, in `folder`. What its walks showed stays."""
+    current.pop("walk", None)
+    current.pop("judged", None)
+    current.update(asked=None, place_done=False, folder=folder)
 
 
 def _walk(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], folder: Path) -> list[dict[str, Any]]:
     """The chat walks the scenarios on the place and records them; a job judges the recording."""
-    walked = _walked(run, record)
+    walked, needless = _walked(run, record), _needless(run, record)
     if record.get("missing"):
         evidence.write_missing(folder, record["missing"])
     current["asked"] = "walk"
@@ -186,16 +191,21 @@ def _walk(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], fold
         run, run.scheme.root / "steps" / "evidence.md", folder / evidence.EVIDENCE_FILE,
         [folder / stand_place.STAND_FILE, run.scheme.root / "steps" / "stand.md", run.dir / "ticket.md", run.dir / SCOPE_FILE,
          run.dir / CONTRACT_FILE, run.dir / WARNINGS_FILE, folder / evidence.MISSING_FILE, *earlier, run.dir / scheme.RUN_FILE, skill],
-        lambda path: _check_walk(path.parent, walked, record.get("missing")))
-    current["walk"] = folder.name
-    # A walk nobody made leaves the earlier one as what the next walk keeps.
-    if evidence.recording(folder).get("status") == "done":
-        record["walk"] = folder.name
+        lambda path: _check_walk(path.parent, walked, needless))
+    told, status = common.developer_answer_count(run.data), evidence.recording(folder).get("status")
+    current.update(walk=folder.name, walked_at=told)
+    # A walk nobody made shows nothing: the next one keeps what the one before it had, and so does what is listed as open.
+    if status != "skipped":
+        walks = current.setdefault("walks", [])
+        if status == "done":
+            walks.append(folder.name)
+            record.update(walk=folder.name, walk_told=told)
     run.save()
     return turns
 
 
 def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str, Any]) -> None:
+    """What is missing changes only here: by a recording somebody watched, or by a walk that is not wanted."""
     folder = run.dir / current["walk"]
     if evidence.has_media(folder):
         work, name = worktree(run), f"{current['walk']}{RECORDING}"
@@ -216,47 +226,20 @@ def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str,
         else:
             record["missing"] = evidence.gap_lines([claim for claim in claims if claim["result"]["verdict"] == "confirmed"])
     elif evidence.recording(folder).get("status") == "not_needed":
-        # Nothing was ever walked, or the developer answered that no walk is wanted.
         record.pop("missing", None)
-    # Only a watched recording shows that what an earlier one lacked is there now.
-    current["gaps"] = record.get("missing") or []
     current["judged"] = True
-    # A walk nobody made shows nothing, so what the one before it showed stays.
-    if evidence.recording(folder).get("status") == "done":
-        current["shown"] = _shown(run, current)
     run.save()
 
 
-def _failed_scenarios(run: scheme.Run, walk: str) -> list[dict[str, Any]]:
-    """The scenarios of a walk whose assertions failed because of the change, in the form of a confirmed defect."""
-    found = []
-    for number, item in enumerate(evidence.scenarios(run.dir / walk), 1):
-        failed = [str(one["check"]) for one in item["assertions"] if one["result"] == "failed"]
-        if failed and not str(item.get("not_this_change") or "").strip():
-            found.append({
-                "id": f"{walk}/S{number}", "kind": "defect", "severity": "P1", "title": f"The scenario fails: {item['name']}",
-                "where": "", "what_happens": "This did not hold on the running change: " + "; ".join(failed),
-                "why_it_matters": "It is a scenario of the request.", "how_to_check": "Expected: " + "; ".join(item["expected"]),
-                "result": {"verdict": "confirmed", "evidence": f"the walk in {run.dir / walk / evidence.EVIDENCE_FILE}"}})
-    return found
-
-
-def _shown(run: scheme.Run, current: dict[str, Any]) -> list[dict[str, Any]]:
-    """What the walks of the pushed head showed of the change: each failed scenario and each claim of their recordings."""
-    failed = _failed_scenarios(run, current["walk"]) if current.get("walk") else []
-    recordings = current.get("recordings", [])[current.get("shown_from", 0):]
-    return [*failed, *confirmed(run, recordings)[0]]
-
-
 def _open(run: scheme.Run, record: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
-    """The claims that are open on the pushed head. What an earlier walk showed is judged by this one."""
+    """The claims that are open on the pushed head: those of the reviews, and what its walks showed until a check says that
+    it does not hold."""
     names = [name for name in review_dirs(run) if name in REVIEW_DIRS] + [name for item in record["rounds"] for name in item["reviews"]]
-    verdicts = current["verdicts"]
-    claims = [claim for claim in confirmed(run, names)[0] if verdicts.get(claim["id"], {}).get("verdict", "did_not_hold_up") != "did_not_hold_up"]
-    shown = _shown(run, current)
+    verdicts, shown = current["verdicts"], walk_defects(run, current)
     for claim in shown:
-        verdicts[claim["id"]] = {"verdict": "confirmed", "evidence": "seen in the walk of the pushed head"}
-    return [*claims, *shown]
+        verdicts.setdefault(claim["id"], {"verdict": "confirmed", "evidence": "seen in the walk of the pushed head"})
+    return [claim for claim in (*confirmed(run, names)[0], *shown)
+            if verdicts.get(claim["id"], {}).get("verdict", "did_not_hold_up") != "did_not_hold_up"]
 
 
 def _ask_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], left: list[dict[str, Any]]) -> None:
@@ -299,8 +282,6 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             current.update(told=told, chat_told=chat_told, answered=True, checked=False, asked=None, place_done=False,
                            folder=f"final-{number}-answered-{told}")
             current.pop("repeats", None)
-            if current.pop("walk_open", False):
-                _drop_walk(current, answered=True)
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
@@ -313,10 +294,9 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             current["chat_told"] = chat_told
             if had_claims:
                 current.update(checked=False, asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
-            if current.pop("walk_open", False):
-                current.update(asked=None, place_done=False, folder=f"final-{number}-chat-{chat_told}")
+            if (walk := current.get("walk")) and (record.get("missing") or evidence.skipped_reason(run.dir / walk)):
                 current.pop("repeats", None)
-                _drop_walk(current)
+                _walk_again(current, f"final-{number}-chat-{chat_told}")
             if current.get("red"):
                 current.pop("waited", None)
                 current.pop("red", None)
@@ -356,27 +336,28 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         # The walks of an earlier round are judged by the walk after its fix.
         state["superseded"] = [name for past in rounds[:-1] for name in past.get("recordings", [])]
         not_fixed(run)
-        left, skipped = _open(run, record, current), ""
-        if current.get("walk"):
-            made = evidence.recording(run.dir / current["walk"])
-            skipped = str(made["reason"]) if made.get("status") == "skipped" else ""
+        left, walk, gaps = _open(run, record, current), current.get("walk"), record.get("missing") or []
+        skipped = evidence.skipped_reason(run.dir / walk) if walk else ""
         decided = current["red"] or any(current["verdicts"][claim["id"]]["verdict"] not in UNDECIDED for claim in left)
         fixable = bool(left or current["red"]) and (decided or current.get("answered"))
         if fixable and may_push(run):
             _ask_fix(run, record, current, left)
             continue
-        gaps = current.get("gaps") or []
         # With a defect or a red check open the round stops anyway, and its walk is made after the fix.
         only_cuts = not current["red"] and all(claim["kind"] == "simpler" for claim in left)
-        if gaps and only_cuts and not skipped and current.get("repeats", 0) < RECORDING_REPEATS:
-            # Only the recording falls short: walked again, with no change to the code and no push.
-            current["repeats"] = current.get("repeats", 0) + 1
-            _drop_walk(current)
-            # Named after the walk the repeats belong to: after an answer their count starts again.
-            current.update(asked=None, place_done=False,
-                           folder=f"{folder.name.split('-repeat-')[0]}-repeat-{current['repeats']}")
-            run.save()
-            continue
+        if walk and only_cuts and (skipped or gaps):
+            # Only the recording falls short: walked again, with no change to the code and no push. The first walk asked for
+            # after the developer's answer is no repeat.
+            if told > current["walked_at"]:
+                _walk_again(current, f"final-{number}-answered-{told}")
+                run.save()
+                continue
+            if not skipped and current.get("repeats", 0) < RECORDING_REPEATS:
+                current["repeats"] = current.get("repeats", 0) + 1
+                # Named after the walk the repeats belong to: after an answer their count starts again.
+                _walk_again(current, f"{walk.split('-repeat-')[0]}-repeat-{current['repeats']}")
+                run.save()
+                continue
         limit = f"{state.get('push_limit', MAX_PUSHES)} pushes of code"
         # Nothing open, or only cuts, which stop no run: done.
         if not skipped and not current["red"] and not gaps and leave_open(run, left, current["verdicts"], limit):
@@ -384,13 +365,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             not_fixed(run)
             return {"rounds": number, "pushes": state.get("pushes", 0), "jobs": jobs, "turns": turns}
         p0_p2 = any(claim["kind"] == "defect" and claim["severity"] in FIXED_SEVERITIES for claim in left)
-        current.update(
-            open=True,
-            open_claims=bool(left),
-            open_p0_p2=p0_p2,
-            # With a defect or a red check open the fix goes first, and its walk records what this one lacks.
-            walk_open=bool(skipped or gaps and only_cuts) or any(claim["id"].startswith(f"final-{number}") for claim in left),
-        )
+        current.update(open=True, open_claims=bool(left), open_p0_p2=p0_p2)
         run.save()
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]
         if skipped:

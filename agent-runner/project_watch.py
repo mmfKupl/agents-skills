@@ -635,12 +635,7 @@ def _ticket_pull(issue: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     opened = []
     for url in urls:
         owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
-        try:
-            pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
-        except ProjectsError:
-            if _attached_pulls(issue):
-                raise
-            continue  # a link in the description that GitHub will not open is left out, as a closed one is
+        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
         if pull["state"] == "open":
             opened.append((url, pull))
     if len(opened) > 1:
@@ -1510,12 +1505,13 @@ def _spawn_scheme(
     run_dir: Path,
     pair_id: int | None,
     beside_run: str | None = None,
+    tracker: str | None = None,
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     skill, options, notes_text = _parse_scheme_command(run, event)
     # The address in the developer's call wins, else the one the ticket names; with neither, the run searches by itself.
     # The ticket is read now: the developer may have corrected it since the event was found.
-    if skill == "review-task" and "pr" not in options:
+    if skill == "review-task" and "pr" not in options and tracker == "linear":
         for issue in [node for ticket_filter in _ticket_filters([event["ticket"]]) for node in _pages(ISSUES_QUERY, ticket_filter)]:
             if found := _ticket_pull(issue):
                 options["pr"] = found[0]
@@ -1595,7 +1591,8 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                     if other["state"] == "waiting":
                         other.setdefault("planned_dir", str(_run_dir(other, root)))
                     beside = other.get("planned_dir") or other.get("run_dir")
-            pid = _spawn_scheme(event["project"], project["repository"], run, event, run_dir, pair_id, beside)
+            pid = _spawn_scheme(event["project"], project["repository"], run, event, run_dir, pair_id, beside,
+                                project.get("tracker"))
         else:
             text = (run.get("command") or run["prompt"]).strip().replace("{ticket}", event["ticket"])
             if "command" in run:
@@ -2863,6 +2860,14 @@ def _reason(note: Any) -> str:
     return text if len(text) <= 160 else text[:159].rstrip() + "…"
 
 
+def _ask_for_pull(event: dict[str, Any]) -> str | None:
+    """What the chat does about a review that found no pull request or several: the same one again would find the same."""
+    if not re.match(r"(could not start: )?(no open PR found for|several open PRs match) ", str(event.get("note") or "")):
+        return None
+    return (f"once the developer names the pull request, queue a new review with its address in the call, not the failed "
+            f"one again: $review-task {event['ticket']} <address>{', with --pair' if event.get('pair') else ''}")
+
+
 def _step_words(which: str, event: dict[str, Any] | None, triggers: dict[str, dict[str, Any]], kind: str = "") -> str:
     """That a step is ready or has started: the words `messages.yaml` has under `<which>_steps` for its skill or for the
     kind of its report, else the usual text around its name. Who runs it is not said here."""
@@ -3039,7 +3044,8 @@ def news(project: str) -> str:
                     bad = next((part["event"] for part in parts if part["event"]["state"] in ("failed", "finished")
                                 and (not part["path"] or part["event"].get("note"))), None)
                     if bad is not None:
-                        chat.append(f"to run {ticket} again when the developer says so: agent-projects watch start {bad['id']}")
+                        chat.append(_ask_for_pull(bad) or
+                                    f"to run {ticket} again when the developer says so: agent-projects watch start {bad['id']}")
                     # Its comparison may be held while both reviews are in: why, and what the developer may say.
                     why = next((held[part["event"]["id"]] for part in parts if part["event"]["id"] in held), None)
                     words, detail = _pair_block(parts, place, triggers, held=why)
@@ -3057,9 +3063,7 @@ def news(project: str) -> str:
                         [run["alone"]] if run is not None and run.get("alone") else []))   # why it has no second one
                 else:
                     chat += _card(state, root, project, ticket, triggers)[1]
-                    if re.match(r"(could not start: )?(no open PR found for|several open PRs match) ", str(run.get("note") or "")):
-                        chat.append(f"once the developer names the pull request, queue a new review with its address in the "
-                                    f"call, not the failed one again: $review-task {ticket} <address>")
+                    chat += filter(None, [_ask_for_pull(run)])
                     need(ticket, run, *_failure_words(run, triggers))
             elif kind == "text":
                 texts.append(str(item["text"]))

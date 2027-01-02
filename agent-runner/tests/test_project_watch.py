@@ -841,19 +841,46 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.launched(pulls_github("5")), [("UIB-1", str(self.repo), None)])
 
-    def test_a_link_in_the_description_that_github_will_not_open_is_left_out(self) -> None:
+    def test_a_github_failure_on_a_named_pull_request_fails_the_start_and_takes_no_other(self) -> None:
         self.watched_project()
-        own, private = "https://github.com/acme/repo/pull/8", "https://github.com/other/private/pull/3"
-        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": f"Review {own}. Same idea as {private}."}]
+        two = "Review https://github.com/acme/repo/pull/8. Follows https://github.com/acme/repo/pull/9."
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": two}]
         project_watch.poll(NOW)
         answer = pulls_github()
 
         def github_get(path: str) -> Any:
-            if "other/private" in path:
-                raise agent_projects.ProjectsError("GitHub refused the query: gh: Not Found (HTTP 404)")
+            if path.endswith("/8"):
+                raise agent_projects.ProjectsError("GitHub refused the query: gh: HTTP 502")
             return answer(path)
 
-        self.assertEqual(self.launched(github_get), [("UIB-1", str(self.repo), own)])
+        self.assertEqual(self.launched(github_get), [])
+        self.assertIn("could not start: GitHub refused the query: gh: HTTP 502", "\n".join(self.news()))
+
+    def test_a_review_in_a_project_without_linear_does_not_read_the_ticket_there(self) -> None:
+        self.ok("init")
+        self.ok("project", "create", "billing", "--repository", str(self.repo))       # the tracker is `files`
+        # A Linear ticket of the same id is another ticket.
+        self.issues = [issue("UIB-7", pull="https://github.com/acme/repo/pull/77")]
+        project_watch.cycle(read_tracker=False)
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            self.ok("watch", "add", "billing", "UIB-7")
+
+        self.assertEqual(self.launched(pulls_github()), [("UIB-7", str(self.repo), None)])
+
+    def test_a_pair_that_found_several_pull_requests_is_queued_again_with_the_address(self) -> None:
+        self.vendor_project()
+        self.usage.update(claude=self.PLENTY, gemini=self.PLENTY)
+        two = "https://github.com/acme/repo/pull/8 and https://github.com/acme/repo/pull/9"
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": two}]
+        with patch.object(project_watch, "github_get", side_effect=pulls_github()):
+            project_watch.poll(NOW)
+        self.run_check("review")
+        self.assertEqual(self.launched(pulls_github()), [])
+
+        news = "\n".join(self.news())
+        self.assertIn("queue a new review with its address in the call, not the failed one again: "
+                      "$review-task UIB-1 <address>, with --pair", news)
+        self.assertNotIn("watch start", news)
 
     def test_a_pair_that_could_not_start_goes_again_as_a_pair(self) -> None:
         # With a vendor order the two reviews of the pair run on two agents.
@@ -3466,7 +3493,7 @@ run:
 
         launched: list[tuple[str, dict, str]] = []
 
-        def fake_spawn(project_name, repository, run, event, run_dir, pair_id, beside_run):
+        def fake_spawn(project_name, repository, run, event, run_dir, pair_id, beside_run, tracker):
             launched.append(project_watch._parse_scheme_command(run, event))
             return 2
 

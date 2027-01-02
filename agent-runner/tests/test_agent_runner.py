@@ -938,25 +938,35 @@ class CliSupervisionTests(RunnerTestCase):
             folder = Path(task["job"]["notes_dir"])
             saved.append((folder, (folder / "task.md").read_text(encoding="utf-8")))
 
-        # A resumed turn: its message holds only what to do now.
-        with mock.patch.object(compaction, "keep_task", side_effect=keep):
-            invocation, result, calls = self.run_script("claude-opus-5-6", [
-                [claude_compaction("a"), claude_compaction("b"), claude_step(45), "read", claude_response()],
-            ], grace=60, compaction=COMPACTING, sandbox_mode="workspace_write",
-                job_extra={"persist_session": True, "resume_session": "session-1",
-                           "session_task": "Requirement: keep the latest value."})
-        self.assertEqual((invocation.status, result["compactions"]), ("completed", 2))
-        argv, message = calls[0]["argv"], calls[0]["message"]["message"]["content"]
-        lasting = argv[argv.index("--append-system-prompt") + 1]
-        folder, task = saved[0]
-        for part in (f"{folder}/task.md", f"{folder}/progress.md"):
-            self.assertIn(part, lasting)
-        self.assertNotIn("claim files", lasting)
-        self.assertNotIn("keep the latest value", message)
-        self.assertIn("Requirement: keep the latest value.", task)
-        self.assertIn(message, task)
-        self.assertEqual([line["message"]["content"] for line in calls[0]["later"]],
-                         [runner.CHECKPOINT_STEER + compaction.WORKER_STOP_NOTE])
+        for model, script, count in (
+            ("claude-opus-5-6",
+             [claude_compaction("a"), claude_compaction("b"), claude_step(45), "read", claude_response()], 2),
+            ("gemini-4-neon", [agy_compaction(1), agy_step(30), agy_result(worker_output())], 1),
+        ):
+            with self.subTest(model=model):
+                saved.clear()
+                # A resumed turn: its message holds only what to do now.
+                with mock.patch.object(compaction, "keep_task", side_effect=keep):
+                    invocation, result, calls = self.run_script(
+                        model, [script], grace=60, compaction=COMPACTING, sandbox_mode="workspace_write",
+                        job_extra={"persist_session": True, "resume_session": "session-1",
+                                   "session_task": "Requirement: keep the latest value."})
+                self.assertEqual((invocation.status, result["compactions"]), ("completed", count))
+                argv, message = calls[0]["argv"], calls[0]["message"]["message"]["content"]
+                # Antigravity has no system prompt: each resumed message has to name the new folder.
+                lasting = argv[argv.index("--append-system-prompt") + 1] if "claude" in model else message
+                folder, task = saved[0]
+                for part in (f"{folder}/task.md", f"{folder}/progress.md"):
+                    self.assertIn(part, lasting)
+                self.assertNotIn("claim files", lasting)
+                self.assertNotIn("keep the latest value", message)
+                self.assertIn("Requirement: keep the latest value.", task)
+                self.assertIn(message, task)
+                # A jail may show the job the folder elsewhere, so only a message as sent names it.
+                self.assertEqual(str(folder) in task, str(folder) in message)
+                if "claude" in model:
+                    self.assertEqual([line["message"]["content"] for line in calls[0]["later"]],
+                                     [runner.CHECKPOINT_STEER + compaction.WORKER_STOP_NOTE])
 
     def test_a_compacted_claude_job_counts_what_its_compactions_spent(self) -> None:
         # Measured on a real run with compactions: the result's `usage` leaves them out.

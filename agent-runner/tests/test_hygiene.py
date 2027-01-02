@@ -21,7 +21,7 @@ LAYERS = {
     "cli_supervisor": {"compaction"},
     "agent_models": set(),
     "vendor_claude": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
-    "vendor_gemini": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
+    "vendor_gemini": {"agent_models", "cli_supervisor", "closed_folders", "compaction", "safe_files"},
     "vendor_codex": {"agent_models", "cli_supervisor", "closed_folders", "safe_files"},
     "agent_vendors": {"agent_models", "installed", "vendor_claude", "vendor_gemini", "vendor_codex"},
     "main_chat": {"agent_models", "agent_vendors"},

@@ -56,11 +56,16 @@ def _folder(task: dict[str, Any]) -> str | None:
     return job.get("claims_dir") or job.get("notes_dir") if "compaction" in task["supervision"] else None
 
 
+def note(task: dict[str, Any]) -> str:
+    """What tells a job that compacts where its files are; nothing for any other job."""
+    folder = _folder(task)
+    return (WORKER_NOTE if "notes_dir" in task["job"] else NOTE).format(folder=folder) if folder else ""
+
+
 def with_note(task: dict[str, Any], instructions: str) -> str:
     """The instructions of a job, which outlive a compaction where the vendor keeps them apart."""
-    folder = _folder(task)
-    note = WORKER_NOTE if "notes_dir" in task["job"] else NOTE
-    return f"{instructions.rstrip()}\n\n{note.format(folder=folder)}" if folder else instructions
+    added = note(task)
+    return f"{instructions.rstrip()}\n\n{added}" if added else instructions
 
 
 def keep_task(task: dict[str, Any], instructions: str, message: str) -> None:
@@ -68,6 +73,8 @@ def keep_task(task: dict[str, Any], instructions: str, message: str) -> None:
     the instructions when the vendor passes them apart from it."""
     folder = _folder(task)
     if folder:
+        # Apart from the message the note stays out: a jail may show the job this folder under another path.
+        instructions = instructions.replace(note(task), "")
         session_task = task["job"].get("session_task")
         if session_task and session_task not in message:
             # A resumed turn's message holds only what to do now.

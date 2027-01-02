@@ -761,14 +761,14 @@ class DispatchTests(unittest.TestCase):
     def test_readers_get_wider_budgets_with_the_profile(self) -> None:
         import agent_runner
 
-        for vendor_name, role, expected_fast, expected_std, expected_deep in (
-            ("claude", "reader", (155000, 180000), (340000, 400000), (420000, 480000)),
-            ("gemini", "reader", (225000, 260000), (340000, 400000), (420000, 480000)),
+        for vendor_name, expected_fast, expected_std, expected_deep in (
+            ("claude", (155000, 180000), (340000, 400000), (420000, 480000)),
+            ("gemini", (225000, 260000), (340000, 400000), (420000, 480000)),
         ):
             prev = (0, 0)
             for prof in run_dispatch.PROFILES:
                 _, res = self.dispatch(
-                    role=role, profile=prof, workspace=str(self.workspace),
+                    role="reader", profile=prof, workspace=str(self.workspace),
                     vendor=vendor_name,
                 )
                 task_path = Path(str(res["task"]))
@@ -777,10 +777,9 @@ class DispatchTests(unittest.TestCase):
                     task_doc["supervision"]["context"]["soft_limit_tokens"],
                     task_doc["supervision"]["context"]["hard_limit_tokens"],
                 )
-                if role == "reader":
-                    self.assertGreaterEqual(limits[0], prev[0], (vendor_name, prof))
-                    self.assertGreaterEqual(limits[1], prev[1], (vendor_name, prof))
-                    prev = limits
+                self.assertGreaterEqual(limits[0], prev[0], (vendor_name, prof))
+                self.assertGreaterEqual(limits[1], prev[1], (vendor_name, prof))
+                prev = limits
                 if prof == "fast":
                     self.assertEqual(limits, expected_fast)
                 if prof == "standard":

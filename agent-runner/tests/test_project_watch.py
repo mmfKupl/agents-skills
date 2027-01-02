@@ -95,11 +95,23 @@ def diff_of(files: object, **pull: object):
     target. `files` that is an error is raised by the diff, and None is a diff with no list of files."""
     def answer(path: str) -> dict:
         if "/pulls/" in path:
-            return {"base": {"ref": "main"}, "head": {"sha": HEAD}, **pull}
+            return {"state": "open", "base": {"ref": "main"}, "head": {"sha": HEAD}, **pull}
         if isinstance(files, Exception):
             raise files
         return {"status": "diverged"} if files is None else {"status": "diverged", "files": files}
     return answer
+
+
+def pulls_github(*closed: str):
+    """GitHub's answers about any pull request, those with the numbers in `closed` closed."""
+    answer = diff_of([changed("a.py", 1, 0)])
+    return lambda path: {**answer(path), "state": "closed"} if path.rsplit("/", 1)[-1] in closed else answer(path)
+
+
+CODEX_APPS = "https://github.com/uibakery/uibakery-codex-apps/pull/65"
+# UIB-7112 as its description names its pull request, and an earlier one that went into it.
+NAMED_IN_TEXT = (f"Please review [uibakery-codex-apps #65](<{CODEX_APPS}>). Each change is a separate commit.\n\n"
+                 "1. **Recover Linear handoffs** ([#59](<https://github.com/uibakery/uibakery-codex-apps/pull/59>), `6bbc34a`).")
 
 
 def at(minutes: float) -> str:
@@ -742,6 +754,164 @@ class ProjectWatchTests(unittest.TestCase):
         """The same, with the file as it ships, which has a vendor order."""
         os.environ[project_watch.TRIGGERS_VARIABLE] = str(SHIPPED_TRIGGERS)
         self.watched_project()
+
+    def clone(self, name: str) -> Path:
+        """A clone of a repository of `uibakery` that the machine's list names."""
+        folder = self.root / name
+        subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", f"git@github.com:uibakery/{name}.git"],
+                       check=True, capture_output=True)
+        with (self.home / "repositories.yaml").open("a") as listed:
+            listed.write(f"- {folder}\n")
+        return folder
+
+    def launched(self, github: Any) -> list[tuple[str, str, str | None]]:
+        """One round of the loop with no scheme run really started: the ticket, the workspace, and the `--pr` of each."""
+        found: list[tuple[str, str, str | None]] = []
+        real = subprocess.Popen
+
+        def popen(command: Any, **kwargs: Any) -> Any:
+            if "--headless" not in command:
+                return real(command, **kwargs)
+            found.append((command[command.index("--headless") - 1], command[command.index("--workspace") + 1],
+                          command[command.index("--pr") + 1] if "--pr" in command else None))
+            return SimpleNamespace(pid=980_000 + len(found), poll=lambda: None)
+
+        with patch.object(project_watch.subprocess, "Popen", popen), patch.object(project_watch, "github_get", side_effect=github):
+            project_watch.cycle(read_tracker=False)
+        for number in range(len(found)):
+            project_watch._children.pop(980_001 + number, None)
+        return found
+
+    def test_a_pull_request_named_only_in_the_description_is_checked_and_reviewed_in_its_clone(self) -> None:
+        self.shipped_project()
+        clone = self.clone("uibakery-codex-apps")
+        self.issues = [{**issue("UIB-7112", minutes_ago=30), "description": NAMED_IN_TEXT}]
+        with patch.object(project_watch, "github_get", side_effect=pulls_github("59")):
+            event = project_watch.poll(NOW)["new"][0]
+        self.assertIn("Pull request #65 into `main`", Path(event["check_dir"], "packet.md").read_text())
+        self.run_check("review")
+
+        # Both reviews of the pair.
+        self.assertEqual(self.launched(pulls_github("59")), [("UIB-7112", str(clone), CODEX_APPS)] * 2)
+
+    def test_an_attached_pull_request_is_reviewed_in_the_repository_that_holds_it(self) -> None:
+        self.watched_project()
+        clone = self.clone("uibakery-deployment")
+        deployment, own = "https://github.com/uibakery/uibakery-deployment/pull/59", "https://github.com/acme/repo/pull/7"
+        # The attachment names the ticket's pull request, whatever else the description links to.
+        self.issues = [{**issue("UIB-7121", minutes_ago=30, pull=deployment), "description": f"After {CODEX_APPS}"},
+                       issue("UIB-1", status="Todo", pull=own)]
+        project_watch.cycle(read_tracker=False)
+        with patch.object(sys, "stdin", io.StringIO("look at it\n")):
+            self.ok("watch", "add", "billing", "UIB-1", "--trigger", "my review")   # sent through the check by hand
+        self.run_check("review_small")
+        project_watch.poll(NOW)
+
+        self.assertEqual(sorted(self.launched(pulls_github())),
+                         [("UIB-1", str(self.repo), own), ("UIB-7121", str(clone), deployment)])
+
+    def test_a_named_pull_request_that_cannot_be_reviewed_is_told_in_plain_words(self) -> None:
+        self.watched_project()
+        two = ["https://github.com/acme/repo/pull/7", "https://github.com/acme/repo/pull/8"]
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": NAMED_IN_TEXT},
+                       {**issue("UIB-2", minutes_ago=30), "description": " and ".join(two)},
+                       issue("UIB-3", minutes_ago=30, pull="https://github.com/acme/repo/pull/9")]
+        project_watch.poll(NOW)
+
+        self.assertEqual(self.launched(pulls_github("59", "9")), [])
+
+        news = "\n".join(self.news())
+        self.assertIn("review failed: could not start: no clone of uibakery/uibakery-codex-apps on this machine: clone it "
+                      "and add it to repositories.yaml**", news)
+        self.assertIn(f"review failed: several open pull requests match, say which one: {two[0]}, {two[1]}**", news)
+        self.assertIn("once the developer names the pull request, queue a new review", news)
+        self.assertIn("review failed: could not start: the pull request the ticket names is closed or merged: "
+                      "https://github.com/acme/repo/pull/9**", news)
+        # The developer puts the right one on the ticket and starts the review again, before the tracker is read.
+        self.issues[2] = issue("UIB-3", minutes_ago=30, pull="https://github.com/acme/repo/pull/10")
+        self.ok("watch", "start", "3")
+
+        self.assertEqual(self.launched(pulls_github("9")), [("UIB-3", str(self.repo), "https://github.com/acme/repo/pull/10")])
+
+    def test_closed_pull_requests_that_only_the_description_links_leave_the_run_to_search(self) -> None:
+        self.watched_project()
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": "After https://github.com/acme/repo/pull/5."}]
+        project_watch.poll(NOW)
+
+        self.assertEqual(self.launched(pulls_github("5")), [("UIB-1", str(self.repo), None)])
+
+    def test_a_github_failure_on_a_named_pull_request_fails_the_start_and_takes_no_other(self) -> None:
+        self.watched_project()
+        two = "Review https://github.com/acme/repo/pull/8. Follows https://github.com/acme/repo/pull/9."
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": two}]
+        project_watch.poll(NOW)
+        answer = pulls_github()
+
+        def github_get(path: str) -> Any:
+            if path.endswith("/8"):
+                raise agent_projects.ProjectsError("GitHub refused the query: gh: HTTP 502")
+            return answer(path)
+
+        self.assertEqual(self.launched(github_get), [])
+        self.assertIn("could not start: GitHub refused the query: gh: HTTP 502", "\n".join(self.news()))
+
+    def test_a_review_in_a_project_without_linear_does_not_read_the_ticket_there(self) -> None:
+        self.ok("init")
+        self.ok("project", "create", "billing", "--repository", str(self.repo))       # the tracker is `files`
+        # A Linear ticket of the same id is another ticket.
+        self.issues = [issue("UIB-7", pull="https://github.com/acme/repo/pull/77")]
+        project_watch.cycle(read_tracker=False)
+        with patch.object(sys, "stdin", io.StringIO("$review-task UIB-7\n")):
+            self.ok("watch", "add", "billing", "UIB-7")
+
+        self.assertEqual(self.launched(pulls_github()), [("UIB-7", str(self.repo), None)])
+
+    def test_a_pair_that_found_several_pull_requests_is_queued_again_with_the_address(self) -> None:
+        self.vendor_project()
+        self.usage.update(claude=self.PLENTY, gemini=self.PLENTY)
+        two = "https://github.com/acme/repo/pull/8 and https://github.com/acme/repo/pull/9"
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": two}]
+        with patch.object(project_watch, "github_get", side_effect=pulls_github()):
+            project_watch.poll(NOW)
+        self.run_check("review")
+        self.assertEqual(self.launched(pulls_github()), [])
+
+        news = "\n".join(self.news())
+        self.assertIn("queue a new review with its address in the call, not the failed one again: "
+                      "$review-task UIB-1 <address>, with --pair", news)
+        self.assertNotIn("watch start", news)
+
+    def test_a_pair_that_could_not_start_goes_again_as_a_pair(self) -> None:
+        # With a vendor order the two reviews of the pair run on two agents.
+        self.vendor_project()
+        self.usage.update(claude=self.PLENTY, gemini=self.PLENTY)
+        self.issues = [{**issue("UIB-7112", minutes_ago=30), "description": NAMED_IN_TEXT}]
+        with patch.object(project_watch, "github_get", side_effect=pulls_github("59")):
+            project_watch.poll(NOW)
+        self.run_check("review")
+        self.assertEqual(self.launched(pulls_github("59")), [])
+
+        self.assertIn("could not start: no clone of uibakery/uibakery-codex-apps", "\n".join(self.news()))
+        clone = self.clone("uibakery-codex-apps")
+        self.ok("watch", "start", "1")
+
+        self.assertEqual(self.launched(pulls_github("59")), [("UIB-7112", str(clone), CODEX_APPS)] * 2)
+
+    def test_a_review_asked_for_in_the_project_chat_gets_the_ticket_pull_request(self) -> None:
+        self.shipped_project()
+        clone = self.clone("uibakery-codex-apps")
+        named = CODEX_APPS.replace("/65", "/66")
+        self.issues = [{**issue(ticket, status="In Progress"), "description": NAMED_IN_TEXT}
+                       for ticket in ("UIB-7112", "UIB-7113")]
+        project_watch.cycle(read_tracker=False)
+        for ticket, address in (("UIB-7112", ""), ("UIB-7113", named)):
+            with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket} {address}\n")):
+                self.ok("watch", "add", "billing", ticket)
+
+        # An address in the call wins over the ticket's.
+        self.assertEqual(self.launched(pulls_github("59")),
+                         [("UIB-7112", str(clone), CODEX_APPS), ("UIB-7113", str(clone), named)])
 
     def test_a_move_goes_to_the_check_with_the_diff_of_its_pull_request_not_with_its_counters(self) -> None:
         self.shipped_project()
@@ -2316,8 +2486,12 @@ class ProjectWatchTests(unittest.TestCase):
     def test_pull_request_reviews_are_read_and_bots_are_left_out(self) -> None:
         self.watched_project()
         self.reviewed("UIB-1")
-        self.commented = [commented("UIB-1", [], pull="https://github.com/acme/app/pull/7")]
+        # Named only in the description, after a merged one: the reviews of the open one are read.
+        self.commented = [{**commented("UIB-1", []), "description": "After https://github.com/acme/app/pull/6, see "
+                                                                    "[#7](<https://github.com/acme/app/pull/7>)."}]
+        merged = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {"state": "MERGED"}}}
         answer = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
+            "state": "OPEN",
             "reviews": {"nodes": [
                 {"id": "r1", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": at(5), "url": "https://github.com/acme/app/pull/7#r1",
                  "authorAssociation": "MEMBER", "author": {"login": "adam", "__typename": "User"},
@@ -2333,13 +2507,35 @@ class ProjectWatchTests(unittest.TestCase):
             ]},
         }}}
 
-        with patch.object(project_watch, "github", return_value=answer) as github:
+        with patch.object(project_watch, "github", side_effect=lambda query, **pull: merged if pull["number"] == 6 else answer) \
+                as github:
             found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
 
         self.assertEqual(github.call_args.kwargs, {"owner": "acme", "name": "app", "number": 7})
         self.assertEqual(len(found), 1)
         self.assertIn("reviewed on its pull request (changes requested) by adam", found[0]["what"])
         self.assertIn("src/a.ts: this leaks", Path(found[0]["check_dir"], "packet.md").read_text())
+
+    def test_a_poll_follows_no_closed_mention_and_asks_nothing_for_a_ticket_no_trigger_reads(self) -> None:
+        self.watched_project()
+        self.reviewed("UIB-1")
+        self.ok("ticket", "take", "UIB-3", "--workflow", "review")       # reviewed outside any project
+        self.commented = [
+            {**commented("UIB-1", [comment("c1", 5, "Fixed both points")]),
+             "description": "After https://github.com/acme/app/pull/5."},
+            {**commented("UIB-3", [], project="Another project"),
+             "description": "https://github.com/acme/app/pull/8 https://github.com/acme/app/pull/9"}]
+        merged = {"viewer": {"login": "ivan"}, "repository": {"pullRequest": {
+            "state": "MERGED", "commits": {"nodes": [{"commit": {"oid": "5" * 40, "committedDate": at(-60)}}]},
+            "comments": {"nodes": [{"id": "i1", "body": "thanks", "createdAt": at(5), "url": "https://github.com/acme/app/pull/5#i1",
+                                    "authorAssociation": "MEMBER", "author": {"login": "adam", "__typename": "User"}}]}}}}
+
+        with patch.object(project_watch, "github", return_value=merged) as github:
+            found = project_watch.poll(NOW + timedelta(minutes=10))["new"]
+
+        self.assertEqual([call.kwargs["number"] for call in github.call_args_list], [5])
+        self.assertEqual([event["entry"] for event in found], ["comment_added"])
+        self.assertNotIn("## Code since the last review", Path(found[0]["check_dir"], "packet.md").read_text())
 
     def test_comments_count_only_for_open_tickets_this_machine_reviewed(self) -> None:
         self.watched_project()
@@ -3297,7 +3493,7 @@ run:
 
         launched: list[tuple[str, dict, str]] = []
 
-        def fake_spawn(project_name, repository, run, event, run_dir, pair_id, beside_run):
+        def fake_spawn(project_name, repository, run, event, run_dir, pair_id, beside_run, tracker):
             launched.append(project_watch._parse_scheme_command(run, event))
             return 2
 
@@ -3677,7 +3873,7 @@ run:
                          "several open pull requests match, say which one")
         self.assertEqual(project_watch._reason("a **bold**\nreason"), "a bold reason")
         # The address they send goes to the run, and one that only their words mention does not.
-        address = "https://github.com/acme/app/pull/7"
+        address = "https://github.com/acme/repo/pull/7"            # of the project's own repository
         options = [project_watch._parse_scheme_command({"command": command}, {"ticket": "UIB-1"})[1] for command in (
             f"$review-task {{ticket}} {address}", f"$review-task {{ticket}}\nsee {address}")]
         self.assertEqual(options, [{"pr": address}, {}])

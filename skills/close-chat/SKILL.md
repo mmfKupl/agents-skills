@@ -22,12 +22,13 @@ does:
 
 - This chat's history: the worktrees, folders, stands and processes it made itself. When
   the earlier part was summarized, search the transcript on disk.
-- The runs it started. They name it in `parent_chat`; its id is in
-  `CLAUDE_CODE_SESSION_ID` (Claude Code), `ANTIGRAVITY_CONVERSATION_ID` (Antigravity) or
-  `CODEX_THREAD_ID` (Codex):
+- The runs it started. They name it in `parent_chat`. Its id is the first of these that is
+  set: `ANTIGRAVITY_CONVERSATION_ID` (Antigravity), `CODEX_THREAD_ID` (Codex),
+  `CLAUDE_CODE_SESSION_ID` (Claude Code), since a chat of the first two started from a
+  Claude terminal has Claude's too. An empty or `unknown` id claims no run and no stand.
 
   ```bash
-  find ~/agent-projects -maxdepth 5 -name run.yaml -exec grep -l "parent_chat: <id>" {} +
+  find ~/agent-projects -maxdepth 5 -name run.yaml -exec grep -Fxl "parent_chat: <id>" {} +
   ```
 
   A run's folder holds what the run made, nested runs too.
@@ -51,8 +52,11 @@ Look for:
 When there is one, remove nothing: say what goes on and ask whether to wait or to stop
 it. A run is stopped with `agent-dev stop <run folder>` (`agent-review` or
 `agent-brainstorm`, by the `skill` in its `run.yaml`), a background task with the host's
-own stop. Stopping a run releases the stands held from the `stand_dirs` folders of it and
-of the runs inside it: when another chat holds one there (step 4.2), offer only to wait.
+own stop. Stopping a run also releases stands. Before you offer it, look in
+`~/agent-projects/stands.yaml` for every stand that names one of the `stand_dirs` of the
+run, or of a run inside it, as its `worktree` or a holder's `worktree`, or names such a
+run's folder as a holder's `run`. When another chat holds one of them, or one has a
+`deferred_ephemeral_worktree`, offer only to wait.
 
 ## 2. Decide what stays
 
@@ -60,29 +64,34 @@ Move and remove nothing before this.
 
 - A main checkout, or a folder others work in, keeps its dependencies, builds, caches and
   reports.
-- A folder another chat's stand runs from (the stand's `worktree` in
-  `~/agent-projects/stands.yaml`) stays untouched, dependencies and builds included.
+- A folder a stand runs from (the stand's `worktree` in `~/agent-projects/stands.yaml`)
+  stays untouched, dependencies and builds included, when another chat is among its
+  `holders` (the stand's own `id` when that list is empty), also after your `stand done`
+  only lets go of yours.
 - A locked worktree stays while the process named in the lock runs, or when you cannot
   tell.
 - A clone may have worktrees of its own (`git -C <clone> worktree list`): remove yours
   first, and keep the clone while any other is left.
 - What something outside links to stays, with the worktree around it: runs and temporary
   copies link `node_modules` and `front/dist` from a sibling. For each folder you would
-  remove or empty, this prints what is linked to:
+  remove or empty, written as `pwd -P` prints it, this follows every link step by step and
+  prints the steps that land in it:
 
   ```bash
-  find <its repository's other worktrees> /tmp ~/agent-projects \( -type d -name node_modules -o -path <folder> \) -prune -o -type l -exec readlink -f {} + 2>/dev/null | grep -F <folder>/
+  find <its repository's other worktrees> /tmp ~/agent-projects \( -type d -name node_modules -o -path <folder> \) -prune -o -type l -exec sh -c 'for l; do [ -e "$l" ] || continue; while [ -L "$l" ]; do t=$(readlink "$l"); l=$(cd "${l%/*}" && cd "$(dirname "$t")" && pwd -P)/$(basename "$t"); echo "$l"; done; done' _ {} + 2>/dev/null | grep -E "^<folder>(/|$)"
   ```
 
   Add `-o -path` for every other folder that goes: its links do not count.
 - Work that exists nowhere else, in a worktree or clone:
   - Uncommitted and untracked files. Plain leftovers are what a command makes again, an
     unchanged copy of a file of the main checkout, and the probes and edits in a run's
-    disposable `checkout` copy. Anything else is work.
+    disposable `checkout` copy. A report, log, video, screenshot or note there is no
+    leftover: step 3 moves it. Anything else is work.
   - Commits. For each remote, `git -C <folder> fetch --prune <remote>
     "+refs/heads/*:refs/remotes/<remote>/*"` drops the branches it no longer has, which
-    `fetch --all` can miss. Then `git -C <folder> log --oneline HEAD --not --remotes`, or
-    for a clone
+    `fetch --all` can miss. Then `git -C <folder> log --oneline HEAD --not --remotes`. For a
+    clone, add `"+refs/tags/*:refs/remotes/<remote>/tags/*"` to that fetch, so that what a
+    tag of the remote holds is not listed, and run
     `git -C <folder> log --oneline HEAD --branches --tags --not --remotes`.
     When a remote cannot be fetched, what it held proves nothing: name only the others,
     as `--remotes=<remote>`. A squash merge leaves merged commits in that list: get the
@@ -99,10 +108,8 @@ still go. Name the files, commits and stashes, and ask.
 Claude Code, in a chat with its own worktree, refuses `git -C <folder>` into another
 worktree or clone. Do not get around that with a script. From your own worktree, the fetch
 above, `git worktree list --porcelain`, `git stash list` and
-`git log <its branch or head> --not --remotes` answer for its worktrees, and
-`git worktree remove <path>` without `--force` refuses changed and untracked files; use
-`--force` there only for a run's `checkout` copy, whose files are leftovers. What you
-cannot check, such as a clone's commits, stays: name it.
+`git log <its branch or head> --not --remotes` answer for its worktrees. What you cannot
+check, such as a clone's commits, stays: name it.
 
 ## 3. Move what must be reviewable
 
@@ -111,17 +118,19 @@ Reports, Scopes, contracts, findings, run folders with their records (also
 transcript are kept.
 
 What of this lives only in a folder that goes away (a worktree or clone you remove, your
-own worktree, a temporary folder) is moved first. From a worktree or clone, move only
-ignored files, such as `front/tmp`, and what lies in `.agent-reports/`, never a tracked or
-staged file: `git worktree remove` deletes ignored files without a word.
-`git -C <folder> status --short --ignored` shows them; look inside a folder it lists as one
-line. Where that is refused, `find` lists the files and `git check-ignore <path from the
-folder's root>`, run in your own worktree, says which are ignored.
+own worktree, a temporary folder) is moved first. From a worktree or clone, move ignored
+files, such as `front/tmp`, and what lies in `.agent-reports/`; from your own worktree and
+a run's `checkout` copy, also untracked reports, logs, videos, screenshots and notes that
+are not ignored. Never move a tracked or staged file.
+`git -C <folder> status --short --ignored` shows the ignored (`!!`) and untracked (`??`)
+ones; look inside a folder it lists as one line. `git worktree remove` deletes ignored
+files without a word. Where `git -C` is refused, find them with `find` and copy them
+(`cp -n`) instead, tracked or not: a folder git then refuses to remove stays whole.
 
 Move them to `.agent-reports/close-chat-<date>-<folder name>/` of a checkout that stays:
 the repository's main checkout, the first entry of `git worktree list` there; for a clone,
 the main checkout on this machine of the repository it was cloned from. Keep the file's
-path from the folder's root, and overwrite nothing (`mv -n`; when that folder is already
+path from the folder's root, and overwrite nothing (`-n`; when that folder is already
 there, add `-2`). Then fix the paths in the kept reports and notes that point at a moved
 file. When there is no such checkout, as for a chat that worked in no repository, the files
 stay where they are, and so does their folder.
@@ -129,8 +138,8 @@ stay where they are, and so does their folder.
 ## 4. Remove
 
 Note the free space first (`df -k <folder>`) and the size of what goes:
-`find <what goes> -type f -links 1 -print0 | du -ch --files0-from=-` (a file with more
-links, as runs copy dependencies, can stay on disk).
+`find <what goes> -type f -links 1 -exec du -k {} + | awk '{s+=$1} END {print s+0 " KB"}'`
+(a file with more links, as runs copy dependencies, can stay on disk).
 
 1. Stop the background processes and tasks this chat started.
 2. Release each stand this chat or its runs hold. `agent-projects stand list` shows only
@@ -152,7 +161,9 @@ links, as runs copy dependencies, can stay on disk).
 3. Remove your worktrees and `checkout` copies that step 2 does not keep:
    `git -C <main checkout> worktree remove <path>`, or `rm -rf` for a clone or a plain
    folder. `--force` is only for a worktree whose every remaining file you found to be a
-   leftover.
+   leftover. Where `git -C` is refused, run `git worktree remove <path>` in your own
+   worktree, never `--force`: when it refuses changed or untracked files, `<path>` stays,
+   step 4.4 applies to it, and the answer asks about it.
 4. In a worktree of yours that stays, remove the installed dependencies, builds and caches
    that step 2 does not keep, by their names. Never `git clean -X`: reports and env files
    are ignored too. Of a `node_modules` that is a symlink, remove the link
@@ -183,11 +194,12 @@ Archiving a Remote Control chat from the web or the mobile app was not tried.
 A short message in the developer's language:
 
 1. How much space came back: the difference `df` shows. Other chats write to the same
-   disk, so when it cannot be yours, give the size step 4 counted, as "at least".
+   disk, so when it cannot be yours, give the size step 4 counted for what did go, as
+   "at least".
 2. What was kept, with links that open: a Markdown link with a `file://` absolute path for
    each report and folder.
-3. What stayed and why: the questions of step 2, what another chat made or you could not
-   tell apart, a stand left running.
+3. What stayed and why: the questions of step 2, a folder git refused to remove, what
+   another chat made or you could not tell apart, a stand left running.
 4. That the chat can be archived, or what has to happen first: an answer to step 2, or
    another chat finishing with this chat's worktree.
 

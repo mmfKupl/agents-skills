@@ -62,7 +62,9 @@ ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review start <ticket|re
   prefix from the repository's own skill or this skill's reference for it before calling
   `start`, and ask only when no prefix is known.
 - With a ticket as the target the run reviews the ticket's open pull request: it looks
-  for the ticket id in the branch names, then in the titles. The repository says where
+  for the ticket id in the branch names, then in the titles. A run that a project's trigger
+  starts gets with `--pr` the one the ticket names, an attachment or else a link in its
+  description, and the clone of its repository. The repository says where
   its tickets' pull requests are (its own skill or this skill's reference for it). When
   the run cannot find the pull request, or finds several, pass its full URL with
   `--pr <URL>`; the ticket stays the run's target. When the pull request lives in

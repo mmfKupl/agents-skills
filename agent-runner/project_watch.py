@@ -40,6 +40,7 @@ import run_chat
 import scheme
 import steps_common as common
 import usage_limits
+import workflow_context as wctx
 from agent_projects import ProjectsError
 from linear_api import KEY_VARIABLE, linear, linear_key_file
 from project_messages import say
@@ -614,21 +615,50 @@ def _pull_items(url: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     return items, head
 
 
-def _pull_url(issue: dict[str, Any]) -> str | None:
-    """The address of the ticket's pull request, from its attachments in Linear."""
-    return next((node["url"] for node in issue["attachments"]["nodes"] if PULL_URL.fullmatch(node.get("url") or "")), None)
+def _pull_urls(issue: dict[str, Any]) -> list[str]:
+    """The pull requests the ticket names: its attachments that are one, and with none, the links in its description."""
+    urls = [node["url"] for node in issue["attachments"]["nodes"] if PULL_URL.fullmatch(node.get("url") or "")]
+    urls = urls or [found[0] for found in PULL_URL.finditer(issue.get("description") or "")]
+    return list(dict.fromkeys(url.rstrip("/") for url in urls))
+
+
+def _ticket_pull(urls: list[str]) -> tuple[str, dict[str, Any]] | None:
+    """The open pull request among those a ticket names, with GitHub's answer about it; None when it names none."""
+    opened = []
+    for url in urls:
+        owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
+        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        if pull["state"] == "open":
+            opened.append((url, pull))
+    if len(opened) > 1:
+        raise ProjectsError(f"several open PRs match the ticket: {', '.join(url for url, _ in opened)}")
+    if urls and not opened:
+        raise ProjectsError(f"the pull request the ticket names is closed or merged: {', '.join(urls)}")
+    return opened[0] if opened else None
+
+
+def _clone_of(url: str, repository: str) -> str:
+    """The folder a review of the pull request works in: the project's repository when the pull request is in it, else
+    the clone of its repository on the machine's list."""
+    wanted = wctx.parse_pr_url(url)[1]  # type: ignore[index]
+    for folder in (repository, *repository_sync.listed(projects.home())[0]):
+        with contextlib.suppress(ValueError):
+            wctx.check_pr_repo(folder, wanted)
+            return str(folder)
+    raise ProjectsError(f"no clone of {wanted} on this machine: clone it and add it to {repository_sync.LIST_NAME}")
 
 
 def _change(issue: dict[str, Any]) -> str:
     """What the ticket's pull request changes, as text for the check: the diff of its head against the merge base with
     its target branch as it is now. The pull request's own counters are not read: they can count a merge of the target
     as the change. With no pull request or no answer, one line says so, and the event goes to the check anyway."""
-    url = _pull_url(issue)
-    if url is None:
-        return "No pull request was found on the ticket."
-    owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
+    urls = _pull_urls(issue)
     try:
-        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        found = _ticket_pull(urls)
+        if found is None:
+            return "No pull request was found on the ticket."
+        url, pull = found
+        owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
         # By the head's commit id, which the target's repository holds for a fork's pull request too.
         target, head = pull["base"]["ref"], pull["head"]["sha"]
         files = github_get(f"repos/{owner}/{name}/compare/{quote(target)}...{head}?per_page=1")["files"]
@@ -641,7 +671,7 @@ def _change(issue: dict[str, Any]) -> str:
                         "renamed" if file.get("status") == "renamed" else "size not given")
                        for file in files), key=lambda row: (row[3] == "size not given", -row[0] - row[1], row[2]))
     except (ProjectsError, KeyError, TypeError, ValueError) as error:
-        return f"The pull request {url} could not be read: {error if isinstance(error, ProjectsError) else repr(error)}"
+        return f"The pull request {', '.join(urls)} could not be read: {error if isinstance(error, ProjectsError) else repr(error)}"
     unknown = len(rows) - len(sized := [row for row in rows if row[3] != "size not given"])
     lines = f"{sum(row[0] for row in rows)} lines added, {sum(row[1] for row in rows)} lines deleted" + (
         f" in the files GitHub gave a size for; it gave none for {unknown}, so these totals are partial" if unknown else "")
@@ -901,6 +931,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                 "id": state["next_id"], "key": key, "project": name, "trigger": trigger["name"],
                 "run": entry.get("then"), "ticket": ticket, "title": issue.get("title"), "url": issue.get("url"),
                 **({"urgent": True} if issue.get("priority") == URGENT else {}), "what": what, "found": _stamp(now), "state": verdict, **({"note": note} if note else {}),
+                **({"pulls": pulls} if (pulls := _pull_urls(issue)) else {}),
                 "entry": entry["event"], **({"words": words} if words else {}),
                 **({"else": entry["else"]} if "else" in entry else {}),
             }
@@ -1024,7 +1055,7 @@ def poll(now: datetime | None = None) -> dict[str, Any]:
                             continue
                         start = max(state["since"][f"{name}|{trigger['name']}"], local[ticket]["first"],
                                     state["read_until"].get(mark, ""))
-                        url = _pull_url(issue)
+                        url = next(iter(_pull_urls(issue)), None)
                         if url and url not in pulls and (entry["event"] == PULL or "then" not in entry):
                             try:
                                 pulls[url] = _pull_items(url)
@@ -1154,7 +1185,7 @@ def _pair_up(state: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> None
         event.update(pair=event["id"], who=names[0], beside_vendor=vendors[1])
         state["events"].append({
             **{key: value for key, value in event.items() if key in (
-                "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words")},
+                "project", "trigger", "run", "ticket", "title", "url", "urgent", "what", "entry", "words", "pulls")},
             "id": state["next_id"], "key": f"{event['key']}|second", "found": _stamp(), "state": "waiting",
             "model": other["model"], "who": names[1], "pair": event["id"], "first_vendor": vendors[0],
             "beside_vendor": vendors[0],
@@ -1453,8 +1484,13 @@ def _spawn_scheme(
     beside_run: str | None = None,
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
-    run_dir.mkdir(parents=True, exist_ok=True)
     skill, options, notes_text = _parse_scheme_command(run, event)
+    # The address in the developer's call wins; else the one the ticket names; with neither, the run searches by itself.
+    if skill == "review-task" and "pr" not in options and (found := _ticket_pull(event.get("pulls") or [])):
+        options["pr"] = found[0]
+    if "pr" in options:
+        repository = _clone_of(options["pr"], repository)
+    run_dir.mkdir(parents=True, exist_ok=True)
     vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
     notes_path: Path | None = None
     if notes_text:
@@ -2761,6 +2797,8 @@ def _plain(text: Any) -> str:
 def _reason(note: Any) -> str:
     """Why a run failed, in the developer's words where the script knows the reason, else as it was recorded."""
     text = _plain(note)
+    if found := re.match(r"could not start: several open PRs match the ticket: ", text):
+        return f"{say('reason_many_prs')}: {text[found.end():]}"  # each is named, so none is cut off
     for pattern, key in ((r"^no open PR found for ", "reason_no_pr"), (r"^several open PRs match ", "reason_many_prs")):
         if re.search(pattern, text):
             return say(key)
@@ -2961,7 +2999,7 @@ def news(project: str) -> str:
                         [run["alone"]] if run is not None and run.get("alone") else []))   # why it has no second one
                 else:
                     chat += _card(state, root, project, ticket, triggers)[1]
-                    if re.match(r"(no open PR found for|several open PRs match) ", str(run.get("note") or "")):
+                    if re.match(r"(could not start: )?(no open PR found for|several open PRs match) ", str(run.get("note") or "")):
                         chat.append(f"once the developer names the pull request, queue a new review with its address in the "
                                     f"call, not the failed one again: $review-task {ticket} <address>")
                     need(ticket, run, *_failure_words(run, triggers))
@@ -3772,6 +3810,7 @@ def add_sorted(project: str, ticket: str, words: str, trigger: str, title: str |
         "trigger": trigger, "run": None, "title": title or issue.get("title"), "url": url or issue.get("url"),
         "what": "sent to the project chat by the developer" + (f", who wrote: {words}" if words else ""),
         "state": "checking", "entry": HAND, **({"words": words} if words else {}),
+        **({"pulls": pulls} if (pulls := _pull_urls(issue)) else {}),
         **({"urgent": True} if issue.get("priority") == URGENT else {}),
     }, packet=lambda event: _packet(chosen, event, issue, [], root))
     return {**answer, "say": say("asked_sorting", line=_line(ticket, event["title"], event["url"], say("where_sorting")))}

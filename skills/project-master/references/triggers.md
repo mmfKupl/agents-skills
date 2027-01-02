@@ -116,7 +116,8 @@ them as they are, so write them in English, as all the script's words:
     not count: one that died never releases its record.
   - `source: linear`, `event: comment_added`: a comment in Linear.
   - `source: github`, `event: pr_review_or_comment`: a review or a comment on the
-    ticket's pull request.
+    ticket's pull request, which is its attachment in Linear that is one, and with none,
+    the first link to one in its description.
 
   The two comment kinds need `ticket`: `reviewed_in_current_env` (a review of the
   ticket is on record on this machine) or `worked_on_in_current_env` (a chat here
@@ -160,7 +161,8 @@ them as they are, so write them in English, as all the script's words:
   change touches; the prompt should pick by what a mistake there would cost, not by
   the numbers, should ask for the costly area to be the main body of the change in the
   paths and not a word of the ticket, and should send a doubt to the ordinary run, not
-  to the costly one. When the ticket has no pull request, GitHub cannot be read, or the
+  to the costly one. When the ticket has no pull request, names only closed ones or
+  several open ones, GitHub cannot be read, or the
   diff has no files (the head is already in the target), the packet says so in one line
   and the event goes to the check anyway, so the prompt names the outcome for that
   case. A ticket that the developer sends from the project chat has no "The change" at

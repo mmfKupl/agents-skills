@@ -841,6 +841,51 @@ class ProjectWatchTests(unittest.TestCase):
 
         self.assertEqual(self.launched(pulls_github("5")), [("UIB-1", str(self.repo), None)])
 
+    def test_a_link_in_the_description_that_github_will_not_open_is_left_out(self) -> None:
+        self.watched_project()
+        own, private = "https://github.com/acme/repo/pull/8", "https://github.com/other/private/pull/3"
+        self.issues = [{**issue("UIB-1", minutes_ago=30), "description": f"Review {own}. Same idea as {private}."}]
+        project_watch.poll(NOW)
+        answer = pulls_github()
+
+        def github_get(path: str) -> Any:
+            if "other/private" in path:
+                raise agent_projects.ProjectsError("GitHub refused the query: gh: Not Found (HTTP 404)")
+            return answer(path)
+
+        self.assertEqual(self.launched(github_get), [("UIB-1", str(self.repo), own)])
+
+    def test_a_pair_that_could_not_start_goes_again_as_a_pair(self) -> None:
+        # With a vendor order the two reviews of the pair run on two agents.
+        self.vendor_project()
+        self.usage.update(claude=self.PLENTY, gemini=self.PLENTY)
+        self.issues = [{**issue("UIB-7112", minutes_ago=30), "description": NAMED_IN_TEXT}]
+        with patch.object(project_watch, "github_get", side_effect=pulls_github("59")):
+            project_watch.poll(NOW)
+        self.run_check("review")
+        self.assertEqual(self.launched(pulls_github("59")), [])
+
+        self.assertIn("could not start: no clone of uibakery/uibakery-codex-apps", "\n".join(self.news()))
+        clone = self.clone("uibakery-codex-apps")
+        self.ok("watch", "start", "1")
+
+        self.assertEqual(self.launched(pulls_github("59")), [("UIB-7112", str(clone), CODEX_APPS)] * 2)
+
+    def test_a_review_asked_for_in_the_project_chat_gets_the_ticket_pull_request(self) -> None:
+        self.shipped_project()
+        clone = self.clone("uibakery-codex-apps")
+        named = CODEX_APPS.replace("/65", "/66")
+        self.issues = [{**issue(ticket, status="In Progress"), "description": NAMED_IN_TEXT}
+                       for ticket in ("UIB-7112", "UIB-7113")]
+        project_watch.cycle(read_tracker=False)
+        for ticket, address in (("UIB-7112", ""), ("UIB-7113", named)):
+            with patch.object(sys, "stdin", io.StringIO(f"$review-task {ticket} {address}\n")):
+                self.ok("watch", "add", "billing", ticket)
+
+        # An address in the call wins over the ticket's.
+        self.assertEqual(self.launched(pulls_github("59")),
+                         [("UIB-7112", str(clone), CODEX_APPS), ("UIB-7113", str(clone), named)])
+
     def test_a_move_goes_to_the_check_with_the_diff_of_its_pull_request_not_with_its_counters(self) -> None:
         self.shipped_project()
         self.issues = [issue("UIB-1", minutes_ago=30, pull="https://github.com/acme/app/pull/7"),

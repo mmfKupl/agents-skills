@@ -635,7 +635,12 @@ def _ticket_pull(issue: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     opened = []
     for url in urls:
         owner, name, number = PULL_URL.fullmatch(url).groups()  # type: ignore[union-attr]
-        pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        try:
+            pull = github_get(f"repos/{owner}/{name}/pulls/{number}")
+        except ProjectsError:
+            if _attached_pulls(issue):
+                raise
+            continue  # a link in the description that GitHub will not open is left out, as a closed one is
         if pull["state"] == "open":
             opened.append((url, pull))
     if len(opened) > 1:
@@ -1508,9 +1513,9 @@ def _spawn_scheme(
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     skill, options, notes_text = _parse_scheme_command(run, event)
-    # The address in the developer's call wins; else, for a trigger's run, the one the ticket names; with neither, the run
-    # searches by itself. The ticket is read now: the developer may have corrected it since the event was found.
-    if skill == "review-task" and "pr" not in options and event.get("trigger"):
+    # The address in the developer's call wins, else the one the ticket names; with neither, the run searches by itself.
+    # The ticket is read now: the developer may have corrected it since the event was found.
+    if skill == "review-task" and "pr" not in options:
         for issue in [node for ticket_filter in _ticket_filters([event["ticket"]]) for node in _pages(ISSUES_QUERY, ticket_filter)]:
             if found := _ticket_pull(issue):
                 options["pr"] = found[0]
@@ -2604,6 +2609,11 @@ def _low(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[
                     f"less than the reserve of {reserve}%"}
 
 
+def _unstarted(*events: dict[str, Any]) -> bool:
+    """Whether each of the runs failed at its start."""
+    return all(str(event.get("note")).startswith("could not start: ") for event in events)
+
+
 def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     """When the event is the review of a pair on another agent than the first, and it
     brought no report and will not by itself: the first review, the note for the event,
@@ -2628,6 +2638,8 @@ def _second_lost(state: dict[str, Any], event: dict[str, Any], triggers: dict[st
         return {"first": first, "note": f"the usage limit of {vendor} is reached until {limit['until']}, and a pair "
                                         "does not wait for its second review",
                 "words": say("second_limit", vendor=_vendor_name(vendor), until=_clock_local(state, limit["until"]))}
+    if _unstarted(first, event):
+        return None  # neither review started: the pair stays whole, and `watch start` sends both again
     if event["state"] == "failed" or event["state"] == "finished" and event.get("note"):
         note = str(event.get("note") or "no reason recorded")
         return {"first": first, "note": f"{note}; a pair does not start its second review again",
@@ -4226,6 +4238,10 @@ def decide(ids: list[int], target: str) -> dict[str, Any]:
                 raise ProjectsError(f"event {number} has nothing to start: its outcome `{event['run']}` only records a line")
             if target == "waiting" and not event.get("run") and not event.get("check_dir"):
                 raise ProjectsError(f"event {number} has neither a run nor a packet for the check; dismiss it")
+        if target == "waiting":
+            # A pair that neither review started goes again as a pair, whichever of the two is named.
+            ids = list(dict.fromkeys(other["id"] for number in ids for other in _partners(state, by_id[number])
+                                     if other is by_id[number] or _unstarted(by_id[number], other)))
         for number in ids:
             # A run that failed or brought no report, and is no part of a pair, goes through its trigger's vendor order anew.
             event = by_id[number]

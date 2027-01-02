@@ -246,7 +246,7 @@ usual model. When they named a model, pass `--model`, which decides the agent to
 do not go together. The run starts within
 a minute; when three runs go already, it waits in the queue, and then say so.
 
-A trigger's review takes the open pull request that the ticket names, an attachment or
+A project's review takes the open pull request that the ticket names, an attachment or
 else a link in its description, and any review with a pull request's address works in the
 clone of its repository: the project's, else one on the machine's `repositories.yaml`.
 When a review failed because it found no pull request or several, and the developer

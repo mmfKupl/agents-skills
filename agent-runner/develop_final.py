@@ -108,9 +108,15 @@ def _without_target(work: Path, target: str, since: str) -> str:
     return git(work, "commit-tree", tree.stdout.split()[0], "-p", since, "-p", merged, "-m", "the change before its fix").strip()
 
 
+def _has_fix(record: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Whether there is something to check: a fix, a head the run did not push, or what an earlier round's review of one
+    found."""
+    return bool(record["turns"] or current.get("by_hand") or any(past["reviews"] for past in record["rounds"]))
+
+
 def _check_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], prefix: str, place_file: Path) -> list[dict[str, Any]]:
     """Each claim's own check and the reviews of the fix, at once; the claims and verdicts go into the round."""
-    if not record["turns"] and not current.get("by_hand"):
+    if not _has_fix(record, current):
         # Syncs alone can use up the pushes: there is no fix to check.
         return []
     work, jobs, verdicts = worktree(run), [], current["verdicts"]
@@ -415,10 +421,11 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 current.pop("waited", None)
                 current.pop("red", None)
         if _moved(run):
-            _give_back(run, current, _folder(run, current) / stand_place.STAND_FILE)
             jobs += _take_head(run, push, f"by-hand-{number}")
             current["closed"], record["by_hand"] = True, True
             run.save()
+            # Only now: a stop inside the take-over leaves the round open, and it then looks for its place again.
+            _give_back(run, current, _folder(run, current) / stand_place.STAND_FILE)
             continue
         run.save()
         folder = _folder(run, current)
@@ -426,24 +433,25 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         place_file = folder / stand_place.STAND_FILE
         # A walk that an answer asked for comes before any check. A check after an answer gets the round's earlier place.
         if not current.get("checked") and not current.get("rewalk"):
-            if (record["turns"] or current.get("by_hand")) and not current.get("place_done"):
+            if _has_fix(record, current) and not current.get("place_done"):
                 turns += _place(run, current, folder)
             jobs += _check_fix(run, record, current, f"fix-round-{number}", place_file)
             if _moved(run):
                 continue
-            # A head that goes to a fix anyway is neither walked nor waited for; the next one is.
-            found = _still_open(_of_reviews(run, record), current["verdicts"])
-            if ("open" not in current and any(current["verdicts"][claim["id"]]["verdict"] not in UNDECIDED for claim in found)
-                    and may_push(run, names_limit=False)):
-                current["red"] = red_now(run)
-                run.mark(f"The pushed head {state['pushed'][:12]} was not walked and its checks were not waited for: the "
-                         "check of its fix left findings, so the next fix started at once.")
-                _give_back(run, current, place_file)
-                _ask_fix(run, record, current, found)
-                continue
-            # Set last: a run that fails while it reads what is red comes back here.
-            current["checked"] = True
+            current.update(checked=True, told=told)
             run.save()
+        # A head that goes to a fix anyway is neither walked nor waited for; the next one is. An answer the developer gave
+        # after the check, such as to push a merge, is for the rest of the round.
+        found = _still_open(_of_reviews(run, record), current["verdicts"])
+        if (told == current["told"] and "open" not in current
+                and any(current["verdicts"][claim["id"]]["verdict"] not in UNDECIDED for claim in found)
+                and may_push(run, names_limit=False)):
+            current["red"] = red_now(run)
+            run.mark(f"The pushed head {state['pushed'][:12]} was not walked and its checks were not waited for: the "
+                     "check of its fix left findings, so the next fix started at once.")
+            _give_back(run, current, place_file)
+            _ask_fix(run, record, current, found)
+            continue
         # A review of the fix may have named a scenario too.
         if not current.get("walk") and (current.get("rewalk") or _named_scenarios(run) or visible(run)):
             if not _walk_answered(run, record, current, folder):

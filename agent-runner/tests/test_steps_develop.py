@@ -245,6 +245,16 @@ class DevelopRunCase(unittest.TestCase):
         git(other, "commit", "-qm", f"someone adds {file}")
         git(other, "push", "-q", "origin", branch)
 
+    def conflicts_resolved_as(self, folder: Path, values: dict[str, str]) -> Any:
+        original = self.worker
+
+        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if name in values:
+                (folder / steps_develop.WORK_DIR / "value.txt").write_text(values[name], encoding="utf-8")
+            return original(jobs_dir, job, name, prompt, **kwargs)
+
+        return mock.patch.object(common, "dispatch_worker", side_effect=worker)
+
 
 class DevelopFlowTest(DevelopRunCase):
     def test_standard_reviews_before_the_push_and_finishes_after_the_report(self) -> None:
@@ -1116,16 +1126,6 @@ class DevelopChecksTest(DevelopRunCase):
         develop_work.catch_up(scheme.open_run(folder), work, "fix/latest")
         self.assertEqual(git(work, "rev-parse", "HEAD"), head)
         self.assertTrue(git(work, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").strip())
-
-    def conflicts_resolved_as(self, folder: Path, values: dict[str, str]) -> Any:
-        original = self.worker
-
-        def worker(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
-            if name in values:
-                (folder / steps_develop.WORK_DIR / "value.txt").write_text(values[name], encoding="utf-8")
-            return original(jobs_dir, job, name, prompt, **kwargs)
-
-        return mock.patch.object(common, "dispatch_worker", side_effect=worker)
 
     def refuse_unformatted_commits(self) -> None:
         hook = self.repo / ".git" / "hooks" / "pre-commit"
@@ -3607,9 +3607,12 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 self.go(folder)
                 self.place(folder, "final-1")
                 if limit == 3:
-                    # `gh` fails while the run reads what is red: continued, it still goes to the fix.
+                    # The check of the fix stops and the developer answers. Then `gh` fails while the run reads what is
+                    # red: continued, it still goes to the fix.
+                    with mock.patch.object(develop_final, "check_again", side_effect=common.Stop("the verifier was blocked")):
+                        self.go(folder, scheme.EXIT_STOP)
                     with mock.patch.object(steps_develop, "gh", side_effect=gh):
-                        self.go(folder, scheme.EXIT_FAILED)
+                        self.assertEqual(self.answer(folder, "try again"), scheme.EXIT_FAILED)
                     self.assertNotIn("was not walked", str(scheme.open_run(folder).data.get("marks")))
                 printed = self.go(folder)
                 if limit == 1:
@@ -3626,6 +3629,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     self.assertNotIn("worker:fix-2", self.events)
                     continue
                 self.assertNotIn("Walk the scenarios", printed)
+                # The continued run does not check the fix again.
+                self.assertEqual(self.events.count("dispatch:fix-round-1-review-F1"), 1)
                 self.assertIn(str(folder / "final-2" / stand_place.STAND_FILE), printed)
                 self.assertEqual(self.events.count("gh:pr checks"), 1)
                 self.assertLess(self.events.index("gh:pr checks"), self.events.index("worker:fix-2"))
@@ -3740,19 +3745,56 @@ class DevelopFinalCheckTest(DevelopRunCase):
         (folder / "checks" / "decision-2.yaml").write_text("{decision: done, reason: green}\n", encoding="utf-8")
         self.assertIn("## Step closeout", self.go(folder))
 
+    def test_what_the_review_of_a_hand_commit_found_is_asked_about_after_a_merge_is_pushed(self) -> None:
+        self.review_claims = {"review": [], "fix-round-2-review-1": [{**confirmed("F1", "The hand edit loses data"), "severity": "P0"}]}
+        self.recheck_verdicts = {"fix-round-3-fix-round-2-review-1-F1": "confirmed"}
+        # The hand commit uses the last push, so its finding cannot be fixed; the merge conflicts and asks for one more.
+        with mock.patch.object(develop_final, "MAX_PUSHES", 2):
+            folder, _ = self.start(wait=[sys.executable, "-c", "print('checks')"])
+            self.commit_by_hand(folder, "app.py")
+            self.go(folder)
+            self.place(folder, "final-2")
+            self.assertIn("decision-2.yaml", self.go(folder))
+            self.push_elsewhere("value.txt", branch="main")
+            (folder / "checks" / "decision-2.yaml").write_text("{decision: sync, reason: conflict}\n", encoding="utf-8")
+            with self.conflicts_resolved_as(folder, {"sync-conflicts": "good\n"}):
+                self.go(folder, scheme.EXIT_STOP)
+                self.assertIn("Push it?", scheme.open_run(folder).data["question"])
+                self.assertEqual(self.answer(folder, "yes, push the merge"), scheme.EXIT_DONE)
+                self.assertIn("Find where the pushed change runs", self.drive(folder)[1])
+            self.place(folder, "final-3")
+            self.assertIn("decision-3.yaml", self.go(folder))
+            (folder / "checks" / "decision-3.yaml").write_text("{decision: done, reason: green}\n", encoding="utf-8")
+            self.go(folder, scheme.EXIT_STOP)
+        self.assertIn("fix-round-2-review-1/F1 [P0] The hand edit loses data: confirmed", scheme.open_run(folder).data["question"])
+        # The answer was about the merge: it bought no fix.
+        self.assertNotIn("worker:fix-3", self.events)
+
     def test_a_stand_that_went_with_a_stopped_round_is_brought_up_again_and_a_live_preview_is_kept(self) -> None:
-        for local in (True, False):
-            with self.subTest(local=local):
-                self.temp, self.pr = self.temp / f"place-{local}", None
+        """One row: the place, and what stops the round: the check of the fix, or a commit made by hand that the run cannot
+        take over and that is dropped."""
+        root = self.temp
+        for local, by_hand in ((True, False), (False, False), (True, True)):
+            with self.subTest(local=local, by_hand=by_hand):
+                self.temp, self.pr, self.worker_value = root / f"place-{local}-{by_hand}", None, "good"
                 self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
                 folder = self.create("small")
                 self.drive(folder)
-                self.contract(folder, branch=f"fix/place-{local}")
+                self.contract(folder, branch=f"fix/place-{local}-{by_hand}")
                 self.go(folder)
                 place = {"kind": "local", "url": "http://127.0.0.1:4200", "why": "the mail server has to refuse"} if local else {}
                 self.place(folder, "final-1", **place)
-                with mock.patch.object(develop_final, "check_again", side_effect=common.Stop("the verifier was blocked")):
+                if by_hand:
+                    work = folder / steps_develop.WORK_DIR
+                    (work / "value.txt").write_text("broken\n", encoding="utf-8")
+                    git(work, "commit", "-qam", "a hand edit that breaks the checks")
+                    # The worker leaves it as it is, so the checks stay red.
+                    self.worker_value = "broken"
                     self.go(folder, scheme.EXIT_STOP)
+                    git(work, "reset", "-q", "--hard", "HEAD~1")
+                else:
+                    with mock.patch.object(develop_final, "check_again", side_effect=common.Stop("the verifier was blocked")):
+                        self.go(folder, scheme.EXIT_STOP)
                 # Something answers at the old address, maybe the stand of another chat.
                 printed = self.go(folder)
                 self.assertEqual("Find where the pushed change runs" in printed, local)

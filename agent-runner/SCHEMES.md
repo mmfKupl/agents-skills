@@ -407,7 +407,7 @@ final-check → closeout`
      and the nested reviews get the place's address. When this leaves a confirmed finding that a fix is made for and a
      push is left, the round ends here with the fix: no walk, no recording review and no wait, and what is red on the
      pull request already goes into it. The head is named in the report, and the next one is walked and waited for.
-     A round the developer answered goes on as below.
+     A round the developer answered, about what is open or anything else after its check, goes on as below.
   3. The walk (chat, `evidence.yaml`), when the change is visible or a review wrote a warning with `Scenario:`, which
      are collected in `review-warnings.md`. Each scenario says `ran_on` and, on a local stand, `why`. The recording is
      judged by a nested review-task run with the option `recording`, which runs only `watch` and `verify-findings`.
@@ -425,7 +425,8 @@ final-check → closeout`
 - A head of the worktree that the run did not push, such as a commit made by hand, is never handed over as it is. While no
   fix or merge of the run is under way, the round is closed, the contract's checks run on that head as after a merge, it
   is pushed, and a new round reviews it (also with no fix to check; one that changed nothing has nothing to review),
-  walks and waits for it. The report names the commits and which of their files lie outside `owned_paths`.
+  walks and waits for it; the rounds after it check what that review found, as after a fix. The report names the commits
+  and which of their files lie outside `owned_paths`.
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
   check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open

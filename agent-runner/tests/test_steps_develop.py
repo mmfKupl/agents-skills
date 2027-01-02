@@ -266,6 +266,17 @@ class DevelopFlowTest(DevelopRunCase):
         self.assertEqual(len(copies), 1); self.assertIn(f"report copy: {copies[0]}", printed)
         self.assertEqual(self.record(folder, "push")["head_sha"], develop_work.state_of(scheme.open_run(folder))["pushed"])
 
+    def test_the_report_is_told_how_often_the_worker_was_compacted(self) -> None:
+        original = self.worker
+
+        def compacted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {**original(*args, **kwargs), "compactions": 1}
+
+        with mock.patch.object(common, "dispatch_worker", side_effect=compacted):
+            folder = self.to_closeout("small")
+        _, printed = self.drive(folder)
+        self.assertIn("the worker's history was compacted 1 time in implement (under `### Details` only)", printed)
+
     def test_the_commit_holds_only_the_owned_paths(self) -> None:
         litter = [sys.executable, "-c",
                   "import os, pathlib; assert os.environ['PYTHONDONTWRITEBYTECODE'] == '1'; "

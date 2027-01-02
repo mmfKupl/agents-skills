@@ -868,7 +868,7 @@ def _execute(
     model = task["agent"]["model"]
     reader = _reader(task)
     cumulative = getattr(vendor, "CUMULATIVE_USAGE", False)
-    steer = compaction.stop_steer(task, (READER_STOP_STEER if reader else CHECKPOINT_STEER) if vendor.STEERS else None)
+    steer = (READER_STOP_STEER if reader else CHECKPOINT_STEER) if vendor.STEERS else None
 
     def outcome(attempt: dict[str, Any], run: cli_supervisor.CliRun, structured: Any) -> AttemptResult:
         return _cli_outcome(attempt, run, structured, result, writer, signals, output_schema, reader)
@@ -900,8 +900,8 @@ def _execute(
         limits = (soft, hard, grace) if vendor.STEERS else (soft, soft, grace)
         try:
             run = _run_cli(
-                command, task, environment, vendor, prompt, steer, limits, attempt, result, writer, signals,
-                finish=compacting["finish_tokens"] if compacting else None,
+                command, task, environment, vendor, prompt, compaction.stop_steer(task, steer), limits, attempt, result,
+                writer, signals, finish=compacting["finish_tokens"] if compacting else None,
             )
         except OSError as exc:
             return fail(type(exc).__name__, str(exc))
@@ -971,8 +971,11 @@ def _execute(
 
     with contextlib.ExitStack() as stack:
         scratch = None
-        if task["permissions"]["sandbox_mode"] in ("workspace_write", "review_copy"):
+        if task["permissions"]["sandbox_mode"] in ("workspace_write", "review_copy") or (compacting and not reader):
             scratch = str(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-scratch-"))).resolve())
+        if compacting and not reader:
+            # A worker saves no claims: its task and its notes go with its temporary files.
+            task["job"]["notes_dir"] = scratch
         # Mode 0700, outside the worktree, the scratch and the run directory: the vendor's own files.
         private = stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-job-private-"))
         return _execute_cli_attempts(task, lambda number, carry: run_attempt(number, carry, scratch, private))

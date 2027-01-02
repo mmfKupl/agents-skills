@@ -3745,6 +3745,30 @@ class DevelopFinalCheckTest(DevelopRunCase):
         (folder / "checks" / "decision-2.yaml").write_text("{decision: done, reason: green}\n", encoding="utf-8")
         self.assertIn("## Step closeout", self.go(folder))
 
+    def test_a_commit_made_during_the_check_of_a_fix_and_dropped_leaves_the_check_standing(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")],
+                              "fix-round-1-review-1": [{**confirmed("F1", "New in the fix"), "severity": "P1"}]}
+        original = self.nested
+
+        def nested(run: scheme.Run, skill: str, size: str, launch: dict[str, Any]) -> dict[str, Any]:
+            if launch["folder"] == "fix-round-1-review-1":
+                work = run.dir / steps_develop.WORK_DIR
+                (work / "value.txt").write_text("broken\n", encoding="utf-8")
+                git(work, "commit", "-qam", "a hand edit that breaks the checks")
+                self.worker_value = "broken"
+            return original(run, skill, size, launch)
+
+        folder, _ = self.start()
+        self.place(folder, "final-1")
+        with mock.patch.object(scheme, "nested", side_effect=nested):
+            self.go(folder, scheme.EXIT_STOP)
+        git(folder / steps_develop.WORK_DIR, "reset", "-q", "--hard", "HEAD~1")
+        self.worker_value = "good"
+        self.go(folder)
+        # The finding of the fix goes to the next one as it is: nobody is asked whether a fix closed it.
+        self.assertNotIn("dispatch:fix-round-1-fix-round-1-review-1-F1", self.events)
+        self.assertIn("worker:fix-2", self.events)
+
     def test_what_the_review_of_a_hand_commit_found_is_asked_about_after_a_merge_is_pushed(self) -> None:
         self.review_claims = {"review": [], "fix-round-2-review-1": [{**confirmed("F1", "The hand edit loses data"), "severity": "P0"}]}
         self.recheck_verdicts = {"fix-round-3-fix-round-2-review-1-F1": "confirmed"}
@@ -3790,7 +3814,10 @@ class DevelopFinalCheckTest(DevelopRunCase):
                     git(work, "commit", "-qam", "a hand edit that breaks the checks")
                     # The worker leaves it as it is, so the checks stay red.
                     self.worker_value = "broken"
-                    self.go(folder, scheme.EXIT_STOP)
+                    with mock.patch.object(common, "release_stands", side_effect=lambda _: self.events.append("release")):
+                        self.go(folder, scheme.EXIT_STOP)
+                    # The checks of the commit and the worker they call do not hold the stand.
+                    self.assertIn("release", self.events[:self.events.index("worker:by-hand-1-verify-fix-1")])
                     git(work, "reset", "-q", "--hard", "HEAD~1")
                 else:
                     with mock.patch.object(develop_final, "check_again", side_effect=common.Stop("the verifier was blocked")):

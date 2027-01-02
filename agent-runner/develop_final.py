@@ -421,10 +421,12 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 current.pop("waited", None)
                 current.pop("red", None)
         if _moved(run):
+            # Neither the checks of the new head nor a worker they call needs the machine.
+            common.release_stands([str(worktree(run))])
             jobs += _take_head(run, push, f"by-hand-{number}")
             current["closed"], record["by_hand"] = True, True
             run.save()
-            # Only now: a stop inside the take-over leaves the round open, and it then looks for its place again.
+            # Written down only now: a stop inside the take-over leaves the round open, and it then looks for its place again.
             _give_back(run, current, _folder(run, current) / stand_place.STAND_FILE)
             continue
         run.save()
@@ -436,10 +438,11 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             if _has_fix(record, current) and not current.get("place_done"):
                 turns += _place(run, current, folder)
             jobs += _check_fix(run, record, current, f"fix-round-{number}", place_file)
-            if _moved(run):
-                continue
+            # Before the look at the head: what the check found stands when a commit made meanwhile is dropped.
             current.update(checked=True, told=told)
             run.save()
+            if _moved(run):
+                continue
         # A head that goes to a fix anyway is neither walked nor waited for; the next one is. An answer the developer gave
         # after the check, such as to push a merge, is for the rest of the round.
         found = _still_open(_of_reviews(run, record), current["verdicts"])

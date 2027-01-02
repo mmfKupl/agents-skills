@@ -271,23 +271,25 @@ Commands: `agent-dev`, `agent-review`,
   `partial review: not read <what>`. A multi-claim verifier that stops at its context limit is
   split and retried one claim at a time; a single-claim verifier keeps its verdict and adds a
   `Partial verification:` mark.
-- A reviewer (role `reviewer`) does not end where its context fills: its CLI compacts its history
-  and it goes on with the same review (`compaction.py`). The point is one for every size of review
-  (`REVIEWER_COMPACTION`): a window of 500k tokens on Claude, which compacts near 467k, 650k on
+- A reviewer (role `reviewer`) or a worker (`implementation-worker`) does not end where its context
+  fills: its CLI compacts its history and it goes on with the same task (`compaction.py`). The
+  point is one for both and for every size (`REVIEWER_COMPACTION`): a window of 500k tokens on Claude, which compacts near 467k, 650k on
   Gemini and 210k on Codex; a window set in the CLI's own settings does not change it. The task
-  keeps it in `supervision.compaction`. A compaction alone changes nothing about the review. After
+  keeps it in `supervision.compaction`. A compaction alone changes nothing about the task. After
   two of them, when the context fills again (430k on Claude, 600k on Gemini), Claude is asked to
   finish (with 180 seconds to write its answer) and Gemini, which takes no mid-run message, is
   stopped and answers in one more turn; a third compaction in one step ends it the same way. That
-  is the context limit the lines above speak of. The turn that only answers gets a window above its
+  is the context limit the lines above speak of; a worker stopped there hands over to a fresh
+  session as any stopped worker does. The turn that only answers gets a window above its
   room, so it does not compact instead. The soft and hard limits of `REVIEWER_BUDGETS` (600k/680k
   on Claude, 760k/860k on Gemini) only stop a CLI that does not compact; no context is reported for
   Codex. The budget holds the context, not the sum of tokens a job spends.
 - Next to its claims a reviewer finds `task.md`, its whole task, and keeps `progress.md`: what it
   has checked, what is left and what it suspects. After a compaction it reads both and its claim
-  files again.
-- The report says under Details how often the reviewer's history was compacted, 0 too; for Codex,
-  whose CLI does not say, that it is not known.
+  files again. A worker keeps both in its job's scratch folder, so its `progress.md` lasts one
+  turn; its `task.md` holds the whole task in a resumed turn too.
+- The report says under Details how often the reviewer's history was compacted, 0 too, and the
+  worker's for each of its turns; for Codex, whose CLI does not say, that it is not known.
 - The verifier gets the claims of the last answer of a review that was stopped or compacted (or ran
   on Codex) and the claims it saved while it worked. A saved claim is one with a final claim when both have the same kind and title, name a common
   file and tell what happens in mostly the same words (`findings.add_saved`); line numbers do not count.
@@ -420,8 +422,20 @@ final-check → closeout`
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
   check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open
-  then, a walk that was skipped, or a check nobody could decide stops the run with a question. An answer is heard by the
-  checks that were open and allows one more push. Only cuts stop no run: at a limit, or when their check could not decide
+  then, a walk that was skipped, or a check nobody could decide stops the run with a question. The `next:` lines the chat
+  writes under the developer's answer say what follows:
+  - `record`: the walk is made again before any check, and what it shows replaces what the walks of this head showed;
+    claims about the code are checked again on the round's place while it answers. A walk that is still `skipped` buys
+    no push. An answer without a `next:` line does the same, but walks again only when the walk was `skipped`, lacks a
+    case or showed something.
+  - `skip walk`: `not_needed` with the answer, and what the walk showed is listed as not checked on this head.
+  - `fix`: the fix at once, with no walk before it.
+  - `leave <id>`: the finding stays closed for the rest of the run: after a later push too, when a later review reports
+    it anew, and when a later walk shows it again. A failed scenario stays left only while the same checks of it fail.
+  An answer with a line the run would not follow is refused before it counts: any other `next:` line or a directive in
+  the middle of a line, an id that is not open, `fix` with no finding and no red check left after the other lines, and
+  `skip walk` with `record` or with no open walk. Only `fix` and `record` allow one
+  more push. Only cuts stop no run: at a limit, or when their check could not decide
   them, they go to `not-fixed.yaml` with that reason. Before the run finishes, each finding left before a later fix is
   checked once more, and one that the fix closed leaves the list. Nothing else is handed over while open.
 - `sync` merges `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A merge of the target

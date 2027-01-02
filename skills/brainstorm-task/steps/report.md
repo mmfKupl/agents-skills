@@ -21,6 +21,8 @@ A good report:
   each: the one the ticket suggested, the simplest obvious one, the neighbouring analog;
 - puts each decision of `approve.yaml` and each `+N` item under Needs from you, with who
   settled it;
+- with delivery slices, says in the Verdict which can be built at the same time and that
+  `post-scope` makes a ticket for each after the developer's ok, asking nothing about it;
 - has no sentence that would fit a report about a different task.
 
 Then give the developer the report in the chat.

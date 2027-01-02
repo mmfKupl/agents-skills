@@ -511,6 +511,9 @@ def job_launch(
     if temporary:
         notes += (COPY_NOTE + (OWN_TEMPORARY_NOTE if own_temporary else SHARED_TEMPORARY_NOTE)).format(temporary=temporary)
     notes += LANGUAGE_NOTE
+    if own_temporary:
+        # The scratch stands in the temporary folder's place, so a worker's note must name that folder.
+        instructions = instructions.replace(scratch, temporary)
     settings: dict[str, Any] = {
         "model_reasoning_effort": configuration["effort"],
         "model_auto_compact_token_limit": configuration["auto_compact_tokens"],
@@ -606,7 +609,7 @@ BUDGETS = {
     "exceptional": (210000, 240000, 60, 5),
 }
 CHAT_BUDGETS = BUDGETS
-# A reviewer compacts at one point for every size; no context is reported, so nothing asks it to finish.
+# A reviewer or a worker compacts at one point for every size; no context is reported, so nothing asks it to finish.
 REVIEWER_COMPACTION = {"window_tokens": 210000, "finish_tokens": 210000}
 REVIEWER_BUDGETS = {profile: (210000, 240000, grace, attempts) for profile, (_, _, grace, attempts) in BUDGETS.items()}
 UPGRADES: dict[tuple[str, str], tuple[str, str]] = {}

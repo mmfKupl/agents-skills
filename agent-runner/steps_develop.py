@@ -735,6 +735,7 @@ def on_developer_answer(run: scheme.Run, text: str = "") -> None:
     state = state_of(run)
     pending = state.get("scope_change_pending")
     if not isinstance(pending, dict):
+        develop_final.check_next_lines(run, text)
         return
     answers = run.data.get("answers") or []
     if answers:
@@ -761,7 +762,7 @@ def _push_limit_blocks_chat(run: scheme.Run) -> bool:
     if state.get("sync_verify_pending"):
         return True
     rounds = (state.get("final") or {}).get("rounds") or []
-    if rounds and rounds[-1].get("open") and not rounds[-1].get("open_p0_p2", rounds[-1].get("open_claims")):
+    if rounds and rounds[-1].get("open") and not rounds[-1].get("open_p0_p2"):
         return False
     return True
 

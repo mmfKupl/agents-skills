@@ -11,7 +11,7 @@ does not have to say where and how each time.
 
 The command is the developer's permission to write this scope to this ticket: its
 scope and its description, nothing else. No status change, no assignee change, no
-title change, no comment, no new ticket.
+title change, no comment, no new ticket but those of its delivery slices.
 
 ## What to post
 
@@ -33,7 +33,8 @@ so and post nothing. Run no brainstorm of your own and add no requirement.
 
 The ticket the developer names wins; otherwise the scope's own ticket. When a place
 other than a ticket is named, such as a file in the repository, post there and fit
-nothing else. With no ticket known, ask where to post. Never create a ticket.
+nothing else. With no ticket known, ask where to post, unless the scope has delivery
+slices. Never create a ticket, except for delivery slices as below.
 
 Read the ticket first: its description, its documents, and its comments. A newer
 decision of the developer in a comment that the scope does not have is a conflict:
@@ -89,6 +90,30 @@ Before replacing a description that someone other than the developer wrote, such
 ticket created by a teammate, show what will change in it and ask. A description that
 the developer or an agent wrote is fitted without asking.
 
+## Delivery slices
+
+When the posted scope has delivery slices, make one ticket per slice under its ticket, as
+the repository's own rules for tickets say (parent, labels, owner, status). Each holds its
+slice, posted as above, as a whole scope that develop-task can start from: its header
+lines, with `Owning-modules` naming only what the slice owns, Goal and Requirements (what it
+must reach), what it depends on, Validation, and the parts of the whole scope that apply to
+it. List the slice tickets in the parent ticket as those
+rules say, in its description when they say nothing. Running this command on the scope is
+the developer's ok, for slice tickets and slice files alike, unless the developer says they
+have not approved it or the scope still has Open questions: then make or change none and
+say that they wait for the ok.
+
+With no ticket at all, write such a scope of each slice to a file beside the whole scope,
+named as it is with `-slice-<number>` before `-scope.md`, and say where.
+
+First look for the slices that already exist, among the ticket's child tickets or the files
+beside the scope, and match them by their outcome: such a slice gets no second ticket or
+file. Change its own only where it differs from its part of the posted scope, after reading
+it as any ticket above, a file too: a newer decision of the developer there that the scope
+lacks is a conflict, and it stays as it is. An existing one that matches no slice, also when the
+scope has none left, is named in the answer for the developer to decide, and no new one is
+made for a slice that may be its changed form. A new slice file takes a free number.
+
 ## Posting
 
 Post once. Then read the ticket back and check: the document is attached to the
@@ -102,7 +127,9 @@ Report in the developer's language, in two lines and nothing else:
 
 1. What was posted and where: the ticket as a link, the document as a link, what
    changed from the previous version of the scope in a few words or that it is the
-   first, and whether the description was fitted.
+   first, and whether the description was fitted; with delivery slices, also their
+   tickets as links or their files, or that they wait for the ok, and the
+   existing ones left to the developer.
 2. `Suggestions:` what this run showed could be better in this skill, the
    repository's instructions, or its checks, as
    [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)

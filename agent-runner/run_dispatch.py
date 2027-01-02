@@ -66,7 +66,7 @@ SLICES = {
 }
 def budget_for(profile: str, model: str, role: str | None = None) -> tuple[int, int, int, int]:
     vendor = agent_vendors.get(agent_models.vendor_of(model))
-    tables = {"reader": ("READER_BUDGETS",), "finding-verifier": ("READER_BUDGETS",), "reviewer": ("REVIEWER_BUDGETS", "READER_BUDGETS")}.get(role or "", ())
+    tables = {"reader": ("READER_BUDGETS",), "finding-verifier": ("READER_BUDGETS",), "reviewer": ("REVIEWER_BUDGETS", "READER_BUDGETS"), "implementation-worker": ("REVIEWER_BUDGETS",)}.get(role or "", ())
     return next((getattr(vendor, name) for name in tables if hasattr(vendor, name)), vendor.BUDGETS)[profile]
 
 

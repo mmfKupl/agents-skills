@@ -79,8 +79,10 @@ steps:
 - `sizes` on a python or chat step is a plain list of sizes it runs on; omitted = all.
 - `text: <skill>/steps/<name>.md` on an agent or chat step takes the text of another skill
   instead of the step's own: `approaches` of brainstorm-task runs review-task's `approach.md`.
-- `parallel_with: <step name>` runs two neighbouring steps at once (review ‖ approach). Both
-  change one `Run`, under its lock.
+- `parallel_with: <step name>` runs two neighbouring steps at once (review ‖ approach), and each
+  further neighbour linked the same way joins them (tests ‖ review ‖ approach). They change one
+  `Run`, under its lock. `parallel_when: <predicate>` on the step that names its neighbour makes
+  that link hold only when the predicate does.
 - `optional: true` on a chat step: the run can do without its result. A question, a failure or the end of its
   120 minutes does not stop the run; the module's `WITHOUT[step]` writes the artifact that says why. It is never
   delivered together with another chat step.
@@ -465,7 +467,7 @@ final-check → closeout`
 | checkout | python (disposable copy at the head) | on | on | on |
 | mode | agent reader, `tracker: false`, `when: size_open` (no `--size` was given): chooses the size by what a mistake in the change would cost | T1 low | T1 low | T1 low |
 | stand | chat, `optional`, `when: needs_stand` | on | on | on |
-| tests | python: runs the given checks and the tests `stand.yaml` names, attaches the output | on | on | on |
+| tests | python: runs the given checks and the tests `stand.yaml` names, attaches the output; inside develop-task beside `review` (`parallel_when: tests_beside`) | on | on | on |
 | review | agent reviewer in its own copy, the run's vendor | T3 high | T3 high | T3+ high |
 | approach | agent reader, blind to the diff, at the base, beside `review` | off | T3 high | T3 high |
 | approach-compare | agent reader, `when: approach_made` | off | T3 high | T3 high |
@@ -502,6 +504,16 @@ final-check → closeout`
   and an unreadable file counts as empty. Reused logs are copied into `<review-dir>/tests-output/` and `tests.md`
   names where the result came from. Standalone reviews and both runs of a `--cross` pair always run their commands
   fresh.
+- In a review nested in `develop-task`, `tests` runs beside `review` and `approach`, so no reviewer waits
+  for it, nor for a sibling's run under the lock. The tests write into `checkout/`, so the reviewer's copy
+  is made from the repository at the head commit, and that repository is open to the reviewer, since its
+  packages may link back into it. The limit: the packages and `front/dist` of `checkout/` are
+  hardlinks of the files the reviewer's copy links to, so a check that rewrites one of them in place changes it
+  under the reviewer, and one that builds a folder no other checkout has may be linked to from that copy.
+  The reviewer's packet then has no `tests.md`, only the commands, and a test of the change that none of them
+  runs is still the reviewer's to run. The run itself claims a check that does not pass
+  (`claims-tests.yaml`), and verifiers, who get `tests.md`, check that claim like any other. It also warns
+  of the check, so `develop-task` is told of it whatever the verdict.
 - The reviewer reads the ticket, its comments, the linked tickets and the pull request itself
   (HTML-comment-delimited bot blocks `<!-- NAME:start -->` … `<!-- NAME:end -->` in the PR
   description are replaced in the packet by a one-line note pointing to the pull request), and

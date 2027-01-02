@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -1178,7 +1179,14 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         if job.role == "reader":
             return {"code": 0, "job": name, "role": job.role, "execution_status": "completed",
                     "output": {"approach": "same"} if name == "approach" else {"claims": []}}
-        return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": {}}
+        output: dict[str, Any] = {}
+        if job.role == "finding-verifier":
+            # A red check holds only on the code a test calls 'new'.
+            holds = "'new'" in (Path(kwargs["workspace"]) / "app.py").read_text(encoding="utf-8")
+            verdict = {"verdict": "confirmed" if holds else "did_not_hold_up", "evidence": "ran it", "on_base": False,
+                       "check": "x"}
+            output = {key: verdict for key in kwargs["output_schema"]["required"]}
+        return {"code": 0, "job": name, "role": job.role, "execution_status": "completed", "output": output}
 
     def worker(self, jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
         work = Path(wctx.load_yaml_mapping(Path(kwargs["read_dirs"][0]) / scheme.RUN_FILE)["develop"]["work"])
@@ -1200,6 +1208,26 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
 
     def test_develop_task_runs_verify_once_and_one_clean_checkout_shared_by_siblings(self) -> None:
         counter = self.temp / "dev-count.txt"
+        # The clean run ends only once both reviewers have started, so neither of them waits for it.
+        started = {name: self.temp / f"started-{name}" for name in ("review", "review-2")}
+        script = "\n".join([
+            "import pathlib, sys, time",
+            f"open({str(counter)!r}, 'a').write('1\\n')",
+            f"marks, end = [pathlib.Path(m) for m in {[str(mark) for mark in started.values()]!r}], time.time() + 20",
+            "while pathlib.Path.cwd().name == 'checkout' and not all(m.is_file() for m in marks):",
+            "    if time.time() > end: sys.exit('the reviewers waited for the tests')",
+            "    time.sleep(0.05)",
+            "print('DEV_OUTPUT')",
+        ])
+        seen: dict[str, tuple[dict[str, Any], str]] = {}
+
+        def reviewer_starts(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if job.role == "reviewer":
+                review = jobs_dir.parent.name
+                seen[review] = (kwargs, prompt)
+                started[review].write_text("", encoding="utf-8")
+            return self.dispatch(jobs_dir, job, name, prompt, **kwargs)
+
         folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small",
                                vendor="claude", ceiling=None, headless=False, run_dir=str(self.temp / "dev"),
                                project=None, options={"request_file": None, "notes_file": None})
@@ -1216,7 +1244,7 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         body.write_text("PR body\n", encoding="utf-8")
         (folder / steps_develop.CONTRACT_FILE).write_text(yaml.safe_dump({
             "owned_paths": ["app.py"],
-            "verify": [counter_check("unit", counter, payload="DEV_OUTPUT")],
+            "verify": [{"name": "unit", "cwd": ".", "argv": [sys.executable, "-c", script]}],
             "commit_message": "feat: update value",
             "branch": "feat/value",
             "base": "origin/main",
@@ -1224,7 +1252,7 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             "visible_change": False,
         }), encoding="utf-8")
 
-        with contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(common, "dispatch", side_effect=reviewer_starts), contextlib.redirect_stdout(io.StringIO()):
             code = scheme.drive(scheme.open_run(folder))
         self.assertEqual(code, scheme.EXIT_DONE)
 
@@ -1238,6 +1266,15 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         for name in ("review", "review-2"):
             log = folder / name / steps_review.TESTS_OUTPUT_DIR / "1-unit.log"
             self.assertIn("DEV_OUTPUT", log.read_text(encoding="utf-8"))
+            kwargs, prompt = seen[name]
+            reviewed = scheme.open_run(folder / name).data["review"]
+            # The copy comes from the repository, not from the folder the tests run in. The repository is open to it:
+            # the packages the copy links to may link back into it.
+            self.assertEqual((kwargs["workspace"], kwargs["ref"], kwargs["open_dirs"]),
+                             (reviewed["repo"], reviewed["head"], [reviewed["repo"]]))
+            self.assertIn("beside your review", prompt)
+            self.assertIn(shlex.join([sys.executable, "-c", script]), prompt)
+            self.assertNotIn("; the test output is", prompt)
 
         # Check closed_folders keeps parent verify-output closed while review-2 tests-output is inside review-2
         closed = closed_folders.around(folder / "review-2")
@@ -1250,7 +1287,8 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             f"p = pathlib.Path({str(counter)!r}); "
             "fh = p.open('a+', encoding='utf-8'); fcntl.flock(fh.fileno(), fcntl.LOCK_EX); "
             "fh.write('1\\n'); fh.close(); "
-            "sys.exit(0 if pathlib.Path('untracked_helper.txt').is_file() else 1)"
+            "ok = pathlib.Path('untracked_helper.txt').is_file() or 'fixed' in pathlib.Path('app.py').read_text(); "
+            "ok or print('ERROR: ' + 'x' * 100000); sys.exit(0 if ok else 1)"
         )
         folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small",
                                vendor="claude", ceiling=None, headless=False, run_dir=str(self.temp / "dev-untracked"),
@@ -1279,14 +1317,28 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             if name == "implement":
                 (work / "app.py").write_text("VALUE = 'new'\n", encoding="utf-8")
                 (work / "untracked_helper.txt").write_text("only in worktree\n", encoding="utf-8")
+            turns[name] = prompt
+            if name == "fix":
+                (work / "app.py").write_text("VALUE = 'fixed'\n", encoding="utf-8")
             return {"code": 0, "job": f"job-{name}", "role": job.role, "execution_status": "completed"}
 
+        turns: dict[str, str] = {}
         with mock.patch.object(common, "dispatch_worker", side_effect=worker_with_untracked):
             with contextlib.redirect_stdout(io.StringIO()):
                 code = scheme.drive(scheme.open_run(folder))
         self.assertEqual(code, scheme.EXIT_DONE)
-        # 1 in 06-verify (passed in dirty worktree) + 2 in review & review-2 (both failed in clean checkouts -> neither recorded)
-        self.assertEqual(count_runs(counter), 3)
+        # The reviewers raised nothing and saw no test output, yet the red check reaches the worker before the push,
+        # with the command that the check of the fix runs again.
+        self.assertIn("First failure: needs-untracked", turns["fix"])
+        self.assertIn("On a clean copy of the commit run: `", turns["fix"])
+        # Named whatever a verifier says of the claim.
+        self.assertIn("a check did not pass on the clean copy of the change (First failure: needs-untracked)",
+                      (folder / "review-warnings.md").read_text(encoding="utf-8"))
+        # The long output is cut in the claim, and one verifier takes the claims of both reviews.
+        self.assertLess(len(turns["fix"]), 50_000)
+        self.assertNotIn("word for word", "\n".join(scheme.open_run(folder).data.get("marks") or []))
+        self.assertEqual(git(scheme.open_run(folder).data["develop"]["work"], "show", "origin/feat/untracked:app.py").strip(),
+                         "VALUE = 'fixed'")
         for name in ("review", "review-2"):
             text = (folder / name / "tests.md").read_text(encoding="utf-8")
             self.assertIn("failed, exit 1", text)

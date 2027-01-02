@@ -193,7 +193,9 @@ CI with the head they ran on. In a review nested in `develop-task`, when a clean
 passed result for the same commit, command list, and environment is reused from a sibling
 review, `tests.md` says so and names where it came from, with the full
 output copied into `tests-output/`; standalone reviews and both runs of a `--cross` pair
-always run their commands fresh. A suite that passed in CI on the reviewed head is not run
+always run their commands fresh. A nested review runs its commands beside its reviewer, who
+does not wait for them; a command that does not pass is a claim of the run, checked like the
+reviewer's. A suite that passed in CI on the reviewed head is not run
 again: name it on the Checks line in Details with the job and its result. When you find no run,
 run the test alone, by file or name, in the background while you write; a failure of the code or the test is a candidate, a failure of the environment
 is retried once. When a run is impossible, say under Not checked what you tried, the

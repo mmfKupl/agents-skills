@@ -106,7 +106,11 @@ named as it is with `-slice-<number>` before `-scope.md`, and say where.
 
 First look for the slices that already exist, among the ticket's child tickets or the files
 beside the scope, and match them by their outcome: such a slice gets no second ticket or
-file, and its own is brought up to the posted scope. A new slice file takes a free number.
+file. Change its own only where its part of the posted scope changed, after reading it as
+any ticket above, a file too: a newer decision of the developer there that the scope lacks
+is a conflict, and it stays as it is. An existing one that matches no slice, also when the
+scope has none left, is named in the answer for the developer to decide, and no new one is
+made for a slice that may be its changed form. A new slice file takes a free number.
 
 ## Posting
 
@@ -122,7 +126,8 @@ Report in the developer's language, in two lines and nothing else:
 1. What was posted and where: the ticket as a link, the document as a link, what
    changed from the previous version of the scope in a few words or that it is the
    first, and whether the description was fitted; with delivery slices, also their
-   tickets as links or their files, or that the tickets wait for the ok.
+   tickets as links or their files, or that the tickets wait for the ok, and the
+   existing ones left to the developer.
 2. `Suggestions:` what this run showed could be better in this skill, the
    repository's instructions, or its checks, as
    [`../develop-task/references/suggestions.md`](../develop-task/references/suggestions.md)

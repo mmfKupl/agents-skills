@@ -37,8 +37,8 @@ slice states:
 - `Owns`: the modules or paths it changes;
 - `Validation`: observable evidence that the slice delivered its contract.
 
-Name the slices with `Depends on: none` that own different paths as ones that can
-be built at the same time.
+Name the slices with `Depends on: none` that own different paths, or change
+different places of a file they share, as ones that can be built at the same time.
 
 Describe contracts with exact approved names, values, formats, and
 relationships, not 2-5 minute coding steps, files, helpers, or code shape

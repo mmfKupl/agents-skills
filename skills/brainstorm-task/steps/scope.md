@@ -56,7 +56,7 @@ A good Scope:
   complications: it works alone, with no temporary flag, no stub and no branch on top of
   another pull request. Otherwise the task stays one pull request, whatever its size.
   Each part states what it owns (the modules or paths it changes), and the ones that
-  depend on none and own different paths are named as buildable at the same time;
+  depend on none and change no same code are named as buildable at the same time;
 - names a part that a sibling ticket covers under Out of scope, with that ticket;
 - marks, under Assumptions, every answer that neither the developer nor the repository
   supports.

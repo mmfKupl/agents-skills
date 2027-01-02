@@ -3586,10 +3586,9 @@ run:
             self.assertIn(f"You work in a disposable copy of {repo} at commit {head}.", prompt)
 
         analysed("UIB-7", other, git(other, "rev-parse", "HEAD"))
-        # Asked again by hand, over the reports the project filed, as its news and its board name them.
+        # Asked again by hand, over the reports as the news links to them: copies in the chat's folder.
         project_watch.cycle(read_tracker=False)
-        reports = agent_projects._load_ticket(agent_projects._ticket_path(self.home, "UIB-7"), "UIB-7")[0]["reports"]
-        ask_by_hand("UIB-7", [item["path"] for item in reports if item["kind"] == "review"])
+        ask_by_hand("UIB-7", re.findall(r"\(\.agent-reports/[^)]*-review[^)]*\)", self.command("news", "billing")[1]))
         check("UIB-7", other, git(other, "rev-parse", "HEAD"))
         # The project's own repository, whose checkout is on a later commit than the reviewed one.
         analysed("UIB-8", self.repo, git(self.repo, "rev-parse", "main"))

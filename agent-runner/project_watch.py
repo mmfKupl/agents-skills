@@ -1541,14 +1541,15 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                 text += f"\n{event['words']}"
             copy = event.get("copy")
             if text.startswith("/cross-review analyze") and not event.get("analysis"):
-                # Queued by hand, it names the reports itself, in the run folders or as the project filed them.
+                # Queued by hand, it names the reports itself: a filed one by the file name that every copy of it keeps,
+                # such as a link of the news or the board, or one by its path in a run folder.
                 folders = {other["id"]: other.get("run_dir") for other in events}
                 ticket = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]
-                filed = {item["path"]: Path(folders[item["event"]]) for item in ticket["reports"]
-                         if item["kind"] == "review" and folders.get(item.get("event"))}
-                named = [(filed.get(str(path), path.parent), str(path))
-                         for path in dict.fromkeys(map(Path, re.findall(r"/[^\s()\[\]]+\.md", text)))
-                         if path.is_file() and (path.name == "report.md" or str(path) in filed)]
+                filed = {Path(item["path"]).name: (Path(folders[item["event"]]), item["path"]) for item in ticket["reports"]
+                         if (item["project"], item["kind"]) == (event["project"], "review") and folders.get(item.get("event"))}
+                named = [filed[name] for name in dict.fromkeys(re.findall(r"[\w.-]+\.md", text)) if name in filed]
+                paths = dict.fromkeys(map(Path, re.findall(r"/[^\s()\[\]]+/report\.md", text)))
+                named += [(path.parent, str(path)) for path in paths if path.is_file()]
                 if named and (told := steps_review.reviewed(named)):
                     lines, copy = told
                     text = "\n".join([text, "The reviews:", *lines])

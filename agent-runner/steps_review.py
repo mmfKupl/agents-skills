@@ -348,7 +348,8 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         for name in REUSED_FILES:
             (run.dir / name).write_text((earlier / name).read_text(encoding="utf-8"), encoding="utf-8")
         _reuse_evidence(run, earlier)
-        run.data.update(reused=str(earlier), size=wctx.load_yaml_mapping(earlier / scheme.RUN_FILE).get("size", run.size))
+        run.data.update(reused=str(earlier), size=wctx.load_yaml_mapping(earlier / scheme.RUN_FILE).get("size", run.size),
+                        reviewer=_reviewer(scheme.open_run(earlier)))
         run.mark(f"The same diff was reviewed already; this is that review: {earlier}")
     if run.option("recording"):
         _copy_evidence(Path(run.option("recording")), run.dir)
@@ -1035,6 +1036,20 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     return parent, children
 
 
+def _reviewer(run: scheme.Run) -> dict[str, Any]:
+    """The job whose review the report of this run is; empty when no record says."""
+    # A reused report keeps it: the run that made it may be removed by now.
+    if run.data.get("reused"):
+        return run.data.get("reviewer") or {}
+    step = _review_step(run)
+    job = (scheme.record_of(run, run.scheme.steps.index(step), step).get("jobs") or [{}])[-1]
+    first = run.dir / JOBS_DIR / "review.yaml"
+    # A replacement that could not start says nothing about itself: the claims are those of the first job.
+    if "model" not in job and first.is_file():
+        return common.job_record(wctx.load_yaml_mapping(first))
+    return job
+
+
 def reviewed(reviews: list[tuple[Path, str]]) -> tuple[list[str], dict[str, str] | None] | None:
     """What the run that compares reviews is told about them, each given as its run folder and the path of its report,
     and the `repo` and `ref` of the copy it works in. No copy when they read uncommitted local changes; None when a
@@ -1046,15 +1061,10 @@ def reviewed(reviews: list[tuple[Path, str]]) -> tuple[list[str], dict[str, str]
         if not review:
             return None
         run = scheme.open_run(folder)
-        # A review that took the report of an earlier one of the same diff was made by that run's reviewer.
-        while run.data.get("reused"):
-            run = scheme.open_run(Path(run.data["reused"]))
-        step = _review_step(run)
-        jobs = scheme.record_of(run, run.scheme.steps.index(step), step).get("jobs")
-        if not jobs:
-            return None
-        agent = agent_vendors.label(jobs[-1]["vendor"])
-        lines.append(f"- {agent}, {agent_models.format_tier(jobs[-1]['model'], jobs[-1]['effort'])}: {report}")
+        job = _reviewer(run)
+        agent = agent_vendors.label(job.get("vendor") or run.vendor())
+        model = agent_models.format_tier(job["model"], job["effort"]) if job.get("model") else "model not recorded"
+        lines.append(f"- {agent}, {model}: {report}")
         read.append((agent, review))
     if len({review["head"] for _, review in read}) > 1:
         lines.append("The reviews read different commits: "

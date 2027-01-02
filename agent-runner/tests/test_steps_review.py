@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1308,6 +1309,7 @@ class ReviewFlowTest(ReviewRunCase):
             self.assertIn("git show deadbeef1234:<path>", prompt)
 
     def test_the_same_diff_is_not_reviewed_twice(self) -> None:
+        self.answers["review"].update(vendor="claude", model="claude-opus-5-6", effort="high")
         first = self.create("a")
         self.drive(first)
         blocks = (first / steps_review.BLOCKS_FILE).read_text()
@@ -1321,6 +1323,12 @@ class ReviewFlowTest(ReviewRunCase):
         run = scheme.open_run(second)
         self.assertEqual(run.data["status"], "completed")
         self.assertIn("reviewed already", (second / scheme.REPORT_FILE).read_text())
+        # The project's watcher removes old run folders: what reviewed stays with the report, through a second reuse too.
+        shutil.rmtree(first)
+        third = self.create("c")
+        self.drive(third)
+        self.assertEqual(steps_review.reviewed([(third, "report.md")])[0][0],
+                         "- Claude, T3 high (claude-opus-5-6): report.md")
 
 
 def frames(video: Path, out_dir: Path) -> tuple[list[tuple[Path, float]], str]:
@@ -2171,21 +2179,25 @@ class PairTest(ReviewRunCase):
         main, head = (git(self.repo, "rev-parse", name).strip() for name in ("main", "feature"))
         _, folders = steps_review._pair(self.pair_args(vendor="claude"))
 
-        def reviewed_by(folder: Path, commit: str, model: str | None, **data: Any) -> scheme.Run:
+        def reviewed_by(folder: Path, commit: str, **data: Any) -> scheme.Run:
             run = scheme.open_run(folder)
             run.data.update(review={"repo": str(self.repo), "head": commit, "local": False},
                             report_path=str(folder / scheme.REPORT_FILE), **data)
             run.save()
-            if model:
-                step = steps_review._review_step(run)
-                scheme._write_record(run, run.scheme.steps.index(step), step, {
-                    "status": "done", "jobs": [{"vendor": run.vendor(), "model": model, "effort": "high"}]})
             return run
 
-        # The second took the report of an earlier review, which also says what reviewed.
-        earlier = self.create("earlier", vendor="gemini")
-        reviewed_by(earlier, main, "gemini-4-neon")
-        runs = [reviewed_by(folders[0], main, "claude-opus-5-6"), reviewed_by(folders[1], head, None, reused=str(earlier))]
+        # The first: a replacement could not start and says nothing about itself, so the first job of the step tells.
+        # The second took the report of an earlier review, which is gone; what reviewed came with the report.
+        runs = [reviewed_by(folders[0], main),
+                reviewed_by(folders[1], head, reused=str(self.temp / "gone"),
+                            reviewer={"vendor": "gemini", "model": "gemini-4-neon", "effort": "high"})]
+        step = steps_review._review_step(runs[0])
+        scheme._write_record(runs[0], runs[0].scheme.steps.index(step), step, {
+            "status": "done", "jobs": [{"job": "review-codex", "role": "reviewer"}]})
+        (folders[0] / steps_review.JOBS_DIR).mkdir(exist_ok=True)
+        (folders[0] / steps_review.JOBS_DIR / "review.yaml").write_text(
+            yaml.safe_dump({"job": "review", "vendor": "claude", "model": "claude-opus-5-6", "effort": "high"}),
+            encoding="utf-8")
         seen: list[tuple[Path, str, str]] = []
 
         def chat(run_dir: Path, record: dict[str, Any], prompt: str, *_: Any, **__: Any) -> tuple[int, str]:
@@ -2206,10 +2218,14 @@ class PairTest(ReviewRunCase):
         # Uncommitted changes are only where they were made.
         runs[0].data["review"]["local"] = True
         runs[0].save()
+        # A report reused before its reviewer was kept with it: said so, not guessed.
+        del runs[1].data["reviewer"]
+        runs[1].save()
         with mock.patch.object(steps_review.run_chat, "_turn_on_opus_past_fable_limit", side_effect=chat):
             steps_review._compare(self.temp / "local-pair", "local", runs)
         self.assertEqual(seen[1][:2], (self.repo, head))
         self.assertNotIn("disposable copy", seen[1][2])
+        self.assertIn("- Antigravity, model not recorded: ", seen[1][2])
 
     def test_a_pair_with_one_finished_review_is_not_a_success(self) -> None:
         def drive(run: scheme.Run) -> int:

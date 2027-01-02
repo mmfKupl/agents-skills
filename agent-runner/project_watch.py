@@ -4099,9 +4099,9 @@ def open_run(number: int, title: str | None, *, open_antigravity: bool = False) 
     if not event.get("chat") and not title:
         raise ProjectsError("give the chat a title with --title")
     if not Path(copy).is_dir():
-        # A run that left nothing in its worktree loses the copy and keeps the branch.
-        branch = f"worktree-{Path(copy).name}"
-        for arguments in (("worktree", "add", copy, branch), ("worktree", "add", "-b", branch, copy)):
+        # A run that left nothing in its worktree keeps the branch; an ephemeral one does not, and comes back at its ref.
+        branch, at = f"worktree-{Path(copy).name}", filter(None, [record.get("ref")])
+        for arguments in (("worktree", "add", copy, branch), ("worktree", "add", "-b", branch, copy, *at)):
             added = subprocess.run(["git", "-C", workspace, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True)
             if added.returncode == 0:

@@ -3580,6 +3580,12 @@ run:
         analysed("UIB-7", other, git(other, "rev-parse", "HEAD"))
         # The project's own repository, whose checkout is on a later commit than the reviewed one.
         analysed("UIB-8", self.repo, git(self.repo, "rev-parse", "main"))
+        # The copy went with its branch; the chat, opened later, gets it back at the commit it read.
+        project_watch.cycle(read_tracker=False)
+        number = next(event["id"] for event in self.by_id().values()
+                      if event["ticket"] == "UIB-8" and event["run"] == "cross-review")
+        opened = self.ok("watch", "open", str(number), "--title", "analysis")
+        self.assertEqual(git(Path(opened["working_copy"]), "rev-parse", "HEAD"), git(self.repo, "rev-parse", "main"))
         analysed("UIB-9", other, git(other, "rev-parse", "HEAD"), by_hand=True)
 
     def test_a_pair_is_no_news_until_its_analysis_is_in(self) -> None:

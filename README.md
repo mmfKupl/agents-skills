@@ -143,7 +143,7 @@ Personal skills (in `skills-personal/`, installed only with `--personal`):
 
 Custom agents (5 roles; a role sets permissions and the output shape, the step text says what to do; see `agent-runner/SCHEMES.md`):
 
-- `implementation-worker` - the only writer, in the task worktree and the contract's owned paths; one live session per run (`--resume-job` inside one contract revision while context <200k).
+- `implementation-worker` - the only writer, in the task worktree and the contract's owned paths; one live session per run (`--resume-job` inside one contract revision while under its budget's soft limit).
 - `finding-verifier` - checks a few findings of one area in a disposable `--ephemeral-copy` worktree, without their severity, and returns for each `confirmed`, `did_not_hold_up`, `needs_a_decision`, or `could_not_check` with its own evidence and the check it ran; reads the tracker itself, read-only.
 - `reviewer` - reviews a change in a disposable copy where it may write and run tests; reads the tracker and GitHub itself.
 - `reader` - read-only: approaches, comparison, challenge, the recording, diagnosis.

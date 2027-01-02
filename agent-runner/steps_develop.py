@@ -392,6 +392,24 @@ def _sync(run: scheme.Run, reason: str, *, push_after: bool = True) -> list[dict
     return _finish_sync(run, jobs, push_after)
 
 
+def _pr_checks(work: Path, pr: int) -> list[dict[str, Any]]:
+    done = gh(work, "pr", "checks", str(pr), "--json", "name,state,bucket,link")
+    try:
+        return json.loads(done.stdout or "[]")
+    except ValueError:
+        return []
+
+
+def _red_of(items: list[dict[str, Any]]) -> str:
+    red = [item for item in items if item.get("bucket") in RED_BUCKETS]
+    return "\n".join(f"- {item['name']}: {item.get('state')} {item.get('link', '')}" for item in red)
+
+
+def _red_now(run: scheme.Run) -> str:
+    """What is red on the pull request already, without waiting for the rest."""
+    return _red_of(_pr_checks(worktree(run), state_of(run)["pr"]))
+
+
 def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
     """Waits until no check goes on; what is red then is one text."""
     state = state_of(run)
@@ -400,14 +418,9 @@ def _poll(run: scheme.Run, work: Path, pr: int) -> dict[str, Any]:
         sleep(POLL_SECONDS)
     deadline, empty = time.monotonic() + DEADLINE_MINUTES * 60, 0
     for _ in range(MAX_POLLS):
-        done = gh(work, "pr", "checks", str(pr), "--json", "name,state,bucket,link")
-        try:
-            items = json.loads(done.stdout or "[]")
-        except ValueError:
-            items = []
+        items = _pr_checks(work, pr)
         if items and all(item.get("bucket") not in ("pending", None) for item in items):
-            red = [item for item in items if item["bucket"] in RED_BUCKETS]
-            return {"red": "\n".join(f"- {item['name']}: {item.get('state')} {item.get('link', '')}" for item in red)}
+            return {"red": _red_of(items)}
         if not items:
             empty += 1
             if empty >= EMPTY_POLLS:
@@ -538,7 +551,8 @@ def _finish_merge_left_open(run: scheme.Run) -> list[dict[str, Any]]:
 
 def final_check(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
     """The rounds on the pushed head; `develop_final` has them."""
-    return develop_final.final_check(run, visible=_visible_change, wait=_wait, push=_push, finish_merge=_finish_merge_left_open)
+    return develop_final.final_check(run, visible=_visible_change, wait=_wait, red_now=_red_now, push=_push,
+                                     finish_merge=_finish_merge_left_open)
 
 
 def _check_report(run: scheme.Run) -> None:

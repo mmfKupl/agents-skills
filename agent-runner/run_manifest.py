@@ -682,7 +682,8 @@ def _argument_parser() -> argparse.ArgumentParser:
                           help="run in an automatically created and cleaned disposable git worktree copy")
     dispatch.add_argument("--ref", help="git commit SHA or ref to check out in --ephemeral-copy")
     dispatch.add_argument("--resume-job", dest="resume_job",
-                          help="resume a prior implementation-worker job's live session within the same revision when context < 200k")
+                          help="resume a prior implementation-worker job's live session within the same revision when its context "
+                               "is under the soft limit of its budget")
     dispatch.add_argument("--print-report", action="store_true",
                           help="print the full report in stdout instead of truncating large reports")
     dispatch.add_argument("--respect-reserve", action="store_true",

@@ -17,7 +17,7 @@ PAIR = ("first", "second")
 # What a copy links of another checkout: a dependency folder, whole or through DONOR_LINK, and each built library.
 DONOR_LINK = ".donor"
 LINKED_PACKAGES = (*(f"{folder}{end}" for folder in ("node_modules", "front/node_modules", "front/projects/*/node_modules")
-                     for end in ("", f"/{DONOR_LINK}")), "front/dist/*")
+                     for end in ("", f"/{DONOR_LINK}*")), "front/dist/*")
 
 
 def link_entries(donor: Path, folder: Path, root: Path) -> bool:
@@ -37,6 +37,13 @@ def link_entries(donor: Path, folder: Path, root: Path) -> bool:
         link = folder / entry.relative_to(donor)
         link.parent.mkdir(exist_ok=True)
         link.symlink_to(os.readlink(entry) if entry in inside else entry)
+    # A package keeps a version that differs from the root's in a dependency folder of its own.
+    copy = folder.parents[len(donor.relative_to(root).parts) - 1]
+    for number, package in enumerate(inside.values()):
+        nested, place = root / package / "node_modules", copy / package / "node_modules"
+        if "node_modules" not in package.parts and nested.is_dir() and place.parent.is_dir() and not place.exists():
+            (folder / f"{DONOR_LINK}{number}").symlink_to(nested)
+            place.symlink_to(nested)
     return True
 
 
@@ -55,6 +62,13 @@ def closed(workspace: dict[str, Any]) -> list[str]:
     return [str(Path(folder).resolve()) for folder in workspace.get("closed_dirs", [])]
 
 
+def hides(workspace: dict[str, Any], folder: Path) -> bool:
+    """Whether a job of `workspace` does not read `folder`: it lies in a closed one and in none the job is given."""
+    given = [Path(item).resolve() for item in (*workspace.get("read_dirs", []), *workspace.get("open_dirs", []))]
+    return (any(Path(root) in folder.parents for root in closed(workspace))
+            and not any(item in (folder, *folder.parents) for item in given))
+
+
 def _kept(task: dict[str, Any], inside: list[Path]) -> list[str]:
     """What the job needs that lies inside these folders: its working folder, the folders its packet names, its
     claims, and the packages its copy links to, which may lie in another copy of the repository."""
@@ -67,7 +81,7 @@ def _kept(task: dict[str, Any], inside: list[Path]) -> list[str]:
     kept += [link for pattern in LINKED_PACKAGES for link in sorted(cwd.glob(pattern)) if link.is_symlink()]
     found = (Path(folder).resolve() for folder in kept)
     return list(dict.fromkeys(str(folder) for folder in found
-                              if folder.is_dir() and any(root in folder.parents for root in inside)))
+                              if folder.exists() and any(root in folder.parents for root in inside)))
 
 
 def reopened(task: dict[str, Any]) -> list[str]:

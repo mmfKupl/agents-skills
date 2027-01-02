@@ -533,7 +533,7 @@ def _node_modules_matches_lockfile(donor_nm: Path, target_lock: Path) -> bool | 
 FRONT_DIST_EXCLUDED_CHILDREN = frozenset({"test-out", "out-tsc"})
 
 
-def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hardlink: bool = False) -> None:
+def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hardlink: bool = False, own_packages: bool = False) -> None:
     """Populate untracked node_modules, front/dist, and front/version.json from donor checkouts.
 
     `hardlink=True` uses `cp -al` (falling back to symlinks if unsupported or cross-device) so that
@@ -614,7 +614,7 @@ def populate_worktree_dependencies(source_root: Path, target_root: Path, *, hard
                 continue
         with contextlib.suppress(OSError):
             root = donor_src.parents[len(Path(nm_rel).parts) - 1]
-            if hardlink or not closed_folders.link_entries(donor_src, dst_nm, root):
+            if not (own_packages and closed_folders.link_entries(donor_src, dst_nm, root)):
                 dst_nm.symlink_to(donor_src)
     version_dst = target_root / "front" / "version.json"
     if not version_dst.exists() and version_dst.parent.is_dir():
@@ -642,7 +642,7 @@ def _worktree_lock(repo_root: Path):
 
 
 @contextlib.contextmanager
-def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str | None = None):
+def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str | None = None, own_packages: bool = False):
     """Create a disposable detached git worktree with uncommitted edits and node_modules links."""
     top = subprocess.run(
         ["git", "-C", str(source_workspace), "rev-parse", "--show-toplevel"],
@@ -697,7 +697,7 @@ def _ephemeral_worktree_copy(source_workspace: Path, preserve_to: Path, ref: str
                 if src.is_symlink() or src.is_file():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst, follow_symlinks=False)
-        populate_worktree_dependencies(repo_root, copy_dir, hardlink=False)
+        populate_worktree_dependencies(repo_root, copy_dir, own_packages=own_packages)
         yield copy_dir
     finally:
         probe_targets = (
@@ -985,7 +985,8 @@ def dispatch(
             target_ws = Path(workspace).resolve()
             if ephemeral_copy:
                 probes_dir = job_dir / "probes"
-                target_ws = stack.enter_context(_ephemeral_worktree_copy(target_ws, probes_dir, ref=ref))
+                own = closed_folders.hides({**(closed or {}), "read_dirs": effective_read_dirs}, target_ws)
+                target_ws = stack.enter_context(_ephemeral_worktree_copy(target_ws, probes_dir, ref=ref, own_packages=own))
             task = build_task(
                 job_id=job_id, role=role, profile=profile, model=selected,
                 effort=job_effort, prompt=header(selected) + prompt,

@@ -508,7 +508,9 @@ final-check → closeout`
   for it, nor for a sibling's run under the lock. The tests write into `checkout/`, so the reviewer's copy
   is made from the repository at the head commit. Of that repository the reviewer reads only what its copy
   links to, the dependency folders and the built libraries; a package of the repository that a dependency
-  folder links (npm workspaces) resolves in the copy. The limit: the packages and `front/dist` of `checkout/` are
+  folder links (npm workspaces) resolves in the copy, with its own `node_modules` linked. The copy holds only
+  what is committed, so a package whose entry is a build result is built there first. A copy for a job that
+  reads the folder it was made from links each dependency folder whole. The limit: the packages and `front/dist` of `checkout/` are
   hardlinks of the files the reviewer's copy links to, so a check that rewrites one of them in place changes it
   under the reviewer, and one that builds a folder no other checkout has may be linked to from that copy.
   The reviewer's packet then has no `tests.md`, only the commands, and a test of the change that none of them

@@ -16,6 +16,7 @@ from typing import Any, Iterator
 
 import agent_models
 import closed_folders
+import compaction
 from agent_models import LimitsError, RunnerError
 
 NAME = "gemini"
@@ -588,7 +589,8 @@ def job_launch(
         budget_note += "\n" + HOST_COMMANDS_NOTE.format(cwd=task["workspace"]["cwd"])
         budget_note += GITHUB_COMMANDS_NOTE.format(commands=commands) if commands else ""
     if resume_session:
-        prompt = f"{budget_note}\n\n{worker_prompt}"
+        # The session has its instructions, but a job that compacts has a new folder for its files.
+        prompt = f"{compaction.note(task)}{budget_note}\n\n{worker_prompt}"
     else:
         prompt = f"{instructions}\n{budget_note}\n\n{worker_prompt}"
     return command, prompt
@@ -705,7 +707,7 @@ BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A reviewer's history is compacted as it goes, at 650k for every size, and after the last compaction it is stopped
+# The history of a reviewer or a worker is compacted as it goes, at 650k for every size, and after the last compaction it is stopped
 # near 600k and answers in one more turn. Its soft and hard limits only stop a CLI that does not compact.
 REVIEWER_COMPACTION = {"window_tokens": 650000, "finish_tokens": 600000}
 REVIEWER_BUDGETS = {

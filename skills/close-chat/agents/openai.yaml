@@ -1,0 +1,6 @@
+interface:
+  display_name: "Close Chat"
+  short_description: "Free what this chat took before it is archived."
+  default_prompt: "Use $close-chat to remove this chat's worktrees, builds, temporary files and dev stands before archiving it, keeping what is needed to review its work."
+policy:
+  allow_implicit_invocation: false

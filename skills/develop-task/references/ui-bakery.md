@@ -72,6 +72,8 @@ The exceptions to `$develop-please` when it runs under develop-task:
   `/e2e-preview projects/e2e/tests/<dir-or-spec>`. How to wait for a PR's preview
   and sign in to it: [`../../review-task/references/ui-bakery.md`](../../review-task/references/ui-bakery.md).
   A scenario the preview cannot show runs on a local stand (`## Dev Stands`).
+- **A red Hetzner workflow:** never rerun it with `gh run rerun --failed`: its jobs then wait
+  for a runner that is gone.
 
 Every Linear text is in English per `.codex/skills/linear-issue-writing/SKILL.md`.
 

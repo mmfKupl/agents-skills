@@ -26,7 +26,8 @@ request's preview is the default. Run a scenario on a local stand when the previ
 do what it needs, as the text of `steps/stand.md` says, and write why. When `stand.yaml`
 says there is no place, look first whether the preview has come up since.
 
-A failed assertion is a defect of this change and starts a fix. When the change did not
+A failed assertion is a defect of this change and starts a fix. The assertions of a walk are
+what the walk itself ran; a red check of the pull request is not one of them. When the change did not
 cause it, put the proof in `not_this_change`: the same step failing without the change, or
 the developer's answer that it is fine.
 

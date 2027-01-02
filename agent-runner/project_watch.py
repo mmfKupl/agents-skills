@@ -39,6 +39,7 @@ import repository_sync
 import run_chat
 import scheme
 import steps_common as common
+import steps_review
 import usage_limits
 import workflow_context as wctx
 from agent_projects import ProjectsError
@@ -1212,9 +1213,10 @@ def _by(event: dict[str, Any]) -> str:
 
 def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: Path,
                 name: str | None = None, worktree: str | None = None, access: str = "no_writes",
-                event: int | None = None, pair: int | None = None) -> int:
+                event: int | None = None, pair: int | None = None, ref: str | None = None) -> int:
     """Start a full chat that outlives this process, and return its process id. With
-    `event`, a report that the chat files names that event as its run."""
+    `event`, a report that the chat files names that event as its run. With `ref`, its
+    worktree is a copy at that commit which goes when the chat ends."""
     run_dir.mkdir(parents=True)
     prompt_file = run_dir / "trigger-prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
@@ -1226,8 +1228,9 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
     command += ["--name", name] if name else []
     if worktree:
         command += ["--worktree", worktree]
-        origin_ref = repository_sync.known_ref(Path(repository))
-        if origin_ref:
+        if ref:
+            command += ["--ref", ref, "--ephemeral-worktree"]
+        elif origin_ref := repository_sync.known_ref(Path(repository)):
             command += ["--ref", origin_ref]
     environment = {
         **{key: value for key, value in os.environ.items()
@@ -1559,8 +1562,9 @@ def _run_dir(event: dict[str, Any], root: Path) -> Path:
     return _fresh(projects._project_dir(root, event["project"]) / "runs" / f"{_stamp()[:10]}-{stem}")
 
 
-def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]]) -> None:
-    """`partners` are the runs of the event's pair, itself included."""
+def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]], partners: list[dict[str, Any]],
+           events: list[dict[str, Any]]) -> None:
+    """`partners` are the runs of the event's pair, itself included; `events` are all on record."""
     event.pop("anew", None)
     try:
         _, project = projects._load_project(root, event["project"])
@@ -1585,6 +1589,20 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
             if event.get("words"):
                 # What the developer wrote when they sent the ticket to the project chat.
                 text += f"\n{event['words']}"
+            copy = event.get("copy")
+            if text.startswith("/cross-review analyze") and not event.get("analysis"):
+                # Queued by hand, it names the reports itself: a filed one by the file name that every copy of it keeps,
+                # such as a link of the news or the board, or one by its path in a run folder.
+                folders = {other["id"]: other.get("run_dir") for other in events}
+                ticket = projects._load_ticket(projects._ticket_path(root, event["ticket"]), event["ticket"])[0]
+                filed = {Path(item["path"]).name: (Path(folders[item["event"]]), item["path"]) for item in ticket["reports"]
+                         if (item["project"], item["kind"]) == (event["project"], "review") and folders.get(item.get("event"))}
+                named = [filed[name] for name in dict.fromkeys(re.findall(r"[\w.-]+\.md", text)) if name in filed]
+                paths = dict.fromkeys(map(Path, re.findall(r"/[^\s()\[\]]+/report\.md", text)))
+                named += [(path.parent, str(path)) for path in paths if path.is_file()]
+                if named and (told := steps_review.reviewed(named)):
+                    lines, copy = told
+                    text = "\n".join([text, "The reviews:", *lines])
             origin = ("Started from the project chat, where the developer asked for it.\n" if "asked" in event else
                       f"Started by the trigger \"{event['trigger']}\": {event['ticket']} was {event['what']}.\n"
                       + (f"A check sorted this event as `{event['run']}`.\n" if event.get("check_dir") else ""))
@@ -1605,9 +1623,9 @@ def _start(event: dict[str, Any], root: Path, triggers: dict[str, dict[str, Any]
                     "mention it or compare with it in your report. Reports of earlier reviews are yours to read as "
                     "usual.\n"
                 )
-            pid = _spawn_chat(project["repository"], run["model"], run["effort"], prompt, run_dir,
-                              name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:], access=_access(event, run),
-                              event=event["id"], pair=pair_id)
+            pid = _spawn_chat(copy["repo"] if copy else project["repository"], run["model"], run["effort"], prompt,
+                              run_dir, name=f"{event['run']}: {event['ticket']}", worktree=run_dir.name[11:],
+                              access=_access(event, run), event=event["id"], pair=pair_id, ref=copy and copy["ref"])
     except (ProjectsError, agent_models.RunnerError, OSError, KeyError, scheme.SchemeError) as error:
         event.update(state="failed", note=f"could not start: {error}")
         return
@@ -2696,6 +2714,10 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
         runs = [_run(event, triggers) for event in reviews]
         lines = [f"- {event['who']} ({run['model']}, {run['effort']}): {found[-1]['path']}"
                  for event, run, found in zip(reviews, runs, filed)]
+        # Runs of the review scheme say themselves what their reviewers ran on and what they read.
+        told = steps_review.reviewed([(Path(str(event.get("run_dir"))), found[-1]["path"])
+                                      for event, found in zip(reviews, filed)])
+        lines, copy = told or (lines, None)
         state["next_id"] = state.get("next_id", 0) + 1
         model, effort = ANALYSIS_RUN
         trigger_obj = triggers.get(reviews[0].get("trigger") or "") or {}
@@ -2710,7 +2732,8 @@ def _queue_analyses(state: dict[str, Any], root: Path, triggers: dict[str, dict[
             "url": reviews[0].get("url"), "what": "both reviews of a pair are in", "state": "waiting",
             "asked": {"command": "\n".join([f"/cross-review analyze {ticket}", "The two reports:", *lines]),
                       "model": model, "effort": effort},
-            "pair": pair, "analysis": True, "known": True, **({"urgent": True} if reviews[0].get("urgent") else {})})
+            "pair": pair, "analysis": True, "known": True, **({"copy": copy} if copy else {}),
+            **({"urgent": True} if reviews[0].get("urgent") else {})})
 
 
 def _pair_place(parts: list[dict[str, Any]]) -> str:
@@ -3201,7 +3224,7 @@ def cycle(read_tracker: bool = True) -> list[str]:
                                                           f"{event['id']}` starts it."))
                         fresh_news.append((event["project"], {"kind": "held", "event": event["id"], "text": text}))
                 elif before == "waiting" and running < limit and not paused():
-                    _start(event, root, triggers, _partners(state, event))
+                    _start(event, root, triggers, _partners(state, event), state["events"])
                     running += event["state"] == "started"
                     # A run that started by itself is news to the project chat, which shows
                     # it to the developer. One that a chat asked for is known there already.
@@ -4136,9 +4159,9 @@ def open_run(number: int, title: str | None, *, open_antigravity: bool = False) 
     if not event.get("chat") and not title:
         raise ProjectsError("give the chat a title with --title")
     if not Path(copy).is_dir():
-        # A run that left nothing in its worktree loses the copy and keeps the branch.
-        branch = f"worktree-{Path(copy).name}"
-        for arguments in (("worktree", "add", copy, branch), ("worktree", "add", "-b", branch, copy)):
+        # A run that left nothing in its worktree keeps the branch; an ephemeral one does not, and comes back at its ref.
+        branch, at = f"worktree-{Path(copy).name}", filter(None, [record.get("ref")])
+        for arguments in (("worktree", "add", copy, branch), ("worktree", "add", "-b", branch, copy, *at)):
             added = subprocess.run(["git", "-C", workspace, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True)
             if added.returncode == 0:

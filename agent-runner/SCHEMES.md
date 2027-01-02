@@ -418,8 +418,15 @@ final-check → closeout`
 - What a round finds (a finding still there, a new confirmed P0-P2 defect, a failed assertion of a scenario, a red
   check) goes to the worker in one turn, `fix-<n>`, then the contract's checks, a push and the next round. A new cut goes
   into it like any other. A run pushes code three times at most, and a fix that changed nothing counts too; what is open
-  then, a walk that was skipped, or a check nobody could decide stops the run with a question. An answer is heard by the
-  checks that were open and allows one more push. Only cuts stop no run: at a limit, or when their check could not decide
+  then, a walk that was skipped, or a check nobody could decide stops the run with a question. The `next:` lines the chat
+  writes under the developer's answer say what follows:
+  - `record`, also an answer without such a line: a walk that is open or showed something is made again before any
+    check, and what it shows replaces what the walks of this head showed; claims about the code are checked again on the
+    round's place while it answers. A walk that is still `skipped` buys no push.
+  - `skip walk`: `not_needed` with the answer, and what the walk showed is listed as not checked on this head.
+  - `fix`: the fix at once, with no walk before it.
+  - `leave <id>`: the finding is closed, also when a later walk of this head shows it again.
+  Only `fix` and `record` allow one more push. Only cuts stop no run: at a limit, or when their check could not decide
   them, they go to `not-fixed.yaml` with that reason. Before the run finishes, each finding left before a later fix is
   checked once more, and one that the fix closed leaves the list. Nothing else is handed over while open.
 - `sync` merges `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A merge of the target

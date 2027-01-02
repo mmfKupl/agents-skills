@@ -73,7 +73,8 @@ class RepositorySyncTest(unittest.TestCase):
         # On another branch the local default branch moves, but not where the repository is only fetched.
         git(fetched, "checkout", "-q", "-b", "mine")
         self.assertEqual(git(elsewhere, "rev-parse", "dev"), second)
-        self.assertEqual(repository_sync.sync(fetched, force=True), "origin/dev")
+        repository_sync._done.clear()
+        self.assertEqual(repository_sync.sync(fetched), "origin/dev")
         self.assertEqual(git(fetched, "rev-parse", "dev"), self.first)
 
     def test_broken_repository_and_entry_are_named_and_the_others_are_refreshed(self) -> None:

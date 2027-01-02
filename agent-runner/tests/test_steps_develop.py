@@ -114,6 +114,10 @@ class DevelopRunCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def answer(self, folder: Path, text: str) -> int:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return scheme.main("develop-task", ["next", str(folder), "--answer", text])
+
     def no_place(self, _run: scheme.Run, _current: dict[str, Any], folder: Path) -> list[dict[str, Any]]:
         self.events.append(f"place:{folder.name}")
         (folder / stand_place.STAND_FILE).write_text("status: not_needed\nreason: a test\n", encoding="utf-8")
@@ -1951,10 +1955,6 @@ class DevelopFixTest(DevelopRunCase):
         self.assertNotIn("## Step closeout", printed)
         return folder, scheme.open_run(folder).data["question"]
 
-    def answer(self, folder: Path, text: str) -> int:
-        with contextlib.redirect_stdout(io.StringIO()):
-            return scheme.main("develop-task", ["next", str(folder), "--answer", text])
-
     def test_the_check_of_a_fix_is_given_the_ticket_and_its_saved_text(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         folder = self.create("small")
@@ -2215,6 +2215,22 @@ class DevelopFixTest(DevelopRunCase):
         self.assertIn("F1 is fine as it is", self.prompts["fix-round-3-review-F1"])
         self.assertNotIn("worker:fix-4", self.events)
 
+    def test_the_report_of_a_stop_counts_a_finding_that_a_later_fix_broke_again(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins"), confirmed("F2", "A label is off")]}
+        self.recheck_verdicts = {f"fix-round-{number}": "confirmed"
+                                 for number in ("1-review-F2", "2-review-F1", "3-review-F1")}
+        folder, _ = self.to_stop()
+        self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], ["review/F1"])
+
+    def test_an_answer_to_leave_a_finding_does_not_close_it_in_its_last_check(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins"),
+                                         {**confirmed("F2", "No test for the save"), "kind": "test"}]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
+        folder, _ = self.to_stop()
+        self.recheck_verdicts = {"left-review-F2": "confirmed"}
+        self.assertEqual(self.answer(folder, "fix F1, leave review/F2"), scheme.EXIT_DONE)
+        self.assertIn("an answer of the developer to leave one does not close it", self.prompts["left-review-F2"])
+
     def test_an_answer_that_does_not_close_the_finding_gets_one_more_fix(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
         self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
@@ -2341,6 +2357,8 @@ class DevelopFixTest(DevelopRunCase):
                          [("review/F1", "a cut still open at the limit of 3 pushes of code")])
         # The cut was checked on this head a moment ago: it is not asked again.
         self.assertFalse([event for event in self.events if event.startswith("dispatch:left-")])
+        # A run that stops later counts it once.
+        self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], ["review/F1"])
 
         # A defect open beside it stops the run, as before.
         self.temp, self.pr = self.temp / "with-a-defect", None
@@ -3373,6 +3391,17 @@ class DevelopFinalCheckTest(DevelopRunCase):
         self.assertIn("## Step closeout", self.go(folder))
         self.assertEqual(self.record(folder, "final-check")["pushes"], 2)
 
+    def test_a_scenario_that_still_fails_after_the_last_push_is_open_in_the_report_of_the_stop(self) -> None:
+        folder, _ = self.start(visible_change=True)
+        for number in (1, 2, 3):
+            self.place(folder, f"final-{number}")
+            self.go(folder)
+            self.walk(folder, f"final-{number}", "failed")
+            if number < 3:
+                self.go(folder)
+        self.go(folder, scheme.EXIT_STOP)
+        self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], ["final-3/S1"])
+
     def test_the_recording_is_judged_and_what_it_shows_is_judged_anew_by_the_next_walk(self) -> None:
         self.review_claims = {"final-1-recording": [confirmed("F1", "The label is cut off")]}
         folder, _ = self.start(visible_change=True)
@@ -3400,7 +3429,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
         self.walk(folder, name, **changes)
 
     def test_a_case_the_recording_lacks_is_recorded_again_without_a_fix_or_a_push(self) -> None:
-        self.review_claims = {"final-1-recording": [self.gap(), self.gap("F2", "could_not_check")]}
+        label = {**confirmed("F3", "A label is cut off"), "severity": "P3"}
+        self.review_claims = {"final-1-recording": [self.gap(), self.gap("F2", "could_not_check"), label]}
         folder, _ = self.start(visible_change=True)
         self.record_again(folder, "final-1")
         self.assertIn("Find where the pushed change runs", self.go(folder))
@@ -3414,7 +3444,11 @@ class DevelopFinalCheckTest(DevelopRunCase):
             for outcome in ("success", "failure")])
         self.assertIn("the last walk also had form: the last save wins", self.go(folder))
         self.walk(folder, "final-1-repeat-1")
-        self.assertIn("## Step closeout", self.go(folder))
+        printed = self.go(folder)
+        self.assertIn("## Step closeout", printed)
+        self.assertIn(str(folder / "final-1-repeat-1" / evidence.EVIDENCE_FILE), printed)
+        self.assertNotIn(str(folder / "final-1" / evidence.EVIDENCE_FILE), printed)
+        self.assertIn("final-1-recording/F3", (folder / develop_fix.NOT_FIXED_FILE).read_text(encoding="utf-8"))
         self.assertIn("final-1-repeat-1-recording", self.launches)
         self.assertNotIn("worker:fix-2", self.events)
         self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], 1)
@@ -3422,7 +3456,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
 
     def test_a_recording_incomplete_after_two_repeats_is_a_question_that_names_the_case(self) -> None:
         names = ("final-1", "final-1-repeat-1", "final-1-repeat-2")
-        self.review_claims = {f"{name}-recording": [self.gap()] for name in names}
+        self.review_claims = {f"{name}-recording": [self.gap()] for name in (*names, "final-1-answered-1")}
         folder, _ = self.start(visible_change=True)
         for name in names[:-1]:
             self.record_again(folder, name)
@@ -3432,6 +3466,21 @@ class DevelopFinalCheckTest(DevelopRunCase):
         self.assertIn("The recording still lacks, after 2 repeats: Password reset is not recorded",
                       scheme.open_run(folder).data["question"])
         self.assertNotIn("worker:fix-2", self.events)
+        self.assertEqual(self.answer(folder, "the mail server works now"), scheme.EXIT_DONE)
+        self.walk(folder, "final-1-answered-1")
+        self.go(folder)
+        self.record_again(folder, "final-1-answered-1-repeat-1")
+        self.assertIn("## Step closeout", self.go(folder))
+
+    def test_an_open_defect_stops_the_run_before_a_recording_is_repeated(self) -> None:
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")], "final-1-recording": [self.gap()]}
+        self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
+        folder, _ = self.start(visible_change=True)
+        self.record_again(folder, "final-1")
+        self.go(folder, scheme.EXIT_STOP)
+        question = scheme.open_run(folder).data["question"]
+        self.assertIn("review/F1 [P1] The old value wins: could_not_check", question)
+        self.assertIn("The recording still lacks: Password reset is not recorded", question)
 
     def test_a_defect_is_fixed_first_and_the_recording_after_it_covers_the_missing_case(self) -> None:
         self.review_claims = {"final-1-recording": [self.gap(), confirmed("F2", "The label is cut off")]}

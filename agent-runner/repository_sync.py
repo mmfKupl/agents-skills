@@ -112,14 +112,14 @@ def _update(repo: Path, branch: str, fetch_only: bool) -> None:
         _git(repo, "merge", "-q", "--ff-only", remote, timeout=15)
 
 
-def sync(repo_path: Path, *, force: bool = False) -> str | None:
+def sync(repo_path: Path) -> str | None:
     """Refresh one repository, when it is due, and return its `origin/<default>`, so that
     a new worktree starts from it and not from a stale local branch."""
     repo = _folder(repo_path)
     key = str(repo)
     with _locks.setdefault(key, threading.Lock()):
         done = _done.get(key)
-        if done and not force and time.monotonic() - done[0] < SYNC_SECONDS:
+        if done and time.monotonic() - done[0] < SYNC_SECONDS:
             return done[1]
         ref = None
         repositories = listed(projects.home())[0]

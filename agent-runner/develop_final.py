@@ -162,10 +162,14 @@ def _walked(run: scheme.Run, record: dict[str, Any]) -> list[str]:
     return evidence.names(run.dir / record["walk"]) if record.get("walk") else []
 
 
-def _drop_walk(current: dict[str, Any]) -> None:
-    """The round walks again: what judged the walk it had no longer counts."""
-    if name := current.pop("recording", None):
-        current.setdefault("replaced", []).append(name)
+def _drop_walk(current: dict[str, Any], *, answered: bool = False) -> None:
+    """The round walks again: what judged the walk it had no longer counts. Without the developer's answer no code
+    changed and nobody accepted anything, so what that recording showed of the change still counts."""
+    name = current.pop("recording", None)
+    if answered:
+        current.pop("kept", None)
+    elif name:
+        current.setdefault("kept", []).append(name)
     for key in ("walk", "judged", "gaps"):
         current.pop(key, None)
 
@@ -213,6 +217,9 @@ def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str,
         if unwatched:
             run.mark(f"Nobody judged the recording in {current['walk']}: {unwatched}.")
     current["judged"] = True
+    # A walk nobody made shows nothing, so what the one before it showed stays.
+    if evidence.recording(folder).get("status") == "done":
+        current["shown"] = _shown(run, current)
     run.save()
 
 
@@ -230,16 +237,22 @@ def _failed_scenarios(run: scheme.Run, walk: str) -> list[dict[str, Any]]:
     return found
 
 
+def _shown(run: scheme.Run, current: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the walks of the pushed head showed of the change: each failed scenario and each claim of their recordings."""
+    failed = _failed_scenarios(run, current["walk"]) if current.get("walk") else []
+    recordings = [*current.get("kept", []), *([current["recording"]] if current.get("recording") else [])]
+    return [*failed, *confirmed(run, recordings)[0]]
+
+
 def _open(run: scheme.Run, record: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
     """The claims that are open on the pushed head. What an earlier walk showed is judged by this one."""
     names = [name for name in review_dirs(run) if name in REVIEW_DIRS] + [name for item in record["rounds"] for name in item["reviews"]]
     verdicts = current["verdicts"]
     claims = [claim for claim in confirmed(run, names)[0] if verdicts.get(claim["id"], {}).get("verdict", "did_not_hold_up") != "did_not_hold_up"]
-    seen = confirmed(run, [current["recording"]])[0] if current.get("recording") else []
-    failed = _failed_scenarios(run, current["walk"]) if current.get("walk") else []
-    for claim in (*seen, *failed):
+    shown = _shown(run, current)
+    for claim in shown:
         verdicts[claim["id"]] = {"verdict": "confirmed", "evidence": "seen in the walk of the pushed head"}
-    return [*claims, *failed, *seen]
+    return [*claims, *shown]
 
 
 def _ask_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], left: list[dict[str, Any]]) -> None:
@@ -283,7 +296,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                            folder=f"final-{number}-answered-{told}")
             if current.pop("walk_open", False):
                 current.pop("repeats", None)
-                _drop_walk(current)
+                _drop_walk(current, answered=True)
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
@@ -336,8 +349,9 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 continue
             current.update(red=outcome.get("red"), waited=True)
             run.save()
-        state["superseded"] = [*(past["recording"] for past in rounds[:-1] if past.get("recording")),
-                               *(name for past in rounds for name in past.get("replaced") or [])]
+        # The walks of an earlier round are judged by the walk after its fix.
+        state["superseded"] = [name for past in rounds[:-1]
+                               for name in (*past.get("kept", []), past.get("recording")) if name]
         not_fixed(run)
         left, skipped = _open(run, record, current), ""
         if current.get("walk"):
@@ -349,11 +363,15 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             _ask_fix(run, record, current, left)
             continue
         gaps = current.get("gaps") or []
-        if gaps and current.get("repeats", 0) < RECORDING_REPEATS:
+        # With a defect or a red check open the round stops anyway, and its walk is made after the fix.
+        only_cuts = not current["red"] and all(claim["kind"] == "simpler" for claim in left)
+        if gaps and only_cuts and current.get("repeats", 0) < RECORDING_REPEATS:
             # Only the recording falls short: walked again, with no change to the code and no push.
             current["repeats"] = current.get("repeats", 0) + 1
             _drop_walk(current)
-            current.update(asked=None, place_done=False, folder=f"final-{number}-repeat-{current['repeats']}")
+            # Named after the walk the repeats belong to: after an answer their count starts again.
+            current.update(asked=None, place_done=False,
+                           folder=f"{folder.name.split('-repeat-')[0]}-repeat-{current['repeats']}")
             run.save()
             continue
         limit = f"{state.get('push_limit', MAX_PUSHES)} pushes of code"
@@ -373,7 +391,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]
         if skipped:
             lines.append(f"- The scenarios were not walked: {skipped}")
-        lines += [f"- The recording still lacks, after {RECORDING_REPEATS} repeats: {line}" for line in gaps]
+        repeated = f", after {current['repeats']} repeats" if current.get("repeats") else ""
+        lines += [f"- The recording still lacks{repeated}: {line}" for line in gaps]
         if current["red"]:
             lines.append(f"- The pull request's checks are red:\n{current['red']}")
         raise common.Stop(f"the pushed change was not handed over. Open after {state.get('pushes', 0)} "

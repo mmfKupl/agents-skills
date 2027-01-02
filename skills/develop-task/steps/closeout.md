@@ -30,9 +30,10 @@ A good report:
   once per verified commit with its result and note when sibling reviews or `settle`
   reused it, rather than listing duplicate runs), and under `Not checked`
   only what may be broken and was not checked, with the reason and what would confirm it;
-- says under `How to see it` which scenario ran where, from each `evidence.yaml` and
-  `stand.yaml` of the last `final-<n>/` folder, and for one on a local stand why the preview
-  was not enough;
+- says under `How to see it` which scenario ran where, from the `evidence.yaml` and
+  `stand.yaml` you are given, and for one on a local stand why the preview was not enough.
+  Their folder is the walk that counts: attach the media of that folder only, never those of
+  an earlier `final-*/` folder, whose recording was incomplete or judged again;
 - says `partial review: not read <what>` in `Details` when a review was marked partial
   after stopping at its context limit with items left unread;
 - gives the pull request, the branch and the ticket under `State`, and for a run with a

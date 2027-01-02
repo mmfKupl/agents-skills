@@ -609,6 +609,12 @@ def _review_files(run: scheme.Run) -> list[Path]:
             for name in (scheme.REPORT_FILE, steps_review.FINDINGS_FILE)]
 
 
+def _last_walk(run: scheme.Run) -> list[Path]:
+    """The evidence and the place of the walk that counts; an earlier one was made again or judged anew."""
+    walk = ((state_of(run).get("final") or {}).get("rounds") or [{}])[-1].get("walk")
+    return [run.dir / walk / name for name in (evidence.EVIDENCE_FILE, stand_place.STAND_FILE)] if walk else []
+
+
 def chat_writes_scope(run: scheme.Run) -> bool:
     return run.size != "draft" and not state_of(run).get("scope_exists")
 
@@ -623,9 +629,7 @@ CHAT_FILES = {
     "contract": lambda run: [run.dir / "ticket.md", run.dir / SCOPE_FILE, *criteria_files()],
     "closeout": lambda run: [run.dir / "ticket.md", run.dir / CONTRACT_FILE, run.dir / SCOPE_FILE,
                              *sorted({*run.dir.glob("*verify.md"), *run.dir.glob("fix*.md"), *run.dir.glob("*-fix-*.md")}),
-                             *(path for path in sorted(run.dir.glob(f"final-*/{evidence.EVIDENCE_FILE}"))
-                               if not path.parent.name.endswith(develop_final.RECORDING)),
-                             *sorted(run.dir.glob(f"final-*/{stand_place.STAND_FILE}")), run.dir / develop_final.WARNINGS_FILE, run.dir / SETUP_FILE, run.dir / NOT_FIXED_FILE,
+                             *_last_walk(run), run.dir / develop_final.WARNINGS_FILE, run.dir / SETUP_FILE, run.dir / NOT_FIXED_FILE,
                              run.dir / FINAL_REVIEW_FILE,
                              *_review_files(run), run.dir / CHECKS_DIR, run.dir / scheme.RUN_FILE,
                              run.scheme.root / "SKILL.md"],

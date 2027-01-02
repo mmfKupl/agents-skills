@@ -275,12 +275,19 @@ def not_fixed(run: scheme.Run) -> list[dict[str, Any]]:
 def open_at_stop(run: scheme.Run) -> list[dict[str, Any]]:
     """What is open when a run stops: what stays for the developer, and what was to be fixed and no check has closed."""
     state = state_of(run)
-    rounds = [*((state.get("final") or {}).get("rounds") or []),
-              *(past for merge in (state.get("settled") or {}).values() for past in merge["rounds"])]
-    closed = {cid for past in rounds for cid, value in past["verdicts"].items() if value["verdict"] == "did_not_hold_up"}
+    final = (state.get("final") or {}).get("rounds") or []
+    rounds = [*(past for merge in (state.get("settled") or {}).values() for past in merge["rounds"]), *final]
+    # Each round asks a claim anew, so its last verdict counts.
+    latest = {cid: value["verdict"] for past in rounds for cid, value in past["verdicts"].items()}
+    # The `final-` reviews are the recordings; what counts of them is what the last walk showed.
+    shown = next((past["shown"] for past in reversed(final) if "shown" in past), [])
+    reviews = [name for name in _current(run) if not name.startswith("final-")]
+    left = _left(run)
+    listed = {claim["id"] for claim in left}
     pending = [{**claim, "why": "it was to be fixed when the run stopped"}
-               for claim in confirmed(run, _current(run))[0] if claim["id"] not in closed]
-    return _rows([*_left(run), *pending])
+               for claim in (*confirmed(run, reviews)[0], *shown)
+               if claim["id"] not in listed and latest.get(claim["id"]) != "did_not_hold_up"]
+    return _rows([*left, *pending])
 
 
 def leave_open(run: scheme.Run, claims: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]], limit: str) -> bool:
@@ -405,7 +412,9 @@ def check_again(run: scheme.Run, prefix: str, claims: list[dict[str, Any]], verd
             "answer. Answer `confirmed` only when the problem is still there. Wrap multi-step or env-setting checks in a "
             "scratch script rather than raw `&&`/`env`.")
     if dev_answers:
-        note += (" If the developer's answer resolves or dismisses a claim, return `did_not_hold_up` for it citing that "
+        note += (" No fix was made for these claims, so an answer of the developer to leave one does not close it: "
+                 "answer `did_not_hold_up` only when the code no longer has the problem." if left else
+                 " If the developer's answer resolves or dismisses a claim, return `did_not_hold_up` for it citing that "
                  "answer.")
     if chat_notes:
         note += (" Decisions under 'Decisions taken by the chat without asking the developer' were not approved by the "

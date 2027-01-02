@@ -762,9 +762,14 @@ def _resolve_same_as(claim: dict[str, Any], reviewed: list[dict[str, Any]]) -> N
         del claim[F.SAME_AS]
 
 
-def _merged(run: scheme.Run) -> dict[str, Any]:
+def _claim_files(run: scheme.Run) -> tuple[dict[str, Any], str]:
+    """The claims the steps wrote down, and the digest the findings built from them carry."""
     sources = {source: F.load(run.dir / file) for source, file in CLAIM_FILES if (run.dir / file).is_file()}
-    digest = hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return sources, hashlib.sha256(json.dumps(sources, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _merged(run: scheme.Run) -> dict[str, Any]:
+    sources, digest = _claim_files(run)
     path = run.dir / FINDINGS_FILE
     findings = F.load(path)
     if findings.get("from") != digest:
@@ -856,7 +861,8 @@ def _verify(run: scheme.Run, job: common.Job, findings: dict[str, Any]) -> list[
 
 def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Has the chat record once more what the confirmed claims about the recording say it lacks, and watches the new
-    recording. Returns the findings with the new watch claims in place of the earlier ones, the jobs and the turns."""
+    recording. Returns the findings with the new watch claims in place of the earlier claims about the recording, the
+    jobs and the turns."""
     again, first = run.data.get("recorded_again"), run.dir / evidence.FIRST_EVIDENCE_FILE
     if not again:
         evidence.write_missing(run.dir, evidence.gap_lines(F.recording_gaps(findings)))
@@ -866,19 +872,23 @@ def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, A
 
     def check(_path: Path) -> None:
         evidence.check_recording(run.dir)
-        evidence.check_keeps(run.dir, again["walked"])
+        if evidence.recording(run.dir).get("status") == "done":
+            evidence.check_keeps(run.dir, again["walked"])
 
     turns = scheme.ask_chat(run, run.scheme.root / "steps" / "evidence.md", run.dir / evidence.EVIDENCE_FILE,
                             [*CHAT_FILES["evidence"](run), run.dir / evidence.MISSING_FILE, first], check)
     step = next(step for step in run.scheme.steps if step.name == "watch")
-    watched = watch(run, step, run.job(step))
-    # A watch that failed leaves the earlier claims, and with them what is still missing.
+    watched = watch(run, step, run.job(step)) if evidence.has_media(run.dir) else {}
+    # A recording not made or not watched leaves the earlier claims, and with them what is still missing.
     if "claims" in watched:
-        # What the new watch claims is checked anew, also where it reads as before: it is about another recording.
-        checked = {claim["id"]: claim for claim in findings["claims"] if claim["source"] != "watch"}
-        (run.dir / FINDINGS_FILE).unlink()
-        findings = _merged(run)
-        findings["claims"] = [checked.get(claim["id"], claim) for claim in findings["claims"]]
+        # The code is what the first recording showed: only what was said about the recording is replaced.
+        kept = [claim for claim in findings["claims"] if not F.of_recording(claim)]
+        earlier = [claim for claim in kept if claim["source"] == "watch"]
+        findings = {"from": _claim_files(run)[1], "claims": kept}
+        new = F.add_saved(earlier, F.load(run.dir / CLAIM_FILES[2][1])["claims"])[len(earlier):]
+        for claim in F.add_claims(findings, new, "watch"):
+            if F.SAME_AS in claim:
+                _resolve_same_as(claim, [item for item in kept if item["source"] == "review"])
         F.save(run.dir / FINDINGS_FILE, findings)
     run.update(recorded_again={**again, "done": True})
     return findings, watched.get("jobs") or [], turns

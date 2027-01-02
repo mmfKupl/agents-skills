@@ -1507,19 +1507,24 @@ class EvidenceTest(ReviewRunCase):
         # The card says once how it was confirmed: the repeat has no confirmation of its own.
         self.assertEqual(blocks.count("a test failed on the head (`pytest app_test.py`)"), 1)
 
+    def gap(self) -> dict[str, Any]:
+        return {**claim("Password reset is not recorded", severity="P2"), "where": "", "about": "recording"}
+
     def test_a_recording_that_lacks_a_case_is_made_once_more_and_what_is_still_missing_bars_ready(self) -> None:
         self.answers["review"] = done("review", {"claims": [], "visible_change": True})
-        self.answers["watch"] = done("watch", {"claims": [{**claim("Password reset is not recorded", severity="P2"),
-                                                           "where": "", "about": "recording"}]})
+        self.answers["watch"] = done("watch", {"claims": [self.gap()]})
         folder = self.create()
         self.drive(folder)
         self.record(folder)
         _code, printed = self.drive(folder)
         self.assertIn(str(folder / evidence.MISSING_FILE), printed)
         self.assertIn("Password reset is not recorded", (folder / evidence.MISSING_FILE).read_text())
-        (folder / evidence.EVIDENCE_FILE).write_text("status: skipped\nreason: no stand is free\n", encoding="utf-8")
+        self.record(folder)
+        walked = yaml.safe_load((folder / evidence.EVIDENCE_FILE).read_text())
+        (folder / evidence.EVIDENCE_FILE).write_text(
+            yaml.safe_dump({**walked, "scenarios": [{**walked["scenarios"][0], "name": "Save once"}]}), encoding="utf-8")
         _code, printed = self.drive(folder)
-        self.assertIn("the last walk also had Save twice; form: a value is saved", printed)
+        self.assertIn("the last walk also had Save twice: walk every scenario", printed)
         self.record(folder)
         _code, printed = self.drive(folder)
         self.assertIn("# Write the review report", printed)
@@ -1528,6 +1533,35 @@ class EvidenceTest(ReviewRunCase):
         self.assertIn("[F1]", blocks.partition("### For Not checked")[2].partition("###")[0])
         (folder / scheme.REPORT_FILE).write_text(placed(blocks, "ready: ok"), encoding="utf-8")
         self.assertIn("while the recording lacks a case", self.drive(folder)[1])
+
+    def test_a_repeat_that_cannot_be_recorded_keeps_the_gap_and_a_repeat_keeps_the_defects_seen(self) -> None:
+        seen = {**claim("The save button does nothing"), "about": "change"}
+        self.answers["review"] = done("review", {"claims": [], "visible_change": True})
+        self.answers["watch"] = done("watch", {"claims": [self.gap(), seen]})
+        self.answers["verify-F2"] = self.answers["verify-F1"]
+        folder = self.create()
+        self.drive(folder)
+        self.record(folder)
+        self.drive(folder)
+        (folder / evidence.EVIDENCE_FILE).write_text("status: skipped\nreason: preview went down\n", encoding="utf-8")
+        _code, printed = self.drive(folder)
+        self.assertIn("# Write the review report", printed)
+        blocks = (folder / steps_review.BLOCKS_FILE).read_text()
+        self.assertIn("[F1]", blocks.partition("### For Not checked")[2].partition("###")[0])
+
+        # The second watcher claims nothing new about the change, once more the same defect, or nothing at all.
+        for number, again in enumerate(([seen], []), 1):
+            self.answers["watch"] = done("watch", {"claims": [self.gap(), seen]})
+            folder = self.create(f"again-{number}")
+            self.drive(folder)
+            self.record(folder)
+            self.drive(folder)
+            self.answers["watch"] = done("watch", {"claims": again})
+            self.record(folder)
+            self.drive(folder)
+            claims = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+            self.assertEqual([(item["title"], item["result"]["verdict"]) for item in claims],
+                             [("The save button does nothing", "confirmed")])
 
     def test_a_run_with_a_recording_judges_it_alone(self) -> None:
         source = self.temp / "final-1"

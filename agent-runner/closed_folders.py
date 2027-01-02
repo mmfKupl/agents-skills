@@ -37,10 +37,13 @@ def link_entries(donor: Path, folder: Path, root: Path) -> bool:
         link = folder / entry.relative_to(donor)
         link.parent.mkdir(exist_ok=True)
         link.symlink_to(os.readlink(entry) if entry in inside else entry)
-    # A package keeps a version that differs from the root's in a dependency folder of its own.
+    # A package keeps a version that differs from the root's in a dependency folder of its own. Those of `front` and
+    # its projects are left to populate_worktree_dependencies, which checks them against their lockfile.
     copy = folder.parents[len(donor.relative_to(root).parts) - 1]
     for number, package in enumerate(inside.values()):
         nested, place = root / package / "node_modules", copy / package / "node_modules"
+        if package == Path("front") or package.parent == Path("front/projects"):
+            continue
         if "node_modules" not in package.parts and nested.is_dir() and place.parent.is_dir() and not place.exists():
             (folder / f"{DONOR_LINK}{number}").symlink_to(nested)
             place.symlink_to(nested)

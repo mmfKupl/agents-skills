@@ -1200,6 +1200,26 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
 
     def test_develop_task_runs_verify_once_and_one_clean_checkout_shared_by_siblings(self) -> None:
         counter = self.temp / "dev-count.txt"
+        # The clean run ends only once both reviewers have started, so neither of them waits for it.
+        started = {name: self.temp / f"started-{name}" for name in ("review", "review-2")}
+        script = "\n".join([
+            "import pathlib, sys, time",
+            f"open({str(counter)!r}, 'a').write('1\\n')",
+            f"marks, end = [pathlib.Path(m) for m in {[str(mark) for mark in started.values()]!r}], time.time() + 20",
+            "while pathlib.Path.cwd().name == 'checkout' and not all(m.is_file() for m in marks):",
+            "    if time.time() > end: sys.exit('the reviewers waited for the tests')",
+            "    time.sleep(0.05)",
+            "print('DEV_OUTPUT')",
+        ])
+        seen: dict[str, tuple[str | None, str]] = {}
+
+        def reviewer_starts(jobs_dir: Path, job: common.Job, name: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            if job.role == "reviewer":
+                review = Path(kwargs["workspace"]).parent.name
+                seen[review] = (kwargs.get("ref"), prompt)
+                started[review].write_text("", encoding="utf-8")
+            return self.dispatch(jobs_dir, job, name, prompt, **kwargs)
+
         folder = scheme.create("develop-task", target=None, workspace=str(self.repo), size="small",
                                vendor="claude", ceiling=None, headless=False, run_dir=str(self.temp / "dev"),
                                project=None, options={"request_file": None, "notes_file": None})
@@ -1216,7 +1236,7 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         body.write_text("PR body\n", encoding="utf-8")
         (folder / steps_develop.CONTRACT_FILE).write_text(yaml.safe_dump({
             "owned_paths": ["app.py"],
-            "verify": [counter_check("unit", counter, payload="DEV_OUTPUT")],
+            "verify": [{"name": "unit", "cwd": ".", "argv": [sys.executable, "-c", script]}],
             "commit_message": "feat: update value",
             "branch": "feat/value",
             "base": "origin/main",
@@ -1224,7 +1244,7 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             "visible_change": False,
         }), encoding="utf-8")
 
-        with contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(common, "dispatch", side_effect=reviewer_starts), contextlib.redirect_stdout(io.StringIO()):
             code = scheme.drive(scheme.open_run(folder))
         self.assertEqual(code, scheme.EXIT_DONE)
 
@@ -1238,6 +1258,10 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
         for name in ("review", "review-2"):
             log = folder / name / steps_review.TESTS_OUTPUT_DIR / "1-unit.log"
             self.assertIn("DEV_OUTPUT", log.read_text(encoding="utf-8"))
+            ref, prompt = seen[name]
+            self.assertEqual(ref, scheme.open_run(folder / name).data["review"]["head"])
+            self.assertIn("beside your review", prompt)
+            self.assertNotIn("; the test output is", prompt)
 
         # Check closed_folders keeps parent verify-output closed while review-2 tests-output is inside review-2
         closed = closed_folders.around(folder / "review-2")
@@ -1291,6 +1315,9 @@ class DevelopVerifiedChecksIntegrationTest(unittest.TestCase):
             text = (folder / name / "tests.md").read_text(encoding="utf-8")
             self.assertIn("failed, exit 1", text)
             self.assertNotIn("Reused passed results", text)
+        red = "a check did not pass on the clean copy of the change (First failure: needs-untracked)"
+        self.assertIn(red, (folder / "review" / scheme.REPORT_FILE).read_text(encoding="utf-8"))
+        self.assertIn(f"- review-2: {red}", (folder / develop_final.WARNINGS_FILE).read_text(encoding="utf-8"))
 
     def test_clean_sync_verify_is_reused_by_settle_while_reviews_run_clean_checkout(self) -> None:
         counter = self.temp / "sync-count.txt"

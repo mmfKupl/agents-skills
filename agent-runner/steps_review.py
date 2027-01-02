@@ -102,7 +102,14 @@ def names_scenario(warnings: list[str]) -> bool:
     return any(SCENARIO.search(line) for line in warnings)
 
 
+def _tests_beside(run: scheme.Run) -> bool:
+    """In a review inside develop-task the reviewers do not wait for the tests. The tests write into the checkout, so the
+    reviewer's copy is then made from the commit, and a change that is not committed would not be in it."""
+    return bool(run.option("for_develop")) and not run.data["review"].get("uncommitted")
+
+
 CONDITIONS = {
+    "tests_beside": _tests_beside,
     "needs_stand": lambda run: not run.data.get("reused") and not run.option("for_develop"),
     "reused": lambda run: bool(run.data.get("reused")),
     "size_open": lambda run: bool(run.option("size_open")) and not (
@@ -382,6 +389,7 @@ def checkout(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         if review["local"]:
             patch = subprocess.run(["git", "-C", review["repo"], "diff", "HEAD", "--binary"], capture_output=True, check=False)
             if patch.stdout:
+                review["uncommitted"] = True
                 applied = subprocess.run(["git", "-C", str(folder), "apply", "--binary"], input=patch.stdout,
                                          capture_output=True, check=False)
                 if applied.returncode != 0:
@@ -465,6 +473,10 @@ def tests(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         parts.append(section)
         if failure:
             parts.append(failure)
+            # A nested review's report lists findings alone, and its reviewer may have started without tests.md.
+            if run.option("for_develop"):
+                run.warn([f"a check did not pass on the clean copy of the change ({failure.splitlines()[0].lstrip('# ')}): "
+                          f"{run.dir / 'tests.md'}"])
     else:
         parts.append("No commands were given to the run, and the stand step named no test that needs Docker. A test of the change that did not pass in CI on the reviewed "
                      "head still needs a run.")
@@ -632,17 +644,25 @@ def _beside(run: scheme.Run) -> list[str]:
     return [vendor for vendor in vendors if vendor]
 
 
+TESTS_RUNNING = ("## The tests of the change\n\nThey run on a clean copy of this commit beside your review, and the run "
+                 "reports a check that does not pass. Do not wait for them, and do not run the change's tests only to see "
+                 "them pass; run one when a claim needs it.")
+
+
 def review(run: scheme.Run, step: scheme.Step, job: common.Job) -> dict[str, Any]:
     folders: list[Path] = []
     attempts: list[str] = []
     note, place = _reachable(run)
+    beside = _tests_beside(run)
+    if beside and not (run.dir / "tests.md").is_file():
+        note = [*note, TESTS_RUNNING]
     prompt = _prompt(run, job.text, diff=True, criteria=True, extra=note, reader=job.tracker, search_ticket=False)
 
     def run_review(job: common.Job, name: str) -> dict[str, Any]:
         summary = common.dispatch(
             run.dir / JOBS_DIR, job, name, prompt, workspace=str(run.dir / CHECKOUT_DIR), ephemeral_copy=True,
-            output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)], claims_dir=_claims_dir(run, name, folders),
-            read_hosts=stand_place.hosts(place))
+            ref=run.data["review"]["head"] if beside else None, output_schema=REVIEW_SCHEMA, read_dirs=[str(run.dir)],
+            claims_dir=_claims_dir(run, name, folders), read_hosts=stand_place.hosts(place))
         attempts.append(verification.save_attempt_probes(run, summary.get("probes_dir"), name))
         return summary
 

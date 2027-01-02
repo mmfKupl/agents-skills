@@ -48,7 +48,7 @@ QUESTION_FILE = "question.md"
 RUN_KIND = "scheme-run"
 REGISTRY = {"review-task": "steps_review", "develop-task": "steps_develop", "brainstorm-task": "steps_brainstorm"}
 TOP_KEYS = ("skill", "sizes", "steps")
-STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "chat", "artifact", "run",
+STEP_KEYS = ("name", "agent", "vendor", "sizes", "when", "unless", "parallel_with", "parallel_when", "chat", "artifact", "run",
              "tracker", "text", "optional")
 SCHEME_TIERS = ("T1", "T2", "T3", "T3+")
 EXIT_DONE, EXIT_FAILED, EXIT_STOP = 0, 1, 3
@@ -315,7 +315,7 @@ def _check_step(file: Path, step: Step, module: ModuleType, names: list[str], si
     if unknown:
         raise SchemeError(f"{where}: unknown key {', '.join(unknown)}")
     _check_sizes(file, step, sizes)
-    for key in ("when", "unless"):
+    for key in ("when", "unless", "parallel_when"):
         if key in step.spec and step.spec[key] not in getattr(module, "CONDITIONS", {}):
             raise SchemeError(f"{where}: unknown condition {step.spec[key]}")
     if step.spec.get("vendor", "main") not in ("main", "second"):
@@ -682,11 +682,17 @@ def _group(run: Run, start: int) -> list[int]:
                and not _optional([run.scheme.steps[end + 1]])):
             end += 1
         return list(range(start, end + 1))
-    partner = step.spec.get("parallel_with")
-    following = run.scheme.steps[start + 1] if start + 1 < len(run.scheme.steps) else None
-    if following and (partner == following.name or following.spec.get("parallel_with") == step.name):
-        return [start, start + 1]
-    return [start]
+    end = start
+    while end + 1 < len(run.scheme.steps) and _linked(run, run.scheme.steps[end], run.scheme.steps[end + 1]):
+        end += 1
+    return list(range(start, end + 1))
+
+
+def _linked(run: Run, step: Step, following: Step) -> bool:
+    """Neighbours run at once when one names the other, and the `parallel_when` of the one that names it holds."""
+    return any(one.spec.get("parallel_with") == other.name
+               and ("parallel_when" not in one.spec or run.module.CONDITIONS[one.spec["parallel_when"]](run))
+               for one, other in ((step, following), (following, step)))
 
 
 def _execute(run: Run, indexes: list[int], headless: bool) -> list[tuple[Any, list[dict[str, Any]]]] | None:

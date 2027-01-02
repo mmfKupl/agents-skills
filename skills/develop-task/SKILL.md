@@ -51,7 +51,8 @@ When the final check stopped with something open, the answer also says what foll
 developer's words add, as you read them, one line each. Write each alone, from the start of its line, without the list
 mark and the backticks shown here. A line the run would not follow is refused:
 
-- `next: record`: record the scenarios again and check again, when the developer asks to record.
+- `next: record`: record the scenarios again and check again, when the developer asks to record. Only for a change that
+  was walked, and not with `next: leave <id>`.
 - No `next:` line, also when the developer says that the cause is gone: check again; the scenarios are walked again
   only when the walk was skipped, lacks a case or showed something.
 - `next: skip walk`: go on without the walk; nothing is pushed. Only for an open walk, and not with `next: record`.
@@ -102,7 +103,10 @@ and marks that in the report; when no review can run, nothing is pushed.
 
   What the walk, the checks of the fix and the pull request's checks find goes into one fix,
   a push and the same final check again; a cut that a review of a fix confirms goes into it like
-  any other. After three pushes of code whatever is still open is a question to the developer,
+  any other. When the check of a fix leaves a finding to fix and a push is left, the fix starts at once: that head is not
+  walked, its checks are not waited for, and what is red by then goes into the same fix. A head the run did not push, such
+  as a commit made by hand, gets a round of its own before anything is handed over. After three pushes of code whatever is
+  still open is a question to the developer,
   except when only cuts are open: they go to the report with the reason. The ticket is handed
   over only after such a final check.
 - **closeout**: write `report.md` in the format below and do what the repository's rules

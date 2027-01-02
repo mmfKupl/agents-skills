@@ -23,11 +23,14 @@ not active or its build failed:
 
 ```bash
 ${CODEX_HOME:-$HOME/.codex}/tools/agent-runner/bin/agent-review wait-preview <run folder> \
-  --check-cmd "node .github/scripts/resolve-pr-preview.js" \
+  --check-cmd "env CORE_PREVIEW_ONLY=true node .github/scripts/resolve-pr-preview.js" \
   --workflow preview-hetzner.yml \
   --trigger-comment /hetzner-preview
 ```
 
+- `CORE_PREVIEW_ONLY=true` answers `ready` as soon as the core app of the head is up, whatever
+  `Python runtime` and `Automations` say. Leave `env CORE_PREVIEW_ONLY=true` out when the
+  change touches Automations or the Python runtime.
 - **Single allowed GitHub write:** posting `/hetzner-preview` when no preview is live or
   building, once for each run of the command (runs `.github/workflows/preview-hetzner.yml`).
 - A preview's address is made of its server's IP, which goes to another pull request once

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from typing import Any
 
 import yaml
 
+import agent_models
 import agent_vendors
 import compaction
 import evidence
@@ -356,7 +358,8 @@ def context(run: scheme.Run, step: scheme.Step) -> dict[str, Any]:
         for name in REUSED_FILES:
             (run.dir / name).write_text((earlier / name).read_text(encoding="utf-8"), encoding="utf-8")
         _reuse_evidence(run, earlier)
-        run.data.update(reused=str(earlier), size=wctx.load_yaml_mapping(earlier / scheme.RUN_FILE).get("size", run.size))
+        run.data.update(reused=str(earlier), size=wctx.load_yaml_mapping(earlier / scheme.RUN_FILE).get("size", run.size),
+                        reviewer=_reviewer(scheme.open_run(earlier)))
         run.mark(f"The same diff was reviewed already; this is that review: {earlier}")
     if run.option("recording"):
         _copy_evidence(Path(run.option("recording")), run.dir)
@@ -1079,17 +1082,55 @@ def _pair(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     return parent, children
 
 
+def _reviewer(run: scheme.Run) -> dict[str, Any]:
+    """The job whose claims the report of this run holds; empty when no record says."""
+    # A reused report keeps it: the run that made it may be removed by now.
+    if run.data.get("reused"):
+        return run.data.get("reviewer") or {}
+    # The run records the attempts that gave its claims; a repeated attempt has a number that its job has not.
+    attempt = ((run.data.get("probes") or {}).get("attempts") or ["review"])[-1]
+    summary = run.dir / JOBS_DIR / f"{re.sub(r'-[0-9]+$', '', attempt)}.yaml"
+    return common.job_record(wctx.load_yaml_mapping(summary)) if summary.is_file() else {}
+
+
+def reviewed(reviews: list[tuple[Path, str]]) -> tuple[list[str], dict[str, str] | None] | None:
+    """What the run that compares reviews is told about them, each given as its run folder and the path of its report,
+    and the `repo` and `ref` of the copy it works in. No copy when they read uncommitted local changes; None when a
+    folder is not the run of a review."""
+    lines, read = [], []
+    for folder, report in reviews:
+        review = (wctx.load_yaml_mapping(folder / scheme.RUN_FILE).get("review")
+                  if (folder / scheme.RUN_FILE).is_file() else None)
+        if not review:
+            return None
+        run = scheme.open_run(folder)
+        job = _reviewer(run)
+        agent = agent_vendors.label(job.get("vendor") or run.vendor())
+        model = agent_models.format_tier(job["model"], job["effort"]) if job.get("model") else "model not recorded"
+        lines.append(f"- {agent}, {model}: {report}")
+        read.append((agent, review))
+    if len({review["head"] for _, review in read}) > 1:
+        lines.append("The reviews read different commits: "
+                     + ", ".join(f"{agent} read {review['head']}" for agent, review in read) + ".")
+    if any(review["local"] for _, review in read):
+        return lines, None
+    copy = {"repo": read[0][1]["repo"], "ref": read[0][1]["head"]}
+    return [*lines, "", f"You work in a disposable copy of {copy['repo']} at commit {copy['ref']}."], copy
+
+
 def _compare(parent: Path, target: str, runs: list[scheme.Run]) -> str | None:
     folder = parent / COMPARE_DIR
     folder.mkdir(parents=True, exist_ok=True)
     prompt = folder / "prompt.md"
-    prompt.write_text("\n".join([f"/cross-review analyze {target}", "", "The two independent review reports:",
-                                 *(f"- {agent_vendors.label(run.vendor())}: {run.data['report_path']}" for run in runs)]) + "\n",
+    lines, copy = reviewed([(run.dir, run.data["report_path"]) for run in runs])
+    prompt.write_text("\n".join([f"/cross-review analyze {target}", "", "The two independent review reports:", *lines]) + "\n",
                       encoding="utf-8")
+    place = ({"workspace": copy["repo"], "ref": copy["ref"], "worktree": f"cross-analysis-{secrets.token_hex(4)}",
+              "ephemeral_worktree": True} if copy else {"workspace": runs[0].workspace})
     vendor = runs[0].vendor()
     model, effort = common.model_for(vendor, "T2", "medium", None)
     with contextlib.suppress(Exception):
-        _code, output = run_chat.start(workspace=runs[0].workspace, model=model, effort=effort, prompt_file=str(prompt),
+        _code, output = run_chat.start(**place, model=model, effort=effort, prompt_file=str(prompt),
                                        vendor=vendor, run_dir=str(folder), name=f"cross-analysis:{target}",
                                        access="no_writes", timeout_minutes=30.0, profile="standard",
                                        ignore_reserve=True, extra_env={})

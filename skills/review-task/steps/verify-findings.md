@@ -84,3 +84,8 @@ Answer each claim, under its id, with one verdict:
 `evidence` holds the command, test or request with its output, or the path with file and
 line. `on_base` is true when the base revision already behaves the same way and the
 change neither made it reachable nor worse. `check` is the command you ran, or empty.
+
+A claim about the recording itself is confirmed only when a changed page or surface is shown
+without its main successful or main failing case and the list of cases gives no reason that
+holds, or when a file does not show what its name, scenario or case says. A finer case of a
+surface that is shown does not hold up as such a claim.

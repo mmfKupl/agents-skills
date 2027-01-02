@@ -2221,7 +2221,7 @@ class ProjectWatchTests(unittest.TestCase):
 
         project_watch.cycle(read_tracker=False)
         self.wait_for_runs()
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "/.claude/worktrees/" in item["cwd"])
+        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
         self.assertTrue(call["prompt"].startswith("/project-scope billing Report which review points the author closed"))
         # No ticket came under the trigger, so the project chat hears of this run by a line of its own.
         self.assertIn('UIB-1: the author_fixed run of the trigger "my review" has started, as event 1.',
@@ -2249,7 +2249,7 @@ class ProjectWatchTests(unittest.TestCase):
         self.assertNotIn("check_dir", found[0])
         project_watch.cycle(read_tracker=False)
         self.wait_for_runs()
-        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "/.claude/worktrees/" in item["cwd"])
+        call = next(item for item in map(json.loads, self.log.read_text().splitlines()) if "--worktree" in item["argv"])
         self.assertIn("The developer's request, from their comment:\ncheck the migration too", call["prompt"])
         self.assertEqual(call["argv"][call["argv"].index("--tools") + 1], "Read,Grep,Glob,Bash,ToolSearch,Skill")
         settings = json.loads(call["argv"][call["argv"].index("--settings") + 1])
@@ -3690,8 +3690,7 @@ run:
         self.project()
         for model, effort, top in (("gpt-6.3-astra", "xhigh", True), ("gpt-6.3-astra", "high", False),
                                    ("fable", "high", True), ("gemini-4-carbon", "high", True), ("opus", "xhigh", False)):
-            with self.subTest(model=model, effort=effort), patch.object(project_watch.repository_sync, "sync", return_value=None), \
-                    patch.object(project_watch.subprocess, "Popen", return_value=Mock(pid=1)) as popen:
+            with self.subTest(model=model, effort=effort), patch.object(project_watch.subprocess, "Popen", return_value=Mock(pid=1)) as popen:
                 run = {"command": "/develop-task {ticket}", "model": model, "effort": effort}
                 project_watch._spawn_scheme("billing", str(self.root), run, {"id": 1, "ticket": "UIB-7"},
                                             self.root / f"run-{model}-{effort}", None)

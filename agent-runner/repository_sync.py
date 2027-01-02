@@ -20,8 +20,7 @@ SYNC_SECONDS = 300.0
 # The machine's own list, in the projects' folder: paths, or `path` with `fetch_only`.
 LIST_NAME = "repositories.yaml"
 
-# Each repository's last refresh: when, and the `origin/<default>` it found.
-_done: dict[str, tuple[float, str | None]] = {}
+_done: dict[str, float] = {}    # when each repository was last refreshed
 _failed: dict[str, str] = {}
 _locks: dict[str, threading.Lock] = {}
 _threads: dict[str, threading.Thread] = {}
@@ -112,35 +111,35 @@ def _update(repo: Path, branch: str, fetch_only: bool) -> None:
         _git(repo, "merge", "-q", "--ff-only", remote, timeout=15)
 
 
-def sync(repo_path: Path) -> str | None:
-    """Refresh one repository, when it is due, and return its `origin/<default>`, so that
-    a new worktree starts from it and not from a stale local branch."""
+def sync(repo_path: Path) -> None:
+    """Refresh one repository, when it is due."""
     repo = _folder(repo_path)
     key = str(repo)
     with _locks.setdefault(key, threading.Lock()):
-        done = _done.get(key)
-        if done and time.monotonic() - done[0] < SYNC_SECONDS:
-            return done[1]
-        ref = None
+        if key in _done and time.monotonic() - _done[key] < SYNC_SECONDS:
+            return
         repositories = listed(projects.home())[0]
         try:
             if not repo.is_dir():
                 raise SyncError("the folder is not there")
             if (repo / ".git").exists() and _succeeds(repo, "remote", "get-url", "origin"):
-                branch = _default_branch(repo)
-                try:
-                    _update(repo, branch, repositories.get(repo, False))
-                finally:
-                    if _succeeds(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"):
-                        ref = f"origin/{branch}"
+                _update(repo, _default_branch(repo), repositories.get(repo, False))
             elif repo in repositories:
                 # A project may work in a folder with no remote; a listed entry is there to be refreshed.
                 raise SyncError("it is not a git repository with an `origin` remote")
             _failed.pop(key, None)
         except (SyncError, OSError) as error:
             _failed[key] = f"{repo} could not be refreshed: {error}"
-        _done[key] = (time.monotonic(), ref)
-        return ref
+        _done[key] = time.monotonic()
+
+
+def known_ref(repo_path: Path) -> str | None:
+    """The `origin/<default>` the clone records, so that a new worktree starts from it and not from a stale local
+    branch. The caller waits neither for the network nor for a refresh: the refreshes beside it keep it fresh."""
+    try:
+        return _git(_folder(repo_path), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    except SyncError:
+        return None
 
 
 def _targets(root: Path) -> tuple[set[Path], list[str]]:
@@ -161,7 +160,7 @@ def start(root: Path) -> None:
     for repo in _targets(root)[0]:
         key = str(repo)
         done, thread = _done.get(key), _threads.get(key)
-        if (done and time.monotonic() - done[0] < SYNC_SECONDS) or (thread and thread.is_alive()):
+        if (done and time.monotonic() - done < SYNC_SECONDS) or (thread and thread.is_alive()):
             continue
         _threads[key] = threading.Thread(target=sync, args=(repo,))
         _threads[key].start()

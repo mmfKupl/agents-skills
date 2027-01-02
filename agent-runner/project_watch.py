@@ -1184,7 +1184,7 @@ def _spawn_chat(repository: str, model: str, effort: str, prompt: str, run_dir: 
     command += ["--name", name] if name else []
     if worktree:
         command += ["--worktree", worktree]
-        origin_ref = repository_sync.sync(Path(repository))
+        origin_ref = repository_sync.known_ref(Path(repository))
         if origin_ref:
             command += ["--ref", origin_ref]
     environment = {
@@ -1454,7 +1454,6 @@ def _spawn_scheme(
 ) -> int:
     """Spawn a detached scheme run (`agent-review` / `agent-brainstorm` / `agent-dev`)."""
     run_dir.mkdir(parents=True, exist_ok=True)
-    repository_sync.sync(Path(repository))
     skill, options, notes_text = _parse_scheme_command(run, event)
     vendor, resolved_model = run_chat.chat_route(run["model"], "auto")
     notes_path: Path | None = None

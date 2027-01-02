@@ -230,6 +230,17 @@ class ReviewFlowTest(ReviewRunCase):
             if path.is_file():
                 self.assertNotIn(b"lin_secret_value", path.read_bytes(), str(path))
 
+    def test_an_answer_of_the_tracker_without_the_ticket_leaves_the_review_going(self) -> None:
+        key = self.temp / "key"
+        key.write_text("lin_secret_value\n", encoding="utf-8")
+        for name, payload in (("no-data", {}), ("no-issue", {"data": {"issue": None}})):
+            with self.subTest(name), mock.patch.dict(os.environ, {linear_api.KEY_VARIABLE: str(key)}), \
+                    mock.patch.object(linear_api.urllib.request, "urlopen",
+                                      return_value=io.BytesIO(json.dumps(payload).encode("utf-8"))):
+                folder = self.create(name, ticket="ABC-7")
+                self.assertIn("# Write the review report", self.drive(folder)[1])
+                self.assertEqual(list(folder.rglob(steps_review.TICKET_TEXT_FILE)), [])
+
     def test_a_check_on_codex_without_the_tickets_text_goes_on_with_a_warning(self) -> None:
         with mock.patch.object(scheme.Run, "second_model", return_value=("codex", "gpt-test", "high")):
             folder = self.create(ticket="ABC-7")
@@ -1548,6 +1559,9 @@ class EvidenceTest(ReviewRunCase):
         self.assertIn("# Write the review report", printed)
         blocks = (folder / steps_review.BLOCKS_FILE).read_text()
         self.assertIn("[F1]", blocks.partition("### For Not checked")[2].partition("###")[0])
+        # The report and a reused review have the recording that was made.
+        self.assertEqual(evidence.recording(folder)["status"], "done")
+        self.assertIn("The recording could not be made again: preview went down", scheme.open_run(folder).data["marks"])
 
         # The second watcher claims nothing new about the change, once more the same defect, or nothing at all.
         for number, again in enumerate(([seen], []), 1):
@@ -1562,6 +1576,21 @@ class EvidenceTest(ReviewRunCase):
             claims = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
             self.assertEqual([(item["title"], item["result"]["verdict"]) for item in claims],
                              [("The save button does nothing", "confirmed")])
+
+    def test_a_defect_the_first_recording_could_not_prove_is_checked_again_when_the_second_shows_it(self) -> None:
+        seen = {**claim("The save button does nothing"), "about": "change"}
+        self.answers["review"] = done("review", {"claims": [], "visible_change": True})
+        self.answers["watch"] = done("watch", {"claims": [self.gap(), seen]})
+        folder = self.create()
+        self.drive(folder)
+        self.record(folder)
+        self.drive(folder)
+        self.answers["watch"] = done("watch", {"claims": [seen]})
+        self.record(folder)
+        self.drive(folder)
+        claims = findings.load(folder / steps_review.FINDINGS_FILE)["claims"]
+        self.assertEqual([(item["title"], item["result"]["verdict"]) for item in claims],
+                         [("The save button does nothing", "confirmed")])
 
     def test_a_run_with_a_recording_judges_it_alone(self) -> None:
         source = self.temp / "final-1"

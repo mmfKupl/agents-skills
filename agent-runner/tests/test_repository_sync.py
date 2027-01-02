@@ -74,8 +74,13 @@ class RepositorySyncTest(unittest.TestCase):
         git(fetched, "checkout", "-q", "-b", "mine")
         self.assertEqual(git(elsewhere, "rev-parse", "dev"), second)
         repository_sync._done.clear()
-        self.assertEqual(repository_sync.sync(fetched), "origin/dev")
+        repository_sync.sync(fetched)
         self.assertEqual(git(fetched, "rev-parse", "dev"), self.first)
+
+    def test_a_caller_that_may_not_wait_gets_the_default_branch_the_clone_already_has(self) -> None:
+        one = self.clone("one")
+        git(one, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        self.assertEqual(repository_sync.known_ref(one), "origin/dev")
 
     def test_broken_repository_and_entry_are_named_and_the_others_are_refreshed(self) -> None:
         one, broken, two = (self.clone(name) for name in ("one", "broken", "two"))

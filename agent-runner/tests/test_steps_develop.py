@@ -3472,6 +3472,54 @@ class DevelopFinalCheckTest(DevelopRunCase):
         self.record_again(folder, "final-1-answered-1-repeat-1")
         self.assertIn("## Step closeout", self.go(folder))
 
+    def incomplete_after_repeats(self, *more: dict[str, Any]) -> Path:
+        """A run stopped because each of three recordings of one head lacks the same case and shows `more`."""
+        names = ("final-1", "final-1-repeat-1", "final-1-repeat-2")
+        self.review_claims.update({f"{name}-recording": [self.gap(), *more] for name in names})
+        folder, _ = self.start(visible_change=True)
+        for name in names:
+            self.record_again(folder, name)
+            self.go(folder, scheme.EXIT_STOP if name == names[-1] else scheme.EXIT_DONE)
+        return folder
+
+    def test_what_the_recordings_of_one_head_say_again_is_counted_once_and_goes_with_the_next_fix(self) -> None:
+        label = {**confirmed("F3", "A label is cut off"), "severity": "P3", "check_run": "read it", "base_behaviour": "whole"}
+        self.review_claims = {"final-1-answered-1-recording": [confirmed("F4", "The old value wins")]}
+        folder = self.incomplete_after_repeats(label)
+        report = folder / develop_fix.NOT_FIXED_FILE
+        self.assertEqual([row["id"] for row in yaml.safe_load(report.read_text())], ["final-1-repeat-2-recording/F3"])
+        self.answer(folder, "the mail server works now")
+        self.walk(folder, "final-1-answered-1")
+        self.go(folder)
+        self.record_again(folder, "final-2")
+        self.assertIn("## Step closeout", self.go(folder))
+        self.assertNotIn("A label is cut off", report.read_text(encoding="utf-8"))
+
+    def test_a_recording_the_developer_accepts_is_the_one_closeout_gets(self) -> None:
+        folder = self.incomplete_after_repeats()
+        self.answer(folder, "the recording is enough")
+        (folder / "final-1-answered-1" / evidence.EVIDENCE_FILE).write_text(
+            "status: not_needed\nreason: the developer accepted the recording\n", encoding="utf-8")
+        printed = self.go(folder)
+        self.assertIn("## Step closeout", printed)
+        self.assertIn(str(folder / "final-1-repeat-2" / evidence.EVIDENCE_FILE), printed)
+
+    def test_only_a_watched_recording_shows_that_what_one_lacked_is_there(self) -> None:
+        self.review_claims = {"final-1-recording": [self.gap()]}
+        self.unwatched = {"final-1-repeat-1-recording": "no frames and no screenshots"}
+        folder, _ = self.start(visible_change=True)
+        for name in ("final-1", "final-1-repeat-1"):
+            self.record_again(folder, name)
+            self.go(folder)
+        self.place(folder, "final-1-repeat-2")
+        self.go(folder)
+        self.assertIn("Password reset is not recorded", (folder / "final-1-repeat-2" / evidence.MISSING_FILE).read_text())
+        (folder / "final-1-repeat-2" / evidence.EVIDENCE_FILE).write_text("status: skipped\nreason: preview down\n",
+                                                                           encoding="utf-8")
+        self.go(folder, scheme.EXIT_STOP)
+        self.assertIn("The recording still lacks, after 2 repeats: Password reset is not recorded",
+                      scheme.open_run(folder).data["question"])
+
     def test_an_open_defect_stops_the_run_before_a_recording_is_repeated(self) -> None:
         self.review_claims = {"review": [confirmed("F1", "The old value wins")], "final-1-recording": [self.gap()]}
         self.recheck_verdicts = {"fix-round-1-review-F1": "could_not_check"}
@@ -3481,6 +3529,13 @@ class DevelopFinalCheckTest(DevelopRunCase):
         question = scheme.open_run(folder).data["question"]
         self.assertIn("review/F1 [P1] The old value wins: could_not_check", question)
         self.assertIn("The recording still lacks: Password reset is not recorded", question)
+        # The fix goes first: the code nobody has changed is not walked again.
+        self.answer(folder, "fix it")
+        self.place(folder, "final-1-answered-1")
+        self.go(folder)
+        self.assertIn("worker:fix-2", self.events)
+        self.assertFalse((folder / "final-1-answered-1" / evidence.EVIDENCE_FILE).exists())
+        self.assertNotIn("final-1-answered-1-recording", self.launches)
 
     def test_a_defect_is_fixed_first_and_the_recording_after_it_covers_the_missing_case(self) -> None:
         self.review_claims = {"final-1-recording": [self.gap(), confirmed("F2", "The label is cut off")]}
@@ -3488,8 +3543,13 @@ class DevelopFinalCheckTest(DevelopRunCase):
         self.record_again(folder, "final-1")
         self.go(folder)
         self.assertNotIn("Password reset is not recorded", self.prompts["fix-2"])
-        self.record_again(folder, "final-2")
+        self.place(folder, "final-2")
+        self.assertIn("Walk the scenarios", self.go(folder))
         self.assertIn("Password reset is not recorded", (folder / "final-2" / evidence.MISSING_FILE).read_text())
+        (folder / "final-2" / evidence.EVIDENCE_FILE).write_text("status: not_needed\nreason: no page changed\n",
+                                                                  encoding="utf-8")
+        self.assertIn("status must be done or skipped", self.go(folder))
+        self.walk(folder, "final-2")
         self.assertIn("## Step closeout", self.go(folder))
         self.assertEqual(self.events.count("worker:fix-2"), 1)
         self.assertNotIn("nested:final-1-repeat-1", str(self.events))
@@ -3633,7 +3693,6 @@ class DevelopLaunchTest(unittest.TestCase):
         event = {"id": 5, "ticket": "UIB-5", "trigger": "t", "run": "dev"}
         run = {"command": "/develop-task {ticket} draft\nkeep it small", "model": "sonnet", "effort": "high"}
         with mock.patch.dict(os.environ, {scheme.SKILLS_ENV: str(SKILLS)}), \
-                mock.patch.object(project_watch.repository_sync, "sync", return_value=None), \
                 mock.patch("subprocess.Popen", side_effect=fake_popen):
             project_watch._spawn_scheme("demo", str(repo), run, event, temp / "run", pair_id=None)
         project_watch._children.pop(43211, None)

@@ -143,9 +143,11 @@ def _named_scenarios(run: scheme.Run) -> bool:
     return steps_review.names_scenario(lines)
 
 
-def _check_walk(folder: Path, walked: list[str], current: dict[str, Any]) -> None:
-    # A walk made again for what its recording lacks cannot turn out to be needless.
-    evidence.check_recording(folder, may_be_needless=not current.get("repeats"))
+def _check_walk(folder: Path, walked: list[str], missing: list[str] | None) -> None:
+    # What a walk showed, or one lacked, stays to be recorded. Only the first walk after the developer's answer may say
+    # that none is wanted.
+    accepted = folder.name.rsplit("-", 1)[0].endswith("-answered")
+    evidence.check_recording(folder, may_be_needless=accepted or not (walked or missing))
     if evidence.recording(folder).get("status") == "done":
         evidence.check_keeps(folder, walked)
 
@@ -155,7 +157,7 @@ def _walk_answered(run: scheme.Run, record: dict[str, Any], current: dict[str, A
     if current.get("asked") == "walk" and (run.dir / scheme.QUESTION_FILE).is_file():
         return True
     return scheme._artifact_problem(folder / evidence.EVIDENCE_FILE,
-                                    lambda _path: _check_walk(folder, _walked(run, record), current)) is None
+                                    lambda _path: _check_walk(folder, _walked(run, record), record.get("missing"))) is None
 
 
 def _walked(run: scheme.Run, record: dict[str, Any]) -> list[str]:
@@ -163,13 +165,10 @@ def _walked(run: scheme.Run, record: dict[str, Any]) -> list[str]:
 
 
 def _drop_walk(current: dict[str, Any], *, answered: bool = False) -> None:
-    """The round walks again: what judged the walk it had no longer counts. Without the developer's answer no code
-    changed and nobody accepted anything, so what that recording showed of the change still counts."""
-    name = current.pop("recording", None)
+    """The round walks again: what judged the walk it had no longer counts. Its recordings showed the same head, so what
+    they showed of the change still counts. After the developer's answer it is to be shown anew."""
     if answered:
-        current.pop("kept", None)
-    elif name:
-        current.setdefault("kept", []).append(name)
+        current["shown_from"] = len(current.get("recordings") or [])
     for key in ("walk", "judged", "gaps"):
         current.pop(key, None)
 
@@ -187,7 +186,7 @@ def _walk(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], fold
         run, run.scheme.root / "steps" / "evidence.md", folder / evidence.EVIDENCE_FILE,
         [folder / stand_place.STAND_FILE, run.scheme.root / "steps" / "stand.md", run.dir / "ticket.md", run.dir / SCOPE_FILE,
          run.dir / CONTRACT_FILE, run.dir / WARNINGS_FILE, folder / evidence.MISSING_FILE, *earlier, run.dir / scheme.RUN_FILE, skill],
-        lambda path: _check_walk(path.parent, walked, current))
+        lambda path: _check_walk(path.parent, walked, record.get("missing")))
     current["walk"] = folder.name
     # A walk nobody made leaves the earlier one as what the next walk keeps.
     if evidence.recording(folder).get("status") == "done":
@@ -205,10 +204,8 @@ def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str,
                               stand_file=str(folder / stand_place.STAND_FILE))
         if result["code"] != scheme.EXIT_DONE:
             raise common.Stop(f"the recording was not judged: {result['question'] or result['error']}")
-        current["recording"] = name
+        current.setdefault("recordings", []).append(name)
         claims = [claim for claim in F.load(run.dir / name / steps_review.FINDINGS_FILE)["claims"] if F.of_recording(claim)]
-        current["gaps"] = evidence.gap_lines([claim for claim in claims if claim["result"]["verdict"] == "confirmed"])
-        record["missing"] = current["gaps"]
         for claim in claims:
             if claim["result"]["verdict"] != "confirmed":
                 run.mark(f"The watcher of {current['walk']} says its recording lacks something, and the check did not "
@@ -216,6 +213,13 @@ def _judge_recording(run: scheme.Run, record: dict[str, Any], current: dict[str,
         unwatched = wctx.load_yaml_mapping(run.dir / name / scheme.RUN_FILE).get("unwatched")
         if unwatched:
             run.mark(f"Nobody judged the recording in {current['walk']}: {unwatched}.")
+        else:
+            record["missing"] = evidence.gap_lines([claim for claim in claims if claim["result"]["verdict"] == "confirmed"])
+    elif evidence.recording(folder).get("status") == "not_needed":
+        # Nothing was ever walked, or the developer answered that no walk is wanted.
+        record.pop("missing", None)
+    # Only a watched recording shows that what an earlier one lacked is there now.
+    current["gaps"] = record.get("missing") or []
     current["judged"] = True
     # A walk nobody made shows nothing, so what the one before it showed stays.
     if evidence.recording(folder).get("status") == "done":
@@ -240,7 +244,7 @@ def _failed_scenarios(run: scheme.Run, walk: str) -> list[dict[str, Any]]:
 def _shown(run: scheme.Run, current: dict[str, Any]) -> list[dict[str, Any]]:
     """What the walks of the pushed head showed of the change: each failed scenario and each claim of their recordings."""
     failed = _failed_scenarios(run, current["walk"]) if current.get("walk") else []
-    recordings = [*current.get("kept", []), *([current["recording"]] if current.get("recording") else [])]
+    recordings = current.get("recordings", [])[current.get("shown_from", 0):]
     return [*failed, *confirmed(run, recordings)[0]]
 
 
@@ -294,8 +298,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 current.pop(key, None)
             current.update(told=told, chat_told=chat_told, answered=True, checked=False, asked=None, place_done=False,
                            folder=f"final-{number}-answered-{told}")
+            current.pop("repeats", None)
             if current.pop("walk_open", False):
-                current.pop("repeats", None)
                 _drop_walk(current, answered=True)
             if current.get("red"):
                 current.pop("waited", None)
@@ -350,8 +354,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             current.update(red=outcome.get("red"), waited=True)
             run.save()
         # The walks of an earlier round are judged by the walk after its fix.
-        state["superseded"] = [name for past in rounds[:-1]
-                               for name in (*past.get("kept", []), past.get("recording")) if name]
+        state["superseded"] = [name for past in rounds[:-1] for name in past.get("recordings", [])]
         not_fixed(run)
         left, skipped = _open(run, record, current), ""
         if current.get("walk"):
@@ -365,7 +368,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         gaps = current.get("gaps") or []
         # With a defect or a red check open the round stops anyway, and its walk is made after the fix.
         only_cuts = not current["red"] and all(claim["kind"] == "simpler" for claim in left)
-        if gaps and only_cuts and current.get("repeats", 0) < RECORDING_REPEATS:
+        if gaps and only_cuts and not skipped and current.get("repeats", 0) < RECORDING_REPEATS:
             # Only the recording falls short: walked again, with no change to the code and no push.
             current["repeats"] = current.get("repeats", 0) + 1
             _drop_walk(current)
@@ -385,7 +388,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             open=True,
             open_claims=bool(left),
             open_p0_p2=p0_p2,
-            walk_open=bool(skipped or gaps) or any(claim["id"].startswith(f"final-{number}") for claim in left),
+            # With a defect or a red check open the fix goes first, and its walk records what this one lacks.
+            walk_open=bool(skipped or gaps and only_cuts) or any(claim["id"].startswith(f"final-{number}") for claim in left),
         )
         run.save()
         lines = [f"- {claim['id']} [{claim['severity']}] {claim['title']}: {current['verdicts'][claim['id']]['verdict']}" for claim in left]

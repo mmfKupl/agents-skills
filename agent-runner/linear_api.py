@@ -65,6 +65,8 @@ def linear(query: str, variables: dict[str, Any] | None = None, timeout: float =
         raise ProjectsError("Linear cannot be reached: the request or the answer was malformed") from None
     if payload.get("errors"):
         raise ProjectsError(f"Linear refused the query: {payload['errors'][0].get('message')}")
+    if not isinstance(payload.get("data"), dict):
+        raise ProjectsError("Linear answered without data")
     return payload["data"]
 
 
@@ -75,7 +77,9 @@ def save_ticket_text(ticket: str, path: Path) -> None:
     after = None
     try:
         while True:
-            issue = linear(TICKET_QUERY, {"id": ticket, "after": after})["issue"]
+            issue = linear(TICKET_QUERY, {"id": ticket, "after": after}).get("issue")
+            if not issue:
+                return
             comments += issue["comments"]["nodes"]
             page = issue["comments"]["pageInfo"]
             if not page["hasNextPage"]:

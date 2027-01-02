@@ -610,8 +610,8 @@ def _review_files(run: scheme.Run) -> list[Path]:
 
 
 def _last_walk(run: scheme.Run) -> list[Path]:
-    """The evidence and the place of the walk that counts; an earlier one was made again or judged anew."""
-    walk = ((state_of(run).get("final") or {}).get("rounds") or [{}])[-1].get("walk")
+    """The evidence and the place of the last walk that was made; an earlier one was made again or judged anew."""
+    walk = (state_of(run).get("final") or {}).get("walk")
     return [run.dir / walk / name for name in (evidence.EVIDENCE_FILE, stand_place.STAND_FILE)] if walk else []
 
 

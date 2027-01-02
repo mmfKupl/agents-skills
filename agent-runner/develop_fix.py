@@ -200,17 +200,38 @@ def _why_not_fixed(claim: dict[str, Any]) -> str | None:
     return None
 
 
+def _claims(run: scheme.Run, folder: str) -> list[dict[str, Any]]:
+    """The confirmed findings of one review, as its file has them."""
+    path = run.dir / folder / steps_review.FINDINGS_FILE
+    # What the recording lacks is recorded again, never given to the code's author.
+    return [claim for claim in (F.load(path)["claims"] if path.is_file() else [])
+            if (claim.get("result") or {}).get("verdict") == "confirmed" and not F.of_recording(claim)]
+
+
+def _said_again(run: scheme.Run) -> set[str]:
+    """The claims of a recording that a later recording of the same head says again: each is counted once, as the later
+    one says it."""
+    gone: set[str] = set()
+    for past in (state_of(run).get("final") or {}).get("rounds") or []:
+        kept: list[dict[str, Any]] = []
+        for folder in past.get("recordings") or []:
+            claims = [{**claim, "id": f"{folder}/{claim['id']}"} for claim in _claims(run, folder)]
+            unsaid = F.add_saved(claims, kept)[len(claims):]
+            gone |= {claim["id"] for claim in kept if claim not in unsaid}
+            kept = [*claims, *unsaid]
+    return gone
+
+
 def confirmed(run: scheme.Run, folders: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The confirmed findings of the reviews in `folders`: those to fix, claims about one thing under
     one lead, and those left for the developer."""
     to_fix: list[dict[str, Any]] = []
     left: list[dict[str, Any]] = []
+    gone = _said_again(run)
     for folder in folders:
         groups: dict[str, list[dict[str, Any]]] = {}
-        path = run.dir / folder / steps_review.FINDINGS_FILE
-        for claim in (F.load(path)["claims"] if path.is_file() else []):
-            # What the recording lacks is recorded again, never given to the code's author.
-            if (claim.get("result") or {}).get("verdict") == "confirmed" and not F.of_recording(claim):
+        for claim in _claims(run, folder):
+            if f"{folder}/{claim['id']}" not in gone:
                 groups.setdefault(claim.get(F.SAME_AS) or claim["id"], []).append({**claim, "id": f"{folder}/{claim['id']}"})
         for group in groups.values():
             fixable = [claim for claim in group if _why_not_fixed(claim) is None]

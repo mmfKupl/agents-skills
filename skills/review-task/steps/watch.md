@@ -23,11 +23,15 @@ Then judge the recording itself. `cases` in `evidence.yaml` lists what was meant
 shown; do not take the list for complete. Take the Scope's requirements, or the request, and
 the diff, and report:
 
-- a changed page or surface, or a main successful or failing case of it, that the list or
-  the recording lacks. A change of sign-in, password reset and join request whose video
-  shows only the sign-in lacks the other two;
+- a changed page or surface whose main successful case, or whose main failing case, neither
+  the recording shows nor the list gives a reason for;
 - a case whose `reason` for not being recorded does not hold;
-- a file that shows something else than its name, its scenario or its case says.
+- a file that does not show what its name, its scenario or its case says.
+
+Nothing else makes a recording incomplete. Leave out a finer case of a surface that is
+shown, such as a retry, a race, a setting turned off or another window size, also when the
+Scope names it: tests cover it. Leave out what no screen shows, such as a status code that
+an assertion or a log proves. Give one claim for one surface or file, with all that it lacks.
 
 Such a claim is about the recording, not about the code: give it `about: recording`, and
 every other claim `about: change`. Its `title` says what the recording lacks, its `media`

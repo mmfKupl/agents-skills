@@ -877,15 +877,26 @@ def _watch_again(run: scheme.Run, findings: dict[str, Any]) -> tuple[dict[str, A
 
     turns = scheme.ask_chat(run, run.scheme.root / "steps" / "evidence.md", run.dir / evidence.EVIDENCE_FILE,
                             [*CHAT_FILES["evidence"](run), run.dir / evidence.MISSING_FILE, first], check)
-    step = next(step for step in run.scheme.steps if step.name == "watch")
-    watched = watch(run, step, run.job(step)) if evidence.has_media(run.dir) else {}
+    if reason := evidence.skipped_reason(run.dir):
+        # The report and a later review of this diff keep the recording that was made.
+        run.mark(f"The recording could not be made again: {reason}")
+        first.replace(run.dir / evidence.EVIDENCE_FILE)
+        watched = {}
+    else:
+        step = next(step for step in run.scheme.steps if step.name == "watch")
+        watched = watch(run, step, run.job(step)) if evidence.has_media(run.dir) else {}
     # A recording not made or not watched leaves the earlier claims, and with them what is still missing.
     if "claims" in watched:
         # The code is what the first recording showed: only what was said about the recording is replaced.
         kept = [claim for claim in findings["claims"] if not F.of_recording(claim)]
-        earlier = [claim for claim in kept if claim["source"] == "watch"]
+        proven = [claim for claim in kept if claim["source"] == "watch"
+                  and claim["result"]["verdict"] in ("confirmed", "needs_a_decision")]
+        new = F.add_saved(proven, F.load(run.dir / CLAIM_FILES[2][1])["claims"])[len(proven):]
+        # What the first recording could not prove and this one says again is checked on this one.
+        doubted = [claim for claim in kept if claim["source"] == "watch" and claim not in proven]
+        unsaid = F.add_saved(new, doubted)[len(new):]
+        kept = [claim for claim in kept if claim not in doubted or claim in unsaid]
         findings = {"from": _claim_files(run)[1], "claims": kept}
-        new = F.add_saved(earlier, F.load(run.dir / CLAIM_FILES[2][1])["claims"])[len(earlier):]
         for claim in F.add_claims(findings, new, "watch"):
             if F.SAME_AS in claim:
                 _resolve_same_as(claim, [item for item in kept if item["source"] == "review"])

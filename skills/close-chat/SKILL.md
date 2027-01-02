@@ -9,6 +9,10 @@ The developer is about to archive this chat. Free what it took on this machine a
 what somebody needs to review its work later. The command is the permission to delete:
 ask only when work still goes on, or when something exists nowhere else.
 
+Go on only when the developer wrote `/close-chat` or `$close-chat` to run it. A request to
+clean up, a finished task, archiving, or a question about the command or a quote of it is
+not that: remove nothing and say that the command does it.
+
 ## What is yours
 
 Only what this chat, or a run this chat started, made. What another chat, run or person
@@ -35,17 +39,19 @@ does:
 
 Look for:
 
-- a run of this chat that has not ended: `agent-dev status <run folder>` (`agent-review`
-  or `agent-brainstorm`, by the `skill` in its `run.yaml`) says `running`, `waiting` or
-  `needs_user_input`;
+- a run of this chat that has not ended: its `run.yaml` says `waiting`,
+  `needs_user_input`, or `running` with a `pid` that `ps -p <pid>` still finds. Only read
+  the file: `agent-dev status` on a run whose process is gone marks it stopped and
+  releases its stands at once;
 - a background agent, job or command of this chat that still does work. A server or a
   watcher left running is not work: it goes in step 4;
 - a pull request this chat opened or pushed whose checks still run
-  (`gh pr checks <number>`).
+  (`gh pr checks <number> -R <owner>/<repository>`).
 
 When there is one, remove nothing: say what goes on and ask whether to wait or to stop
-it. A run is stopped with the same command's `stop <run folder>`, a background task with
-the host's own stop.
+it. A run is stopped with `agent-dev stop <run folder>` (`agent-review` or
+`agent-brainstorm`, by the `skill` in its `run.yaml`), a background task with the host's
+own stop.
 
 ## 2. Move what must be reviewable
 
@@ -59,11 +65,13 @@ such as `front/tmp` or `.agent-reports/`: `git worktree remove` deletes ignored 
 without a word. `git -C <folder> status --short --ignored` shows them; look inside a
 folder it lists as one line.
 
-Move it to `.agent-reports/close-chat-<date>-<folder name>/` of the repository's main
-checkout (the first entry of `git worktree list`), with its path from the folder's root,
-and overwrite nothing (`mv -n`; when that folder is already there, add `-2`). Then fix
-the paths in the kept reports and notes that point at a moved file. When the chat worked
-in no repository, such files stay where they are, with their folder.
+Move it to `.agent-reports/close-chat-<date>-<folder name>/` of a checkout that stays:
+the repository's main checkout, the first entry of `git -C <folder> worktree list`. A
+clone lists only itself: take the main checkout on this machine of the repository it was
+cloned from. Keep the file's path from the folder's root, and overwrite nothing (`mv -n`;
+when that folder is already there, add `-2`). Then fix the paths in the kept reports and
+notes that point at a moved file. When there is no such checkout, as for a chat that
+worked in no repository, the files stay where they are, and so does their folder.
 
 ## 3. Find work that exists nowhere else
 
@@ -72,14 +80,15 @@ Check every worktree and clone before it goes:
 - Uncommitted and untracked files. Plain leftovers are what a command makes again, an
   unchanged copy of a file of the main checkout, and the probes and edits in a run's
   disposable `checkout` copy. Anything else is work.
-- Commits: `git fetch --prune origin`, then
-  `git -C <folder> log --oneline HEAD --not --remotes` (`--branches` in place of `HEAD`
-  for a clone). A squash merge leaves merged commits in that list: get the head of the
-  merged pull request
-  (`gh pr list --state merged --head <branch> --json number,headRefOid`, then
-  `git fetch origin pull/<number>/head`) and add it after `--remotes`. What is still
-  listed, such as a commit added after the merge, is held nowhere.
-- A stash this chat made (`git stash list`). Never drop one without a yes.
+- Commits: `git -C <folder> fetch --all --prune`, then
+  `git -C <folder> log --oneline HEAD --not --remotes` (`HEAD --branches` for a clone).
+  When a remote cannot be fetched, what it held proves nothing: name only the others, as
+  `--remotes=<remote>`. A squash merge leaves merged commits in that list: get the head of
+  the merged pull request
+  (`gh pr list -R <owner>/<repository> --state merged --head <branch> --json number,headRefOid`,
+  then `git -C <folder> fetch origin pull/<number>/head`) and add it after `--remotes`.
+  What is still listed, such as a commit added after the merge, is held nowhere.
+- A stash this chat made (`git -C <folder> stash list`). Never drop one without a yes.
 
 A folder with such work stays until the developer answers; its dependencies and builds may
 still go. Name the files, commits and stashes, and ask.
@@ -88,18 +97,28 @@ still go. Name the files, commits and stashes, and ask.
 
 Note the free space first (`df -k <folder>`) and the size of what goes (`du -shc`).
 
+Another worktree may link into yours: runs link `node_modules` and `front/dist` from a
+sibling. Before a worktree, its dependencies or its builds go, look through the other
+worktrees of its repository (`git -C <folder> worktree list`):
+`find <other worktree> -maxdepth 4 -type l -lname '<folder>/*'`. When a folder that stays
+has such a link, what it points to stays, with the worktree around it; name it.
+
 1. Stop the background processes and tasks this chat started.
-2. Release each stand this chat or its runs took (`agent-projects stand list`):
-   `agent-projects stand done --cwd <the worktree it was taken in>` removes its containers
-   and volumes. When another chat shares it, this only lets go of yours, and the folder in
-   its `worktree` stays, with its dependencies. Leave, and name, a stand that another chat
-   took from that same folder, such as a main checkout: the command would end it for both.
-   `--name <name>` ignores every other holder: use it only for your own stand whose
-   worktree is already gone.
-3. Remove your worktrees and `checkout` copies: `git worktree remove <path>`, or `rm -rf`
-   for a clone or a plain folder. `--force` is only for a worktree whose every remaining
-   file you found to be a leftover. A locked worktree stays while the process named in the
-   lock runs, or when you cannot tell.
+2. Release each stand this chat or its runs hold. `agent-projects stand list` shows only
+   the first holder of a stand: read `~/agent-projects/stands.yaml`, where `holders` (the
+   stand's own `id` when that list is empty) names each chat's `id`, its `worktree` and its
+   `run`. Yours have this chat's id, or the folder of one of its runs as `run`.
+   `agent-projects stand done --cwd <worktree of your holder>` removes the stand's
+   containers and volumes; when a holder in another folder still runs, it only lets go of
+   yours, and the folder in the stand's `worktree` stays, with its dependencies. When a
+   holder that is not yours has that same `worktree`, such as a main checkout, do not run
+   it, since it ends the stand for both: leave the stand and name it. `--name <name>`
+   ignores every holder: use it only when all of them are yours and the worktree is gone.
+3. Remove your worktrees and `checkout` copies:
+   `git -C <main checkout> worktree remove <path>`, or `rm -rf` for a clone or a plain
+   folder. `--force` is only for a worktree whose every remaining file you found to be a
+   leftover. A locked worktree stays while the process named in the lock runs, or when you
+   cannot tell.
 4. In a worktree of yours that stays, remove installed dependencies, builds and caches by
    their names. Never `git clean -X`: reports and env files are ignored too. Of a
    `node_modules` that is a symlink, remove the link (`rm node_modules`), not what it
@@ -128,7 +147,8 @@ Archiving a Remote Control chat from the web or the mobile app was not tried.
 A short message in the developer's language:
 
 1. How much space came back: the difference `df` shows. Other chats write to the same
-   disk, so when it cannot be yours, give the `du` size.
+   disk, so when it cannot be yours, give the `du` size as "at most": a file hard-linked
+   from a folder that stays, as runs copy dependencies, frees nothing.
 2. What was kept, with links that open: a Markdown link with a `file://` absolute path for
    each report and folder.
 3. What stayed and why: the questions of step 3, what another chat made or you could not

@@ -798,7 +798,7 @@ READER_BUDGETS = {
     "critical": (480000, 550000, 60, 5),
     "exceptional": (480000, 550000, 60, 5),
 }
-# A reviewer's history is compacted as it goes, at one window for every size: a window of 500k compacts near 467k,
+# The history of a reviewer or a worker is compacted as it goes, at one window for every size: a window of 500k compacts near 467k,
 # and after the last compaction it is asked to finish near 430k, which leaves room to answer. Its soft and hard
 # limits only stop a CLI that does not compact. Its grace covers its last answer: one with nine claims took two
 # minutes, and a job stopped while it writes that answer sends its whole context again, uncached, for the wrap-up turn.

@@ -48,7 +48,8 @@ rule below; every later step and agent reads them under separate headings. Exit 
 it failed; `status` shows where.
 
 When the final check stopped with something open, the answer also says what follows. Under the
-developer's words add, as you read them, one line each:
+developer's words add, as you read them, one line each. Write each alone, from the start of its line, without the list
+mark and the backticks shown here; any other `next:` line is refused:
 
 - `next: record`: record the scenarios and check again, also when the developer says that the
   cause is gone. An answer without a `next:` line means this.

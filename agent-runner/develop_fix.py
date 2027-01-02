@@ -256,9 +256,12 @@ def _left(run: scheme.Run) -> list[dict[str, Any]]:
     still open at a limit, without those a later fix turned out to have closed."""
     state = state_of(run)
     closed = {cid for cid, value in (state.get("left_checked") or {}).items() if value["verdict"] == "did_not_hold_up"}
+    superseded = state.get("superseded") or []
+    # What the developer left of a walk goes once a later walk counts instead of it.
     claims = [*({**claim, "why": _why_not_fixed(claim)} for claim in confirmed(run, _current(run))[1]),
               *(state.get("left_open") or {}).values()]
-    return [claim for claim in claims if claim["id"] not in closed]
+    return [claim for claim in claims if claim["id"] not in closed
+            and claim["id"].split("/")[0].removesuffix(RECORDING) + RECORDING not in superseded]
 
 
 def _rows(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:

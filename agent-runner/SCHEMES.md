@@ -426,7 +426,8 @@ final-check → closeout`
   - `skip walk`: `not_needed` with the answer, and what the walk showed is listed as not checked on this head.
   - `fix`: the fix at once, with no walk before it.
   - `leave <id>`: the finding is closed, also when a later walk of this head shows it again.
-  Only `fix` and `record` allow one more push. Only cuts stop no run: at a limit, or when their check could not decide
+  An answer with any other `next:` line, or with an id that is not open, is refused. Only `fix` and `record` allow one
+  more push. Only cuts stop no run: at a limit, or when their check could not decide
   them, they go to `not-fixed.yaml` with that reason. Before the run finishes, each finding left before a later fix is
   checked once more, and one that the fix closed leaves the list. Nothing else is handed over while open.
 - `sync` merges `origin/<base>` with the hooks, runs `verify` and pushes; conflicts get one worker turn. A merge of the target

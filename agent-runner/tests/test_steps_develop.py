@@ -3365,6 +3365,8 @@ class DevelopFinalCheckTest(DevelopRunCase):
             ("failed", 1, "that one stays\nnext: leave final-1/S1", [], None, []),
             ("gap+claim", 1, "leave the label\nnext: leave final-1-recording/F2\nnext: record", [], answered, []),
             ("code", 1, "the mail server works now", ["dispatch:fix-round-1-review-F1"], None, []),
+            # The fixed head is walked clean, so nothing of the walk before it stays listed.
+            ("code+label", 1, "fix the code\nnext: skip walk\nnext: fix", ["worker:fix-2"], "final-2", []),
         ]
         root, red = self.temp, [{"name": "ci", "bucket": "fail", "state": "FAILURE"}]
         for number, (at, limit, answer, jobs, walked, open_ids) in enumerate(rows):
@@ -3372,10 +3374,11 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 self.temp, self.pr, self.events, self.launches = root / f"answer-{number}", None, [], {}
                 self.asked_places = []
                 self.checks_answers = [red] if at == "red+gap" else []
-                shown = [*([self.gap()] if "gap" in at else []), *([label] if at in ("unwalked", "gap+claim") else [])]
+                shown = [*([self.gap()] if "gap" in at else []),
+                         *([label] if at in ("unwalked", "gap+claim", "code+label") else [])]
                 # The walk after the answer shows the label again.
                 self.review_claims = {"final-1-recording": shown, f"{answered}-recording": [label] if at == "gap+claim" else [],
-                                      "review": [confirmed("F1", "The old value wins")] if at == "code" else []}
+                                      "review": [confirmed("F1", "The old value wins")] if "code" in at else []}
                 self.recheck_verdicts = {"fix-round-1-review-F1": "confirmed", "fix-round-2-final-1-recording-F2": "confirmed"}
                 folder = self.create("small")
                 self.drive(folder)
@@ -3395,6 +3398,7 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 pushed, before = develop_work.state_of(scheme.open_run(folder))["pushes"], len(self.events)
                 # A verifier, were it asked, would still hold what the old walk showed.
                 self.recheck_verdicts = {f"fix-round-1-{cid}": "confirmed" for cid in ("final-1-S1", "final-1-recording-F2")}
+                self.recheck_verdicts["left-final-1-recording-F2"] = "could_not_check"
                 self.assertEqual(self.answer(folder, answer), scheme.EXIT_DONE)
                 printed = self.drive(folder)[1]
                 self.assertEqual([event for event in self.events[before:] if not event.startswith("gh:")], jobs)
@@ -3409,6 +3413,69 @@ class DevelopFinalCheckTest(DevelopRunCase):
                 self.assertIn("## Step closeout", printed)
                 self.assertEqual([row["id"] for row in develop_fix.open_at_stop(scheme.open_run(folder))], open_ids)
                 self.assertEqual(develop_work.state_of(scheme.open_run(folder))["pushes"], pushed + ("worker:fix-2" in jobs))
+
+    def test_an_answer_with_a_line_nothing_follows_is_refused_and_the_question_names_the_lines(self) -> None:
+        self.asked_places = []
+        with mock.patch.object(develop_final, "MAX_PUSHES", 1):
+            folder = self.create("small")
+            self.drive(folder)
+            self.contract(folder, visible_change=True)
+            self.go(folder)
+            self.record_row(folder, "failed")
+            self.assertIn("`next: fix`", scheme.open_run(folder).data["question"])
+            for line in ("- next: fix", "`next: fix`", "next: Fix", "Next: fix", "next: fix it", "next: leave S1"):
+                with self.subTest(line=line), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.answer(folder, f"fix it\n{line}"), 2)
+        self.assertEqual(scheme.open_run(folder).data.get("answers") or [], [])
+
+    def test_a_walk_skipped_after_an_answer_below_the_limit_buys_no_push_past_it(self) -> None:
+        self.asked_places = []
+        folder = self.create("small")
+        self.drive(folder)
+        self.contract(folder, visible_change=True)
+        self.go(folder)
+        for _ in range(2):
+            self.record_row(folder, "skipped")
+            self.answer(folder, "record again")
+        for _ in range(3):
+            self.record_row(folder, "failed")
+        run = scheme.open_run(folder)
+        self.assertEqual((run.data["status"], develop_work.state_of(run)["pushes"]), ("needs_user_input", 3))
+
+    def test_an_answer_that_starts_no_walk_records_none_of_the_repeats_again(self) -> None:
+        self.asked_places = []
+        label = {**confirmed("F2", "The label is cut off"), "check_run": "read it", "base_behaviour": "whole"}
+        names = ["final-1", "final-1-repeat-1", "final-1-repeat-2"]
+        self.review_claims = {f"{name}-recording": [self.gap()] for name in names}
+        self.review_claims["final-1-repeat-2-recording"] = [self.gap(), label]
+        with mock.patch.object(develop_final, "MAX_PUSHES", 1):
+            folder = self.create("small")
+            self.drive(folder)
+            self.contract(folder, visible_change=True)
+            self.go(folder)
+            for _ in names:
+                self.record_row(folder, "done")
+            self.answer(folder, "leave the label\nnext: leave final-1-repeat-2-recording/F2")
+            self.go(folder, scheme.EXIT_STOP)
+        self.assertEqual(develop_work.state_of(scheme.open_run(folder))["final"]["rounds"][-1]["walks"], names)
+
+    def test_a_walk_asked_for_again_is_heard_though_its_place_died(self) -> None:
+        self.asked_places = []
+        self.review_claims = {"review": [confirmed("F1", "The old value wins")]}
+        with mock.patch.object(develop_final, "MAX_PUSHES", 1):
+            folder = self.create("small")
+            self.drive(folder)
+            self.contract(folder, visible_change=True)
+            self.go(folder)
+            self.record_row(folder, "failed")
+            self.answer(folder, "the cause is gone")
+            self.go(folder)
+            self.place(folder, "final-1-answered-1", kind="local", url="http://127.0.0.1:4200", why="a test")
+            self.go(folder)
+            self.walk(folder, "final-1-answered-1")
+            # The claim about the code is closed, so nothing is left that needs the place.
+            with mock.patch.object(stand_place, "silent", return_value="http://127.0.0.1:4200 does not answer"):
+                self.assertIn("## Step closeout", self.go(folder))
 
     def walk_folder(self, folder: Path) -> str:
         rounds = develop_work.state_of(scheme.open_run(folder))["final"]["rounds"]

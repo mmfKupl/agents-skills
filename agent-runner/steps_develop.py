@@ -735,6 +735,7 @@ def on_developer_answer(run: scheme.Run, text: str = "") -> None:
     state = state_of(run)
     pending = state.get("scope_change_pending")
     if not isinstance(pending, dict):
+        develop_final.check_next_lines(run, text)
         return
     answers = run.data.get("answers") or []
     if answers:

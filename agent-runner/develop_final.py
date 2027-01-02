@@ -187,7 +187,7 @@ def _walk(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], fold
     current["walk"] = folder.name
     # The walk an answer asked for replaces what the walks before it showed.
     replaces = current.pop("rewalk", False)
-    if replaces and status == "skipped":
+    if replaces and status == "skipped" and "limit_told" in state_of(run):
         # The walk an answer asked for was not made, so that answer buys no push for what the old one showed.
         state_of(run)["limit_told"] = common.developer_answer_count(run.data)
     # A walk nobody made shows nothing: the next one keeps what the one before it had, and so does what is listed as open.
@@ -236,6 +236,20 @@ def _open(run: scheme.Run, record: dict[str, Any], current: dict[str, Any]) -> l
             if verdicts.get(claim["id"], {}).get("verdict", "did_not_hold_up") != "did_not_hold_up"]
 
 
+def check_next_lines(run: scheme.Run, text: str) -> None:
+    """Refuses an answer to the stopped final check with a `next:` line it would not follow, before the answer counts."""
+    record = state_of(run).get("final") or {}
+    current = (record.get("rounds") or [{}])[-1]
+    if not current.get("open"):
+        return
+    forms = ["next: record", "next: skip walk", "next: fix",
+             *(f"next: leave {claim['id']}" for claim in _open(run, record, current))]
+    for line in re.findall(r"(?im)^[^\w\n]*next *:.*$", text):
+        if line.rstrip() not in forms:
+            raise scheme.SchemeError(f"nothing would follow the line \"{line.strip()}\": write each such line alone, from the "
+                                     "start of the line, as one of: " + "; ".join(forms))
+
+
 def _ask_fix(run: scheme.Run, record: dict[str, Any], current: dict[str, Any], left: list[dict[str, Any]]) -> None:
     name = f"fix-{len(record['rounds']) + 1}"
     parts = [fix_text(left, current["verdicts"], again=True)] if left else ["# Fix what is red on the pull request\n"]
@@ -273,8 +287,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
             # The `next:` lines the chat adds under the developer's answer (SKILL.md) say what follows.
             said = next(item["answer"] for item in reversed(common.answers_by(run.data, common.ANSWER_BY_DEVELOPER))
                         if not item.get("scope_question"))
-            then = set(re.findall(r"(?im)^next: *(.+?)\s*$", said)) or {"record"}
-            current.update(told=told, chat_told=chat_told, open=False, repeats=0)
+            then = set(re.findall(r"(?m)^next: *(.+?)\s*$", said)) or {"record"}
+            current.update(told=told, chat_told=chat_told, open=False)
             if current.get("red"):
                 current.pop("waited", None)
                 record["red_answered"] = True
@@ -299,11 +313,11 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
                 _ask_fix(run, record, current, left)
                 continue
             if "record" in then:
-                current["checked"] = False
+                current["checked"] = all(claim["id"].startswith("final-") for claim in left)
                 if walk and (evidence.skipped_reason(run.dir / walk) or record.get("missing")
                              or any(claim["id"].startswith("final-") for claim in left)):
                     _walk_again(current, answered)
-                    current["rewalk"] = True
+                    current.update(rewalk=True, repeats=0)
             elif "limit_told" in state:
                 # Only an answer to fix or to record lets the run push once more.
                 state["limit_told"] = told
@@ -375,7 +389,7 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         if walk and only_cuts and gaps and not skipped and current.get("repeats", 0) < RECORDING_REPEATS:
             # Only the recording falls short: walked again, with no change to the code and no push.
             current["repeats"] = current.get("repeats", 0) + 1
-            # Named after the walk the repeats belong to: after an answer their count starts again.
+            # Named after the walk the repeats belong to: a walk that an answer asked for starts their count again.
             _walk_again(current, f"{walk.split('-repeat-')[0]}-repeat-{current['repeats']}")
             run.save()
             continue
@@ -395,8 +409,8 @@ def final_check(run: scheme.Run, *, visible: Callable[[scheme.Run], bool], wait:
         lines += [f"- The recording still lacks{repeated}: {line}" for line in gaps]
         if current["red"]:
             lines.append(f"- The pull request's checks are red:\n{current['red']}")
-        if left or current["red"]:
-            lines.append("After an answer to fix it, the run itself makes one more fix and pushes it.")
+        lines.append("What follows the answer is said by lines under it: `next: fix` (the run makes one more fix and pushes "
+                     "it), `next: leave <id>`, `next: skip walk`, `next: record` (also with no such line).")
         raise common.Stop(f"the pushed change was not handed over. Open after {state.get('pushes', 0)} "
                           f"push{'es' if state.get('pushes', 0) != 1 else ''} of code and {_later_fixes(run)} "
                           f"fix{'es' if _later_fixes(run) != 1 else ''} after the first push:\n" + "\n".join(lines))
